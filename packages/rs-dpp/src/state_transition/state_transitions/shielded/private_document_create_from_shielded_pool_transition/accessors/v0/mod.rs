@@ -10,6 +10,10 @@ pub trait PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0 {
 
     /// The private document type the entries are appended to.
     fn document_type_name(&self) -> &str;
+
+    /// The bucket of the type the entries are appended to: the one version 1 names, and 0 for
+    /// version 0, which has none, as a type without buckets has only bucket 0.
+    fn bucket(&self) -> u16;
     /// Set the document type name.
     fn set_document_type_name(&mut self, document_type_name: String);
 

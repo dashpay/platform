@@ -51,6 +51,7 @@ pub const SYSTEM_LIMITS_V5: SystemLimits = SystemLimits {
     private_document_store_min_chunk_power: Some(4), // changed: and its chunk power is at least 4
     private_document_store_max_chunk_power: Some(11), // changed: and at most 11
     max_private_document_entries_per_transition: Some(16), // changed: a PrivateDocumentCreateFromShieldedPool appends at most 16 entries
+    max_private_document_buckets: None,
     max_history_migration_batch_operations: Some(500), // changed: the protocol version 15 move of retained document histories applies its writes in batches of about this many operations
     ..SYSTEM_LIMITS_V4
 };

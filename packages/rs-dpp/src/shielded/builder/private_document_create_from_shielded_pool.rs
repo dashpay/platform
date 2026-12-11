@@ -7,6 +7,7 @@ use crate::shielded::SerializedAction;
 use crate::shielded::{
     compute_private_document_create_from_shielded_pool_fee,
     private_document_create_from_shielded_pool_extra_sighash_data,
+    private_document_create_in_bucket_extra_sighash_data,
 };
 use crate::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
 use crate::state_transition::private_document_create_from_shielded_pool_transition::v0::validate_private_document_create_entries;
@@ -44,11 +45,120 @@ fn check_size(
 /// proving, and the built one is checked again with its proof. The contract, the type name and
 /// every entry are bound into the bundle's sighash. Returns the built transition together with
 /// the fee it pays.
+///
+/// It builds version 0 of the transition, which appends to bucket 0 of the type, the one store
+/// a type without buckets has, at every protocol version.
+/// [`build_private_document_create_from_shielded_pool_transition_in_bucket`] names another.
 #[allow(clippy::too_many_arguments)]
 pub fn build_private_document_create_from_shielded_pool_transition<P: OrchardProver>(
     spends: Vec<SpendableNote>,
     data_contract_id: Identifier,
     document_type_name: String,
+    entries: Vec<BinaryData>,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> Result<(StateTransition, Credits), ProtocolError> {
+    build(
+        spends,
+        data_contract_id,
+        document_type_name,
+        None,
+        entries,
+        change_address,
+        fvk,
+        ask,
+        anchor,
+        prover,
+        platform_version,
+    )
+}
+
+/// [`build_private_document_create_from_shielded_pool_transition`], appending the entries to
+/// bucket `bucket` of the type: version 1 of the transition, which names it and whose sighash
+/// binds it (`private_document_create_in_bucket_extra_sighash_data`), from protocol version 16.
+/// Before it the build is refused, as version 1 does not exist there. That the type has the
+/// bucket is for the caller to know, as consensus checks it against the contract.
+#[allow(clippy::too_many_arguments)]
+pub fn build_private_document_create_from_shielded_pool_transition_in_bucket<P: OrchardProver>(
+    spends: Vec<SpendableNote>,
+    data_contract_id: Identifier,
+    document_type_name: String,
+    bucket: u16,
+    entries: Vec<BinaryData>,
+    change_address: &OrchardAddress,
+    fvk: &FullViewingKey,
+    ask: &SpendAuthorizingKey,
+    anchor: Anchor,
+    prover: &P,
+    platform_version: &PlatformVersion,
+) -> Result<(StateTransition, Credits), ProtocolError> {
+    build(
+        spends,
+        data_contract_id,
+        document_type_name,
+        Some(bucket),
+        entries,
+        change_address,
+        fvk,
+        ask,
+        anchor,
+        prover,
+        platform_version,
+    )
+}
+
+/// The transition of version 0 (`bucket` `None`) or of version 1 naming `bucket`, from the
+/// bundle's parts.
+#[allow(clippy::too_many_arguments)]
+fn transition_from_bundle(
+    data_contract_id: Identifier,
+    document_type_name: String,
+    bucket: Option<u16>,
+    entries: Vec<BinaryData>,
+    actions: Vec<SerializedAction>,
+    value_balance: u64,
+    anchor: [u8; 32],
+    proof: Vec<u8>,
+    binding_signature: [u8; 64],
+    platform_version: &PlatformVersion,
+) -> Result<StateTransition, ProtocolError> {
+    match bucket {
+        None => PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
+            data_contract_id,
+            document_type_name,
+            entries,
+            actions,
+            value_balance,
+            anchor,
+            proof,
+            binding_signature,
+            platform_version,
+        ),
+        Some(bucket) => PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_in_bucket(
+            data_contract_id,
+            document_type_name,
+            bucket,
+            entries,
+            actions,
+            value_balance,
+            anchor,
+            proof,
+            binding_signature,
+            platform_version,
+        ),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build<P: OrchardProver>(
+    spends: Vec<SpendableNote>,
+    data_contract_id: Identifier,
+    document_type_name: String,
+    bucket: Option<u16>,
     entries: Vec<BinaryData>,
     change_address: &OrchardAddress,
     fvk: &FullViewingKey,
@@ -91,9 +201,11 @@ pub fn build_private_document_create_from_shielded_pool_transition<P: OrchardPro
         cv_net: [0; 32],
         spend_auth_sig: [0; 64],
     };
-    let without_proof = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
+    // Version 1 refused here, before anything is proved, where it does not exist
+    let without_proof = transition_from_bundle(
         data_contract_id,
         document_type_name.clone(),
+        bucket,
         entries.clone(),
         vec![placeholder_action; num_actions],
         0,
@@ -116,12 +228,21 @@ pub fn build_private_document_create_from_shielded_pool_transition<P: OrchardPro
     }
     let change_amount = total_spent - fee;
 
-    let extra_sighash_data = private_document_create_from_shielded_pool_extra_sighash_data(
-        &data_contract_id.to_buffer(),
-        &document_type_name,
-        &entries,
-        platform_version,
-    )?;
+    let extra_sighash_data = match bucket {
+        None => private_document_create_from_shielded_pool_extra_sighash_data(
+            &data_contract_id.to_buffer(),
+            &document_type_name,
+            &entries,
+            platform_version,
+        )?,
+        Some(bucket) => private_document_create_in_bucket_extra_sighash_data(
+            &data_contract_id.to_buffer(),
+            &document_type_name,
+            bucket,
+            &entries,
+            platform_version,
+        )?,
+    };
 
     let bundle = build_spend_bundle(
         spends,
@@ -137,9 +258,10 @@ pub fn build_private_document_create_from_shielded_pool_transition<P: OrchardPro
 
     let sb = serialize_authorized_bundle(&bundle);
 
-    let state_transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
+    let state_transition = transition_from_bundle(
         data_contract_id,
         document_type_name,
+        bucket,
         entries,
         sb.actions,
         sb.value_balance as u64,
@@ -334,6 +456,70 @@ mod tests {
         assert!(
             size <= platform_version.system_limits.max_state_transition_size,
             "{size} bytes"
+        );
+    }
+
+    /// A build in a bucket proves version 1, naming the bucket, whose bundle signs the sighash
+    /// that binds it; the sighash of version 0 would not verify it.
+    #[test]
+    fn should_build_version_1_naming_the_bucket() {
+        let platform_version = PlatformVersion::latest();
+        let (fvk, ask) = keys();
+        let (spend, anchor) = spend_with_its_anchor();
+        let (state_transition, _) =
+            build_private_document_create_from_shielded_pool_transition_in_bucket(
+                vec![spend],
+                Identifier::from([1u8; 32]),
+                "privateContactRequest".to_string(),
+                7,
+                vec![BinaryData::new(vec![1u8; 585])],
+                &test_orchard_address(),
+                &fvk,
+                &ask,
+                anchor,
+                &TestProver,
+                platform_version,
+            )
+            .expect("a build in a bucket at the latest version");
+        let StateTransition::PrivateDocumentCreateFromShieldedPool(transition) = state_transition
+        else {
+            panic!("expected a private document create");
+        };
+        let PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) = &transition else {
+            panic!("expected version 1, got {transition:?}");
+        };
+        assert_eq!(v1.bucket, 7);
+        assert_eq!(
+            transition
+                .extra_sighash_data(platform_version)
+                .expect("sighash data")
+                .len(),
+            34
+        );
+    }
+
+    /// Version 1 does not exist at protocol version 15, so a build in a bucket is refused
+    /// there before anything is proved.
+    #[test]
+    fn should_refuse_a_build_in_a_bucket_at_protocol_version_15() {
+        let (fvk, ask) = keys();
+        let (spend, anchor) = spend_with_its_anchor();
+        let result = build_private_document_create_from_shielded_pool_transition_in_bucket(
+            vec![spend],
+            Identifier::from([1u8; 32]),
+            "privateContactRequest".to_string(),
+            1,
+            vec![BinaryData::new(vec![1u8; 585])],
+            &test_orchard_address(),
+            &fvk,
+            &ask,
+            anchor,
+            &UnreachableProver,
+            PlatformVersion::get(15).expect("expected protocol version 15"),
+        );
+        assert!(
+            matches!(result, Err(ProtocolError::UnknownVersionMismatch { .. })),
+            "{result:?}"
         );
     }
 

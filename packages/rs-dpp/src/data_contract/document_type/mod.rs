@@ -409,8 +409,11 @@ pub(crate) mod property_names {
     /// protocol version 15, and fixed when the document type is created. See
     /// `apply_private_document` in `try_from_schema::common`.
     pub const PRIVATE: &str = "private";
-    /// The one key of the `private` object: how many bytes each entry takes.
+    /// The key of the `private` object every declaration holds: how many bytes each entry takes.
     pub const ENTRY_SIZE: &str = "entrySize";
+    /// The optional key of the `private` object, from protocol version 16: how many buckets,
+    /// stores of their own, the type's entries are spread over. One when left out.
+    pub const BUCKETS: &str = "buckets";
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

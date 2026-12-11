@@ -158,6 +158,13 @@ impl PrivateDocumentCreateFromShieldedPoolTransitionWasm {
         self.0.document_type_name().to_string()
     }
 
+    /// The bucket of the type the entries are appended to: the one a transition of version 1
+    /// names (protocol version 16), and 0 for version 0, which names none.
+    #[wasm_bindgen(getter = "bucket")]
+    pub fn bucket(&self) -> u16 {
+        self.0.bucket()
+    }
+
     /// The entries, in the order they are appended.
     #[wasm_bindgen(getter = "entries")]
     pub fn entries(&self) -> Array {

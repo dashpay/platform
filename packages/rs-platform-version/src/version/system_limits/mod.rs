@@ -148,6 +148,13 @@ pub struct SystemLimits {
     /// in the earlier tables, which refuse the transition before validating it. Read by the
     /// transition's basic structure 0.
     pub max_private_document_entries_per_transition: Option<u16>,
+    /// Most buckets a private document type may declare (`private.buckets`, protocol version
+    /// 16): 256 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where a private type has
+    /// one store. A bucket is a store of its own under the type, at the one-byte key of its
+    /// index, so 256 is also the most the layout takes. Read by `try_from_definition` 0 under
+    /// full validation: registration refuses a type declaring more; a contract read back from
+    /// state passed it.
+    pub max_private_document_buckets: Option<u16>,
     /// Maximum number of references one document of a document type may carry, counted at
     /// contract registration or update from the type's `refersTo` declarations: one for each
     /// property that declares one (an identifier, or a key id carrying a key reference), one

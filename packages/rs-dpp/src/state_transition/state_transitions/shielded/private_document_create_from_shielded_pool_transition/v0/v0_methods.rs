@@ -36,4 +36,36 @@ impl PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0
         };
         Ok(transition.into())
     }
+
+    /// Version 0 names no bucket: it appends to bucket 0, and any other is refused.
+    #[cfg(feature = "state-transition-signing")]
+    fn try_from_bundle_in_bucket(
+        data_contract_id: Identifier,
+        document_type_name: String,
+        bucket: u16,
+        entries: Vec<BinaryData>,
+        actions: Vec<SerializedAction>,
+        value_balance: u64,
+        anchor: [u8; 32],
+        proof: Vec<u8>,
+        binding_signature: [u8; 64],
+        platform_version: &PlatformVersion,
+    ) -> Result<StateTransition, ProtocolError> {
+        if bucket != 0 {
+            return Err(ProtocolError::Generic(format!(
+                "a private document create of version 0 appends to bucket 0, not bucket {bucket}"
+            )));
+        }
+        Self::try_from_bundle(
+            data_contract_id,
+            document_type_name,
+            entries,
+            actions,
+            value_balance,
+            anchor,
+            proof,
+            binding_signature,
+            platform_version,
+        )
+    }
 }

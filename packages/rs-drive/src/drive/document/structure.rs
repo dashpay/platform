@@ -91,7 +91,11 @@ pub(crate) fn document_type() -> StructureNode {
                            private document type (protocol version 15), its \
                            fixed-size encrypted entries in append order, each \
                            behind a 16-byte header of the block height and time; \
-                           such a type has no index levels.",
+                           such a type has no index levels. A private type that \
+                           declares buckets (protocol version 16) has this store \
+                           for bucket 0 and, beside it, the store of each other \
+                           bucket b at the one-byte key [b], up to 256 stores \
+                           of the same entry size and chunk power.",
             )
             .child(
                 StructureNode::identifier("document", "document_id", "The document id")

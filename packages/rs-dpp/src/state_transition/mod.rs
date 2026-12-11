@@ -23,7 +23,7 @@ use platform_serialization_derive::{
 };
 use platform_version::version::feature_initial_protocol_versions::{
     CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
-    YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
+    PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION, YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
 };
 use platform_version::version::{
     PlatformVersion, ProtocolVersion, ALL_VERSIONS, INITIAL_PROTOCOL_VERSION, LATEST_VERSION,
@@ -1522,6 +1522,18 @@ impl StateTransition {
                 ShieldFromAssetLockTransition::V0(_) => 12..=13,
                 ShieldFromAssetLockTransition::V1(_) => 14..=LATEST_VERSION,
             },
+            // Version 0 appends to bucket 0 wherever the type is active. Version 1 names a
+            // bucket, which exists from protocol version 16: an earlier version refuses it
+            // uncharged, before any proof is verified, as software that cannot decode it does.
+            StateTransition::PrivateDocumentCreateFromShieldedPool(st) => match st {
+                PrivateDocumentCreateFromShieldedPoolTransition::V0(_) => self
+                    .state_transition_type()
+                    .fixed_active_version_range()
+                    .unwrap_or(NO_VERSION),
+                PrivateDocumentCreateFromShieldedPoolTransition::V1(_) => {
+                    PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+                }
+            },
             // These types are active in a range their contents cannot change, defined once on the
             // type. Each is named here so a new type cannot compile without a range decision. The
             // fallback is unreachable, since the type answers for every one of them; it would keep
@@ -1545,8 +1557,7 @@ impl StateTransition {
             | StateTransition::ContractFeeClaim(_)
             | StateTransition::TokenShieldedTransferWithShieldedFee(_)
             | StateTransition::TokenUnshieldWithShieldedFee(_)
-            | StateTransition::TokenPurchaseFromShieldedPool(_)
-            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => self
+            | StateTransition::TokenPurchaseFromShieldedPool(_) => self
                 .state_transition_type()
                 .fixed_active_version_range()
                 .unwrap_or(NO_VERSION),

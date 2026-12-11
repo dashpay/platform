@@ -9,6 +9,7 @@ use crate::state_transition::private_document_create_from_shielded_pool_transiti
 use crate::{
     state_transition::{
         private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0,
+        private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1,
         StateTransition,
     },
     ProtocolError,
@@ -57,5 +58,44 @@ impl PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0
                 received: version,
             }),
         }
+    }
+
+    #[cfg(feature = "state-transition-signing")]
+    fn try_from_bundle_in_bucket(
+        data_contract_id: Identifier,
+        document_type_name: String,
+        bucket: u16,
+        entries: Vec<BinaryData>,
+        actions: Vec<SerializedAction>,
+        value_balance: u64,
+        anchor: [u8; 32],
+        proof: Vec<u8>,
+        binding_signature: [u8; 64],
+        platform_version: &PlatformVersion,
+    ) -> Result<StateTransition, ProtocolError> {
+        let bounds = &platform_version
+            .dpp
+            .state_transition_serialization_versions
+            .private_document_create_from_shielded_pool_state_transition;
+        if !bounds.check_version(1) {
+            return Err(ProtocolError::UnknownVersionMismatch {
+                method:
+                    "PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle_in_bucket"
+                        .to_string(),
+                known_versions: (bounds.min_version..=bounds.max_version).collect(),
+                received: 1,
+            });
+        }
+        PrivateDocumentCreateFromShieldedPoolTransitionV1::try_from_bundle(
+            data_contract_id,
+            document_type_name,
+            bucket,
+            entries,
+            actions,
+            value_balance,
+            anchor,
+            proof,
+            binding_signature,
+        )
     }
 }

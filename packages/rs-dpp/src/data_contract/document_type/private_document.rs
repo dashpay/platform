@@ -25,20 +25,31 @@ use platform_value::Value;
 use platform_version::version::PlatformVersion;
 use std::collections::BTreeMap;
 use std::io::{BufReader, Read};
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 
-/// What a document type's `private` keyword declares (`{ "entrySize": n }`). Built only by the
-/// parse of the keyword and the stored form read back, each of which refuses an entry of no
-/// bytes, so an entry is never empty.
+/// What a document type's `private` keyword declares (`{ "entrySize": n }`, and from protocol
+/// version 16 `{ "entrySize": n, "buckets": b }`). Built only by the parse of the keyword and
+/// the stored form read back, each of which refuses an entry of no bytes and a type of no
+/// buckets, so an entry is never empty and a type has a store.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PrivateDocumentConfig {
     entry_size: NonZeroU32,
+    buckets: NonZeroU16,
 }
 
 impl PrivateDocumentConfig {
-    /// A private document type whose entries take `entry_size` bytes each.
+    /// A private document type whose entries take `entry_size` bytes each, in one bucket.
     pub(crate) fn new(entry_size: NonZeroU32) -> Self {
-        Self { entry_size }
+        Self::with_buckets(entry_size, NonZeroU16::MIN)
+    }
+
+    /// A private document type whose entries take `entry_size` bytes each, spread over
+    /// `buckets` stores.
+    pub(crate) fn with_buckets(entry_size: NonZeroU32, buckets: NonZeroU16) -> Self {
+        Self {
+            entry_size,
+            buckets,
+        }
     }
 
     /// How many bytes every entry a client appends takes: fixed for the type, so that entries
@@ -46,6 +57,45 @@ impl PrivateDocumentConfig {
     /// which this does not count.
     pub fn entry_size(&self) -> u32 {
         self.entry_size.get()
+    }
+
+    /// How many buckets the type's entries are spread over, from 1: each bucket is a store of
+    /// its own, numbered from 0, and an entry goes to the bucket its create names. A type that
+    /// declares no `buckets` has one, bucket 0, the one store every private type had before
+    /// protocol version 16. Which bucket an entry is for is the clients' convention: a reader
+    /// downloads only the buckets it needs.
+    pub fn buckets(&self) -> u16 {
+        self.buckets.get()
+    }
+
+    /// Refuses more buckets than a private document type may declare
+    /// (`max_private_document_buckets`), with the error registration refuses the type
+    /// `document_type_name` declaring them with. One bucket is the store every private type
+    /// has, so it is within the limit at every version; more are refused where the limit is not
+    /// set, before protocol version 16.
+    pub(crate) fn ensure_buckets_within_limit(
+        &self,
+        document_type_name: &str,
+        platform_version: &PlatformVersion,
+    ) -> Result<(), ProtocolError> {
+        let buckets = self.buckets();
+        if buckets == 1 {
+            return Ok(());
+        }
+        let max_buckets = platform_version
+            .system_limits
+            .max_private_document_buckets
+            .unwrap_or(1);
+        if buckets > max_buckets {
+            return Err(consensus_or_protocol_data_contract_error(
+                DataContractError::InvalidContractStructure(format!(
+                    "private document type \"{document_type_name}\" declares `{}: {buckets}`, \
+                     above the most buckets a private document type may declare, {max_buckets}",
+                    property_names::BUCKETS,
+                )),
+            ));
+        }
+        Ok(())
     }
 
     /// Refuses entries larger than a private document type may declare

@@ -31,7 +31,7 @@ use crate::data_contract::storage_requirements::keys_for_document_type::StorageK
 use crate::identity::SecurityLevel;
 use crate::ProtocolError;
 use std::collections::BTreeSet;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 
 /// `indexOnly`, `false` when left out: what `parse_index_only_keyword` reads.
 pub(super) fn index_only(definition: &DocumentTypeDefinitionV0) -> bool {
@@ -341,7 +341,9 @@ pub(super) fn declares_private_document_v0(
 }
 
 /// `private`: the bytes each entry of a private document type takes, refused at zero as
-/// `parse_private_document_keyword` refuses it.
+/// `parse_private_document_keyword` refuses it, and the buckets its entries are spread over,
+/// one when left out and refused at zero. Registration holds both to their limits
+/// (`apply_private_document`).
 pub(super) fn private_document(
     definition: &DocumentTypeDefinitionV0,
     name: &str,
@@ -349,14 +351,23 @@ pub(super) fn private_document(
     let Some(declaration) = &definition.private else {
         return Ok(None);
     };
-    match NonZeroU32::new(declaration.entry_size) {
-        Some(entry_size) => Ok(Some(PrivateDocumentConfig::new(entry_size))),
-        None => Err(consensus_or_protocol_data_contract_error(
+    let entry_size = NonZeroU32::new(declaration.entry_size);
+    let buckets = match declaration.buckets {
+        None => Some(NonZeroU16::MIN),
+        Some(buckets) => NonZeroU16::new(buckets),
+    };
+    match (entry_size, buckets) {
+        (Some(entry_size), Some(buckets)) => Ok(Some(PrivateDocumentConfig::with_buckets(
+            entry_size, buckets,
+        ))),
+        _ => Err(consensus_or_protocol_data_contract_error(
             DataContractError::InvalidContractStructure(format!(
-                "document type \"{name}\" declares `{}`, which must be an object holding only \
-                 `{}`, the bytes each entry takes, an integer from 1",
+                "document type \"{name}\" declares `{}`, which must be an object holding \
+                 `{}`, the bytes each entry takes, an integer from 1, and optionally `{}`, the \
+                 stores its entries are spread over, an integer from 1",
                 property_names::PRIVATE,
                 property_names::ENTRY_SIZE,
+                property_names::BUCKETS,
             )),
         )),
     }
