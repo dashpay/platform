@@ -299,16 +299,18 @@ impl PlatformAddressWallet {
     ///
     /// The account's derived address pool supplies the *set* of candidate
     /// addresses, but every candidate's **balance** is read from an
-    /// `AddressInfo::fetch_many` proof query — the read the AUTO spend path
-    /// signs from, nonces included. The wallet's cached
+    /// `AddressInfo::fetch_many` proof query. For the AUTO spend path this is
+    /// the only balance read before signing: it signs from this read, nonces
+    /// included, and Platform checks that the input amounts still fit the
+    /// balances when it validates the transition. The wallet's cached
     /// `address_credit_balance` is deliberately NOT used to size inputs: a
     /// stale cache (lagging the chain) or a doubled cache (a sync/reconcile
     /// race writing a balance larger than reality) would let the planner
-    /// select an input amount the spend path then rejects with
+    /// select an input amount Platform then rejects with
     /// `AddressNotEnoughFundsError` (the account's balance looked fundable in
     /// preflight, but the per-input on-chain balance was short). Sizing the
-    /// plan from the same on-chain truth the spend fetches is what makes the
-    /// "single source of truth" guarantee hold even when the cache is wrong.
+    /// plan from on-chain balances is what makes the "single source of
+    /// truth" guarantee hold even when the cache is wrong.
     /// Addresses the proof reports as absent or missing (no on-chain balance)
     /// are treated as zero and filtered out as dust.
     ///
@@ -2097,16 +2099,20 @@ mod plan_withdrawal_seam_tests {
         assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     }
 
-    /// Records that signing was reached, then refuses to sign.
+    /// Records the bytes it is asked to sign, then refuses to sign.
     #[derive(Debug, Default)]
     struct RefusingAddressSigner {
-        asked: std::sync::atomic::AtomicBool,
+        asked: std::sync::Mutex<Vec<Vec<u8>>>,
     }
 
     impl RefusingAddressSigner {
-        fn refuse(&self) -> dpp::ProtocolError {
-            self.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+        fn refuse(&self, data: &[u8]) -> dpp::ProtocolError {
+            self.asked.lock().expect("signer log").push(data.to_vec());
             dpp::ProtocolError::Generic("test signer refuses".to_string())
+        }
+
+        fn asked(&self) -> Vec<Vec<u8>> {
+            self.asked.lock().expect("signer log").clone()
         }
     }
 
@@ -2115,17 +2121,17 @@ mod plan_withdrawal_seam_tests {
         async fn sign(
             &self,
             _key: &PlatformAddress,
-            _data: &[u8],
+            data: &[u8],
         ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
-            Err(self.refuse())
+            Err(self.refuse(data))
         }
 
         async fn sign_create_witness(
             &self,
             _key: &PlatformAddress,
-            _data: &[u8],
+            data: &[u8],
         ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
-            Err(self.refuse())
+            Err(self.refuse(data))
         }
 
         fn can_sign_with(&self, _key: &PlatformAddress) -> bool {
@@ -2134,12 +2140,16 @@ mod plan_withdrawal_seam_tests {
     }
 
     /// After planning, a withdrawal of a wallet-chosen input set goes
-    /// straight to signing with the nonces from the planning read. Only that
-    /// read is answered here: any other read fails, as a timeout would, and
-    /// such a failure could only be classed as possibly sent.
+    /// straight to signing, one past the nonce the planning read returned.
+    /// Only that read is answered here: any other read fails, as a timeout
+    /// would, and such a failure could only be classed as possibly sent.
     #[tokio::test]
     async fn withdraw_signs_with_the_planning_read_and_reads_nothing_else() {
         use dash_sdk::query_types::{AddressInfo, AddressInfos};
+
+        use dpp::state_transition::address_credit_withdrawal_transition::methods::AddressCreditWithdrawalTransitionMethodsV0;
+        use dpp::state_transition::address_credit_withdrawal_transition::AddressCreditWithdrawalTransition;
+        use dpp::withdrawal::Pooling;
 
         use super::{AddressFundsFeeStrategy, CoreScript, InputSelection};
 
@@ -2231,23 +2241,62 @@ mod plan_withdrawal_seam_tests {
         }
         let wallet = platform_address_wallet_in(sdk, Arc::new(RwLock::new(wm)), wallet_id);
 
+        let amount = dpp::dash_to_credits!(0.01);
+        let output_script = CoreScript::new_p2pkh([0x55; 20]);
+        let pv = PlatformVersion::latest();
         let signer = RefusingAddressSigner::default();
         let error = wallet
             .withdraw(
                 ACCOUNT,
-                InputSelection::AutoForAmount(dpp::dash_to_credits!(0.01)),
-                CoreScript::new_p2pkh([0x55; 20]),
+                InputSelection::AutoForAmount(amount),
+                output_script.clone(),
                 1,
                 AddressFundsFeeStrategy::default(),
-                Some(PlatformVersion::latest()),
+                Some(pv),
                 &signer,
             )
             .await
             .expect_err("the signer refuses");
-
         assert!(
-            signer.asked.load(std::sync::atomic::Ordering::SeqCst),
+            !signer.asked().is_empty(),
             "the withdrawal must reach signing without another read, got {error:?}"
+        );
+
+        // What the signer is asked to sign for the planned inputs at `nonce`.
+        let plan = wallet
+            .plan_withdrawal(ACCOUNT, Some(amount), 1, pv)
+            .await
+            .expect("plan from the answered read");
+        let signable_at = |nonce: u32| {
+            let inputs = plan
+                .inputs
+                .iter()
+                .map(|(address, credits)| (*address, (nonce, *credits)))
+                .collect();
+            let fee_strategy = plan.fee_strategy.clone();
+            let output_script = output_script.clone();
+            async move {
+                let expected = RefusingAddressSigner::default();
+                let _ = AddressCreditWithdrawalTransition::try_from_inputs_with_signer(
+                    inputs,
+                    None,
+                    fee_strategy,
+                    1,
+                    Pooling::Never,
+                    output_script,
+                    &expected,
+                    0,
+                    pv,
+                )
+                .await;
+                expected.asked()
+            }
+        };
+        assert_ne!(signable_at(7).await, signable_at(8).await);
+        assert_eq!(
+            signer.asked(),
+            signable_at(8).await,
+            "signed one past the planning read's nonce 7"
         );
     }
 
