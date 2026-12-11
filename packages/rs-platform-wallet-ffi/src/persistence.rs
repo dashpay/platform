@@ -498,6 +498,34 @@ pub type LoadWalletLockedOutpointsFn = unsafe extern "C" fn(
 pub type FreeWalletLockedOutpointsFn =
     unsafe extern "C" fn(context: *mut c_void, outpoints: *const OutPointFFI, count: usize);
 
+/// Reset the stored address pools of the `count` accounts in `specs`: once
+/// the round commits, each account's pool holds only the rows this round's
+/// later pool callbacks write, and every other stored row of it is gone.
+/// The account rows themselves stay. Each account is registered in the same
+/// round, and an account registered again under another xpub derives other
+/// addresses at the same pool indices. A host may write a row the round
+/// carries again in place. Nothing the host deletes together with an address
+/// row may stay attached to a dropped one (a coin, in a store that links
+/// coins to their address row). Each spec names its account only: the xpub
+/// pointer is null and its length zero. A host that keeps a highest-used
+/// index per pool beside the rows resets it with them. Fired inside the
+/// round's begin/end bracket, after the account registrations and before
+/// the pool snapshots, only on rounds that carry a reset. An account with
+/// no stored rows is not an error. A non-zero return fails the round like
+/// any other per-kind callback.
+///
+/// The reset deletes, so it is asked only of a host whose rounds commit or
+/// roll back whole: one that wires the begin/end pair and attests
+/// [`PersistenceCapabilities::ATOMIC_CHANGESETS`]. Any other host could not
+/// take the deletion back when a later callback of the round fails, and is
+/// not asked.
+pub type ResetAccountAddressPoolsFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    specs: *const AccountSpecFFI,
+    count: usize,
+) -> i32;
+
 /// Size- and version-tagged additive persistence callbacks.
 ///
 /// `context` is the context in the accompanying [`PersistenceCallbacks`]
@@ -778,6 +806,21 @@ pub struct PersistenceCallbacksExtension {
     pub on_load_wallet_locked_outpoints_free_fn: Option<
         unsafe extern "C" fn(context: *mut c_void, outpoints: *const OutPointFFI, count: usize),
     >,
+    /// See [`ResetAccountAddressPoolsFn`]. Appended under the same version as
+    /// every slot above. A host whose `struct_size` stops before it, that
+    /// leaves it null, or whose rounds are not atomic, is not asked to reset
+    /// anything and keeps the stored rows of a rebuilt outbound DashPay
+    /// account: the next launch then finds a pool the account does not
+    /// derive and rebuilds the account, as every host did before the slot
+    /// existed.
+    pub on_reset_account_address_pools_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            specs: *const AccountSpecFFI,
+            count: usize,
+        ) -> i32,
+    >,
 }
 
 impl Default for PersistenceCallbacksExtension {
@@ -808,6 +851,7 @@ impl Default for PersistenceCallbacksExtension {
             on_persist_wallet_changeset_outpoint_locks_fn: None,
             on_load_wallet_locked_outpoints_fn: None,
             on_load_wallet_locked_outpoints_free_fn: None,
+            on_reset_account_address_pools_fn: None,
         }
     }
 }
@@ -839,6 +883,7 @@ pub struct PersistenceExtensionCallbacks {
     pub wallet_changeset_outpoint_locks: Option<PersistWalletChangesetOutpointLocksFn>,
     pub load_wallet_locked_outpoints: Option<LoadWalletLockedOutpointsFn>,
     pub load_wallet_locked_outpoints_free: Option<FreeWalletLockedOutpointsFn>,
+    pub reset_account_address_pools: Option<ResetAccountAddressPoolsFn>,
 }
 
 /// Return value by which a persistence callback reports a **retryable**
@@ -1795,6 +1840,9 @@ pub struct FFIPersister {
     wallet_changeset_outpoint_locks_callback: Option<PersistWalletChangesetOutpointLocksFn>,
     load_wallet_locked_outpoints_callback: Option<LoadWalletLockedOutpointsFn>,
     load_wallet_locked_outpoints_free_callback: Option<FreeWalletLockedOutpointsFn>,
+    /// Extension-negotiated reset of an account's stored address pool. A
+    /// host without it keeps the rows of a rebuilt outbound DashPay account.
+    reset_account_address_pools_callback: Option<ResetAccountAddressPoolsFn>,
     /// Semantic capability declaration supplied separately from the callback
     /// vtable by the additive manager-create API. Keeping this out of
     /// `PersistenceCallbacks` preserves that established C struct's size.
@@ -1924,6 +1972,7 @@ impl FFIPersister {
             load_wallet_locked_outpoints_callback: extensions.load_wallet_locked_outpoints,
             load_wallet_locked_outpoints_free_callback: extensions
                 .load_wallet_locked_outpoints_free,
+            reset_account_address_pools_callback: extensions.reset_account_address_pools,
             declared_capabilities,
             round_lock: Mutex::new(RoundGuardState::default()),
         }
@@ -2554,6 +2603,38 @@ impl PlatformWalletPersistence for FFIPersister {
                         eprintln!("Failed to encode account registration specs: {}", e);
                         outcome.record_fatal();
                     }
+                }
+            }
+        }
+
+        // Accounts registered again in this round drop their stored pool
+        // rows after their registration and before the round's snapshots:
+        // rebuilt under another xpub, an account derives other addresses at
+        // the same indices. The slot is size-negotiated; a host without it
+        // is not asked and keeps the old rows, as before the slot existed.
+        // Neither is a host whose rounds are not atomic: it could not take
+        // the deletion back when a later callback of this round fails.
+        if !changeset.account_pool_resets.is_empty()
+            && self
+                .persistence_capabilities()
+                .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
+        {
+            if let Some(cb) = self.reset_account_address_pools_callback {
+                let specs = build_account_pool_reset_specs(&changeset.account_pool_resets);
+                let result = unsafe {
+                    cb(
+                        self.callbacks.context,
+                        wallet_id.as_ptr(),
+                        specs.as_ptr(),
+                        specs.len(),
+                    )
+                };
+                if result != 0 {
+                    eprintln!(
+                        "Account address pool reset callback returned error code {}",
+                        result
+                    );
+                    outcome.record(result);
                 }
             }
         }
@@ -5170,6 +5251,20 @@ fn build_account_specs_for_callback(
         idx += 1;
     }
     Ok((specs, xpub_buffers))
+}
+
+/// Build the `Vec<AccountSpecFFI>` array for
+/// `on_reset_account_address_pools_fn`: one spec per account, naming the
+/// account only (null xpub pointer, zero length).
+fn build_account_pool_reset_specs(accounts: &[AccountType]) -> Vec<AccountSpecFFI> {
+    accounts
+        .iter()
+        .map(|account_type| {
+            let mut spec = build_account_spec_ffi(account_type, &[]);
+            spec.account_xpub_bytes = std::ptr::null();
+            spec
+        })
+        .collect()
 }
 
 /// Build the `Vec<AccountAddressPoolFFI>` array for
@@ -11126,6 +11221,171 @@ mod tests {
         );
     }
 
+    /// A rebuilt outbound account reaches the host as one round: its row,
+    /// then the reset of its stored pool, then the new pool. The reset names
+    /// the account and carries no xpub. A host without the slot is not asked
+    /// and stores the rest of the round, as before the slot existed, and
+    /// neither is a host that does not attest atomic rounds, which could not
+    /// take the deletion back; a host whose reset fails fails the round.
+    #[test]
+    fn should_reset_an_account_pool_between_its_registration_and_its_pool_snapshot() {
+        use key_wallet::account::AccountType;
+        use key_wallet::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
+        use key_wallet::managed_account::address_pool::AddressPoolType;
+        use key_wallet::mnemonic::Mnemonic;
+        use platform_wallet::changeset::{AccountAddressPoolEntry, AccountRegistrationEntry};
+
+        #[derive(Default)]
+        struct Host {
+            calls: Mutex<Vec<String>>,
+            ended_with_success: Mutex<Vec<bool>>,
+            fail_reset: bool,
+        }
+        unsafe extern "C" fn end(ctx: *mut c_void, _: *const u8, success: bool) -> i32 {
+            (*(ctx as *const Host))
+                .ended_with_success
+                .lock()
+                .push(success);
+            0
+        }
+        unsafe extern "C" fn registrations(
+            ctx: *mut c_void,
+            _: *const u8,
+            _: *const AccountSpecFFI,
+            count: usize,
+        ) -> i32 {
+            (*(ctx as *const Host))
+                .calls
+                .lock()
+                .push(format!("registrations {count}"));
+            0
+        }
+        unsafe extern "C" fn pools(
+            ctx: *mut c_void,
+            _: *const u8,
+            _: *const AccountAddressPoolFFI,
+            count: usize,
+        ) -> i32 {
+            (*(ctx as *const Host))
+                .calls
+                .lock()
+                .push(format!("pools {count}"));
+            0
+        }
+        unsafe extern "C" fn reset(
+            ctx: *mut c_void,
+            _: *const u8,
+            specs: *const AccountSpecFFI,
+            count: usize,
+        ) -> i32 {
+            let host = &*(ctx as *const Host);
+            for spec in slice::from_raw_parts(specs, count) {
+                host.calls.lock().push(format!(
+                    "reset type {} user {:02x} friend {:02x} xpub {}",
+                    spec.type_tag,
+                    spec.user_identity_id[0],
+                    spec.friend_identity_id[0],
+                    if spec.account_xpub_bytes.is_null() && spec.account_xpub_bytes_len == 0 {
+                        "none"
+                    } else {
+                        "some"
+                    },
+                ));
+            }
+            i32::from(host.fail_reset)
+        }
+
+        let account_type = AccountType::DashpayExternalAccount {
+            index: ChildIndex::ZERO,
+            user_identity_id: [0x0A; 32],
+            friend_identity_id: [0x0B; 32],
+        };
+        let seed = Mnemonic::from_phrase(
+            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+        )
+        .expect("static BIP-39 vector")
+        .to_seed("");
+        let master =
+            ExtendedPrivKey::new_master(dashcore::Network::Testnet, &*seed).expect("master");
+        let round = PlatformWalletChangeSet {
+            account_registrations: vec![AccountRegistrationEntry {
+                account_type,
+                account_xpub: ExtendedPubKey::from_priv(&master),
+            }],
+            account_address_pools: vec![AccountAddressPoolEntry {
+                account_type,
+                pool_type: AddressPoolType::Absent,
+                addresses: Vec::new(),
+            }],
+            account_pool_resets: vec![account_type],
+            ..PlatformWalletChangeSet::default()
+        };
+        let persister = |host: &Host, slot: bool, capabilities: PersistenceCapabilities| {
+            FFIPersister::new_with_persistence_capabilities_and_extensions(
+                PersistenceCallbacks {
+                    context: host as *const Host as *mut c_void,
+                    on_changeset_begin_fn: Some(noop_begin),
+                    on_changeset_end_fn: Some(end),
+                    on_persist_account_registrations_fn: Some(registrations),
+                    on_persist_account_address_pools_fn: Some(pools),
+                    ..PersistenceCallbacks::default()
+                },
+                capabilities,
+                PersistenceExtensionCallbacks {
+                    reset_account_address_pools: slot.then_some(reset as _),
+                    ..Default::default()
+                },
+            )
+        };
+
+        let atomic = PersistenceCapabilities::ATOMIC_CHANGESETS;
+        let host = Host::default();
+        persister(&host, true, atomic)
+            .store([42; 32], round.clone())
+            .expect("a rebuild round stores");
+        assert_eq!(
+            *host.calls.lock(),
+            vec![
+                "registrations 1".to_owned(),
+                format!(
+                    "reset type {} user 0a friend 0b xpub none",
+                    AccountTypeTagFFI::DashpayExternalAccount as u8
+                ),
+                "pools 1".to_owned(),
+            ]
+        );
+        assert_eq!(*host.ended_with_success.lock(), vec![true]);
+
+        let host = Host::default();
+        persister(&host, false, atomic)
+            .store([42; 32], round.clone())
+            .expect("a host without the slot stores the rest of the round");
+        assert_eq!(*host.calls.lock(), vec!["registrations 1", "pools 1"]);
+        assert_eq!(*host.ended_with_success.lock(), vec![true]);
+
+        let host = Host::default();
+        persister(&host, true, PersistenceCapabilities::NONE)
+            .store([42; 32], round.clone())
+            .expect("a host without atomic rounds stores the rest of the round");
+        assert_eq!(
+            *host.calls.lock(),
+            vec!["registrations 1", "pools 1"],
+            "a host that could not roll the deletion back is not asked to reset"
+        );
+
+        let host = Host {
+            fail_reset: true,
+            ..Host::default()
+        };
+        assert!(
+            persister(&host, true, atomic)
+                .store([42; 32], round)
+                .is_err(),
+            "a reset the host could not apply fails the round"
+        );
+        assert_eq!(*host.ended_with_success.lock(), vec![false]);
+    }
+
     /// The restore side of dashpay/platform#4302: a wallet-restore entry
     /// carrying the record decodes into the start state's
     /// `dashpay_backfill` in canonical form, and an entry without it — the
@@ -12199,6 +12459,16 @@ mod tests {
                 PersistenceCallbacksExtension,
                 on_load_wallet_locked_outpoints_free_fn
             ) + std::mem::size_of::<Option<FreeWalletLockedOutpointsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_reset_account_address_pools_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_reset_account_address_pools_fn
+            ) + std::mem::size_of::<Option<ResetAccountAddressPoolsFn>>(),
             std::mem::size_of::<PersistenceCallbacksExtension>()
         );
         assert_eq!(

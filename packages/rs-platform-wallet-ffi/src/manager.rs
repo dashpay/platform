@@ -20,7 +20,7 @@ use crate::persistence::{
     PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
     PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
     PersistenceCallbacksExtension, PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks,
-    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -421,6 +421,10 @@ unsafe fn persistence_extension_callbacks(
         load_wallet_locked_outpoints_free: slot!(
             on_load_wallet_locked_outpoints_free_fn,
             FreeWalletLockedOutpointsFn
+        ),
+        reset_account_address_pools: slot!(
+            on_reset_account_address_pools_fn,
+            ResetAccountAddressPoolsFn
         ),
     }
 }
@@ -2001,6 +2005,41 @@ mod tests {
         };
         let read = unsafe { persistence_extension_callbacks(&with) };
         assert!(read.wallet_changeset_utxo_verdicts.is_some());
+    }
+
+    /// A host whose `struct_size` stops right before the pool-reset slot
+    /// (built before it existed) keeps every earlier slot and is never asked
+    /// to reset a pool; a host declaring the full size yields the slot.
+    #[test]
+    fn should_gate_the_account_pool_reset_slot_by_struct_size() {
+        use crate::core_wallet_types::OutPointFFI;
+        use crate::wallet_restore_types::AccountSpecFFI;
+
+        unsafe extern "C" fn free_locks(_: *mut c_void, _: *const OutPointFFI, _: usize) {}
+        unsafe extern "C" fn reset(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const AccountSpecFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        let mut ext = PersistenceCallbacksExtension {
+            on_load_wallet_locked_outpoints_free_fn: Some(free_locks),
+            on_reset_account_address_pools_fn: Some(reset),
+            ..Default::default()
+        };
+        let read = unsafe { persistence_extension_callbacks(&ext) };
+        assert!(read.load_wallet_locked_outpoints_free.is_some());
+        assert!(read.reset_account_address_pools.is_some());
+
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_reset_account_address_pools_fn
+        );
+        let read = unsafe { persistence_extension_callbacks(&ext) };
+        assert!(read.load_wallet_locked_outpoints_free.is_some());
+        assert!(read.reset_account_address_pools.is_none());
     }
 
     /// A caller whose `struct_size` covers only the dpns field (an

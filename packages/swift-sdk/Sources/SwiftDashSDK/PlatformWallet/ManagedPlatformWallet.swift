@@ -53,6 +53,11 @@ public final class ManagedPlatformWallet: @unchecked Sendable {
 
     /// Wallet balance breakdown. These are atomic reads — no lock contention.
     public struct WalletBalance {
+        /// The wallet's confirmed balance, for display and accounting. It is
+        /// not what a payment can spend now: it counts the wallet's own change
+        /// in the mempool before that change is confirmed or
+        /// InstantSend-locked, and a payment does not spend such a coin. Gate
+        /// a send on ``ManagedCoreWallet/pooledSpendableBalance(accountType:accountIndex:)``.
         public let spendable: UInt64
         public let unconfirmed: UInt64
         public let immature: UInt64

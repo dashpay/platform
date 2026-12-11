@@ -9,7 +9,7 @@ use crate::execution::validation::state_transition::state_transitions::data_cont
     assert_refused_unpaid_as_not_active, assert_unpaid_internal_error, check_and_process,
     contested_unbounded_sum_schema, edit_carried_schemas, expiring_unbounded_sum_schema,
     field_matches_before_an_unknown_index_key_schema, folding_every_code_point,
-    one_pattern_too_many, patterned_schema,
+    max_private_entry_size, one_pattern_too_many, patterned_schema,
     private_schema, regex_format_schema,
     resign_with_contract, summed_u64_schema, terminal_without_index_only_schema,
     transient_summed_schema, unmeetable_required_schema, Outcome,
@@ -989,7 +989,8 @@ async fn should_register_a_contract_holding_as_many_patterns_as_it_may() {
 /// contract instead, for its `entrySize`, with the error the block charges for.
 #[tokio::test]
 async fn should_refuse_a_private_entry_size_over_the_cap_in_check_tx_as_the_block_does() {
-    for entry_size in [4_097, 70_000, u64::from(u32::MAX)] {
+    let over_the_cap = max_private_entry_size(PlatformVersion::latest().protocol_version) + 1;
+    for entry_size in [over_the_cap, 70_000, u64::from(u32::MAX)] {
         let registration = register_contract_with_schema(
             private_schema(entry_size),
             PlatformVersion::latest().protocol_version,
@@ -1007,9 +1008,10 @@ async fn should_refuse_a_private_entry_size_over_the_cap_in_check_tx_as_the_bloc
 /// A private type declaring the largest entry it may registers through `check_tx` and a block.
 #[tokio::test]
 async fn should_register_a_private_type_declaring_the_largest_entry_size() {
+    let protocol_version = PlatformVersion::latest().protocol_version;
     let outcome = register_contract_with_schema(
-        private_schema(4_096),
-        PlatformVersion::latest().protocol_version,
+        private_schema(max_private_entry_size(protocol_version)),
+        protocol_version,
     )
     .await
     .outcome;
@@ -1025,5 +1027,43 @@ async fn should_register_a_private_type_declaring_the_largest_entry_size() {
         StateTransitionExecutionResult::SuccessfulExecution { .. },
         "block: {:?}",
         outcome.block
+    );
+}
+
+/// Protocol version 16 admits entries of 16,384 bytes, four times protocol version 15's 4,096:
+/// a type declaring them registers at 16 and is refused, with a fee, at 15, where 4,096 is
+/// still the largest.
+#[tokio::test]
+async fn should_admit_private_entries_of_16384_bytes_from_protocol_version_16_only() {
+    assert_eq!(max_private_entry_size(15), 4_096);
+    assert_eq!(max_private_entry_size(16), 16_384);
+
+    let at_16 = register_contract_with_schema(private_schema(16_384), 16)
+        .await
+        .outcome;
+    assert_matches!(
+        at_16.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        at_16.check_tx
+    );
+    assert_matches!(
+        &at_16.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. },
+        "block: {:?}",
+        at_16.block
+    );
+
+    let at_15 = register_contract_with_schema(private_schema(16_384), 15).await;
+    assert_paid_contract_structure_error(&at_15.outcome, PRIVATE_ENTRY_SIZE_OVER_CAP_MESSAGE, 1);
+
+    let largest_at_15 = register_contract_with_schema(private_schema(4_096), 15)
+        .await
+        .outcome;
+    assert_matches!(
+        &largest_at_15.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. },
+        "block: {:?}",
+        largest_at_15.block
     );
 }

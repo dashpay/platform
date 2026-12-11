@@ -246,6 +246,33 @@ mod tests {
         assert_eq!(entry_size_error(&t), Some((2, 584)));
     }
 
+    /// Protocol version 16 admits an entry of 16,384 bytes, four times what protocol version 15
+    /// admits.
+    #[test]
+    fn should_admit_an_entry_of_16384_bytes_from_protocol_version_16_only() {
+        let pv15 = PlatformVersion::get(15).expect("protocol version 15");
+        let pv16 = PlatformVersion::get(16).expect("protocol version 16");
+        let mut t = valid();
+        for (size, at_15, at_16) in [
+            (4_096, true, true),
+            (4_097, false, true),
+            (16_384, false, true),
+            (16_385, false, false),
+        ] {
+            t.entries = vec![BinaryData::new(vec![1u8; size])];
+            assert_eq!(
+                t.validate_structure(pv15).is_valid(),
+                at_15,
+                "{size} bytes at 15"
+            );
+            assert_eq!(
+                t.validate_structure(pv16).is_valid(),
+                at_16,
+                "{size} bytes at 16"
+            );
+        }
+    }
+
     #[test]
     fn should_refuse_two_entries_that_are_the_same_bytes() {
         let mut t = valid();

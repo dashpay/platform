@@ -37,7 +37,7 @@ use dpp::state_transition::data_contract_create_transition::accessors::DataContr
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::StateTransition;
 use dpp::ProtocolError;
-use platform_version::version::PlatformVersion;
+use platform_version::version::{PlatformVersion, ProtocolVersion};
 use simple_signer::signer::SimpleSigner;
 use std::collections::BTreeMap;
 
@@ -68,6 +68,17 @@ pub(in crate::execution) fn summed_u64_schema() -> Value {
 /// `max_private_document_entry_size` with.
 pub(in crate::execution) const PRIVATE_ENTRY_SIZE_OVER_CAP_MESSAGE: &str =
     "above the largest entry a private document type may declare";
+
+/// The largest entry a private document type may declare at `protocol_version`.
+pub(in crate::execution) fn max_private_entry_size(protocol_version: ProtocolVersion) -> u64 {
+    u64::from(
+        PlatformVersion::get(protocol_version)
+            .expect("a known protocol version")
+            .system_limits
+            .max_private_document_entry_size
+            .expect("private document types exist from protocol version 15"),
+    )
+}
 
 /// A private document type (protocol version 15) whose entries take `entry_size` bytes.
 pub(in crate::execution) fn private_schema(entry_size: u64) -> Value {

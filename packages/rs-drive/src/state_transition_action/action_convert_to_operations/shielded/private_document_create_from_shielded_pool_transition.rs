@@ -277,6 +277,8 @@ mod tests {
         let (drive, _, chunk_power) = drive_with_private_type(4096);
         // 4096 + 16 bytes to an entry keeps 128 of them near the 1 MiB target.
         assert_eq!(chunk_power, 7);
+        // The largest entry protocol version 16 admits, 16,384 + 16 bytes, keeps 32.
+        assert_eq!(drive_with_private_type(16_384).2, 5);
         let platform_version = PlatformVersion::latest();
         for (type_name, entry_size) in [("secret", 4095), ("missing", 4096)] {
             assert_eq!(
@@ -298,8 +300,9 @@ mod tests {
     /// The fixed fee of a private document create, which the pool pays, covers what its
     /// operations meter, and its entries' storage share covers the entries' metered storage, so
     /// the pool-paid split (`storage = min(metered storage, fee)`) never zeroes the proposer's
-    /// share. Checked for an entry size at every chunk power a store can take (11 down to 7),
-    /// for one entry and for the most a transition carries, over appends that cross a chunk's
+    /// share. Checked for an entry size at every chunk power a store can take (11 down to 5),
+    /// up to the largest entry the latest protocol version admits, for one entry and for the
+    /// most a transition carries, over appends that cross a chunk's
     /// compaction. Every batch is estimated before it is applied: the estimate succeeds, with the
     /// store described at its committed chunk power, and the entries' estimate covers what their
     /// append meters.
@@ -315,9 +318,13 @@ mod tests {
             .max_private_document_entries_per_transition
             .expect("protocol version 15 admits private document creates")
             as usize;
+        let max_entry_size = platform_version
+            .system_limits
+            .max_private_document_entry_size
+            .expect("protocol version 15 admits private document types");
         let mut nonce = 0u8;
         let mut note_index = 0u32;
-        for entry_size in [1u32, 200, 400, 585, 1500, 3000, 4096] {
+        for entry_size in [1u32, 200, 400, 585, 1500, 3000, 4096, 8192, max_entry_size] {
             let (drive, contract, chunk_power) = drive_with_private_type(entry_size);
             let transaction = drive.grove.start_transaction();
             let entry_storage_allowance =
