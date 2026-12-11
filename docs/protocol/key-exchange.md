@@ -30,12 +30,67 @@ while either of the two schemes holds.
    `getIdentitiesContractKeys` returns.
 2. The sender encapsulates to that key and writes a `keyExchange` document with
    the ciphertext.
-3. The sender has the secret from the encapsulation. The recipient gets it by
-   decapsulating the ciphertext with its private key.
+3. The sender has the 32-byte shared secret `ss` from the encapsulation. The
+   recipient gets it by decapsulating the ciphertext with its private key.
 
 One document is the whole exchange. Both identities derive what they need from
 the one secret, in both directions, so the recipient writes nothing back and
 the sender registers no key in this contract.
+
+The two constructions below are client conventions, not consensus rules:
+consensus checks neither, and of `senderRecovery` it checks only the length.
+Wallets that follow them derive the same keys as each other, and a wallet
+restored from its seed opens the exchanges it wrote. They are new compositions
+of standard parts (SHA-256, ChaCha20-Poly1305 and the composite key
+encapsulation) and have not been reviewed by a cryptographer.
+
+### One key for each use
+
+`ss` is never used as a key. The wallet keeps it to itself and gives each use
+of the exchange only the key derived for that use. A use is one document type
+of one contract, written by one of the two identities:
+
+```text
+key = SHA-256("Dash/KeyExchange/v1/use" || ss || exchange document id || contract id
+              || u32le(len(document type)) || document type || writer id)
+```
+
+The exchange document id is the `$id` of the `keyExchange` document. The
+contract id and the document type name the type that uses the key, and the
+writer id is the `$ownerId` of the document encrypted under it. The length, four
+bytes little endian, keeps a type name from running into the writer id.
+
+So each direction of an exchange, and each application that uses it, has its
+own key, and an application given its key learns nothing of the others. The
+encapsulation binds `ss` to the recipient's key and the ciphertext only, not to
+the identities, the application or the direction: an application given `ss`
+itself could derive the key of every other use.
+
+### Sender recovery
+
+An encapsulation leaves its sender nothing to compute `ss` from again, so the
+document carries it encrypted to the sender in `senderRecovery`:
+
+```text
+rk             = SHA-256("Dash/KeyExchange/v1/recovery" || recovery secret || $ownerId || toUserId)
+senderRecovery = nonce (12 bytes) || ChaCha20-Poly1305(rk, nonce, aad kemCiphertext, ss)
+```
+
+The 60 bytes are the nonce, `ss` encrypted (32 bytes) and the tag (16 bytes).
+`$ownerId`, `toUserId` and `kemCiphertext` are the exchange document's own, and
+the ciphertext as associated data keeps a field from being moved to another
+exchange. A field opened under another key, altered or moved fails the tag
+check.
+
+The recovery secret is 32 bytes the wallet derives from its seed. The
+derivation path is the wallet's to define, and a wallet restored from the seed
+opens its exchanges only if it uses the same one. It must not come from a key
+whose public half is published. It opens every exchange the wallet wrote, so it
+is as sensitive as the seed.
+
+`rk` is one key for every exchange of a pair, so the nonce is 12 fresh random
+bytes for every exchange built, a retry included: two fields sealed under one
+`rk` with one nonce expose both secrets.
 
 ## `keyExchange`
 
@@ -47,7 +102,7 @@ The type is immutable (`documentsMutable: false`) and undeletable
 | 0 | `toUserId` | identifier, required | The other identity |
 | 1 | `recipientKeyIndex` | integer 0 to 4294967295, stored in four bytes, required | The id of the recipient's key the ciphertext is for |
 | 2 | `kemCiphertext` | 1,137 bytes, required | The key encapsulation: an ML-KEM-768 ciphertext (1,088 bytes), then a compressed P-384 point (49 bytes) |
-| 3 | `senderRecovery` | 60 bytes, required | The secret encrypted to the sender, so that a wallet restored from its seed recovers it |
+| 3 | `senderRecovery` | 60 bytes, required | `ss` encrypted to the sender, so that a wallet restored from its seed recovers it ([Sender recovery](#sender-recovery)) |
 
 `$createdAt` is required. Additional properties are rejected.
 
@@ -71,9 +126,10 @@ What it does not check:
   is bound to, not its type. An identity can bind a `DECRYPTION` key of another
   type to `keyExchange`, and a document naming it is accepted. A sender checks
   that the key it encapsulates to is an `ML_KEM_768_ECDH_P384` key.
-- **The ciphertext and the recovery.** Consensus never reads inside them. A
-  document whose ciphertext its recipient cannot open is useless to the two
-  identities and harms nobody else.
+- **The ciphertext and the recovery.** Consensus never reads inside them, and
+  the two constructions in [The exchange](#the-exchange) are conventions of the
+  wallets. A document whose ciphertext its recipient cannot open is useless to
+  the two identities and harms nobody else.
 
 ## Indexes
 

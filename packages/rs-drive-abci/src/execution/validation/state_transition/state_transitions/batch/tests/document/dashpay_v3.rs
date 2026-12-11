@@ -31,10 +31,12 @@ pub(super) mod dashpay_v3_tests {
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::state::data_trigger::DataTriggerError;
     use dpp::data_contract::document_type::{DocumentPropertyReferenceTarget, DocumentTypeRef};
-    use dpp::document::Document;
+    use dpp::document::{Document, DocumentV0Getters};
     use dpp::identity::{Identity, IdentityPublicKey};
     use dpp::prelude::{DataContract, IdentityNonce};
     use dpp::state_transition::StateTransition;
+    use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+    use dpp::util::ml_kem_768_ecdh_p384;
     use simple_signer::signer::SimpleSigner;
     use std::sync::Arc;
 
@@ -190,6 +192,96 @@ pub(super) mod dashpay_v3_tests {
                 seed,
                 self.platform_version,
             )
+        }
+
+        /// Gives the recipient the key a key exchange is written to under `key_id`: an
+        /// `ML_KEM_768_ECDH_P384` DECRYPTION key bound to the key exchange contract's
+        /// `keyExchange` type.
+        pub(in super::super) fn add_recipient_key_exchange_key(&self, key_id: KeyID) {
+            let key_exchange_contract = self
+                .platform
+                .drive
+                .cache
+                .system_data_contracts
+                .load_key_exchange(self.platform_version)
+                .expect("expected the key exchange system contract");
+            let encapsulation_key = ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
+                &[0x21; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
+            )
+            .expect("expected an encapsulation key");
+            let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: key_id,
+                purpose: Purpose::DECRYPTION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: Some(ContractBounds::SingleContractDocumentType {
+                    id: key_exchange_contract.id(),
+                    document_type_name: key_exchange::NAME.to_string(),
+                }),
+                key_type: KeyType::ML_KEM_768_ECDH_P384,
+                data: BinaryData::new(encapsulation_key),
+                read_only: false,
+                disabled_at: None,
+            });
+            self.platform
+                .drive
+                .add_new_non_unique_keys_to_identity(
+                    self.recipient.id().to_buffer(),
+                    vec![key],
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    self.platform_version,
+                )
+                .expect("expected to add the key to the recipient");
+        }
+
+        /// Signs and processes, as the sender, a `keyExchange` document to the recipient's
+        /// key `key_id` under `nonce`. Returns the result and the exchange's id. Its
+        /// ciphertext and recovery field are random bytes of the sizes the type requires:
+        /// consensus reads neither.
+        pub(in super::super) async fn send_key_exchange(
+            &self,
+            key_id: KeyID,
+            nonce: IdentityNonce,
+        ) -> (StateTransitionExecutionResult, Identifier) {
+            let key_exchange_contract = self
+                .platform
+                .drive
+                .cache
+                .system_data_contracts
+                .load_key_exchange(self.platform_version)
+                .expect("expected the key exchange system contract");
+            let document_type = key_exchange_contract
+                .document_type_for_name(key_exchange::NAME)
+                .expect("expected the keyExchange document type");
+            let mut rng = StdRng::seed_from_u64(439);
+            let entropy = Bytes32::random_with_rng(&mut rng);
+            let mut document = document_type
+                .random_document_with_identifier_and_entropy(
+                    &mut rng,
+                    self.sender.id(),
+                    entropy,
+                    DocumentFieldFillType::FillIfNotRequired,
+                    DocumentFieldFillSize::AnyDocumentFillSize,
+                    self.platform_version,
+                )
+                .expect("expected a random document");
+            document
+                .set_id_for_creation(document_type, &entropy.0, nonce, self.platform_version)
+                .expect("expected to set the document id");
+            document.set(
+                key_exchange::properties::TO_USER_ID,
+                Value::Identifier(self.recipient.id().to_buffer()),
+            );
+            document.set(
+                key_exchange::properties::RECIPIENT_KEY_INDEX,
+                Value::U32(key_id),
+            );
+            let exchange_id = document.id();
+            let result = self
+                .create_of_type(document_type, document, entropy, nonce)
+                .await;
+            (result, exchange_id)
         }
 
         /// A profile of the sender whose two payment addresses are valid, to be
