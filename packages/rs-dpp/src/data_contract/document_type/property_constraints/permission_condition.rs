@@ -19,14 +19,13 @@
 //!   condition reads a document a reference points at.
 
 use super::{
-    actor_operand_parsed, parse_condition, single_entry, ConstraintComparison, ContainsNeedle,
-    EqualityKind, ParseContext, PropertyConstraint, PropertyRead, ABS, ABSENT, ADD, ALL_OF, ANY_OF,
-    BYTE_AT, BYTE_LENGTH, CONST, CONTAINS, COUNT, COUNT_OF, COUNT_PRESENT, DIVIDE, ENDS_WITH,
-    IF_ABSENT, IF_THEN, IF_THEN_ELSE, IN, LENGTH, MAX, MIN, MODULO, MULTIPLY, NOT, NOT_IN, POWER,
-    PRESENT, REFERENCED, STARTS_WITH, STORED_DOCUMENT_PREFIX, SUBTRACT, SUM_OF,
+    actor_operand_parsed, parse_condition, single_entry, ConstraintComparison, EqualityKind,
+    ParseContext, PropertyConstraint, PropertyRead, ABS, ABSENT, ADD, ALL_OF, ANY_OF, BYTE_AT,
+    BYTE_LENGTH, CONST, CONTAINS, COUNT, COUNT_OF, COUNT_PRESENT, DIVIDE, ENDS_WITH, IF_ABSENT,
+    IF_THEN, IF_THEN_ELSE, IN, LENGTH, MAX, MIN, MODULO, MULTIPLY, NOT, NOT_IN, POWER, PRESENT,
+    REFERENCED, STARTS_WITH, STORED_DOCUMENT_PREFIX, SUBTRACT, SUM_OF,
 };
 use crate::data_contract::document_type::permissions::{DocumentAction, ACTOR_ID};
-use crate::document::property_names::OWNER_ID;
 use crate::ProtocolError;
 use platform_value::Value;
 use platform_version::version::PlatformVersion;
@@ -428,92 +427,6 @@ impl GuardWalk<'_, '_> {
         let walked = walk(self);
         self.at.truncate(parent);
         walked
-    }
-}
-
-impl PropertyConstraint {
-    /// The condition with every identifier read of `$actorId` read as `$ownerId` instead: what
-    /// the reads of a permission condition are checked as against the document type, both
-    /// being identifiers the system gives a condition and never properties of the document.
-    pub(in crate::data_contract) fn with_actor_read_as_owner(&self) -> PropertyConstraint {
-        let owner = |path: &String| {
-            if path == ACTOR_ID {
-                OWNER_ID.to_string()
-            } else {
-                path.clone()
-            }
-        };
-        match self {
-            PropertyConstraint::IdentifierCompare {
-                comparison,
-                path,
-                value,
-            } => PropertyConstraint::IdentifierCompare {
-                comparison: *comparison,
-                path: owner(path),
-                value: *value,
-            },
-            PropertyConstraint::IdentifierCompareProperties {
-                comparison,
-                left,
-                right,
-            } => PropertyConstraint::IdentifierCompareProperties {
-                comparison: *comparison,
-                left: owner(left),
-                right: owner(right),
-            },
-            PropertyConstraint::IdentifierIn { path, values } => PropertyConstraint::IdentifierIn {
-                path: owner(path),
-                values: values.clone(),
-            },
-            PropertyConstraint::Contains {
-                array,
-                needle: ContainsNeedle::IdentifierProperty(path),
-            } => PropertyConstraint::Contains {
-                array: array.clone(),
-                needle: ContainsNeedle::IdentifierProperty(owner(path)),
-            },
-            PropertyConstraint::AnyOf(conditions) => PropertyConstraint::AnyOf(
-                conditions
-                    .iter()
-                    .map(PropertyConstraint::with_actor_read_as_owner)
-                    .collect(),
-            ),
-            PropertyConstraint::AllOf(conditions) => PropertyConstraint::AllOf(
-                conditions
-                    .iter()
-                    .map(PropertyConstraint::with_actor_read_as_owner)
-                    .collect(),
-            ),
-            PropertyConstraint::Not(condition) => {
-                PropertyConstraint::Not(Box::new(condition.with_actor_read_as_owner()))
-            }
-            PropertyConstraint::NotIn(condition) => {
-                PropertyConstraint::NotIn(Box::new(condition.with_actor_read_as_owner()))
-            }
-            PropertyConstraint::IfThen {
-                condition,
-                then,
-                otherwise,
-            } => PropertyConstraint::IfThen {
-                condition: Box::new(condition.with_actor_read_as_owner()),
-                then: Box::new(then.with_actor_read_as_owner()),
-                otherwise: otherwise
-                    .as_ref()
-                    .map(|otherwise| Box::new(otherwise.with_actor_read_as_owner())),
-            },
-            // Every other condition compares no identifier path
-            PropertyConstraint::Compare { .. }
-            | PropertyConstraint::In { .. }
-            | PropertyConstraint::TextCompare { .. }
-            | PropertyConstraint::TextCompareProperties { .. }
-            | PropertyConstraint::TextIn { .. }
-            | PropertyConstraint::TextAffix { .. }
-            | PropertyConstraint::BytesAffix { .. }
-            | PropertyConstraint::Contains { .. }
-            | PropertyConstraint::Present(_)
-            | PropertyConstraint::Absent(_) => self.clone(),
-        }
     }
 }
 
