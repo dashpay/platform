@@ -6953,11 +6953,12 @@ mod tests {
     }
 
     /// A retired outbound pool that mixes rows of the contact's current xpub with
-    /// a row of an earlier one is taken back row by row: the current xpub's
-    /// reserved address stays reserved and is not handed out again after the
-    /// rebuild, and the index the foreign row held is skipped, not handed out.
-    /// What a restart restores from a host without the pool reset after a
-    /// rotation and a withdrawal reservation.
+    /// a row of an earlier one is taken back row by row: the foreign row is
+    /// dropped, the current xpub's reserved address stays reserved and is not
+    /// handed out again after the rebuild. Here the foreign row replaced the
+    /// current xpub's own row at its index, so that index has no row left and is
+    /// skipped as a lost row is on restore; a load keeps the current row there
+    /// (`manager::load`'s restore tests).
     #[tokio::test]
     async fn should_keep_the_current_xpub_s_reservations_when_taking_back_a_mixed_pool() {
         use crate::wallet::identity::network::contacts::ExternalAccountRegistration;
@@ -7152,7 +7153,7 @@ mod tests {
         assert_ne!(next, earlier_address, "no address of the earlier xpub");
         assert_ne!(
             next, current_second,
-            "the index the foreign row held is skipped"
+            "the index whose own row is lost is skipped"
         );
         assert_eq!(next, current_third, "the next index of the current xpub");
     }
