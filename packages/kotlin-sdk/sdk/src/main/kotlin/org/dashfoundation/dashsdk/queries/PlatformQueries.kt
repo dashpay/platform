@@ -1053,8 +1053,18 @@ class Documents internal constructor(private val sdk: Sdk) {
      * [limit] (100 when [limit] is 0) is the last one. [startAfter] null is
      * the first page.
      *
+     * Not with `containsAny` in [whereJson]: Drive refuses [startAfter] there,
+     * and a document holding several of the elements is counted against
+     * [limit] once per element but returned once, so a short page does not
+     * mean the matches ran out. Page each element with `contains` instead.
+     *
      * [startAt] is not implemented: any value above 0 is refused. Use
      * [startAfter].
+     *
+     * A callable reference must name the overload it means by its type, for
+     * example `val page: suspend (DataContractRef, String, String?, String?,
+     * Int, Int, String?) -> String? = sdk.documents::search`; a bare
+     * `sdk.documents::search` matches both overloads.
      */
     suspend fun search(
         contract: DataContractRef,
