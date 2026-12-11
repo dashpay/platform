@@ -965,7 +965,7 @@ mod tests {
             // documents under it are untouched. One contract is added: the key exchange
             // contract (v16 note 25), stored as its definitions like the others; the token
             // market contract comes with protocol version 17. One contract is replaced:
-            // DashPay is its v4 from this version (v16 notes 22 and 25), so the version it is
+            // DashPay is its v4 from this version (v16 notes 22 and 26), so the version it is
             // stored with (key 2) changes with it. Its v4 has one more document type, the
             // contact request that names a key exchange, whose empty storage the upgrade adds
             // beside the other types: what every type v3 has holds is untouched
