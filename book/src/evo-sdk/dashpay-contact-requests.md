@@ -333,10 +333,13 @@ DashPay declares, so when the DashPay the SDK's context provider holds has no
 uses it. A context provider keeps serving the DashPay it was given before an
 upgrade that replaced it (#6871), so its copy alone cannot answer. Preparing is
 rare, and keeps no answer: on a network below protocol version 16 each prepare
-reads DashPay once. An SDK that verifies no proofs cannot read a contract from
-the network, so its provider's DashPay decides. Building a `contactRequestV2`
-also needs an SDK that builds at protocol version 16 or later: one pinned below
-it is refused before the host is asked for anything.
+reads DashPay once. The read asks for a proof whatever the SDK's own proof
+setting: an SDK built without proofs still reads DashPay proved, with its context
+provider's quorum keys, and the call fails when it cannot, rather than using the
+provider's copy. Building a `contactRequestV2` also needs an SDK that builds at
+protocol version 16 or later: one pinned below it is refused before the host is
+asked for anything, and an unpinned one below it asks the network with a proved
+query first.
 
 The prepared request names its document type
 (`PreparedContactRequest::contact_request_document_type`), which the key that

@@ -138,15 +138,14 @@ impl Sdk {
     ///
     /// 1. the DashPay the context provider holds, when it has the type, asked of the provider
     ///    alone (no read);
-    /// 2. none, on an SDK that does not verify proofs: it cannot read a contract from the
-    ///    network (a contract fetch needs proofs), so its provider's DashPay decides, as it did
-    ///    before the type existed;
-    /// 3. none, when this SDK read the network's DashPay less than
+    /// 2. none, when this SDK read the network's DashPay less than
     ///    [`DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL`] ago and it had no such type, unless a
     ///    verified answer has shown the network at protocol version 16 or later since, which
     ///    is when the type comes;
-    /// 4. otherwise the network's DashPay, read once (and given to the provider), when it has
-    ///    the type; none when it does not, and that answer is kept for the TTL.
+    /// 3. otherwise the network's DashPay, read once with a proof whatever this SDK's ordinary
+    ///    proof setting ([`Sdk::refetch_system_data_contract`]) and given to the provider, when
+    ///    it has the type; none when it does not, and that answer is kept for the TTL. An SDK
+    ///    that cannot verify the read gets its failure, not the provider's stale copy.
     ///
     /// The provider's DashPay alone cannot answer: a provider keeps serving the DashPay it was
     /// given before an upgrade that replaced it (#6871), and one that keeps no contract serves
@@ -168,9 +167,6 @@ impl Sdk {
             .filter(|contract| dashpay_contact_requests_name_a_key_exchange(contract))
         {
             return Ok(Some(held));
-        }
-        if !self.prove() {
-            return Ok(None);
         }
         let shown_at_16 = self
             .protocol_version_info()
@@ -942,28 +938,53 @@ mod tests {
             }
         }
 
-        /// An SDK that verifies no proofs cannot read a contract from the network, so its
-        /// provider's DashPay decides: one from before protocol version 16 has no
-        /// `contactRequestV2`, and a poll answers none, empty and complete, with no read. No
-        /// answer is staged, so a read would fail.
+        /// An SDK built without proofs reads the network's DashPay with a proof anyway and
+        /// decides from it: a deployed DashPay without `contactRequestV2` answers none, empty
+        /// and complete; with no proved answer to read, the poll fails instead of answering
+        /// from the provider's copy.
         #[tokio::test]
-        async fn should_decide_contact_requests_v2_from_the_provider_without_proofs() {
+        async fn should_decide_contact_requests_v2_from_a_proved_read_without_proofs() {
+            use dapi_grpc::platform::v0::{get_data_contract_request, GetDataContractRequest};
+
             let before = PlatformVersion::get(15).expect("expected protocol version 15");
             let held = Arc::new(
                 load_system_data_contract(SystemDataContract::Dashpay, before)
                     .expect("expected the dashpay contract"),
             );
-            let sdk: Sdk = SdkBuilder::new_mock()
+            let proved_read = GetDataContractRequest {
+                version: Some(get_data_contract_request::Version::V0(
+                    get_data_contract_request::GetDataContractRequestV0 {
+                        id: held.id().to_vec(),
+                        prove: true,
+                    },
+                )),
+            };
+
+            let unread: Sdk = SdkBuilder::new_mock()
                 .with_version(before)
                 .with_proofs(false)
-                .with_context_provider(DashpayOnlyContextProvider(held))
+                .with_context_provider(DashpayOnlyContextProvider(Arc::clone(&held)))
                 .build()
                 .expect("expected a mock sdk");
+            unread
+                .fetch_received_contact_requests_v2_resumable(Identifier::new([7; 32]), None)
+                .await
+                .expect_err("no proved answer is staged, so the poll fails");
 
+            let mut sdk: Sdk = SdkBuilder::new_mock()
+                .with_version(before)
+                .with_proofs(false)
+                .with_context_provider(DashpayOnlyContextProvider(Arc::clone(&held)))
+                .build()
+                .expect("expected a mock sdk");
+            sdk.mock()
+                .expect_fetch::<DataContract, _>(proved_read, Some(held.as_ref().clone()))
+                .await
+                .expect("expected to register the proved DashPay read");
             let resumable = sdk
                 .fetch_received_contact_requests_v2_resumable(Identifier::new([7; 32]), None)
                 .await
-                .expect("the provider's DashPay answers, with no read");
+                .expect("the deployed DashPay answers");
             assert!(resumable.documents.is_empty());
             assert!(resumable.complete);
         }
