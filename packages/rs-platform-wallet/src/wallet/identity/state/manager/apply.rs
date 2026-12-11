@@ -67,12 +67,16 @@ impl IdentityManager {
             existing
                 .dashpay_payments_mut()
                 .extend(entry.dashpay_payments);
-            // A persisted entry replaces a cached profile together with its
-            // proof-height watermark: the height of what it carries is not
-            // known, so a later sweep takes the next answer for that contact.
+            // A persisted entry that changes a cached profile replaces it
+            // together with its proof-height watermark: the height of what it
+            // carries is not known, so a later sweep takes the next answer for
+            // that contact. An entry that carries the cached profile unchanged
+            // keeps the watermark, so a lagging node still cannot revert it.
             let (cache, heights, _) = existing.dashpay_contact_profile_sync_mut();
-            for contact_id in entry.contact_profiles.keys() {
-                heights.remove(contact_id);
+            for (contact_id, persisted) in &entry.contact_profiles {
+                if cache.get(contact_id).map(|e| &e.profile) != Some(&persisted.profile) {
+                    heights.remove(contact_id);
+                }
             }
             cache.extend(entry.contact_profiles);
             // Ignored senders: union (un-ignore is carried by an explicit
@@ -269,10 +273,20 @@ mod tests {
         let kept = Identifier::from([0x55; 32]);
         let mut manager = IdentityManager::default();
         manager.apply_identity_entry(entry(id, &[]));
-        let (_, heights, _) = manager
+        let (cache, heights, _) = manager
             .locate_mut(&id)
             .expect("identity must exist")
             .dashpay_contact_profile_sync_mut();
+        cache.insert(
+            replaced,
+            ContactProfileEntry {
+                profile: Some(DashPayProfile {
+                    display_name: Some("Bobby".to_string()),
+                    ..DashPayProfile::default()
+                }),
+                checked_at_ms: 5,
+            },
+        );
         heights.insert(replaced, 10);
         heights.insert(kept, 11);
 
@@ -293,5 +307,54 @@ mod tests {
         assert!(cache.contains_key(&replaced));
         assert_eq!(heights.get(&replaced), None);
         assert_eq!(heights.get(&kept), Some(&11));
+    }
+
+    /// A persisted entry that carries the cached contact profile unchanged
+    /// keeps that contact's proof-height watermark, so a lower proof cannot
+    /// revert the profile afterwards.
+    #[test]
+    fn should_keep_the_proof_height_of_a_contact_profile_replayed_unchanged() {
+        use crate::wallet::identity::{ContactProfileEntry, DashPayProfile};
+
+        let id = Identifier::from([0x56; 32]);
+        let contact = Identifier::from([0x57; 32]);
+        let cached = DashPayProfile {
+            display_name: Some("Bobby".to_string()),
+            ..DashPayProfile::default()
+        };
+        let mut manager = IdentityManager::default();
+        manager.apply_identity_entry(entry(id, &[]));
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        cache.insert(
+            contact,
+            ContactProfileEntry {
+                profile: Some(cached.clone()),
+                checked_at_ms: 5,
+            },
+        );
+        heights.insert(contact, 10);
+
+        let mut persisted = entry(id, &[]);
+        persisted.contact_profiles.insert(
+            contact,
+            ContactProfileEntry {
+                profile: Some(cached.clone()),
+                checked_at_ms: 1,
+            },
+        );
+        manager.apply_identity_entry(persisted);
+
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        assert_eq!(heights.get(&contact), Some(&10));
+        assert_eq!(
+            cache.get(&contact).and_then(|e| e.profile.clone()),
+            Some(cached)
+        );
     }
 }
