@@ -889,7 +889,6 @@ impl DocumentSystemValues {
     /// owner signs the create, so is the actor a rule reads as `$actorId`.
     pub fn created_in_block(owner_id: Identifier, block_info: &BlockInfo) -> Self {
         DocumentSystemValues {
-            owner_id: Some(owner_id),
             created_at: Some(block_info.time_ms),
             updated_at: Some(block_info.time_ms),
             transferred_at: Some(block_info.time_ms),
@@ -899,14 +898,21 @@ impl DocumentSystemValues {
             created_at_core_block_height: Some(block_info.core_height),
             updated_at_core_block_height: Some(block_info.core_height),
             transferred_at_core_block_height: Some(block_info.core_height),
+            ..Self::created_by(owner_id)
+        }
+    }
+
+    /// The create of a document owned by `owner_id` as far as it is known before its block:
+    /// a create is signed by the document's owner, so `owner_id` is both `$ownerId` and
+    /// `$actorId`, at the first revision and with no stored version. The times and heights are
+    /// the block's, so none is given; [`Self::owned_by`] names no actor.
+    pub fn created_by(owner_id: Identifier) -> Self {
+        DocumentSystemValues {
+            owner_id: Some(owner_id),
             revision: Some(INITIAL_REVISION),
-            aggregates: None,
-            consensus: false,
             stored: Some(StoredVersion::Absent),
-            changed_fields: None,
-            referenced_documents: false,
             actor_id: Some(owner_id),
-            decided_by_moderation: false,
+            ..Default::default()
         }
     }
 

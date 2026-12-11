@@ -30,7 +30,7 @@ use dpp::data_contract::document_type::methods::{DocumentTypeBasicMethods, Docum
 use dpp::data_contract::document_type::property_constraints::{
     AggregateKind, DocumentSystemValues, PropertyRead, StoredVersion,
 };
-use dpp::document::{Document, DocumentV0Getters, INITIAL_REVISION};
+use dpp::document::{Document, DocumentV0Getters};
 use dpp::platform_value::Value;
 use dpp::version::PlatformVersion;
 use js_sys::{Array, BigInt, Object, Reflect};
@@ -591,12 +591,11 @@ fn system_values_for_write(
                 .and_then(|revision| revision.checked_add(1)),
             ..stored.system.as_written()
         },
+        // A create is signed by its owner, who is read as `$actorId` too
         Some(StoredVersion::Absent) => DocumentSystemValues {
-            owner_id: Some(document.owner_id()),
             created_at: Some(now),
             transferred_at: Some(now),
-            revision: Some(INITIAL_REVISION),
-            ..Default::default()
+            ..DocumentSystemValues::created_by(document.owner_id())
         },
         None => DocumentSystemValues {
             revision: None,
