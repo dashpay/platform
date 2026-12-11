@@ -16,6 +16,9 @@ use rusqlite::{params, Connection, Transaction};
 
 use platform_wallet::changeset::AccountAddressPoolEntry;
 use platform_wallet::wallet::platform_wallet::WalletId;
+use platform_wallet::wallet::provider_key_at_index::{
+    insert_platform_node_entry, PlatformNodePoolError,
+};
 
 use key_wallet::managed_account::address_pool::{
     AddressPool, AddressPoolType, AddressState, KeySource, PublicKeyType,
@@ -969,23 +972,91 @@ pub(crate) fn restore_pools(
                 let stored_reservation = !used && reserved.is_some();
                 // Chain-derived usage takes precedence over an older pool snapshot.
                 let used = used || previous.is_some_and(|info| info.is_used());
-                let state = if used {
-                    AddressState::Used
-                } else if let Some(at) = reserved {
-                    AddressState::Reserved { at }
+                if account_type == AccountType::ProviderPlatformKeys
+                    && pool_type == AddressPoolType::AbsentHardened
+                {
+                    let resolved_key =
+                        public_key.or_else(|| previous.and_then(|info| info.public_key.clone()));
+                    let public_key: [u8; 32] = match resolved_key {
+                        Some(PublicKeyType::EdDSA(bytes)) => bytes.try_into().map_err(|_| {
+                            refuse_pool_row(
+                                wallet_id,
+                                &account_type,
+                                contact.as_deref(),
+                                &pool_type,
+                                Some(index),
+                                "provider platform pool row has the wrong EdDSA public-key length",
+                            )
+                        })?,
+                        Some(_) => {
+                            return Err(refuse_pool_row(
+                                wallet_id,
+                                &account_type,
+                                contact.as_deref(),
+                                &pool_type,
+                                Some(index),
+                                "provider platform pool row does not carry an EdDSA public key",
+                            ));
+                        }
+                        None => {
+                            return Err(refuse_pool_row(
+                                wallet_id,
+                                &account_type,
+                                contact.as_deref(),
+                                &pool_type,
+                                Some(index),
+                                "provider platform pool row is missing its EdDSA public key",
+                            ));
+                        }
+                    };
+                    let network = pool.network();
+                    insert_platform_node_entry(
+                        pool,
+                        network,
+                        index,
+                        address.clone(),
+                        public_key,
+                        used,
+                    )
+                    .map_err(|error| match error {
+                        PlatformNodePoolError::InvalidChildIndex { source, .. }
+                        | PlatformNodePoolError::PoolRefused { source, .. } => {
+                            WalletStorageError::AccountRecordInvalid { e: source }
+                        }
+                        PlatformNodePoolError::NoManagedAccount
+                        | PlatformNodePoolError::MissingHardenedPool => refuse_pool_row(
+                            wallet_id,
+                            &account_type,
+                            contact.as_deref(),
+                            &pool_type,
+                            Some(index),
+                            "provider platform pool entry could not be inserted",
+                        ),
+                    })?;
+                    if !used {
+                        if let Some(at) = reserved {
+                            pool.reserve(&address, at);
+                        }
+                    }
                 } else {
-                    AddressState::Available
-                };
-                let info = key_wallet::AddressInfo {
-                    address,
-                    public_key: public_key
-                        .or_else(|| previous.and_then(|info| info.public_key.clone())),
-                    index,
-                    path,
-                    state,
-                };
-                pool.insert(info)
-                    .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
+                    let state = if used {
+                        AddressState::Used
+                    } else if let Some(at) = reserved {
+                        AddressState::Reserved { at }
+                    } else {
+                        AddressState::Available
+                    };
+                    let info = key_wallet::AddressInfo {
+                        address,
+                        public_key: public_key
+                            .or_else(|| previous.and_then(|info| info.public_key.clone())),
+                        index,
+                        path,
+                        state,
+                    };
+                    pool.insert(info)
+                        .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
+                }
                 restored_reservations += i64::from(stored_reservation);
             }
             if stale_rows > 0 {
