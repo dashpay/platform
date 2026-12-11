@@ -186,7 +186,8 @@ pub fn derive_platform_node_public_keys(
     Ok(out)
 }
 
-/// Why [`insert_platform_node_key`] could not store a platform-node key.
+/// Why [`insert_platform_node_key`] or [`insert_platform_node_entry`] could not
+/// store a platform-node key.
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformNodePoolError {
     /// The wallet has no managed provider-platform account.
@@ -211,17 +212,50 @@ pub enum PlatformNodePoolError {
     },
 }
 
+/// Build and insert one platform-node (Ed25519) entry into a hardened
+/// `ProviderPlatformKeys` [`AddressPool`] at hardened `index`, with its usage
+/// state, so it flows out as an ordinary typed [`PublicKeyType::EdDSA`] address
+/// row.
+///
+/// This is a persisted-row restore API: it stores the supplied `address` and
+/// `public_key` verbatim and does **not** verify that `address` is the key's
+/// 20-byte platform node id (`SHA256(pubkey)[..20]`, rust-dashcore #884);
+/// callers must pass a matching pair.
+///
+/// The recorded path is the `ProviderPlatformKeys` account path plus the
+/// hardened child `index'`, so entries produced by Platform registration
+/// ([`populate_platform_node_pool`]) and SQLite restore share one shape.
+///
+/// # Errors
+/// [`PlatformNodePoolError::InvalidChildIndex`] when `index` cannot form a
+/// hardened child number, or [`PlatformNodePoolError::PoolRefused`] when `pool`
+/// refuses the entry.
+pub fn insert_platform_node_entry(
+    pool: &mut AddressPool,
+    network: Network,
+    index: u32,
+    address: Address,
+    public_key: [u8; 32],
+    used: bool,
+) -> Result<(), PlatformNodePoolError> {
+    let info = platform_node_entry(network, index, address, public_key, used)?;
+    pool.insert(info)
+        .map_err(|source| PlatformNodePoolError::PoolRefused { index, source })
+}
+
 /// Store one platform-node (Ed25519) key in the managed
 /// `ProviderPlatformKeys` pool of `wallet_info` at its hardened `index`, with
 /// its usage state, so it flows out as an ordinary typed
-/// [`PublicKeyType::EdDSA`]
-/// address row.
+/// [`PublicKeyType::EdDSA`] address row.
 ///
-/// `address` is the P2PKH payload of the key's 20-byte platform node id
-/// (`SHA256(pubkey)[..20]`, rust-dashcore #884); the path is the
-/// `ProviderPlatformKeys` account path plus the hardened index. This is the
-/// `AddressInfo` shape key-wallet's own EdDSA pool derivation produces, so a
-/// freshly-registered wallet and a restored one carry identical entries.
+/// This is a persisted-row restore API: it stores the supplied `address` and
+/// `public_key` verbatim and does **not** verify that `address` is the key's
+/// 20-byte platform node id (`SHA256(pubkey)[..20]`, rust-dashcore #884);
+/// callers must pass a matching pair.
+///
+/// The recorded path is the `ProviderPlatformKeys` account path plus the
+/// hardened child `index'`, so entries produced by Platform registration
+/// ([`populate_platform_node_pool`]) and SQLite restore share one shape.
 ///
 /// # Errors
 /// [`PlatformNodePoolError`] when the wallet has no platform-node account or
@@ -236,9 +270,7 @@ pub fn insert_platform_node_key(
     used: bool,
 ) -> Result<(), PlatformNodePoolError> {
     let pool = platform_node_pool(wallet_info)?;
-    let info = platform_node_entry(network, index, address, public_key, used)?;
-    pool.insert(info)
-        .map_err(|source| PlatformNodePoolError::PoolRefused { index, source })
+    insert_platform_node_entry(pool, network, index, address, public_key, used)
 }
 
 /// The hardened-only pool of the wallet's managed platform-node account.
@@ -319,26 +351,24 @@ pub fn populate_platform_node_pool(
     };
     let to_key_derivation = |index: u32, error: PlatformNodePoolError| {
         PlatformWalletError::KeyDerivation(format!(
-            "failed to store platform node key {index}: {error}"
+            "failed to store platform node key {index}: {error:?}"
         ))
     };
     // Insert into a copy and keep it only once every key landed, so a
     // refused key leaves the pool untouched.
-    let entries = keys
-        .iter()
-        .map(|key| {
-            let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
-            let address = Address::new(network, payload);
-            platform_node_entry(network, key.index, address, key.public_key, false)
-                .map_err(|error| to_key_derivation(key.index, error))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
     let mut staged = pool.clone();
-    for entry in entries {
-        let index = entry.index;
-        staged.insert(entry).map_err(|source| {
-            to_key_derivation(index, PlatformNodePoolError::PoolRefused { index, source })
-        })?;
+    for key in keys {
+        let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
+        let address = Address::new(network, payload);
+        insert_platform_node_entry(
+            &mut staged,
+            network,
+            key.index,
+            address,
+            key.public_key,
+            false,
+        )
+        .map_err(|error| to_key_derivation(key.index, error))?;
     }
     *pool = staged;
     Ok(())
@@ -1579,6 +1609,78 @@ mod platform_node_pool_tests {
         assert!(matches!(
             result,
             Err(PlatformNodePoolError::MissingHardenedPool)
+        ));
+    }
+
+    #[test]
+    fn should_build_same_entry_as_populate_platform_node_pool() {
+        let wallet = provider_key_test_wallet();
+        let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 2)
+            .expect("platform-node derivation");
+
+        let mut populated_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        populate_platform_node_pool(&mut populated_info, &keys, Network::Testnet)
+            .expect("populate platform-node pool");
+        let populated_pool = platform_node_pool(&mut populated_info).expect("populated pool");
+
+        let mut direct_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let direct_pool = platform_node_pool(&mut direct_info).expect("direct pool");
+        for key in &keys {
+            let address = Address::new(
+                Network::Testnet,
+                Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id)),
+            );
+            insert_platform_node_entry(
+                direct_pool,
+                Network::Testnet,
+                key.index,
+                address,
+                key.public_key,
+                false,
+            )
+            .expect("insert platform-node entry");
+        }
+
+        for key in &keys {
+            let from_populate = populated_pool
+                .addresses()
+                .get(&key.index)
+                .expect("populated entry");
+            let from_entry = direct_pool
+                .addresses()
+                .get(&key.index)
+                .expect("direct entry");
+            assert_eq!(from_entry.address, from_populate.address);
+            assert_eq!(from_entry.path, from_populate.path);
+            assert_eq!(from_entry.public_key, from_populate.public_key);
+            assert_eq!(from_entry.state, from_populate.state);
+        }
+    }
+
+    #[test]
+    fn should_map_invalid_hardened_child_index_to_invalid_child_index() {
+        let wallet = provider_key_test_wallet();
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let pool = platform_node_pool(&mut wallet_info).expect("AbsentHardened pool");
+        let address = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x42; 20])),
+        );
+        let invalid_index = 1 << 31;
+
+        let err = insert_platform_node_entry(
+            pool,
+            Network::Testnet,
+            invalid_index,
+            address,
+            [0x24; 32],
+            false,
+        )
+        .expect_err("hardened child index >= 2^31 must fail");
+
+        assert!(matches!(
+            err,
+            PlatformNodePoolError::InvalidChildIndex { index, .. } if index == invalid_index
         ));
     }
 }
