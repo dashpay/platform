@@ -192,6 +192,15 @@ impl DocumentSetPriceTransitionBuilder {
         self
     }
 
+    /// The creation options the transition is signed with: the builder's own when set,
+    /// otherwise those the put settings carry, so a caller handing over only settings (the wasm
+    /// and FFI wrappers do) signs as the identity and with the versions they name.
+    pub(crate) fn creation_options(&self) -> Option<StateTransitionCreationOptions> {
+        self.state_transition_creation_options.or(self
+            .settings
+            .and_then(|settings| settings.state_transition_creation_options))
+    }
+
     /// Signs the document set price transition
     ///
     /// # Arguments
@@ -213,12 +222,12 @@ impl DocumentSetPriceTransitionBuilder {
     ) -> Result<StateTransition, Error> {
         // A local failure after the nonce is reserved would leave the cached nonce ahead of
         // Platform's, so what can be refused without it is refused first.
-        if let Some(creation_options) = &self.state_transition_creation_options {
+        let creation_options = self.creation_options();
+        if let Some(creation_options) = &creation_options {
             creation_options.validate_base_carries_action_fee_agreement(platform_version)?;
         }
 
-        let signer_id = self
-            .state_transition_creation_options
+        let signer_id = creation_options
             .unwrap_or_default()
             .batch_owner_id(self.document.owner_id());
         let contract_id = self.data_contract.id();
@@ -243,7 +252,7 @@ impl DocumentSetPriceTransitionBuilder {
                         self.token_payment_info.clone(),
                         signer,
                         platform_version,
-                        self.state_transition_creation_options,
+                        creation_options,
                     )
                     .await?;
 
