@@ -252,8 +252,9 @@ extension PlatformWalletManager {
     /// neither the list nor any wallet knows the masternode. While the list
     /// does not follow the chain (sync catching up), voting / operator /
     /// platform node are `.unverifiable` for every masternode, and a
-    /// masternode no wallet knows throws `.masternodeListUnavailable`; retry
-    /// once sync catches up. Local; no network.
+    /// masternode that neither a wallet nor the tracked registry knows
+    /// throws `.masternodeListUnavailable`; retry once sync catches up.
+    /// Local; no network.
     public func verifyMasternodeKey(
         proTxHash: Data,
         role: MasternodeKeyRole,
