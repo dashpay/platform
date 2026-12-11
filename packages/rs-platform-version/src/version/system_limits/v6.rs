@@ -43,6 +43,14 @@ use crate::version::system_limits::SystemLimits;
 ///   (`withdrawal_pooling_candidates_per_block_limit`, `None` before): the 4 it may pool
 ///   (`withdrawal_transactions_per_block_limit`), the 6 that can be larger than 15% of Core's
 ///   credit pool at once, and 6 to spare.
+/// * Private document entries: a private document type may declare entries of up to 16,384
+///   bytes (`max_private_document_entry_size`, 4096 before), so that an entry can hold a key
+///   encapsulation and a post-quantum signature beside its payload: an ML_KEM_768_ECDH_P384
+///   ciphertext is 1,137 bytes, an ML_DSA_65 signature 3,309. Three entries of 16,384 bytes
+///   fit one transition of 65,535 bytes. A store of 16,384-byte entries keeps 32 of them to a chunk
+///   (chunk power 5), within the chunk powers the store limits already admit, and GroveDB takes
+///   a stored entry of up to 65,535 bytes. Each entry pays its bytes at the storage rate, so a
+///   larger entry costs its writer what it adds for every reader to download.
 pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_state_transition_size: 65_535, // changed: the largest length a 16-bit number holds, where every earlier version takes 20,480
     max_expanded_definitions_size: Some(262_144), // changed: a contract's document types expand to at most 256 KiB, every reference to a definition written out
@@ -51,5 +59,6 @@ pub const SYSTEM_LIMITS_V6: SystemLimits = SystemLimits {
     max_withdrawal_amount: 400_000_000_000_000, // changed: 4000 Dash (500 Dash before)
     withdrawal_pooling_candidates_per_block_limit: Some(16), // changed: pooling reads the first 16 queued withdrawals and passes over one that does not fit
     large_withdrawal_min_total_credits: Some(5_000_000_000_000_000), // changed: a withdrawal above 1500 Dash is accepted only while Platform holds 50,000 Dash
+    max_private_document_entry_size: Some(16_384), // changed: a private document type's entries take at most 16,384 bytes, four times protocol version 15's 4096
     ..SYSTEM_LIMITS_V5
 };
