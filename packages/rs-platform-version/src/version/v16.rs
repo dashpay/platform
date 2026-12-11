@@ -861,7 +861,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       signing it; every place naming `$ownerId` reads the owner as before.
 ///     - `parse_property_constraints` 2 reads `$actorId` in a `propertyConstraints` or
 ///       `deleteConstraints` rule and in the `when` of an `immutable` entry, as an identifier
-///       compared by `equal`, `notEqual`, `in` and `notIn`, and the native schema check 3
+///       compared by `equal`, `notEqual`, `in`, `notIn` and `contains` (the needle of an
+///       identifier array), and the native schema check 3
 ///       admits it there; a document write judges such a rule with the identity signing it,
 ///       the sender of a transfer and the buyer of a purchase among them. A moderator's change
 ///       of fields and a restore are decided by moderation's own authority, so no such rule is
