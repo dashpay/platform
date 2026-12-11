@@ -2228,6 +2228,7 @@ mod tests {
                         == AssetLockFundingType::AssetLockShieldedAddressTopUp)
                         .then_some([9; SHIELDED_RECIPIENT_SIZE]),
                     identity_recipient: None,
+                    platform_address_recipients: None,
                 },
             );
         let platform = platform_address_wallet_in(

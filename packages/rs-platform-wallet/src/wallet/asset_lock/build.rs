@@ -1745,6 +1745,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         .persistence_capabilities()
                         .contains(PersistenceCapabilities::ASSET_LOCK_SHIELDED_RECIPIENTS)));
         let tracked = TrackedAssetLock {
+            platform_address_recipients: None,
             operation_id: operation.map(|context| context.operation_id),
             out_point,
             transaction: tx.clone(),
@@ -3294,6 +3295,7 @@ mod tests {
                             .insert(
                                 entry.out_point,
                                 TrackedAssetLock {
+                                    platform_address_recipients: None,
                                     operation_id: entry.operation_id,
                                     out_point: entry.out_point,
                                     transaction: entry.transaction.clone(),
@@ -4193,7 +4195,7 @@ mod tests {
             dpp::prelude::Identifier::from([0x64; 32]),
         ));
 
-        let refused = fund_unbound_top_up(&manager, &signer, recipient).await;
+        let refused = fund_unbound_top_up(&manager, &signer, recipient.clone()).await;
 
         assert!(
             matches!(refused, Err(PlatformWalletError::AssetLockTransaction(ref message))
@@ -4233,7 +4235,7 @@ mod tests {
             )
             .await;
 
-            let error = fund_unbound_top_up(&manager, &signer, recipient)
+            let error = fund_unbound_top_up(&manager, &signer, recipient.clone())
                 .await
                 .expect_err("the lock must be refused");
 
@@ -5960,7 +5962,7 @@ mod tests {
                     0,
                     funding_type,
                     0,
-                    recipient,
+                    recipient.clone(),
                     &signer,
                     None,
                     None,

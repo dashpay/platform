@@ -444,13 +444,14 @@ pub fn embedded_migrations_sql() -> Vec<String> {
 
 /// Rewind the schema to V021: undo V022 and every later migration (V023
 /// `core_locked_outpoints`, V024's `contacts` request columns, V025
-/// `platform_p2pqkh_addresses`, V026 `asset_locks.identity_recipient`) so the
-/// next [`run`] replays them over the current rows. Refinery refuses to apply
-/// V022 below a higher applied version, so each later migration is undone here
-/// too; a new migration adds its own undo here. Named for the version it
-/// leaves, so it does not go stale when one is added. The contact requests in
-/// V024's columns and the `P2pqkh` addresses in V025's table are lost, so only
-/// a database with neither rewinds without loss.
+/// `platform_p2pqkh_addresses`, V026 `asset_locks.identity_recipient`, V027
+/// `asset_locks.platform_address_recipients`) so the next [`run`] replays them
+/// over the current rows. Refinery refuses to apply V022 below a higher applied
+/// version, so each later migration is undone here too; a new migration adds
+/// its own undo here. Named for the version it leaves, so it does not go stale
+/// when one is added. The contact requests in V024's columns and the `P2pqkh`
+/// addresses in V025's table are lost, so only a database with neither rewinds
+/// without loss.
 #[cfg(test)]
 pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
     use crate::sqlite::schema::contacts::RequestSide;
@@ -465,6 +466,8 @@ pub(crate) fn rewind_to_v021(conn: &rusqlite::Connection) {
          DROP TRIGGER asset_locks_identity_recipient_immutable; \
          ALTER TABLE asset_locks DROP COLUMN identity_recipient; \
          DROP TABLE core_locked_outpoints; \
+         DROP TRIGGER asset_locks_platform_address_recipients_immutable; \
+         ALTER TABLE asset_locks DROP COLUMN platform_address_recipients; \
          DROP TABLE platform_p2pqkh_addresses; \
          {request_columns}\
          DELETE FROM refinery_schema_history WHERE version >= 22;",

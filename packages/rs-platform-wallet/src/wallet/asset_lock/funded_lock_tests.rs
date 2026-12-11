@@ -204,6 +204,7 @@ async fn track_lock_of(
         .insert(
             out_point,
             TrackedAssetLock {
+                platform_address_recipients: None,
                 operation_id: None,
                 shielded_recipient: None,
                 identity_recipient: None,

@@ -2230,6 +2230,7 @@ mod tests {
                 operation_id,
                 shielded_recipient,
                 identity_recipient: None,
+                platform_address_recipients: None,
                 out_point: OutPoint::null(),
                 transaction: dashcore::Transaction {
                     version: 3,
@@ -2447,6 +2448,7 @@ mod tests {
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
+                        platform_address_recipients: None,
                         out_point,
                         transaction,
                         account_index: 0,
@@ -2776,6 +2778,7 @@ mod tests {
                 .insert(
                     out_point,
                     TrackedAssetLock {
+                        platform_address_recipients: None,
                         operation_id: None,
                         shielded_recipient: None,
                         identity_recipient: None,
