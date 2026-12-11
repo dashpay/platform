@@ -16,6 +16,7 @@ use dpp::prelude::Identifier;
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::dashpay::ProfileFields;
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::Fetch;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentTypeRef;
@@ -47,6 +48,7 @@ fn profile_signing_key<'a>(
     identity: &'a Identity,
     dashpay_contract_id: Identifier,
     signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<Option<&'a IdentityPublicKey>, dash_sdk::Error> {
     super::usable_authentication_key(
         identity,
@@ -55,6 +57,7 @@ fn profile_signing_key<'a>(
         "profile",
         &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
         &WALLET_SIGNING_KEY_TYPES,
+        stopped,
     )
 }
 
@@ -64,8 +67,9 @@ fn required_profile_signing_key(
     identity: &Identity,
     dashpay_contract_id: Identifier,
     signer: &impl Signer<IdentityPublicKey>,
+    stopped: &StoppedKeyTypes,
 ) -> Result<IdentityPublicKey, PlatformWalletError> {
-    profile_signing_key(identity, dashpay_contract_id, signer)?
+    profile_signing_key(identity, dashpay_contract_id, signer, stopped)?
         .cloned()
         .ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(
@@ -310,7 +314,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
             managed.identity.clone()
         };
-        required_profile_signing_key(&identity, dashpay_contract_id, signer)
+        required_profile_signing_key(
+            &identity,
+            dashpay_contract_id,
+            signer,
+            &self.sdk.stopped_key_types(),
+        )
     }
 
     /// Keep what a confirmed profile write of an own identity proved: the
@@ -799,6 +808,51 @@ mod tests {
         assert_sent_once_with_the_next_key(&signer, &[1], 2, &("update", error));
     }
 
+    /// The case of the issue, through the wallet: once the SDK has read that the switch of
+    /// ECDSA_SECP256K1 stops it, a profile write of an identity that also holds an ML_DSA_65
+    /// key chooses that key; before, it chooses the ECDSA key, whose signature is smaller.
+    #[tokio::test]
+    async fn should_choose_a_profile_key_of_a_type_no_emergency_switch_stops() {
+        use super::super::signing_key::tests::{sdk_stopping, wallet_with_identity_on};
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+
+        let identity = || {
+            let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
+            for (id, key_type) in [(1, KeyType::ECDSA_SECP256K1), (2, KeyType::ML_DSA_65)] {
+                identity.add_public_key(
+                    IdentityPublicKeyV0 {
+                        id,
+                        ..profile_key(key_type, SecurityLevel::HIGH)
+                    }
+                    .into(),
+                );
+            }
+            identity
+        };
+        let chosen = |sdk: dash_sdk::Sdk| async move {
+            let wallet = wallet_with_identity_on(sdk, identity()).await;
+            wallet
+                .identity()
+                .dashpay()
+                .profile_signing_key_now(
+                    &Identifier::default(),
+                    Identifier::from(DASHPAY),
+                    &KeyFilter(|_| true),
+                )
+                .await
+                .map(|key| key.id())
+        };
+
+        let no_switch = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        assert_eq!(chosen(no_switch).await.unwrap(), 1);
+        assert_eq!(
+            chosen(sdk_stopping(KeyType::ECDSA_SECP256K1).await)
+                .await
+                .unwrap(),
+            2
+        );
+    }
+
     /// Each attempt of a profile write chooses its key from the identity as the wallet holds
     /// it then. Key 2 is disabled while the host refuses key 1, so the write goes on with
     /// key 3, not with the key a copy taken before signing would still offer.
@@ -847,7 +901,13 @@ mod tests {
     const DASHPAY: [u8; 32] = [0xDA; 32];
 
     fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
-        profile_signing_key(identity, Identifier::from(DASHPAY), &KeyFilter(|_| true)).unwrap()
+        profile_signing_key(
+            identity,
+            Identifier::from(DASHPAY),
+            &KeyFilter(|_| true),
+            &StoppedKeyTypes::none(),
+        )
+        .unwrap()
     }
 
     #[test]
