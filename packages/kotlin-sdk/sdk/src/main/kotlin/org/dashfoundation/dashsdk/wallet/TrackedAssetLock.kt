@@ -26,8 +26,8 @@ import org.dashfoundation.dashsdk.ffi.TrackedAssetLocksNativeResult
  *   ([org.dashfoundation.dashsdk.credits.IdentityCredits.resumeTopUpToRecordedRecipient])
  *   pays that identity, in this wallet or not, and refuses any other.
  * - [identityRecipientUnassigned]: an unbound top-up recording no identity
- *   that the wallet knows is not consumed (status [Status.BUILT] through
- *   [Status.CHAIN_LOCKED]). No resume pays it; list it for the user, who
+ *   with local status [Status.BUILT] through [Status.CHAIN_LOCKED]. Platform
+ *   may already have used it. No resume pays it; list it for the user, who
  *   assigns a recipient
  *   ([org.dashfoundation.dashsdk.credits.IdentityCredits.assignTopUpRecipient]),
  *   rather than resuming it into one of the wallet's identities. False for a

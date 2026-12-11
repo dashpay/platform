@@ -244,6 +244,15 @@ class PlatformWalletPersistenceHandler(
         val upsertedAssetLocks: MutableSet<String> = mutableSetOf()
 
         /**
+         * The identity recipient each of [upsertedAssetLocks] carries in this
+         * round, by outpoint hex. Recorded when the recipient callback runs,
+         * so the row's upsert, which runs at the round's end, checks it
+         * against the row as stored before the round, as the SQLite store
+         * does.
+         */
+        val incomingIdentityRecipients: MutableMap<String, ByteArray> = mutableMapOf()
+
+        /**
          * [pendingIdentityKeys] map deltas staged by
          * [onPersistIdentityKeyUpsert] during this round. The matching
          * `PublicKeyEntity` row is only BUFFERED until [onChangesetEnd], so
@@ -4174,10 +4183,28 @@ class PlatformWalletPersistenceHandler(
     ): Int = guarded {
         // An identity recipient that follows this upsert in the round rides
         // with the row; one that arrives alone is an assignment.
-        openRound(walletId)?.upsertedAssetLocks?.add(encodeOutPointHex(outPoint))
+        val round = openRound(walletId)
+        round?.upsertedAssetLocks?.add(encodeOutPointHex(outPoint))
         stage(walletId) { db ->
             val outPointHex = encodeOutPointHex(outPoint)
             val existing = db.assetLockDao().getByOutPointHex(outPointHex)
+            // A snapshot naming another identity than the stored row's is
+            // judged against the row as it was before this upsert, as the
+            // SQLite store judges it: refused, failing the round, for a live
+            // row; skipped whole for a terminal one, which pays no one again.
+            // Checked after the upsert, it would let a stale `Consumed`
+            // snapshot mark a live lock consumed.
+            val incomingRecipient = round?.incomingIdentityRecipients?.get(outPointHex)
+            val storedRecipient = existing?.identityRecipientId
+            if (existing != null && storedRecipient != null && incomingRecipient != null &&
+                !storedRecipient.contentEquals(incomingRecipient)
+            ) {
+                if (isTerminalAssetLockStatus(existing.statusRaw)) {
+                    Log.w(TAG, "snapshot for consumed asset lock $outPointHex names another identity; skipped")
+                    return@stage
+                }
+                error("asset lock $outPointHex already records a different identity recipient")
+            }
             // Consumed (4) is the terminal lifecycle state — never let a
             // non-Consumed snapshot regress it. Writers race: the
             // wallet-event adapter's batched drain can deliver a stale
@@ -4425,6 +4452,7 @@ class PlatformWalletPersistenceHandler(
         val outPointHex = encodeOutPointHex(outPoint)
         val identity = identityId.copyOf()
         val assignment = outPointHex !in round.upsertedAssetLocks
+        if (!assignment) round.incomingIdentityRecipients[outPointHex] = identity
         round.ops.add { db ->
             val dao = db.assetLockDao()
             val row = dao.getByOutPointHex(outPointHex)

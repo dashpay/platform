@@ -245,11 +245,16 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                                             // warning that the lock may be spent.
                                             acknowledgeUnknownConsumption = spentRiskAcknowledged,
                                         )
-                                        spentRiskAcknowledged = false
-                                        reloadKey++
                                     } catch (e: Exception) {
                                         error = e.message ?: "Assigning the identity failed"
                                     } finally {
+                                        // Also after a failure: the recipient
+                                        // may already be stored, so re-read the
+                                        // locks rather than offer a stale one
+                                        // with the acknowledgement still ticked.
+                                        // The error stays shown.
+                                        spentRiskAcknowledged = false
+                                        reloadKey++
                                         isAssigning = false
                                     }
                                 }

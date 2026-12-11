@@ -253,9 +253,28 @@ class AssetLockIdentityRecipientPersistenceTest {
     }
 
     /**
+     * A stale snapshot reporting a live lock consumed while naming another
+     * identity is refused before its upsert writes anything, as the SQLite
+     * store refuses it: the live lock keeps its status and its recipient,
+     * and stays recoverable.
+     */
+    @Test
+    fun shouldNotMarkALiveLockConsumedFromASnapshotNamingAnotherIdentity() = runTest {
+        val op = outpoint(10)
+        storeLockWithRecipient(op, status = 1)
+
+        assertNotEquals(0, storeLockWithRecipient(op, status = 4, identity = otherRecipient))
+
+        val stored = requireNotNull(row(op))
+        assertEquals("the live lock is not marked consumed", 1, stored.statusRaw)
+        assertArrayEquals(recipient, stored.identityRecipientId)
+    }
+
+    /**
      * A consumed lock pays no one again, so an upsert round naming another
      * identity is a stale snapshot: skipped, as the SQLite store skips it,
-     * instead of failing the round. The consumed row keeps its recipient. An
+     * whole instead of failing the round. The consumed row keeps its
+     * recipient and its status. An
      * assignment naming another identity is still refused.
      */
     @Test
@@ -264,8 +283,10 @@ class AssetLockIdentityRecipientPersistenceTest {
             val op = outpoint(30 + terminal)
             storeLockWithRecipient(op, status = terminal)
 
-            assertEquals(0, storeLockWithRecipient(op, status = terminal, identity = otherRecipient))
+            // The whole snapshot is skipped, its status too.
+            assertEquals(0, storeLockWithRecipient(op, status = 6, identity = otherRecipient))
             assertArrayEquals(recipient, requireNotNull(row(op)).identityRecipientId)
+            assertEquals(terminal, requireNotNull(row(op)).statusRaw)
 
             assertNotEquals(0, assign(op, otherRecipient))
             assertArrayEquals(recipient, requireNotNull(row(op)).identityRecipientId)
