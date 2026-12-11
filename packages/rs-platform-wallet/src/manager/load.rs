@@ -27,7 +27,9 @@ use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::derivation::AccountDerivation;
 use key_wallet::account::{AccountType, StandardAccountType};
-use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
+use key_wallet::managed_account::address_pool::{
+    AddressInfo, AddressPool, AddressPoolType, AddressState,
+};
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::transaction_checking::transaction_context::TransactionContext;
 use key_wallet::transaction_checking::wallet_checker::WalletTransactionChecker;
@@ -1903,18 +1905,49 @@ pub fn restore_account_address_pools(
     stats
 }
 
-/// Whether every address pool of `managed` holds only addresses `account` derives
-/// ([`pool_derives_from`]): what a retired outbound account's pool must be for a rebuild
-/// from `account`'s xpub to take it back.
-pub(crate) fn managed_account_derives_from(
+/// A retired outbound account taken back for a rebuild from `account`'s xpub, keeping
+/// what its pools record of the addresses `account` derives, or `None` when it records
+/// none of them and the caller builds a fresh pool.
+///
+/// Each row `account` derives at its index ([`pool_derives_from`]'s check, row by row)
+/// keeps its state, used or reserved, so an address already handed out is never handed
+/// out again. A row it does not derive is one a store without the pool reset kept from an
+/// earlier xpub. It is replaced by the address `account` derives at that index, marked
+/// used: the wallet cannot tell whether that index was handed out under this xpub, so it
+/// is skipped, never issued. A row whose replacement cannot be derived (a hardened pool)
+/// makes the whole account unusable here, and the caller builds a fresh pool.
+pub(crate) fn retired_account_for_rebuild(
     managed: &key_wallet::managed_account::ManagedCoreFundsAccount,
     account: &key_wallet::Account,
-) -> bool {
-    managed
-        .managed_account_type()
-        .address_pools()
-        .into_iter()
-        .all(|pool| pool_derives_from(pool, account))
+) -> Option<key_wallet::managed_account::ManagedCoreFundsAccount> {
+    let mut kept = managed.clone();
+    let mut derived_rows = 0usize;
+    for pool in kept.managed_account_type_mut().address_pools_mut() {
+        let pool_type = pool.pool_type();
+        let foreign: Vec<(u32, key_wallet::bip32::DerivationPath)> = pool
+            .addresses()
+            .iter()
+            .filter(|(index, info)| {
+                !account
+                    .derive_address_at(pool_type, **index, None)
+                    .is_ok_and(|address| address.script_pubkey() == info.address.script_pubkey())
+            })
+            .map(|(index, info)| (*index, info.path.clone()))
+            .collect();
+        derived_rows += pool.addresses().len() - foreign.len();
+        for (index, path) in foreign {
+            let address = account.derive_address_at(pool_type, index, None).ok()?;
+            pool.insert(AddressInfo {
+                address,
+                public_key: None,
+                index,
+                path,
+                state: AddressState::Used,
+            })
+            .ok()?;
+        }
+    }
+    (derived_rows > 0).then_some(kept)
 }
 
 /// Whether every address in `pool` is the one `account` derives at its index.

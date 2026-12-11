@@ -3257,13 +3257,19 @@ fn contact_request_signing_key<'a>(
     )
 }
 
-/// The incoming request a payment-channel fault was found on: its
-/// `encryptedPublicKey` and, for a request that names a key exchange, the
+/// The incoming request a payment-channel fault was found on, as completely as
+/// the drain read it: its `encryptedPublicKey`, its two key indices (the
+/// contact's sender key and our recipient key; for a request that names a key
+/// exchange, the markers it is recorded with) and, for such a request, the
 /// exchange's id. [`IdentityWallet::mark_contact_channel_broken`] marks the
-/// channel broken only while this is still the contact's incoming request.
+/// channel broken only while this is still the contact's incoming request, so a
+/// late fault on a request a newer one replaced (a corrected key index with the
+/// same ciphertext included) flags nothing.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct ChannelFaultRequest<'a> {
     pub(crate) encrypted_public_key: &'a [u8],
+    pub(crate) sender_key_index: u32,
+    pub(crate) recipient_key_index: u32,
     pub(crate) key_exchange_id: Option<Identifier>,
 }
 
@@ -3271,6 +3277,8 @@ impl ChannelFaultRequest<'_> {
     /// Whether `request` is the request the fault was found on.
     fn is(&self, request: &ContactRequest) -> bool {
         request.encrypted_public_key == self.encrypted_public_key
+            && request.sender_key_index == self.sender_key_index
+            && request.recipient_key_index == self.recipient_key_index
             && request.key_exchange_id == self.key_exchange_id
     }
 }
@@ -4563,6 +4571,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     // The request every fault this entry finds was found on
                     let raised_for = ChannelFaultRequest {
                         encrypted_public_key,
+                        sender_key_index: *contact_encryption_key_index,
+                        recipient_key_index: *our_decryption_key_index,
                         key_exchange_id: key_exchange.flatten(),
                     };
                     let recipient_widened = key_exchange.is_none()

@@ -8050,6 +8050,8 @@ mod tests {
         let incoming = public_request(&bob, &alice, 0);
         let raised_for = ChannelFaultRequest {
             encrypted_public_key: &incoming.encrypted_public_key,
+            sender_key_index: incoming.sender_key_index,
+            recipient_key_index: incoming.recipient_key_index,
             key_exchange_id: incoming.key_exchange_id,
         };
         let broken = |wallet: Arc<PlatformWallet>| async move {
@@ -8146,6 +8148,8 @@ mod tests {
                 &bob.id(),
                 ChannelFaultRequest {
                     encrypted_public_key: &old.encrypted_public_key,
+                    sender_key_index: old.sender_key_index,
+                    recipient_key_index: old.recipient_key_index,
                     key_exchange_id: old.key_exchange_id,
                 },
             )
@@ -8158,6 +8162,8 @@ mod tests {
                 &bob.id(),
                 ChannelFaultRequest {
                     encrypted_public_key: &newer.encrypted_public_key,
+                    sender_key_index: newer.sender_key_index,
+                    recipient_key_index: newer.recipient_key_index,
                     key_exchange_id: newer.key_exchange_id,
                 },
             )
@@ -8166,6 +8172,91 @@ mod tests {
             broken().await,
             "the current request's fault marks it broken"
         );
+    }
+
+    /// A classical request corrected by a newer one that keeps its ciphertext
+    /// and changes only a key index is another request: a late fault found on
+    /// the old request's key index does not mark the corrected request's
+    /// channel broken.
+    #[tokio::test]
+    async fn should_break_no_channel_for_a_fault_of_a_classical_request_corrected_in_its_key_index()
+    {
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let manager = manager_on(RecordingPersistence::attesting(
+            PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
+        ))
+        .await;
+        let wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
+        let wallet_id = wallet.wallet_id();
+        let old = public_request(&bob, &alice, 0);
+        let corrected = {
+            let mut request = old.clone();
+            request.sender_key_index = old.sender_key_index + 1;
+            request
+        };
+        assert_eq!(old.encrypted_public_key, corrected.encrypted_public_key);
+        assert_eq!(old.key_exchange_id, None);
+        {
+            let iw = wallet.identity();
+            let mut wm = iw.wallet_manager.write().await;
+            let managed = wm
+                .get_wallet_info_mut(&wallet_id)
+                .expect("wallet info")
+                .identity_manager
+                .managed_identity_mut(&alice.id())
+                .expect("Alice");
+            managed
+                .add_sent_contact_request(public_request(&alice, &bob, 0), &iw.persister)
+                .expect("sent request");
+            managed
+                .add_incoming_contact_request(old.clone(), &iw.persister)
+                .expect("incoming request");
+            managed
+                .established_contact_mut(&bob.id())
+                .expect("established")
+                .incoming_request = corrected.clone();
+        }
+        let broken = || async {
+            managed(&wallet, ALICE, |managed| {
+                managed
+                    .dashpay()
+                    .established_contacts()
+                    .get(&Identifier::from(BOB))
+                    .expect("established")
+                    .payment_channel_broken
+            })
+            .await
+        };
+        let dashpay = wallet.identity().dashpay();
+
+        dashpay
+            .mark_contact_channel_broken(
+                &alice.id(),
+                &bob.id(),
+                ChannelFaultRequest {
+                    encrypted_public_key: &old.encrypted_public_key,
+                    sender_key_index: old.sender_key_index,
+                    recipient_key_index: old.recipient_key_index,
+                    key_exchange_id: old.key_exchange_id,
+                },
+            )
+            .await;
+        assert!(!broken().await, "the fault of the old key index is dropped");
+
+        dashpay
+            .mark_contact_channel_broken(
+                &alice.id(),
+                &bob.id(),
+                ChannelFaultRequest {
+                    encrypted_public_key: &corrected.encrypted_public_key,
+                    sender_key_index: corrected.sender_key_index,
+                    recipient_key_index: corrected.recipient_key_index,
+                    key_exchange_id: corrected.key_exchange_id,
+                },
+            )
+            .await;
+        assert!(broken().await, "a fault of the corrected request marks it");
     }
 
     /// A handle taken before its wallet was removed and created again under
