@@ -108,6 +108,49 @@ mod document_permissions_tests {
                         "editorsRepin": { "roles": "@editors", "actions": ["replace"], "fields": ["rosterId"] }
                     }
                 },
+                "pass": {
+                    "type": "object",
+                    "documentsMutable": false,
+                    "canBeDeleted": false,
+                    "indices": [{
+                        "name": "byHolderAndHall",
+                        "properties": [{ "holderId": "asc" }, { "hall": "asc" }],
+                        "unique": true
+                    }],
+                    "properties": {
+                        "holderId": { "type": "identifier", "position": 0 },
+                        "hall": { "type": "string", "maxLength": 8, "position": 1 }
+                    },
+                    "required": ["holderId", "hall"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneMints": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] }
+                    }
+                },
+                "booking": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "hall": {
+                            "type": "string",
+                            "maxLength": 8,
+                            "position": 0,
+                            "refersTo": {
+                                "type": "permanentDocument",
+                                "documentType": "pass",
+                                "findBy": { "holderId": "$actorId", "hall": "." }
+                            }
+                        },
+                        "note": { "type": "string", "maxLength": 63, "position": 1 }
+                    },
+                    "required": ["hall", "note"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneBooks": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "editorsAnnotate": { "roles": "@editors", "actions": ["replace"], "fields": ["note"] }
+                    }
+                },
                 "page": {
                     "type": "object",
                     "documentsMutable": true,
@@ -610,6 +653,66 @@ mod document_permissions_tests {
                 .get("rosterId"),
             Some(&Value::Identifier(editors_roster.id().to_buffer()))
         );
+    }
+
+    /// A lookup keyed by `$actorId` finds a document of the identity signing, and on a type with
+    /// permissions another identity may sign a replace changing nothing else the key reads: the
+    /// lookup is made again for that signer, who must hold the document it finds.
+    #[tokio::test]
+    async fn should_find_a_lookup_keyed_by_the_actor_again_for_the_signer_of_each_replace() {
+        let mut setup = Setup::new().await;
+        let pass_of = |holder: Identifier| {
+            [
+                ("holderId", Value::Identifier(holder.to_buffer())),
+                ("hall", "A".into()),
+            ]
+        };
+        let (author_id, editor_id) = (setup.author.id, setup.editor.id);
+        let (_, result) = setup.create(Who::Author, "pass", &pass_of(author_id)).await;
+        assert_successful(&result, "the author's pass");
+        let (booking, result) = setup
+            .create(
+                Who::Author,
+                "booking",
+                &[("hall", "A".into()), ("note", "first".into())],
+            )
+            .await;
+        assert_successful(&result, "the author books with the author's pass");
+
+        let result = setup
+            .replace(
+                Who::Editor,
+                "booking",
+                &booking,
+                &[("note", "second".into())],
+            )
+            .await;
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::StateError(StateError::ReferencedEntityNotFoundError(_)),
+                ..
+            }] => {}
+            other => panic!("the editor holds no pass for the hall, got {other:?}"),
+        }
+        assert_eq!(
+            setup
+                .stored("booking", booking.id())
+                .expect("the booking")
+                .get("note"),
+            Some(&Value::from("first"))
+        );
+
+        let (_, result) = setup.create(Who::Editor, "pass", &pass_of(editor_id)).await;
+        assert_successful(&result, "the editor's pass");
+        let result = setup
+            .replace(
+                Who::Editor,
+                "booking",
+                &booking,
+                &[("note", "second".into())],
+            )
+            .await;
+        assert_successful(&result, "the editor holds a pass for the hall");
     }
 
     /// An editor changing the title, which no rule granting it covers, is refused before any
