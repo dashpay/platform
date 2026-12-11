@@ -651,14 +651,17 @@ class IdentityCredits internal constructor(
         var balance = 0L
         var nativeFailure: Throwable? = null
         // Set on the SDK's worker thread when native reports the build: the
-        // callback ran (`reportedAtBuild`), and what it threw, kept for after
-        // the call so it cannot stop the top-up.
+        // callback was entered (`reportedAtBuild`, set only once the outpoint
+        // is decoded, so a decoding failure leaves the after-call delivery
+        // in place), and what was thrown, kept for after the call so it
+        // cannot stop the top-up.
         val reportedAtBuild = AtomicBoolean(false)
         val buildCallbackFailure = AtomicReference<Throwable?>(null)
         val bridge = AssetLockBuiltBridge { raw ->
-            reportedAtBuild.set(true)
             try {
-                onAssetLockBuilt(AssetLockBuiltOutPoint.fromRawBytes(raw))
+                val built = AssetLockBuiltOutPoint.fromRawBytes(raw)
+                reportedAtBuild.set(true)
+                onAssetLockBuilt(built)
             } catch (e: Throwable) {
                 buildCallbackFailure.set(e)
             }
@@ -701,6 +704,14 @@ class IdentityCredits internal constructor(
             } catch (e: Throwable) {
                 throw nativeFailure?.withBestEffortSuppressed(e)
                     ?: handback("the asset lock built callback", e)
+            }
+        } else {
+            // Decoding the build-time outpoint failed and native returned
+            // none (a lock abandoned before send, code 93, clears it): the
+            // host never saw the lock, so the failure is not dropped.
+            buildCallbackFailure.get()?.let { e ->
+                throw nativeFailure?.withBestEffortSuppressed(e)
+                    ?: handback("the built asset lock's outpoint", e)
             }
         }
         nativeFailure?.let { throw it }

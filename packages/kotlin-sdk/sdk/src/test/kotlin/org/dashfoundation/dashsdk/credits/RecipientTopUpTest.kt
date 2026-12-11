@@ -57,6 +57,11 @@ class RecipientTopUpTest {
         val built: ByteArray? = null,
         /** Whether native reaches the build callback, as the JNI does. */
         val reportsAtBuild: Boolean = false,
+        /**
+         * What native writes to the outpoint output on return, when it differs
+         * from [built] (Rust clears it for a lock abandoned before send).
+         */
+        val returned: ByteArray? = built,
     ) : UnexpectedTopUpNative() {
         val calls = mutableListOf<List<Any>>()
 
@@ -76,7 +81,7 @@ class RecipientTopUpTest {
             calls += listOf("external", walletHandle, identityId, amountDuffs, accountIndex, coreSignerHandle, maxFeeDuffs)
             if (reportsAtBuild) built?.let { onAssetLockBuilt?.onAssetLockBuilt(it.copyOf()) }
             events += "native returns"
-            built?.copyInto(outOutpoint)
+            returned?.copyInto(outOutpoint)
             failure?.let { throw it }
             return 9_000L
         }
@@ -318,26 +323,82 @@ class RecipientTopUpTest {
     /**
      * A lock reported at build time and then removed before anything was
      * sent fails with code 93, which tells the host to drop its record.
+     * Rust clears the outpoint output for code 93, so the build-time
+     * callback is the only place the host sees this lock.
      */
     @Test
     fun shouldFailWithAbandonedBeforeSendAfterReportingTheBuild() = runTest {
+        val raw = ByteArray(36) { (it + 1).toByte() }
         val native = FakeNative(
             failure = DashSDKException(
                 DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 93,
                 "asset lock abandoned before it was sent",
             ),
-            built = ByteArray(36) { 1 },
+            built = raw,
             reportsAtBuild = true,
+            returned = ByteArray(36),
         )
         val reported = mutableListOf<ManagedPlatformWallet.AssetLockBuiltOutPoint>()
 
         val failure = runCatching {
             IdentityCredits(native = native)
-                .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) { reported += it }
+                .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) {
+                    reported += it
+                    native.events += "reported"
+                }
         }.exceptionOrNull()
 
-        assertTrue(failure is DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend)
-        assertEquals(1, reported.size)
+        assertTrue("$failure", failure is DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend)
+        assertEquals(listOf(ManagedPlatformWallet.AssetLockBuiltOutPoint.fromRawBytes(raw)), reported)
+        assertEquals("reported before native returns", listOf("reported", "native returns"), native.events)
+    }
+
+    /**
+     * An outpoint that cannot be decoded at build time never reaches the
+     * host there, so the outpoint native returns is still delivered after
+     * the call.
+     */
+    @Test
+    fun shouldDeliverTheReturnedOutpointWhenTheBuildTimeOneCannotBeDecoded() = runTest {
+        val raw = ByteArray(36) { (it + 1).toByte() }
+        val native = FakeNative(built = ByteArray(35), reportsAtBuild = true, returned = raw)
+        val reported = mutableListOf<ManagedPlatformWallet.AssetLockBuiltOutPoint>()
+
+        val balance = IdentityCredits(native = native)
+            .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) { reported += it }
+
+        assertEquals(9_000L, balance)
+        assertEquals(listOf(ManagedPlatformWallet.AssetLockBuiltOutPoint.fromRawBytes(raw)), reported)
+    }
+
+    /**
+     * A build-time decoding failure with no outpoint returned (a lock
+     * abandoned before send) is not dropped: the host never saw the lock.
+     */
+    @Test
+    fun shouldNotDropABuildTimeDecodingFailureWhenNoOutpointIsReturned() = runTest {
+        val native = FakeNative(
+            failure = DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 93,
+                "asset lock abandoned before it was sent",
+            ),
+            built = ByteArray(35),
+            reportsAtBuild = true,
+            returned = ByteArray(36),
+        )
+
+        val failure = runCatching {
+            IdentityCredits(native = native)
+                .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) {
+                    fail("nothing could be decoded")
+                }
+        }.exceptionOrNull()
+
+        assertTrue("$failure", failure is DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend)
+        // Coroutine stack-trace recovery may rethrow a copy whose cause is
+        // the original, which carries the suppressed decoding failure.
+        val suppressed = generateSequence(failure) { it.cause }.flatMap { it.suppressed.asSequence() }
+        assertTrue(suppressed.any { it is IllegalArgumentException })
     }
 
     @Test

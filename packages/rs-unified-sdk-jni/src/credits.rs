@@ -603,9 +603,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
         let built_global: Option<Box<GlobalRef>> = if on_asset_lock_built.is_null() {
             None
         } else {
+            // `NewGlobalRef` reports a failed allocation as a null reference,
+            // not as an error: refuse it before anything is built.
             match env.new_global_ref(&on_asset_lock_built) {
-                Ok(global) => Some(Box::new(global)),
-                Err(_) => {
+                Ok(global) if !global.as_obj().is_null() => Some(Box::new(global)),
+                _ => {
                     let _ = env.exception_clear();
                     throw_sdk_exception(env, 99, "NewGlobalRef(asset-lock-built bridge) failed");
                     return 0;

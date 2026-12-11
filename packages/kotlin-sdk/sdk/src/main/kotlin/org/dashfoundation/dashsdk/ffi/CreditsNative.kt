@@ -180,7 +180,9 @@ internal object CreditsNative {
      *
      * [outOutpoint] (36 bytes) receives the built lock's outpoint
      * (`txid[32] ‖ vout_le[4]`) on every outcome, before any exception is
-     * thrown; all zero means nothing was built.
+     * thrown. All zero means no lock is left to resume: either nothing was
+     * built, or the lock was built and then abandoned before send (code 93),
+     * in which case only [onAssetLockBuilt] saw its outpoint.
      *
      * [onAssetLockBuilt] (or null) receives the same outpoint as soon as the
      * lock is built, before its row is stored or it is broadcast, on the
