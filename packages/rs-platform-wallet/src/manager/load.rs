@@ -1880,7 +1880,23 @@ pub fn restore_account_address_pools(
         } else {
             GapRows::Available
         };
-        let outcome = restore_address_rows(pool, &key_source, entry.addresses, gap_rows);
+        // A contact's payment pool holds only the addresses its account's xpub derives. A
+        // store without the pool reset keeps an earlier xpub's rows beside the current
+        // one's, at the same indices or past them and in any order, so they are dropped
+        // here, before the pool's last-wins insert lets one replace the account's own row.
+        let rows = match (
+            entry.account_type,
+            wallet.accounts.account_of_type(entry.account_type),
+        ) {
+            (AccountType::DashpayExternalAccount { .. }, Some(account)) => {
+                let (rows, foreign) =
+                    rows_the_account_derives(account, entry.pool_type, entry.addresses);
+                stats.dropped += foreign;
+                rows
+            }
+            _ => entry.addresses,
+        };
+        let outcome = restore_address_rows(pool, &key_source, rows, gap_rows);
         stats.routed += outcome.restored;
         stats.dropped += outcome.refused;
         if let Some(highest_row) = outcome.highest_valid_index.filter(|row| {
@@ -1909,45 +1925,88 @@ pub fn restore_account_address_pools(
 /// what its pools record of the addresses `account` derives, or `None` when it records
 /// none of them and the caller builds a fresh pool.
 ///
-/// Each row `account` derives at its index ([`pool_derives_from`]'s check, row by row)
-/// keeps its state, used or reserved, so an address already handed out is never handed
-/// out again. A row it does not derive is one a store without the pool reset kept from an
-/// earlier xpub. It is replaced by the address `account` derives at that index, marked
-/// used: the wallet cannot tell whether that index was handed out under this xpub, so it
-/// is skipped, never issued. A row whose replacement cannot be derived (a hardened pool)
-/// makes the whole account unusable here, and the caller builds a fresh pool.
+/// A pool holds only the rows `account` derives ([`rows_the_account_derives`]): each of
+/// them keeps its state, used or reserved, so an address already handed out is never
+/// handed out again, and a row it does not derive, one a store without the pool reset
+/// kept from an earlier xpub, is dropped. Nothing is marked used that no row recorded as
+/// used: a pool that dropped rows is rebuilt from the rows it keeps through the restore a
+/// load runs ([`restore_address_rows`]), so it ends where the kept rows end, and the
+/// recipient, who watches past the addresses paid, watches the next one handed out.
 pub(crate) fn retired_account_for_rebuild(
     managed: &key_wallet::managed_account::ManagedCoreFundsAccount,
     account: &key_wallet::Account,
 ) -> Option<key_wallet::managed_account::ManagedCoreFundsAccount> {
     let mut kept = managed.clone();
+    let key_source = key_wallet::KeySource::Public(account.account_xpub);
     let mut derived_rows = 0usize;
     for pool in kept.managed_account_type_mut().address_pools_mut() {
-        let pool_type = pool.pool_type();
-        let foreign: Vec<(u32, key_wallet::bip32::DerivationPath)> = pool
-            .addresses()
-            .iter()
-            .filter(|(index, info)| {
-                !account
-                    .derive_address_at(pool_type, **index, None)
-                    .is_ok_and(|address| address.script_pubkey() == info.address.script_pubkey())
-            })
-            .map(|(index, info)| (*index, info.path.clone()))
-            .collect();
-        derived_rows += pool.addresses().len() - foreign.len();
-        for (index, path) in foreign {
-            let address = account.derive_address_at(pool_type, index, None).ok()?;
-            pool.insert(AddressInfo {
-                address,
-                public_key: None,
-                index,
-                path,
-                state: AddressState::Used,
-            })
-            .ok()?;
+        let rows: Vec<AddressInfo> = pool.addresses().values().cloned().collect();
+        let (rows, foreign) = rows_the_account_derives(account, pool.pool_type(), rows);
+        derived_rows += rows.len();
+        if foreign == 0 {
+            continue;
         }
+        let mut rebuilt = AddressPool::new_without_generation(
+            pool.base_path().clone(),
+            pool.pool_type(),
+            pool.gap_limit(),
+            pool.network(),
+        );
+        restore_address_rows(&mut rebuilt, &key_source, rows, GapRows::Used);
+        rebuilt.maintain_gap_limit(&key_source).ok()?;
+        *pool = rebuilt;
     }
     (derived_rows > 0).then_some(kept)
+}
+
+/// The rows of a contact's payment pool its account's xpub derives, one per index, and how
+/// many were dropped. A row is the account's when `account` derives its address at its
+/// index (compared by script, as the pool watches and pays to). A store without the pool
+/// reset can hold an earlier xpub's row at the same index as the current one's, in either
+/// order, so the choice is made here, never by the order rows arrive in: the account's row
+/// is kept, and of two rows the account derives at one index the one further along (used,
+/// then reserved, then available) is kept. A hardened pool, which derives nothing from an
+/// xpub, keeps its rows as they are.
+pub(crate) fn rows_the_account_derives(
+    account: &key_wallet::Account,
+    pool_type: AddressPoolType,
+    rows: Vec<AddressInfo>,
+) -> (Vec<AddressInfo>, usize) {
+    if pool_type == AddressPoolType::AbsentHardened {
+        return (rows, 0);
+    }
+    let total = rows.len();
+    let mut kept: BTreeMap<u32, AddressInfo> = BTreeMap::new();
+    for row in rows {
+        let derives = account
+            .derive_address_at(pool_type, row.index, None)
+            .is_ok_and(|address| address.script_pubkey() == row.address.script_pubkey());
+        if !derives {
+            continue;
+        }
+        match kept.entry(row.index) {
+            Entry::Vacant(slot) => {
+                slot.insert(row);
+            }
+            Entry::Occupied(mut held) => {
+                if issuance_rank(&row.state) > issuance_rank(&held.get().state) {
+                    held.insert(row);
+                }
+            }
+        }
+    }
+    let dropped = total - kept.len();
+    (kept.into_values().collect(), dropped)
+}
+
+/// How far an address has gone towards being paid, for choosing between two rows of one
+/// address: used, then reserved, then available.
+fn issuance_rank(state: &AddressState) -> u8 {
+    match state {
+        AddressState::Available => 0,
+        AddressState::Reserved { .. } => 1,
+        AddressState::Used => 2,
+    }
 }
 
 /// Whether every address in `pool` is the one `account` derives at its index.
@@ -2913,6 +2972,227 @@ mod address_pool_restore_tests {
             .next_address(Some(&contact_xpub))
             .expect("next payment address");
         assert_eq!(next, probe.addresses()[&(lost + 2)].address);
+    }
+
+    /// A contact's outbound account after the contact rotated to a new xpub: the wallet
+    /// holds the account and its managed account built from the current xpub, and an
+    /// earlier xpub of the contact derives the rows a store without the pool reset kept.
+    struct RotatedContact {
+        wallet: Wallet,
+        info: ManagedWalletInfo,
+        key: DashpayAccountKey,
+        account_type: AccountType,
+        current: key_wallet::Account,
+        earlier: key_wallet::Account,
+        pool_type: AddressPoolType,
+    }
+
+    fn rotated_contact() -> RotatedContact {
+        let (mut wallet, mut info) = wallet_and_info();
+        let key = DashpayAccountKey {
+            index: ChildIndex::ZERO,
+            user_identity_id: [0xAA; 32],
+            friend_identity_id: [0x01; 32],
+        };
+        let account_type = AccountType::DashpayExternalAccount {
+            index: key.index,
+            user_identity_id: key.user_identity_id,
+            friend_identity_id: key.friend_identity_id,
+        };
+        let xpub = |seed: u8| {
+            ExtendedPubKey::from_priv(
+                &ExtendedPrivKey::new_master(Network::Testnet, &[seed; 32]).expect("master"),
+            )
+        };
+        wallet
+            .add_account(account_type, Some(xpub(1)))
+            .expect("add the contact account");
+        let current = wallet
+            .accounts
+            .account_of_type(account_type)
+            .expect("contact account")
+            .clone();
+        let managed = ManagedCoreFundsAccount::from_account(&current).expect("managed account");
+        let pool_type = managed.managed_account_type().address_pools()[0].pool_type();
+        info.accounts
+            .insert_funds_bearing_account(managed)
+            .expect("register the managed contact account");
+        let earlier = key_wallet::Account::from_xpub(None, account_type, xpub(2), Network::Testnet)
+            .expect("the earlier xpub's account");
+        RotatedContact {
+            wallet,
+            info,
+            key,
+            account_type,
+            current,
+            earlier,
+            pool_type,
+        }
+    }
+
+    impl RotatedContact {
+        /// The rows `account`'s pool holds through `through`, as a host stored them.
+        fn rows_of(&self, account: &key_wallet::Account, through: u32) -> Vec<AddressInfo> {
+            let managed = ManagedCoreFundsAccount::from_account(account).expect("managed");
+            let mut pool = managed.managed_account_type().address_pools()[0].clone();
+            derive_through(
+                &mut pool,
+                &key_wallet::KeySource::Public(account.account_xpub),
+                through,
+            )
+            .expect("derive the rows");
+            pool.addresses().values().cloned().collect()
+        }
+
+        /// The current xpub's address at `index`.
+        fn current_address(&self, index: u32) -> dashcore::Address {
+            self.current
+                .derive_address_at(self.pool_type, index, None)
+                .expect("derive")
+        }
+
+        /// A load handing back `rows`, in that order.
+        fn restore(&mut self, rows: Vec<AddressInfo>) -> AddressPoolRestoreStats {
+            restore_account_address_pools(
+                &self.wallet,
+                &mut self.info,
+                vec![entry(self.account_type, self.pool_type, rows)],
+            )
+        }
+
+        /// The contact sweep's rebuild from the current xpub: the restored account
+        /// taken back, or a fresh one where nothing is taken back, as the registration
+        /// builds it.
+        fn rebuild(&self) -> ManagedCoreFundsAccount {
+            retired_account_for_rebuild(
+                &self.info.accounts.dashpay_external_accounts[&self.key],
+                &self.current,
+            )
+            .unwrap_or_else(|| {
+                ManagedCoreFundsAccount::from_account(&self.current).expect("fresh account")
+            })
+        }
+    }
+
+    /// After a rotation, a store without the pool reset hands back the current xpub's
+    /// rows 0 to 9 and the earlier xpub's rows 10 to 19. Once payments used 0 to 9, the
+    /// next address is the current xpub's index 10, inside the 10 addresses the
+    /// recipient watches past the last one paid, not 20 (dashpay/platform#6840, review of
+    /// b2d483e1, load.rs:1947).
+    #[test]
+    fn should_hand_out_the_next_address_the_recipient_watches_after_a_rotation() {
+        let mut contact = rotated_contact();
+        let mut rows = contact.rows_of(&contact.current.clone(), 9);
+        rows.extend(
+            contact
+                .rows_of(&contact.earlier.clone(), 19)
+                .into_iter()
+                .filter(|row| row.index >= 10),
+        );
+        contact.restore(rows);
+
+        let mut rebuilt = contact.rebuild();
+        for index in 0..10 {
+            assert!(rebuilt.mark_address_used(&contact.current_address(index)));
+        }
+        let next = rebuilt
+            .next_address(Some(&contact.current.account_xpub))
+            .expect("next payment address");
+
+        assert_eq!(next, contact.current_address(10));
+    }
+
+    /// A store that keeps both xpubs' rows at every index can hand them back with the
+    /// current xpub's row first at each: the address reserved for a withdrawal at index 0
+    /// survives the restart and is not handed out again, whatever the order
+    /// (dashpay/platform#6840, review of b2d483e1, load.rs:1950).
+    #[test]
+    fn should_keep_a_reservation_whatever_order_a_store_returns_tied_rows_in() {
+        let mut contact = rotated_contact();
+        let mut current = contact.rows_of(&contact.current.clone(), 9);
+        current[0].state = AddressState::Reserved { at: 1 };
+        let earlier = contact.rows_of(&contact.earlier.clone(), 9);
+        let rows = current
+            .into_iter()
+            .zip(earlier)
+            .flat_map(|(current, earlier)| [current, earlier])
+            .collect();
+        contact.restore(rows);
+
+        let mut rebuilt = contact.rebuild();
+        let next = rebuilt
+            .next_address(Some(&contact.current.account_xpub))
+            .expect("next payment address");
+
+        assert_ne!(next, contact.current_address(0), "the reservation stands");
+        assert_eq!(next, contact.current_address(1));
+    }
+
+    /// A withdrawal address handed out under the current xpub (index 0, used), then a
+    /// restart with the earlier xpub's rows kept at the same indices and past them, the
+    /// current row first at each tie, then the rebuild: the address handed out is not
+    /// handed out again, and the next one is the current xpub's next index
+    /// (dashpay/platform#6840, review of 8a96f38d, contacts.rs:779).
+    #[test]
+    fn should_not_hand_out_a_withdrawal_address_again_after_a_restart_and_rebuild() {
+        let mut contact = rotated_contact();
+        let mut current = contact.rows_of(&contact.current.clone(), 9);
+        current[0].state = AddressState::Used;
+        let earlier = contact.rows_of(&contact.earlier.clone(), 19);
+        let mut rows = Vec::new();
+        for row in earlier {
+            if let Some(current_row) = current.iter().find(|current| current.index == row.index) {
+                rows.push(current_row.clone());
+            }
+            rows.push(row);
+        }
+        contact.restore(rows);
+
+        let mut rebuilt = contact.rebuild();
+        let next = rebuilt
+            .next_address(Some(&contact.current.account_xpub))
+            .expect("next payment address");
+
+        assert_ne!(next, contact.current_address(0), "handed out once");
+        assert_eq!(next, contact.current_address(1));
+    }
+
+    /// A store that hands back every row it was given, the current xpub's alone, is
+    /// restored as it was saved: no row dropped, every state kept, and the rebuild takes
+    /// the pool back unchanged.
+    #[test]
+    fn should_restore_a_store_returning_every_row_it_was_given_as_saved() {
+        let mut contact = rotated_contact();
+        let mut rows = contact.rows_of(&contact.current.clone(), 14);
+        rows[0].state = AddressState::Used;
+        rows[1].state = AddressState::Reserved { at: 1 };
+        let saved = rows.clone();
+
+        let stats = contact.restore(rows);
+        assert_eq!(stats.dropped, 0, "{stats:?}");
+        let restored = contact.info.accounts.dashpay_external_accounts[&contact.key]
+            .managed_account_type()
+            .address_pools()[0]
+            .addresses()
+            .clone();
+        for row in &saved {
+            assert_eq!(restored[&row.index].address, row.address);
+            assert_eq!(restored[&row.index].state, row.state);
+        }
+
+        let rebuilt = contact.rebuild();
+        let taken_back = rebuilt.managed_account_type().address_pools()[0]
+            .addresses()
+            .clone();
+        assert_eq!(
+            taken_back.len(),
+            restored.len(),
+            "the pool taken back unchanged"
+        );
+        for (index, row) in &restored {
+            assert_eq!(taken_back[index].address, row.address);
+            assert_eq!(taken_back[index].state, row.state);
+        }
     }
 }
 
