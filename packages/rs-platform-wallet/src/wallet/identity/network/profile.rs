@@ -549,7 +549,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// durable: until it is, every sweep stores a fresh snapshot again,
     /// changed or not, since a refused store may still have been written in
     /// part, and an accepted one may still be lost by its flush.
+    ///
+    /// One sweep runs at a time per wallet: a call made while another is
+    /// running waits for it, then plans from the check times it left, so an
+    /// earlier sweep's answers never land after a later one's and move a
+    /// check time back.
     pub async fn sync_contact_profiles(&self) -> Result<u32, PlatformWalletError> {
+        let _turn = self.contact_profile_sync_turn.lock().await;
         let now_ms = crate::util::now_ms();
         let dashpay_contract = super::dashpay_contract()?;
 
@@ -1488,6 +1494,39 @@ mod tests {
             assert_eq!(sweep.sweep().await, 0);
             assert_eq!(sweep.stores(), before + 2, "nothing owed");
         }
+    }
+
+    /// A sweep started while another holds the wallet's turn waits for it,
+    /// then plans from the check time it left: the contact is not fetched
+    /// again within the window.
+    #[tokio::test]
+    async fn should_run_one_contact_profile_sweep_at_a_time() {
+        let sweep = Arc::new(ContactSweep::new(stale("Bob"), None, 0).await);
+        let turn = sweep.wallet.identity().contact_profile_sync_turn.clone();
+        let held = turn.lock().await;
+        let waiting = {
+            let sweep = Arc::clone(&sweep);
+            tokio::spawn(async move { sweep.sweep().await })
+        };
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(!waiting.is_finished(), "waits for the running sweep");
+        assert_eq!(sweep.cached().await, (Some(named("Bob")), false));
+
+        // The running sweep checks the contact, then gives the turn back.
+        {
+            let mut manager = sweep.wm.write().await;
+            let managed = manager
+                .get_wallet_info_mut(&sweep.wallet_id)
+                .unwrap()
+                .identity_manager
+                .managed_identity_mut(&sweep.owner)
+                .unwrap();
+            let (cache, _, _) = managed.dashpay_contact_profile_sync_mut();
+            cache.get_mut(&sweep.contact).unwrap().checked_at_ms = crate::util::now_ms();
+        }
+        drop(held);
+        assert_eq!(waiting.await.unwrap(), 0, "checked within the window");
+        assert_eq!(sweep.cached().await, (Some(named("Bob")), false));
     }
 
     /// An answer proved below the cached profile's proof does not revert it,

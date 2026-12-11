@@ -1208,6 +1208,7 @@ impl PlatformWallet {
             ),
             document_erase_gate: Default::default(),
             dpns_operation_gate: Default::default(),
+            contact_profile_sync_turn: Default::default(),
             dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
             #[cfg(feature = "shielded")]
             contact_shielded_addresses: super::shielded::ContactShieldedAddresses::new(Arc::clone(

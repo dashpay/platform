@@ -34,6 +34,15 @@
   from a contract of protocol version 16 shows the names, so a client that
   switches on `"integer"` to find integer fields has to take the eight names
   too. Protocol version 15 and below are unchanged, and refuse the names.
+- **platform-wallet (breaking):** a contact's DashPay profile is refetched
+  once a minute, where it was once an hour, and stored when it changed; a
+  store that fails or is not confirmed durable is retried on every sweep
+  until one is.
+  A cached contact profile is not replaced by an answer proved at a lower
+  block height within a session. `ManagedIdentity::dashpay_contact_profiles_mut`
+  is removed: to restore cached contact profiles, pass each
+  `(contact_id, entry)` to `ManagedIdentity::restore_dashpay_contact_profile`,
+  which also keeps the profile's proof height in step with it.
 - **platform-wallet (breaking):** a new identity registers the keys the
   wallet decides from the network's proved protocol version: the SDK's four
   ML_DSA_65 keys (`dash_sdk::platform::identity_keys::derive_new_identity_keys`)
