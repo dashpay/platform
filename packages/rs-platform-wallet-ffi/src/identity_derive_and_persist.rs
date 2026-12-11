@@ -610,7 +610,7 @@ mod tests {
                     &mut out,
                 )
             };
-            assert_ne!(rc.code, PlatformWalletFFIResultCode::Success);
+            assert_eq!(rc.code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
             assert!(out.items.is_null());
             assert_eq!(out.count, 0);
             let capture = unsafe { Box::from_raw(capture) };

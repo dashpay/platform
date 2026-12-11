@@ -14,7 +14,7 @@ use key_wallet::account::derivation::AccountDerivation;
 use key_wallet::account::StandardAccountType;
 use key_wallet::bip32::{ChildIndex, ExtendedPrivKey, ExtendedPubKey};
 use key_wallet::managed_account::address_pool::AddressPoolType;
-use key_wallet::wallet::root_extended_keys::RootExtendedPrivKey;
+use key_wallet::wallet::root_extended_keys::{RootExtendedPrivKey, RootExtendedPubKey};
 use key_wallet::{Account, AccountType, Mnemonic, Wallet};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -40,7 +40,10 @@ pub fn wallet_id_for_mnemonic(
 /// where no wallet is at hand to compare an account key with: a resolver
 /// mapped to the wrong wallet, or one that returns a stale passphrase, gives
 /// another wallet's seed, whose keys would be stored as this wallet's.
-/// Refused as [`PlatformWalletError::SeedMismatch`].
+/// Refused as [`PlatformWalletError::InvalidParameter`].
+///
+/// The id is the one the seed has on `network` or the one it had before ids
+/// were scoped to a network ([`root_key_is_of_wallet`]).
 pub fn seed_of_wallet_for_mnemonic(
     mnemonic: &str,
     passphrase: &str,
@@ -48,12 +51,30 @@ pub fn seed_of_wallet_for_mnemonic(
     wallet_id: &WalletId,
 ) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
     let seed = seed_for_mnemonic(mnemonic, passphrase)?;
-    if wallet_id_for_seed(&seed, network)? != *wallet_id {
-        return Err(PlatformWalletError::SeedMismatch {
-            wallet_id: hex::encode(wallet_id),
-        });
+    let root = RootExtendedPrivKey::new_master(&*seed).map_err(key_derivation)?;
+    if !root_key_is_of_wallet(&root.to_root_extended_pub_key(), network, wallet_id) {
+        return Err(PlatformWalletError::InvalidParameter(format!(
+            "the mnemonic and passphrase are not those of wallet {} on {network}",
+            hex::encode(wallet_id)
+        )));
     }
     Ok(seed)
+}
+
+/// Whether `wallet_id` is the id of the wallet whose root public key is
+/// `root`, on `network`.
+///
+/// A wallet keeps the id it was created with. Ids are scoped to the network
+/// now; a wallet created before that, and restored since, still has the id of
+/// its root key alone, so both are its id. The scoped id of another network is
+/// not.
+pub(crate) fn root_key_is_of_wallet(
+    root: &RootExtendedPubKey,
+    network: Network,
+    wallet_id: &WalletId,
+) -> bool {
+    *wallet_id == Wallet::compute_wallet_id_from_root_extended_pub_key(root, Some(network))
+        || *wallet_id == Wallet::compute_wallet_id_from_root_extended_pub_key(root, None)
 }
 
 /// The id the manager gives the wallet of `seed` on `network`.
@@ -229,9 +250,31 @@ mod tests {
         ] {
             assert!(matches!(
                 seed_of_wallet_for_mnemonic(phrase, passphrase, network, &id),
-                Err(PlatformWalletError::SeedMismatch { .. })
+                Err(PlatformWalletError::InvalidParameter(_))
             ));
         }
+    }
+
+    /// A wallet created before ids were scoped to a network keeps the id of
+    /// its root key alone, on every network.
+    #[test]
+    fn should_give_the_seed_to_a_wallet_with_the_id_it_had_before_network_scoping() {
+        let seed = seed_for_mnemonic(ENGLISH, "TREZOR").unwrap();
+        let root = RootExtendedPrivKey::new_master(&*seed).unwrap();
+        let legacy = Wallet::compute_wallet_id_from_root_extended_pub_key(
+            &root.to_root_extended_pub_key(),
+            None,
+        );
+        for network in [Network::Mainnet, Network::Testnet] {
+            assert_eq!(
+                seed_of_wallet_for_mnemonic(ENGLISH, "TREZOR", network, &legacy).unwrap()[..],
+                seed[..]
+            );
+        }
+        assert!(matches!(
+            seed_of_wallet_for_mnemonic(ENGLISH, "", Network::Testnet, &legacy),
+            Err(PlatformWalletError::InvalidParameter(_))
+        ));
     }
 
     #[test]
