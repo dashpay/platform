@@ -156,6 +156,70 @@ describe('DataContract: permissions (v16)', () => {
     });
   });
 
+  describe('a property named __proto__', () => {
+    // An object literal would set the prototype; JSON.parse makes it an own key, as a
+    // contract read from JSON holds it
+    const protoContract = () => {
+      const version = new PlatformVersion(16);
+      const tagged = JSON.parse(`{
+        "type": "object",
+        "documentsMutable": false,
+        "canBeDeleted": true,
+        "indices": [
+          { "name": "byIdentity", "properties": [{ "identityId": "asc" }], "unique": true },
+          { "name": "byProto", "properties": [{ "__proto__": "asc" }], "countable": "countable" }
+        ],
+        "properties": {
+          "identityId": ${JSON.stringify(identifierProperty(0))},
+          "__proto__": { "type": "string", "maxLength": 8, "position": 1 }
+        },
+        "required": ["identityId", "__proto__"],
+        "additionalProperties": false,
+        "permissions": {
+          "anyoneCreates": {
+            "roles": "$authenticated",
+            "actions": ["create"],
+            "fields": ["*"],
+            "when": { "equal": [{ "countOf": ["member", { "__proto__": { "const": "x" } }] }, 0] }
+          }
+        }
+      }`);
+      const role = JSON.parse(`{
+        "$formatVersion": "0",
+        "documentType": "member",
+        "findBy": { "identityId": "$actorId" },
+        "where": { "__proto__": { "const": "x" } }
+      }`);
+      const base = new wasm.DataContract({
+        ownerId,
+        identityNonce: BigInt(2),
+        schemas: { member: schemas.member },
+        definitions: null,
+        fullValidation: false,
+        platformVersion: version,
+      });
+      const json = base.toJSON(version);
+      json.config = { ...json.config, $formatVersion: '3', roles: { tagged: role } };
+      json.documentSchemas = { member: tagged };
+      return wasm.DataContract.fromJSON(json, false, version);
+    };
+
+    it('should keep it as an own key of a condition and of a role', () => {
+      const contract = protoContract();
+
+      const [rule] = contract.documentTypePermissions('member').rules;
+      const filter = rule.when.equal[0].countOf[1];
+      expect(Object.keys(filter)).to.deep.equal(['__proto__']);
+      expect(Object.getOwnPropertyDescriptor(filter, '__proto__')?.value)
+        .to.deep.equal({ const: 'x' });
+
+      const { where } = contract.config.roles.tagged;
+      expect(Object.keys(where)).to.deep.equal(['__proto__']);
+      expect(Object.getOwnPropertyDescriptor(where, '__proto__')?.value)
+        .to.deep.equal({ const: 'x' });
+    });
+  });
+
   describe('config.roles', () => {
     it('should read the shared roles as declared, with their format version', () => {
       const contract = buildContract();

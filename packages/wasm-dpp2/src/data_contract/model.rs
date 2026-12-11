@@ -853,7 +853,9 @@ impl DataContractWasm {
             .config()
             .to_object()
             .map_err(|e| WasmDppError::serialization(format!("config: {}", e)))?;
-        let js_value = serialization::platform_value_to_object(&value)?;
+        // A role names the properties of its membership type as keys, which may be any
+        // property name
+        let js_value = serialization::platform_value_to_object_with_own_keys(&value)?;
         Ok(js_value.into())
     }
 
