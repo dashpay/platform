@@ -364,9 +364,7 @@ mod document_permissions_tests {
             document: &Document,
             changes: &[(&str, Value)],
         ) -> StateTransitionsProcessingResult {
-            // A replace carries the type's properties only, never the listing
             let mut replaced = document.clone();
-            replaced.properties_mut().remove("$price");
             for (property, value) in changes {
                 replaced.set(property, value.clone());
             }
