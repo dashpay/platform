@@ -207,6 +207,9 @@ struct Case {
     admitted: BTreeSet<String>,
     moderator_fields: BTreeSet<String>,
     barred: bool,
+    /// The time and heights a replace stamps as `$updatedAt`, `$updatedAtBlockHeight` and
+    /// `$updatedAtCoreBlockHeight`, where its type requires them.
+    written_stamps: (Option<u64>, Option<u64>, Option<u32>),
 }
 
 impl Case {
@@ -219,6 +222,7 @@ impl Case {
             admitted: BTreeSet::new(),
             moderator_fields: BTreeSet::new(),
             barred: false,
+            written_stamps: (None, None, None),
         }
     }
 
@@ -231,6 +235,7 @@ impl Case {
             admitted: BTreeSet::new(),
             moderator_fields: BTreeSet::new(),
             barred: false,
+            written_stamps: (None, None, None),
         }
     }
 
@@ -243,6 +248,7 @@ impl Case {
             admitted: BTreeSet::new(),
             moderator_fields: BTreeSet::new(),
             barred: false,
+            written_stamps: (None, None, None),
         }
     }
 
@@ -302,6 +308,9 @@ impl Case {
                 Some(stored) => StoredVersion::of_document(stored),
                 None => StoredVersion::Absent,
             }),
+            updated_at: self.written_stamps.0,
+            updated_at_block_height: self.written_stamps.1,
+            updated_at_core_block_height: self.written_stamps.2,
             ..Default::default()
         };
         let request = AuthorizationRequest {
@@ -655,6 +664,11 @@ fn should_refuse_before_reads_only_what_no_rule_could_permit() {
 /// A priced item: its owner edits, a curator edits its notes, and the owner reprices it only
 /// while it is not flagged.
 fn shop(price_rule: serde_json::Value) -> DataContract {
+    contract(json!({ "item": shop_item(price_rule) }))
+}
+
+/// The schema of [`shop`]'s item.
+fn shop_item(price_rule: serde_json::Value) -> serde_json::Value {
     let mut item = json!({
         "type": "object",
         "documentsMutable": true,
@@ -677,7 +691,7 @@ fn shop(price_rule: serde_json::Value) -> DataContract {
     if !price_rule.is_null() {
         item["permissions"]["ownerPrices"] = price_rule;
     }
-    contract(json!({ "item": item }))
+    item
 }
 
 fn item(flagged: bool, notes: &str, price: Option<u64>) -> BTreeMap<String, Value> {
@@ -779,6 +793,81 @@ fn should_keep_a_listing_unless_the_actor_may_reprice_the_stored_item() {
         ),
         PriceEffect::Dropped
     );
+}
+
+/// The `update_price` a replace of a listed item stands for writes what a price update sent in
+/// its place would: the next revision, and the update time and heights the replace stamps. Its
+/// rule reads them as `$revision`, `$updatedAt` and its heights, and the stored item's through
+/// `$old.`, so a grant that has run out at the price update's revision, time or height keeps
+/// the listing.
+#[test]
+fn should_judge_a_listing_by_the_revision_and_height_a_price_update_would_write() {
+    let shop_repricing_when = |when: serde_json::Value| {
+        let mut item =
+            shop_item(json!({ "roles": "$owner", "actions": ["update_price"], "when": when }));
+        let required = item["required"]
+            .as_array_mut()
+            .expect("the item's required properties");
+        for stamp in [
+            "$updatedAt",
+            "$updatedAtBlockHeight",
+            "$updatedAtCoreBlockHeight",
+        ] {
+            required.push(json!(stamp));
+        }
+        contract(json!({ "item": item }))
+    };
+    let listed = stored_document(AUTHOR, item(false, "a", Some(500)));
+    let replace = || {
+        let mut replace = Case::replace(AUTHOR, listed.clone(), item(false, "b", None));
+        replace.written_stamps = (Some(1_000), Some(10), Some(20));
+        replace
+    };
+    for (when, effect) in [
+        (
+            json!({ "lessThanOrEqual": ["$revision", 1] }),
+            PriceEffect::Kept,
+        ),
+        (json!({ "equal": ["$revision", 2] }), PriceEffect::Dropped),
+        (
+            json!({ "equal": ["$old.$revision", 1] }),
+            PriceEffect::Dropped,
+        ),
+        (
+            json!({ "lessThan": ["$updatedAtBlockHeight", 10] }),
+            PriceEffect::Kept,
+        ),
+        (
+            json!({ "equal": ["$updatedAtBlockHeight", 10] }),
+            PriceEffect::Dropped,
+        ),
+        (
+            json!({ "lessThan": ["$updatedAt", 1_000] }),
+            PriceEffect::Kept,
+        ),
+        (
+            json!({ "equal": ["$updatedAt", 1_000] }),
+            PriceEffect::Dropped,
+        ),
+        (
+            json!({ "lessThan": ["$updatedAtCoreBlockHeight", 20] }),
+            PriceEffect::Kept,
+        ),
+        (
+            json!({ "equal": ["$updatedAtCoreBlockHeight", 20] }),
+            PriceEffect::Dropped,
+        ),
+    ] {
+        assert_eq!(
+            price_effect(
+                &shop_repricing_when(when.clone()),
+                replace(),
+                &mut Resolver::with_members()
+            ),
+            effect,
+            "{when}"
+        );
+    }
 }
 
 /// The second decision on a listing reads the totals before the replace, apart from the

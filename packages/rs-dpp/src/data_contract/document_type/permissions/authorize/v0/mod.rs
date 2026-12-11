@@ -244,7 +244,9 @@ impl DocumentPermissions {
     /// What a permitted replace does to the price of the document it replaces: nothing for one
     /// not listed; for a listed one, the price is dropped only when an `update_price` of the
     /// stored document by the same actor, sent at this point, would be permitted, its `when`
-    /// reading the stored document and the totals before the replace.
+    /// reading the stored document and the totals before the replace. The system values it
+    /// reads are those that price update would write: the next revision, and the update time
+    /// and heights the replace stamps; `$old.` reads the stored document's.
     fn price_effect_v0<R>(
         &self,
         request: &AuthorizationRequest<'_>,
@@ -269,10 +271,21 @@ impl DocumentPermissions {
             Value::from(properties.clone()),
         );
         let stored_system = StoredSystemValues::of_document(stored);
+        let written = stored_system.as_written();
         let system = DocumentSystemValues {
             actor_id: Some(request.actor_id),
             stored: Some(StoredVersion::without_properties(stored_system.clone())),
-            ..stored_system.as_written()
+            revision: written.revision.map(|revision| revision.saturating_add(1)),
+            updated_at: request.system.updated_at.or(written.updated_at),
+            updated_at_block_height: request
+                .system
+                .updated_at_block_height
+                .or(written.updated_at_block_height),
+            updated_at_core_block_height: request
+                .system
+                .updated_at_core_block_height
+                .or(written.updated_at_core_block_height),
+            ..written
         };
         let judged = Judged {
             actor_id: request.actor_id,
