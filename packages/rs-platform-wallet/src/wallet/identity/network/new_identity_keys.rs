@@ -79,23 +79,30 @@ pub fn key_exchange_key(
     let key_type = KeyType::ML_KEM_768_ECDH_P384;
     let derived = derive_identity_key_from_seed(seed, network, key_type, identity_index, key_id)?;
     Ok(NewIdentityKey {
-        key: IdentityPublicKeyV0 {
-            id: key_id,
-            purpose: Purpose::DECRYPTION,
-            security_level: SecurityLevel::MEDIUM,
-            contract_bounds: Some(ContractBounds::SingleContractDocumentType {
-                id: SystemDataContract::KeyExchange.id(),
-                document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
-            }),
-            key_type,
-            read_only: false,
-            data: derived.public_key_data.into(),
-            disabled_at: None,
-        }
-        .into(),
+        key: key_exchange_public_key(key_id, derived.public_key_data),
         private_key: derived.private_key,
         derivation_path: identity_key_derivation_path(network, key_type, identity_index, key_id)?,
     })
+}
+
+/// The key a key exchange is written to, at `key_id`, with the public key `data`: an
+/// `ML_KEM_768_ECDH_P384` DECRYPTION key, MEDIUM, bound to the key exchange contract's
+/// `keyExchange` type. The one place its role is written down.
+fn key_exchange_public_key(key_id: KeyID, data: Vec<u8>) -> IdentityPublicKey {
+    IdentityPublicKeyV0 {
+        id: key_id,
+        purpose: Purpose::DECRYPTION,
+        security_level: SecurityLevel::MEDIUM,
+        contract_bounds: Some(ContractBounds::SingleContractDocumentType {
+            id: SystemDataContract::KeyExchange.id(),
+            document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+        }),
+        key_type: KeyType::ML_KEM_768_ECDH_P384,
+        read_only: false,
+        data: data.into(),
+        disabled_at: None,
+    }
+    .into()
 }
 
 /// Whether a network at protocol version `network_version` has the key exchange contract, read
@@ -629,23 +636,17 @@ impl IdentityWallet {
     /// type is refused ([`PlatformWalletError::IdentityKeysNeedNewerSdkVersion`]). Reads no
     /// seed, so a host asks this before it unlocks the mnemonic: the pin is then what has to
     /// change, not the unlock. The rule is the one every new key is held to
-    /// (`refuse_keys_the_sdk_cannot_build`), applied to a key of the type and bounds the slot
-    /// takes, derived from a fixed seed as the funding minimum derives its keys.
+    /// (`refuse_keys_the_sdk_cannot_build`), applied to a key of the type, role and bounds the
+    /// slot takes. Its bytes are left empty: the rule reads the key's type and bounds, not its
+    /// data, so nothing is derived.
     pub fn refuse_if_sdk_cannot_add_key_exchange_key(
         &self,
         slot: &KeyExchangeKeySlot,
     ) -> Result<(), PlatformWalletError> {
-        let probe = key_exchange_key(
-            &FUNDING_MINIMUM_SEED,
-            self.sdk.network,
-            slot.identity_index,
-            slot.key_id,
-        )
-        .map_err(PlatformWalletError::before_dispatch)?;
         refuse_keys_the_sdk_cannot_build(
             self.sdk.version().protocol_version,
             slot.network_version,
-            [&probe.key],
+            [&key_exchange_public_key(slot.key_id, Vec::new())],
         )
     }
 
