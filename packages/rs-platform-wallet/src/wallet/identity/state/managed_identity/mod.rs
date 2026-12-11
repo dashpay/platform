@@ -9,7 +9,9 @@ mod dashpay;
 mod identity_ops;
 mod sync;
 
-pub(crate) use contact_requests::{freshness, predates, SentContactRequestOutcome};
+pub(crate) use contact_requests::{
+    freshness, is_same_request, predates, SentContactRequestOutcome,
+};
 pub use dashpay::{DashPayState, PrivateContact};
 pub(crate) use identity_ops::with_raised_limits;
 
