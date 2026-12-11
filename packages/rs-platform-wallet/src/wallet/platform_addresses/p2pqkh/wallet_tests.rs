@@ -1343,6 +1343,13 @@ async fn should_look_up_no_p2pqkh_address_until_the_network_has_the_address_type
         "{refusal:?}"
     );
     assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
+
+    // With no address to look up there is nothing to refuse, and nothing is asked.
+    let nothing = platform
+        .refresh_p2pqkh_addresses([])
+        .await
+        .expect("no address, no question");
+    assert!(nothing.p2pqkh_addresses.is_empty());
 }
 
 /// Holding the addresses does not wait for the network: a wallet on a network without the

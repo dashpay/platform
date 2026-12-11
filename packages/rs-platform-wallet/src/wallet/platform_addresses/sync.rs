@@ -206,15 +206,22 @@ impl PlatformAddressWallet {
     ) -> Result<AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>, PlatformWalletError>
     {
         // The wallet's `P2pqkh` addresses join the pass only on a network that
-        // has the address type (`p2pqkh_addresses_active`). Until then they
-        // are dormant, and the pass is the one a wallet without them makes:
-        // a node of such a network refuses a query that names one. Asked
-        // before the provider lock is taken, as it may ask the network, and
-        // only of a wallet that holds such an address, so a wallet without
-        // any asks nothing more than it did. A question that fails fails the
-        // pass: it is not taken as a network without the type.
+        // has the address type (`p2pqkh_addresses_on_network`). Until then
+        // they are dormant, and the pass is the one a wallet without them
+        // makes: a node of such a network refuses a query that names one.
+        // It is the network's version that decides, not what this SDK can
+        // build: an SDK pinned below the version still reads what the
+        // network holds at its addresses. Asked before the provider lock is
+        // taken, as it may ask the network, and only of a wallet that holds
+        // such an address, so a wallet without any asks nothing more than it
+        // did. A question that fails fails the pass: it is not taken as a
+        // network without the type.
+        //
+        // A book that was empty here stays out of the pass as well: an
+        // address derived between this and the copy below was not asked
+        // about, and the next pass asks.
         let holds_p2pqkh_addresses = !self.p2pqkh_book().is_empty();
-        let p2pqkh_dormant = holds_p2pqkh_addresses && !self.p2pqkh_addresses_active().await?;
+        let p2pqkh_joins = holds_p2pqkh_addresses && self.p2pqkh_addresses_on_network().await?;
 
         let mut guard = self.provider.write().await;
         let provider = guard.as_mut().ok_or_else(|| {
@@ -240,14 +247,20 @@ impl PlatformAddressWallet {
         // (`config_for`). An address derived while the pass runs is not
         // asked for, has no state after it, and so has the next pass scan.
         //
-        // A dormant book joins as an empty one: no address of it is asked
-        // for, and it forces no scan.
-        let p2pqkh = if p2pqkh_dormant {
-            P2pqkhAddressBook::default()
-        } else {
-            self.p2pqkh_book().clone()
+        // A book that stays out joins as an empty one: no address of it is
+        // asked for, and it forces no scan. The generation is read under
+        // the guard the copy is made under, so a state that comes into the
+        // book after the copy is one the pass is known not to have covered.
+        let (p2pqkh, began_at) = {
+            let book = self.p2pqkh_book();
+            let began_at = book.brought_in();
+            let joining = if p2pqkh_joins {
+                book.clone()
+            } else {
+                P2pqkhAddressBook::default()
+            };
+            (joining, began_at)
         };
-        let began_at = self.p2pqkh_book().brought_in();
         let config = config_for(config, &p2pqkh, provider.last_sync_height());
         let mut both = ScanProvider::new(provider, p2pqkh);
         let result = pass(&mut both, config, last_sync_timestamp).await?;
@@ -257,7 +270,7 @@ impl PlatformAddressWallet {
         // of them, so it does not leave their states current up to its
         // cursor (`P2pqkhAddressBook::is_current_up_to`): the first pass
         // they join scans the tree for them.
-        if p2pqkh_dormant {
+        if !p2pqkh_joins {
             p2pqkh.complete = false;
         }
 

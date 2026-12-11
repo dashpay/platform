@@ -30,7 +30,9 @@ use dash_sdk::platform::address_sync::{
     AddressFunds, AddressProvider, AddressSyncConfig, AddressSyncResult,
 };
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
+use dash_sdk::SdkBuilder;
 use dpp::address_funds::PlatformAddress;
+use dpp::version::PlatformVersion;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
@@ -1716,4 +1718,45 @@ async fn should_leave_p2pqkh_addresses_out_of_a_pass_until_the_network_has_the_a
     assert_eq!(asked_for, held.len());
     assert_eq!(platform.p2pqkh_balance().proven, 70);
     assert!(follows_changes(&wallet).await);
+}
+
+/// The balance sync goes by the network's version, not by what the wallet's SDK can build: a
+/// wallet whose SDK is pinned below the version of the address type, on a network a verified
+/// answer shows at it, has its `P2pqkh` addresses scanned, so credits paid to one show in
+/// its balance. (It builds nothing that names one: `p2pqkh_addresses_active` is `false`.)
+#[tokio::test]
+async fn should_scan_p2pqkh_addresses_with_an_sdk_pinned_below_their_version_once_the_network_has_them(
+) {
+    let since = PlatformAddress::P2pqkh(Default::default()).initial_protocol_version();
+    let pinned_below = PlatformVersion::get(since - 1).expect("the version before is known");
+    let sdk = SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .with_version(pinned_below)
+        .build()
+        .expect("mock sdk");
+    sdk.mock_verified_protocol_version(since)
+        .expect("a mock SDK takes a verified version");
+    let (_, wallet, _store) = registered_wallet_and_manager_on(sdk).await;
+    let platform = wallet.platform();
+    let held = platform.p2pqkh_addresses().len();
+    assert!(held > 0);
+    assert!(!platform
+        .p2pqkh_addresses_active()
+        .await
+        .expect("a pinned SDK asks nothing"));
+
+    let mut asked_for = 0;
+    platform
+        .run_pass(None, async |provider, config, _| {
+            assert!(config.is_some_and(|config| config.force_full_scan));
+            asked_for = provider
+                .pending_addresses()
+                .filter(|(_, address)| address.is_p2pqkh())
+                .count();
+            scan_finding_the_first_of_each_kind(provider).await
+        })
+        .await
+        .expect("the pass ends well");
+    assert_eq!(asked_for, held);
+    assert!(platform.p2pqkh_balance().proven > 0);
 }

@@ -129,6 +129,10 @@ impl PlatformAddressWallet {
                 "{foreign} is not a P2PQKH address this wallet holds; no address was looked up"
             )));
         }
+        // Nothing to look up asks nothing, of the network's version either.
+        if addresses.is_empty() {
+            return Ok(PlatformAddressChangeSet::default());
+        }
         self.require_p2pqkh_addresses_active("no P2PQKH address was looked up")
             .await?;
 
@@ -181,8 +185,9 @@ impl PlatformAddressWallet {
     /// The wallet may hold such addresses on any network: it derives them from its seed, with
     /// no question to the network, when it is registered and whenever it is handed the seed
     /// ([`derive_p2pqkh_addresses`](Self::derive_p2pqkh_addresses)). While this is `false`
-    /// they are dormant: the balance sync leaves them out, no receive address is offered, no
-    /// lookup names one and no transfer spends from or pays to one. A node of a network
+    /// no receive address is offered, no lookup names one and no transfer spends from or pays to
+    /// one. The balance sync goes by the network alone: it leaves them out while the network
+    /// is below the version, and covers them from then on, also with an SDK pinned below it. A node of a network
     /// without the type refuses a request that names such an address, and credits sent to one
     /// could not arrive. Once the network has the type they are used with no seed and no call
     /// of the host's: the next sync pass scans for them.
@@ -200,6 +205,21 @@ impl PlatformAddressWallet {
         Ok(self
             .sdk
             .can_use_protocol_version(p2pqkh_addresses_since())
+            .await?)
+    }
+
+    /// Whether the network the wallet is on has `P2pqkh` addresses, whatever this SDK can
+    /// build: `false` only when a verified answer shows the network below the version they
+    /// exist from (`Sdk::network_proven_below`, which asks an SDK pinned below the version
+    /// too). It is what the balance sync goes by, as reading what the network holds at an
+    /// address needs nothing built.
+    ///
+    /// # Errors
+    /// The SDK's error when the network had to be asked and the query failed.
+    pub(crate) async fn p2pqkh_addresses_on_network(&self) -> Result<bool, PlatformWalletError> {
+        Ok(!self
+            .sdk
+            .network_proven_below(p2pqkh_addresses_since())
             .await?)
     }
 
