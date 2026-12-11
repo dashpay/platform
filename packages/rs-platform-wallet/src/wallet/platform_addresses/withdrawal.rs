@@ -23,7 +23,7 @@ use dpp::withdrawal::{
 use super::transfer::{candidates_by_witness_kind, counts_per_kind, AutoSelectCandidates};
 use super::{address_lookup_batches, checked_sum_credits, saturating_sum_credits, InputSelection};
 use crate::error::promote_address_nonce_error_or_sdk;
-use crate::wallet::identity::network::{stored_input_key_refusal, NoStoredKeyAddressSigner};
+use crate::wallet::identity::network::NoStoredKeyAddressSigner;
 use crate::wallet::PlatformAddressWallet;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
@@ -236,7 +236,7 @@ impl PlatformAddressWallet {
                     .await
                     .map_err(|error| {
                         if address_signer.refused_a_stored_key() {
-                            stored_input_key_refusal()
+                            stored_input_key_withdrawal_refusal()
                         } else {
                             promote_address_nonce_error_or_sdk(error)
                         }
@@ -987,6 +987,19 @@ fn withdrawal_size_with_full_witnesses(
                 "could not work out the size of the withdrawal: {e}"
             ))
         })
+}
+
+/// The refusal of an automatic withdrawal whose address signer asked to store an input's
+/// public key ([`NoStoredKeyAddressSigner`]), made before anything was sent.
+fn stored_input_key_withdrawal_refusal() -> PlatformWalletError {
+    PlatformWalletError::AddressOperation(
+        "The address signer asked Platform to store an input's public key, which costs more \
+         than the fee automatic input selection leaves on the paying input; nothing was sent. \
+         Sign without storing keys, or name the inputs and their amounts, leaving the input \
+         the fee strategy deducts from the cost of storing the key."
+            .to_string(),
+    )
+    .before_dispatch()
 }
 
 /// A set of addresses one withdrawal can spend from together: the addresses with their
