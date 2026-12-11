@@ -558,10 +558,14 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 ///
 /// `on_asset_lock_built` (optional, `NULL` for none) receives the same
 /// outpoint as soon as the lock is built, before its row is stored or it is
-/// broadcast, so a host can record a top-up in flight before it matters: if
-/// the process dies during the call, `out_asset_lock_outpoint` is never read,
-/// but the outpoint the callback recorded can be resumed on the next launch.
-/// It follows [`AssetLockBuiltFn`]'s threading contract (synchronous, on the
+/// broadcast. The host can save it to identify an interrupted top-up: if the
+/// process dies during the call, `out_asset_lock_outpoint` is never read.
+/// The saved outpoint is a key to reconcile, not evidence of a stored lock.
+/// After a restart, resume it if the wallet restored its row; an exit before
+/// the row commits can leave only the host's record, and a resume answering
+/// `ErrorAssetLockNotTracked` (23) alone does not establish that a new
+/// payment is safe. The callback must return normally: a panic or exception
+/// escaping it across the C boundary aborts the process. It follows [`AssetLockBuiltFn`]'s threading contract (synchronous, on the
 /// SDK's runtime thread, at most once, no wallet or SDK call from inside it).
 /// What happened to the lock is then the call's result, read as for
 /// `out_asset_lock_outpoint` above; in particular
@@ -626,7 +630,8 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
 
 /// The `on_built` observer of an external top-up: records the outpoint for
 /// `out_asset_lock_outpoint`, then reports it to the host's callback, if
-/// any. Recorded first, so a host callback that panics cannot lose it.
+/// any. The host callback must return normally; the export's panic handler
+/// does not catch a panic escaping the C callback.
 fn external_top_up_observer(
     reported: BuiltOutPoint,
     host_on_built: Option<AssetLockBuiltCallback>,
