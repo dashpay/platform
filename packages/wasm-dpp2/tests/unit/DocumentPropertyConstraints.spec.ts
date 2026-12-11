@@ -1018,13 +1018,14 @@ describe('DataContract: propertyConstraints (v14)', () => {
       contract: InstanceType<typeof wasm.DataContract>,
       properties: Record<string, unknown>,
       revision: number,
+      owner = ownerId,
     ) {
       return new wasm.Document({
         id: noteId,
         properties: { text: 'hello', ...properties },
         documentTypeName: 'note',
         dataContractId: contract.id,
-        ownerId,
+        ownerId: owner,
         revision: BigInt(revision),
       });
     }
@@ -1036,6 +1037,47 @@ describe('DataContract: propertyConstraints (v14)', () => {
         .to.equal(undefined);
       expect(contract.checkDocumentPropertyConstraints(note(contract, { pinnedBy: otherId }, 1), null))
         .to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+    });
+
+    it('should judge a create with its owner even when told of another signer', () => {
+      const contract = buildContract(noteSchemas, 16);
+
+      // A create is signed as the document's owner whoever the options name, so the
+      // pre-check must not pass a create Platform refuses
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 1),
+        null,
+        otherId,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
+    });
+
+    it('should judge a replace told of no signer with the owner of the document sent', () => {
+      const contract = buildContract(noteSchemas, 16);
+      const stored = note(contract, {}, 1);
+
+      // The builders sign a replace as the owner the document sent names, not the
+      // stored one, when no other signer is named
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2, otherId),
+        stored,
+      )).to.equal(undefined);
+    });
+
+    it('should leave $actorId unjudged when the write and the signer it depends on are unknown', () => {
+      const contract = buildContract(noteSchemas, 16);
+
+      // Not told which write it is, a named signer other than the owner signs a replace
+      // but not a create, so the rule is not judged
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: ownerId }, 2),
+        undefined,
+        otherId,
+      )).to.equal(undefined);
+      // Without another signer both writes are signed by the owner
+      expect(contract.checkDocumentPropertyConstraints(
+        note(contract, { pinnedBy: otherId }, 2),
+        undefined,
+      )).to.deep.include({ rule: 'pinnedBySigner', violation: 'NotMet' });
     });
 
     it('should judge a replace with the signer it is told of', () => {

@@ -32,6 +32,9 @@ use dpp::data_contract::document_type::property_constraints::{
 };
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::platform_value::{Identifier, Value};
+use dpp::state_transition::batch_transition::methods::{
+    DocumentWriteKind, StateTransitionCreationOptions,
+};
 use dpp::version::PlatformVersion;
 use js_sys::{Array, BigInt, Object, Reflect};
 use wasm_bindgen::JsValue;
@@ -581,10 +584,16 @@ pub(crate) fn property_constraints_for_document_type(
 /// are unknown until the block, so a rule reading one is not judged, and so is
 /// a rule reading a `countOf` or `sumOf` total, or a value of a referenced
 /// document, which no client reads from state here, or a stored version or
-/// revision it is not given. `$actorId` is `signer`, the identity signing the
-/// write, or the document's owner, who signs it unless another identity the
-/// type's permissions grant the action does, as the transition builders sign.
+/// revision it is not given. `$actorId` is the identity the transition
+/// builders sign the write as, told `signer`
+/// (`StateTransitionCreationOptions::write_signer_id`): the owner of
+/// `document` on a create, and `signer` or that owner on any other write, where
+/// a `signer` other than the owner needs `document_type` to declare permissions
+/// and no one is judged as acting without them. Not told which write it is, it
+/// is judged only when both would sign as the same identity, while `$ownerId`
+/// stays the stored owner on a replace.
 fn system_values_for_write(
+    document_type: DocumentTypeRef<'_>,
     document: &Document,
     stored: Option<StoredVersion>,
     signer: Option<Identifier>,
@@ -610,7 +619,29 @@ fn system_values_for_write(
             ..DocumentSystemValues::of_document(document)
         },
     };
-    let owner_id = values.owner_id.unwrap_or_else(|| document.owner_id());
+    let options = StateTransitionCreationOptions {
+        signer_identity_id: signer,
+        ..Default::default()
+    };
+    // A signer the protocol version or the type refuses signs nothing, so nothing is judged as
+    // acting
+    let signer_as = |write| {
+        options
+            .write_signer_id(
+                write,
+                document_type,
+                document.owner_id(),
+                PlatformVersion::desired(),
+            )
+            .ok()
+    };
+    let (create, stored_write) = (DocumentWriteKind::Create, DocumentWriteKind::StoredDocument);
+    let actor_id = match &stored {
+        Some(StoredVersion::Absent) => signer_as(create),
+        Some(StoredVersion::Present(_)) => signer_as(stored_write),
+        None => signer_as(create)
+            .filter(|create_signer| Some(*create_signer) == signer_as(stored_write)),
+    };
     DocumentSystemValues {
         created_at: values.created_at.or(Some(now)),
         updated_at: Some(now),
@@ -618,7 +649,7 @@ fn system_values_for_write(
         updated_at_block_height: None,
         updated_at_core_block_height: None,
         stored,
-        actor_id: Some(signer.unwrap_or(owner_id)),
+        actor_id,
         ..values
     }
 }
@@ -647,7 +678,7 @@ pub(crate) fn check_property_constraints(
     document_type.regenerate_generated_properties(&mut properties, PlatformVersion::desired())?;
     let result = document_type.validate_property_constraints(
         &Value::from(properties),
-        &system_values_for_write(document, stored, signer),
+        &system_values_for_write(document_type, document, stored, signer),
         PlatformVersion::desired(),
     )?;
     let Some(ConsensusError::BasicError(BasicError::DocumentPropertyConstraintViolatedError(

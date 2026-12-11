@@ -1330,11 +1330,14 @@ impl DataContractWasm {
     /// revision after its own, the only one consensus accepts on a replace;
     /// on a create revision 1 and the device clock.
     ///
-    /// `signerIdentityId` is the identity that will sign the write, which a
-    /// rule reads as `$actorId` (protocol version 16): one the document type's
-    /// `permissions` grant a replace of another identity's document. Left out,
-    /// the document's owner signs, as the transition builders sign a create
-    /// and, unless told of another signer, a replace.
+    /// `signerIdentityId` is the identity named to sign the write, as the
+    /// transition builders' `signerIdentityId` names it: one the document
+    /// type's `permissions` grant a replace of another identity's document. A
+    /// rule reads the identity the write is signed as as `$actorId` (protocol
+    /// version 16): on a create the document's owner, whoever is named; on a
+    /// replace the identity named, or the owner of `document`. Not told which
+    /// write it is (`storedDocument` left `undefined`), a rule reading
+    /// `$actorId` is judged only when no other identity is named.
     ///
     /// A pre-check, so an app can refuse a document before paying for a
     /// transition consensus would refuse with

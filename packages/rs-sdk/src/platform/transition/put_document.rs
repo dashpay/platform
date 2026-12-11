@@ -22,6 +22,7 @@ use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransition
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
+use dpp::state_transition::batch_transition::methods::DocumentWriteKind;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::StateTransition;
 use dpp::tokens::token_payment_info::TokenPaymentInfo;
@@ -374,15 +375,16 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
 
     // A replace may be signed by an identity other than the document's owner, and reserves
     // that identity's nonce; a create is always signed by its owner
-    let signer_id = if is_replacement {
-        creation_options.unwrap_or_default().batch_owner_id(
-            document_type.as_ref(),
-            document.owner_id(),
-            sdk.version(),
-        )?
-    } else {
-        document.owner_id()
-    };
+    let signer_id = creation_options.unwrap_or_default().write_signer_id(
+        if is_replacement {
+            DocumentWriteKind::StoredDocument
+        } else {
+            DocumentWriteKind::Create
+        },
+        document_type.as_ref(),
+        document.owner_id(),
+        sdk.version(),
+    )?;
     let contract_id = document_type.data_contract_id();
     let put_settings = settings.unwrap_or_default();
     let (document_type, identity_public_key) = (&document_type, &identity_public_key);
