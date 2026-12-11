@@ -204,11 +204,7 @@ class AppContainer(private val context: Context) {
                 // binds' own calls on the same path are no-ops. A failure is
                 // recorded and retried; the wallets stay held meanwhile.
                 configureShieldedStore(activatedManager)
-                // TODO(dashpay/platform#6878): with no SPV client running, a wallet
-                // holding a stored InstantLock that needs finality evidence fails to
-                // load (MissingFinalityEvidence). Start SPV when persisted wallets
-                // exist, then retry this call, as SwiftExampleAppApp does.
-                activatedManager.loadPersistedWallets()
+                loadPersistedWalletsStartingSpvIfNeeded(activatedManager)
                 org.dashfoundation.example.ui.dashpay.DashPayWalletLoad(
                     value = activatedManager,
                     loadedWalletIdsHex = activatedManager.wallets.value.keys,
@@ -264,6 +260,91 @@ class AppContainer(private val context: Context) {
                 )
             }
         }
+    }
+
+    /**
+     * Load [manager]'s persisted wallets; if that fails while this network
+     * has persisted wallets and no SPV client runs, start SPV and load once
+     * more (dashpay/platform#6878, ← the auto-start then `loadFromPersistor`
+     * retry in `SwiftExampleAppApp.bootstrap`).
+     *
+     * A wallet whose stored history holds an InstantLock that needs finality
+     * evidence (an interrupted identity registration or top-up) fails to
+     * load with `MissingFinalityEvidence` until an SPV client runs. With one
+     * running, Rust verifies the lock, or drops one it cannot verify and
+     * restores its transaction as a pending spend, so one retry is enough.
+     * A failure of the retry is thrown; SPV is left running, so a later
+     * activation (Retry) can load again.
+     */
+    private suspend fun loadPersistedWalletsStartingSpvIfNeeded(
+        manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager,
+    ) {
+        val firstError = try {
+            manager.loadPersistedWallets()
+            return
+        } catch (cancellation: kotlinx.coroutines.CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            error
+        }
+        val hasPersistedWallets = database.walletDao()
+            .getByNetwork(manager.network.ffiValue)
+            .isNotEmpty()
+        val spvRunning = runCatching { manager.isSpvRunning() }.getOrDefault(true)
+        if (!hasPersistedWallets || spvRunning) throw firstError
+        android.util.Log.w(
+            "AppContainer",
+            "Loading persisted wallets failed with no SPV client running; " +
+                "starting SPV and retrying",
+            firstError,
+        )
+        try {
+            startCoreSpv(manager)
+        } catch (cancellation: kotlinx.coroutines.CancellationException) {
+            throw cancellation
+        } catch (error: Exception) {
+            firstError.addSuppressed(error)
+            throw firstError
+        }
+        manager.loadPersistedWallets()
+    }
+
+    /**
+     * Start Core SPV on [manager] with the settings of the SDK it was built
+     * for (← `CoreSpvLauncher.start`): data under `filesDir/spv/<network>`,
+     * the devnet name, and the peer override. Throws [IllegalStateException]
+     * with a message for the user when [manager] belongs to an SDK being
+     * replaced, or when devnet has no applied name.
+     */
+    suspend fun startCoreSpv(manager: org.dashfoundation.dashsdk.wallet.PlatformWalletManager) {
+        // The manager is built for one SDK and is replaced only after a new
+        // SDK is published (a network switch, or a devnet Apply): never start
+        // the old one with the new SDK's settings.
+        val network = manager.network
+        val switching = "The wallet manager is still switching " +
+            "to ${appState.currentNetwork.value.displayName}. Try again in a moment."
+        check(manager.sdk === appState.sdk.value) { switching }
+        // ← CoreContentView.startSync(): Documents/SPV/<network>.
+        val dataDir = java.io.File(context.filesDir, "spv/${network.networkName}")
+            .apply { mkdirs() }
+        // Devnet needs its name (SPV user agent) and takes its peers from the
+        // quorum service, both from the settings the current SDK was built
+        // with, not the fields being edited.
+        val devnetName = appState.spvDevnetName(network)
+        check(network != org.dashfoundation.dashsdk.Network.DEVNET || devnetName != null) {
+            "Set the devnet name in Settings and press " +
+                "Apply Devnet Settings to start SPV on devnet."
+        }
+        val peers = appState.spvPeerOverride(network)
+        // The peer lookup suspends: an SDK published meanwhile makes this
+        // manager, name and peers stale.
+        check(manager.sdk === appState.sdk.value) { switching }
+        manager.startSpv(
+            dataDir = dataDir.absolutePath,
+            peers = peers,
+            restrictToConfiguredPeers = peers.isNotEmpty(),
+            devnetName = devnetName,
+        )
     }
 
     /**

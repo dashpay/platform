@@ -25,14 +25,12 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.dashfoundation.dashsdk.Network
 import org.dashfoundation.dashsdk.Sdk
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.services.PlatformBalanceSyncService.PlatformSyncState
@@ -48,7 +46,6 @@ import org.dashfoundation.example.services.sync.CompactFilterRescanResult
 import org.dashfoundation.example.services.sync.CompactFilterRescanWallet
 import org.dashfoundation.example.util.formatCredits
 import org.dashfoundation.example.util.formatRelative
-import java.io.File
 import java.util.Date
 
 /**
@@ -80,7 +77,6 @@ internal const val SHIELDED_CLEAR_REFUSED_MESSAGE =
 fun SyncStatusScreen() {
     val appState = LocalAppState.current
     val container = LocalAppContainer.current
-    val context = LocalContext.current
     val scope = rememberCoroutineScope()
 
     val network by appState.currentNetwork.collectAsStateWithLifecycle()
@@ -163,50 +159,7 @@ fun SyncStatusScreen() {
                                     if (isRunning) {
                                         currentManager.stopSpv()
                                     } else {
-                                        // The manager is built for one SDK and
-                                        // is replaced only after a new SDK is
-                                        // published (a network switch, or a
-                                        // devnet Apply): never start the old
-                                        // one with the new SDK's settings.
-                                        val switching = "The wallet manager is still switching " +
-                                            "to ${network.displayName}. Try again in a moment."
-                                        if (currentManager.sdk !== appState.sdk.value) {
-                                            error = switching
-                                            return@launch
-                                        }
-                                        val spvNetwork = currentManager.network
-                                        // ← CoreContentView.startSync():
-                                        // Documents/SPV/<network> + peer override.
-                                        val dataDir = File(
-                                            context.filesDir,
-                                            "spv/${spvNetwork.networkName}",
-                                        ).apply { mkdirs() }
-                                        // ← CoreSpvLauncher.start: devnet needs
-                                        // its name (SPV user agent) and takes
-                                        // its peers from the quorum service,
-                                        // both from the settings the current
-                                        // SDK was built with, not the fields
-                                        // being edited.
-                                        val devnetName = appState.spvDevnetName(spvNetwork)
-                                        if (spvNetwork == Network.DEVNET && devnetName == null) {
-                                            error = "Set the devnet name in Settings and press " +
-                                                "Apply Devnet Settings to start SPV on devnet."
-                                            return@launch
-                                        }
-                                        val peers = appState.spvPeerOverride(spvNetwork)
-                                        // The peer lookup suspends: an SDK
-                                        // published meanwhile makes this
-                                        // manager, name and peers stale.
-                                        if (currentManager.sdk !== appState.sdk.value) {
-                                            error = switching
-                                            return@launch
-                                        }
-                                        currentManager.startSpv(
-                                            dataDir = dataDir.absolutePath,
-                                            peers = peers,
-                                            restrictToConfiguredPeers = peers.isNotEmpty(),
-                                            devnetName = devnetName,
-                                        )
+                                        container.startCoreSpv(currentManager)
                                     }
                                 } catch (e: Exception) {
                                     error = e.message ?: "SPV operation failed"
