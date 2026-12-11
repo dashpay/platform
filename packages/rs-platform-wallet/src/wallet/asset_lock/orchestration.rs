@@ -838,6 +838,7 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::InputSumOverflow
         | E::AddressNotFound(..)
         | E::KeyDerivation(..)
+        | E::KeyExchangeUnopenable(..)
         | E::WalletLocked
         | E::SeedMismatch { .. }
         | E::SeedBindingUnanswered { .. }

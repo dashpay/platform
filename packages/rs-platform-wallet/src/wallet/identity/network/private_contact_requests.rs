@@ -10361,6 +10361,9 @@ mod tests {
         before_receiving_xpub: Option<Hook>,
         before_scan: Option<Hook>,
         before_page_scan: Option<Hook>,
+        /// What the key exchange calls answer with in place of the seed's, as a signer or
+        /// keystore that fails does.
+        key_exchange_error: Option<fn() -> PlatformWalletError>,
     }
 
     impl HookedCrypto {
@@ -10370,12 +10373,47 @@ mod tests {
                 before_receiving_xpub: None,
                 before_scan: None,
                 before_page_scan: None,
+                key_exchange_error: None,
             }
         }
     }
 
     #[async_trait::async_trait]
     impl ContactCryptoProvider for HookedCrypto {
+        async fn key_exchange_shared_secret(
+            &self,
+            identity_index: u32,
+            key_index: u32,
+            expected_public_key: &[u8],
+            kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+        ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+            if let Some(error) = self.key_exchange_error {
+                return Err(error());
+            }
+            self.inner
+                .key_exchange_shared_secret(
+                    identity_index,
+                    key_index,
+                    expected_public_key,
+                    kem_ciphertext,
+                )
+                .await
+        }
+
+        async fn key_exchange_sender_recovery_key(
+            &self,
+            path: &DerivationPath,
+            owner_id: &Identifier,
+            to_user_id: &Identifier,
+        ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
+            if let Some(error) = self.key_exchange_error {
+                return Err(error());
+            }
+            self.inner
+                .key_exchange_sender_recovery_key(path, owner_id, to_user_id)
+                .await
+        }
+
         async fn receiving_xpub(
             &self,
             path: &DerivationPath,
@@ -16439,6 +16477,172 @@ mod tests {
             assert!(!managed.dashpay().public_contact_request_claimed(&bob.id()));
         })
         .await;
+    }
+
+    /// A context provider that cannot resolve `contactRequestV2` (it serves DashPay from before
+    /// protocol version 16 and keeps nothing it is given) could not verify the proof that
+    /// confirms the request, so the send is refused before the key exchange a first contact
+    /// writes and pays for: nothing is signed and nothing is held.
+    #[tokio::test]
+    async fn should_refuse_a_request_the_provider_cannot_confirm_before_writing_the_key_exchange() {
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let latest = PlatformVersion::latest();
+        let contract = key_exchange_contract(latest).expect("the contract");
+        let mut sdk = (*alice_wallet.identity().sdk).clone();
+        expect_key_exchanges_from_to(&mut sdk, &contract, &alice, &bob, vec![]).await;
+        expect_key_exchanges_from_to(&mut sdk, &contract, &bob, &alice, vec![]).await;
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+        expect_key_exchange_nonce(&alice_wallet, &alice, 1).await;
+        let dashpay_before_v4 = dpp::system_data_contracts::load_system_data_contract(
+            dpp::data_contracts::SystemDataContract::Dashpay,
+            PlatformVersion::get(15).expect("protocol version 15"),
+        )
+        .expect("DashPay v3");
+        sdk.set_context_provider(DashpayContractProvider(
+            Arc::new(dashpay_before_v4),
+            Some(contract),
+        ))
+        .expect("the provider is set");
+
+        let sent = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await;
+
+        assert!(
+            matches!(
+                source_of(&sent),
+                Err(PlatformWalletError::Sdk(
+                    dash_sdk::Error::ContextProviderError(
+                        ContextProviderError::DataContractFailure(_)
+                    )
+                ))
+            ),
+            "{sent:?}"
+        );
+        assert!(alice_signer.asked().is_empty(), "nothing is signed");
+        assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+    }
+
+    /// Opening an exchange tells apart a ciphertext that never decapsulates, a key this
+    /// wallet does not hold, and a signer or keystore that could not answer: a reader stops
+    /// trying only the first, and a sender writes an exchange of its own only in place of the
+    /// first two.
+    #[tokio::test]
+    async fn should_tell_an_exchange_that_never_opens_from_a_signer_that_could_not_answer() {
+        use super::super::contact_requests::KeyExchangeUnopened;
+        use dash_sdk::platform::key_exchange::KeyExchange;
+
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let contract = key_exchange_contract(PlatformVersion::latest()).expect("the contract");
+        let (exchange_document, _) = stored_key_exchange(&contract, &alice, &bob)
+            .await
+            .expect("the stored exchange");
+        let exchange = KeyExchange::from_document(&exchange_document).expect("an exchange");
+        let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
+        let bob_crypto = HookedCrypto::new(BOB_PHRASE);
+        let iw = bob_wallet.identity();
+        let view = iw.dashpay();
+        let open = |exchange: KeyExchange, crypto: HookedCrypto| {
+            let view = &view;
+            let bob = &bob;
+            async move { view.key_exchange_secret(&exchange, bob, 0, &crypto).await }
+        };
+
+        assert!(open(exchange.clone(), HookedCrypto::new(BOB_PHRASE))
+            .await
+            .is_ok());
+
+        // An ephemeral P-384 point that is not on the curve: the ciphertext never
+        // decapsulates
+        let mut invalid_point = exchange.clone();
+        let point = &mut invalid_point.kem_ciphertext
+            [platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN - 49..];
+        point[0] = 0x02;
+        point[1..].fill(0xff);
+        assert!(matches!(
+            open(invalid_point, bob_crypto).await,
+            Err(KeyExchangeUnopened::Unopenable(
+                PlatformWalletError::KeyExchangeUnopenable(_)
+            ))
+        ));
+
+        let not_held = HookedCrypto {
+            key_exchange_error: Some(|| PlatformWalletError::KeyDerivation("another key".into())),
+            ..HookedCrypto::new(BOB_PHRASE)
+        };
+        assert!(matches!(
+            open(exchange.clone(), not_held).await,
+            Err(KeyExchangeUnopened::NotHeld(_))
+        ));
+
+        let unreachable = HookedCrypto {
+            key_exchange_error: Some(|| {
+                PlatformWalletError::InvalidIdentityData("the keystore is locked".into())
+            }),
+            ..HookedCrypto::new(BOB_PHRASE)
+        };
+        assert!(matches!(
+            open(exchange, unreachable).await,
+            Err(KeyExchangeUnopened::Unavailable(_))
+        ));
+    }
+
+    /// A signer that cannot answer for the sender recovery secret says nothing about the
+    /// exchange Alice already wrote to Bob: the send stops, and writes and pays for no
+    /// exchange in its place. Nothing is signed and nothing is held.
+    #[tokio::test]
+    async fn should_not_write_a_replacement_exchange_when_the_signer_cannot_answer() {
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let contract = key_exchange_contract(PlatformVersion::latest()).expect("the contract");
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        stored_key_exchange(&contract, &alice, &bob)
+            .await
+            .expect("the stored exchange");
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+        expect_key_exchange_nonce(&alice_wallet, &alice, 1).await;
+        let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
+        let locked = HookedCrypto {
+            key_exchange_error: Some(|| {
+                PlatformWalletError::InvalidIdentityData("the keystore is locked".into())
+            }),
+            ..HookedCrypto::new(ALICE_PHRASE)
+        };
+
+        let sent = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &locked,
+            )
+            .await;
+
+        assert!(
+            matches!(source_of(&sent), Err(PlatformWalletError::InvalidIdentityData(message))
+                if message.contains("keystore")),
+            "{sent:?}"
+        );
+        assert!(alice_signer.asked().is_empty(), "nothing is signed");
+        assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
     }
 
     /// A stored key exchange written to a key its recipient has since disabled does not key

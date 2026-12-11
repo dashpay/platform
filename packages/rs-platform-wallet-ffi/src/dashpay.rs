@@ -1213,6 +1213,11 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
                 MnemonicResolverSignerError::KeyNotHeld(_) => {
                     platform_wallet::PlatformWalletError::KeyDerivation(e.to_string())
                 }
+                // A ciphertext that never decapsulates: the exchange never opens
+                MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_) => {
+                    platform_wallet::PlatformWalletError::KeyExchangeUnopenable(e.to_string())
+                }
+                // A resolver or keystore that could not answer: local and passing
                 e => platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()),
             })
     }
@@ -2005,7 +2010,7 @@ mod tests {
         // The recovery key, at the wallet's own path for identity index 1.
         let recovery_path = sender_recovery_derivation_path(key_wallet::Network::Testnet, 1)
             .expect("the recovery path");
-        assert_eq!(recovery_path.to_string(), "m/9'/1'/5'/0'/0'/1'/65538'");
+        assert_eq!(recovery_path.to_string(), "m/9'/1'/5'/65538'/1'");
         let key = crate::runtime::runtime()
             .block_on(provider.key_exchange_sender_recovery_key(&recovery_path, &owner, &contact))
             .expect("the wallet's recovery path is one the signer answers");

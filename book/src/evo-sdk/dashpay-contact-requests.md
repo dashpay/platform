@@ -422,8 +422,10 @@ kind. Below protocol version 16 nothing changes. From 16:
 - A retry after an exchange write whose outcome is unknown finds the exchange
   stored and names it. At worst a second exchange is written.
 - The sender recovery secret is the 32-byte private key at
-  `m/9'/coin'/5'/0'/0'/identity_index'/65538'`, the child after the two DIP-15
-  contactInfo children. It stays in the signer, which gives the wallet the
+  `m/9'/coin'/5'/65538'/identity_index'`, a DIP-9 sub-feature of the identities
+  feature of its own (`dash_sdk::platform::identity_keys::sender_recovery_path`).
+  It is no identity key and no child of one, so exporting an identity key never
+  hands it out. It stays in the signer, which gives the wallet the
   recovery key of one pair at a time. The request's account reference is masked
   with the same secret in place of the sender's secp256k1 encryption key, and
   its version follows the previous `contactRequestV2` to the contact, not a
