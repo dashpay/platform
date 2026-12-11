@@ -326,13 +326,14 @@ From 16 the network's DashPay takes no new `contactRequest`, and
 `prepare_contact_request` (with `create_contact_request` and
 `send_contact_request`, which prepare one) returns `Error::InvalidRequest`
 before the host is asked for a key, in place of a create the network refuses.
-The SDK reads this from the contract's `creationRestrictionMode`. When the
-DashPay its context provider holds has no `contactRequestV2`, the SDK lets it
-stand only if a verified answer shows the network below protocol version 16
-(`Sdk::network_proven_below`, one proved probe, then held for the epoch), and
-reads the network's DashPay again otherwise: a provider keeps serving the
-DashPay it was given before the upgrade, and an SDK's own version, pinned or
-not yet raised by a verified answer, shows nothing of the network's.
+The SDK reads this from the contract's `creationRestrictionMode`. Whether the
+network takes a classical request or a `contactRequestV2` is what the network's
+DashPay declares, so when the DashPay the SDK's context provider holds has no
+`contactRequestV2`, preparing a request reads the network's DashPay again and
+uses it. A context provider keeps serving the DashPay it was given before an
+upgrade that replaced it (#6871), so its copy alone cannot answer. Preparing is
+rare, and keeps no answer: on a network below protocol version 16 each prepare
+reads DashPay once beyond the contract.
 
 The prepared request names its document type
 (`PreparedContactRequest::contact_request_document_type`), which the key that
@@ -354,11 +355,15 @@ let v2 = sdk.fetch_received_contact_requests_v2_resumable(me, v2_cursor).await?;
 assert_eq!(ContactRequestKind::KeyExchange.document_type_name(), "contactRequestV2");
 ```
 
-On a network before protocol version 16 the `contactRequestV2` helpers read
-nothing and return an empty, complete result, but only when a verified answer
-shows the network there, by the same rule: otherwise they read the network's
-DashPay first, and a probe or read that fails is an error, never an empty
-inbox.
+When the provider's DashPay has no `contactRequestV2`, the `contactRequestV2`
+helpers read the network's DashPay too. If it has no such type, they return an
+empty, complete result, and keep that answer for
+`DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL` (five minutes): until protocol version
+16 activates every wallet's poll would otherwise read the contract again each
+time. Across activation a poll reads the first `contactRequestV2` documents at
+most one TTL late. An empty answer reads no document, so a caller's
+`contactRequestV2` cursor does not move. A read that fails is an error, never an
+empty inbox.
 
 To read a request, take its kind, derive its key, and decrypt the fields with
 `platform_encryption` as for a classical request. `ContactRequestKind::of` tells

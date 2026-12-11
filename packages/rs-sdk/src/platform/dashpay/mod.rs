@@ -20,7 +20,10 @@ pub use contact_request::{
     PreparedContactRequest, RecipientIdentity, SendContactRequestInput, SendContactRequestResult,
     SignedContactRequest,
 };
-pub use contact_request_queries::{ContactRequestDocuments, ResumableContactRequests};
+pub(crate) use contact_request_queries::DashpayContactRequestV2Absence;
+pub use contact_request_queries::{
+    ContactRequestDocuments, ResumableContactRequests, DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL,
+};
 pub use contact_request_v2::{
     contact_request_key_exchange_id, contact_request_v2_key, contact_request_v2_key_of,
     dashpay_contact_requests_name_a_key_exchange, ContactRequestKeyExchangeError,
