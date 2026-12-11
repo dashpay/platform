@@ -108,6 +108,9 @@ use rs_sdk_ffi::{resolve_mnemonic_and_passphrase, MnemonicResolverHandle};
 /// The mnemonic and passphrase the resolver returns must be those of the
 /// wallet `wallet_id_bytes` names on `network`: a seed of another wallet is
 /// refused before anything is derived or persisted.
+/// An id from before ids were scoped to a network is the same on every
+/// network, so for such a wallet the check tells the seed apart but not the
+/// network: the caller passes the wallet's own `network`.
 ///
 /// On error `*out_pubkeys` is left at the empty zero state. Any
 /// keys persisted by partial success before the failing iteration
