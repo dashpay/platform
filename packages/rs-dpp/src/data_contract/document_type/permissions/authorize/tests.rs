@@ -5,6 +5,7 @@ use super::*;
 use crate::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::permissions::{
     DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters, RoleTarget,
 };
@@ -18,6 +19,7 @@ use crate::tests::fixtures::document_permissions::{
     contract_json, find_by_identity, membership_type, versioned_role,
 };
 use crate::ProtocolError;
+use indexmap::IndexMap;
 use platform_value::{Identifier, Value};
 use platform_version::version::PlatformVersion;
 use serde_json::json;
@@ -260,6 +262,7 @@ impl Case {
                 &BTreeSet::new(),
                 &self.admitted,
                 self.actor == stored.owner_id(),
+                &IndexMap::new(),
             ),
         })
     }
@@ -953,10 +956,24 @@ fn should_take_the_change_set_by_value() {
     ]);
     let filled = fields(&["slug"]);
     let admitted = fields(&["status"]);
-    let by_owner = ChangeSet::of_replace(&stored, &written, &filled, &admitted, true);
+    let by_owner = ChangeSet::of_replace(
+        &stored,
+        &written,
+        &filled,
+        &admitted,
+        true,
+        &IndexMap::new(),
+    );
     assert_eq!(by_owner.fields, fields(&["note", "secret"]));
     assert!(!by_owner.moderator_fields_only);
-    let by_another = ChangeSet::of_replace(&stored, &written, &filled, &admitted, false);
+    let by_another = ChangeSet::of_replace(
+        &stored,
+        &written,
+        &filled,
+        &admitted,
+        false,
+        &IndexMap::new(),
+    );
     assert_eq!(by_another.fields, fields(&["note", "secret", "status"]));
 
     let only_status = properties(&[
@@ -966,14 +983,85 @@ fn should_take_the_change_set_by_value() {
         ("status", "published".into()),
         ("note", "kept".into()),
     ]);
-    let moderated = ChangeSet::of_replace(&stored, &only_status, &filled, &admitted, true);
+    let moderated = ChangeSet::of_replace(
+        &stored,
+        &only_status,
+        &filled,
+        &admitted,
+        true,
+        &IndexMap::new(),
+    );
     assert!(moderated.fields.is_empty() && moderated.moderator_fields_only);
-    let nothing = ChangeSet::of_replace(&stored, &stored, &filled, &admitted, true);
+    let nothing =
+        ChangeSet::of_replace(&stored, &stored, &filled, &admitted, true, &IndexMap::new());
     assert!(nothing.fields.is_empty() && !nothing.moderator_fields_only);
 
     let created = ChangeSet::of_create(&written, &filled, &admitted);
     assert_eq!(created.fields, fields(&["secret", "title", "views"]));
     assert!(!created.moderator_fields_only);
+}
+
+/// A replace changes a property when what the document stores for it changes: an integer a
+/// `number` stores as the same float, and a byte array in either of its forms, change nothing,
+/// nested in an object too, while a negative zero is stored apart from zero.
+#[test]
+fn should_compare_a_replace_by_what_the_document_stores() {
+    let contract = contract(json!({
+        "reading": {
+            "type": "object",
+            "documentsMutable": true,
+            "properties": {
+                "amount": { "type": "number", "position": 0 },
+                "offset": { "type": "number", "position": 1 },
+                "digest": { "type": "array", "byteArray": true, "maxItems": 32, "position": 2 },
+                "meta": {
+                    "type": "object",
+                    "position": 3,
+                    "properties": { "level": { "type": "number", "position": 0 } },
+                    "required": ["level"],
+                    "additionalProperties": false
+                }
+            },
+            "required": ["amount", "offset", "digest", "meta"],
+            "additionalProperties": false,
+            "permissions": {
+                "authorEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] }
+            }
+        }
+    }));
+    let reading = contract
+        .document_type_for_name("reading")
+        .expect("the reading type");
+    let declared = reading.properties();
+    let level = |value: Value| Value::Map(vec![(Value::Text("level".to_string()), value)]);
+    let stored = properties(&[
+        ("amount", Value::Float(5.0)),
+        ("offset", Value::Float(0.0)),
+        ("digest", Value::Bytes(vec![1, 2, 3])),
+        ("meta", level(Value::Float(2.0))),
+    ]);
+    let written = properties(&[
+        ("amount", Value::U64(5)),
+        ("offset", Value::Float(-0.0)),
+        (
+            "digest",
+            Value::Array(vec![Value::U8(1), Value::U8(2), Value::U8(3)]),
+        ),
+        ("meta", level(Value::U64(2))),
+    ]);
+    let changed = ChangeSet::of_replace(
+        &stored,
+        &written,
+        &BTreeSet::new(),
+        &BTreeSet::new(),
+        false,
+        declared,
+    );
+    assert_eq!(
+        changed.fields,
+        BTreeSet::from(["offset".to_string()]),
+        "only the sign of the zero changes what is stored"
+    );
 }
 
 /// A wiki page whose permissions are `rules`, on the wiki's roles.
@@ -1117,6 +1205,7 @@ fn should_fail_on_a_request_its_action_does_not_match() {
         &BTreeSet::new(),
         &BTreeSet::new(),
         false,
+        &IndexMap::new(),
     );
     let forged = ChangeSet {
         fields: BTreeSet::new(),
