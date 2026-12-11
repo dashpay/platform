@@ -46,6 +46,7 @@
 //! 7. `update_balance()` — recompute the cached `WalletBalance` from
 //!    the current UTXO set; the returned changeset is discarded.
 
+use key_wallet::bip32::ChildIndex;
 use key_wallet::wallet::Wallet;
 
 use crate::changeset::PlatformWalletChangeSet;
@@ -126,6 +127,7 @@ impl PlatformWalletInfo {
             account_registrations: _,
             provider_key_account_registrations: _,
             account_address_pools: _,
+            account_pool_resets: _,
             // The deferred contact-crypto queue is persistence-only here too:
             // the in-memory queue is mutated directly at the enqueue (sweep)
             // and drain (signer-present) sites, and restored at load via the
@@ -350,12 +352,18 @@ impl PlatformWalletInfo {
         //    wallet-scoped changeset; we don't double-check
         //    `entry.wallet_id` because `PlatformWalletInfo` doesn't
         //    know its own id.
+        //
+        //    `p2pqkh_addresses` are not applied here: they belong to the
+        //    wallet's `PlatformAddressWallet`. `PlatformWallet::apply`
+        //    hands them to it, and a load restores them from the
+        //    persister's `PlatformAddressSyncStartState`.
         if let Some(addr_cs) = platform_addresses {
             for entry in addr_cs.addresses {
-                if let Some(account) = self
-                    .core_wallet
-                    .platform_payment_managed_account_at_index_mut(entry.account_index)
-                {
+                // An index of 2^31 or above names no account.
+                if let Some(account) = ChildIndex::new(entry.account_index).ok().and_then(|index| {
+                    self.core_wallet
+                        .platform_payment_managed_account_at_index_mut(index)
+                }) {
                     account.set_address_credit_balance(entry.address, entry.funds.balance, None);
                     // Nonce isn't stored on `ManagedPlatformAccount`;
                     // callers that need it persist it via their own
@@ -704,11 +712,11 @@ mod tests {
 
         // Set up a platform payment account so apply has somewhere to write.
         let base_path = DerivationPath::from(vec![
-            ChildNumber::from_hardened_idx(9).unwrap(),
-            ChildNumber::from_hardened_idx(1).unwrap(),
-            ChildNumber::from_hardened_idx(17).unwrap(),
-            ChildNumber::from_hardened_idx(0).unwrap(),
-            ChildNumber::from_hardened_idx(0).unwrap(),
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(1)),
+            ChildNumber::Hardened(ChildIndex::new_const(17)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildNumber::Hardened(ChildIndex::ZERO),
         ]);
         let pool = AddressPool::new_without_generation(
             base_path,
@@ -716,7 +724,8 @@ mod tests {
             20,
             Network::Testnet,
         );
-        let platform_account = ManagedPlatformAccount::new(0, 0, pool, false);
+        let platform_account =
+            ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
         info.core_wallet
             .accounts
             .insert_platform_account(platform_account);
@@ -2096,11 +2105,11 @@ mod tests {
 
         // Set up a platform payment account.
         let base_path = DerivationPath::from(vec![
-            ChildNumber::from_hardened_idx(9).unwrap(),
-            ChildNumber::from_hardened_idx(1).unwrap(),
-            ChildNumber::from_hardened_idx(17).unwrap(),
-            ChildNumber::from_hardened_idx(0).unwrap(),
-            ChildNumber::from_hardened_idx(0).unwrap(),
+            ChildNumber::Hardened(ChildIndex::new_const(9)),
+            ChildNumber::Hardened(ChildIndex::new_const(1)),
+            ChildNumber::Hardened(ChildIndex::new_const(17)),
+            ChildNumber::Hardened(ChildIndex::ZERO),
+            ChildNumber::Hardened(ChildIndex::ZERO),
         ]);
         let pool = AddressPool::new_without_generation(
             base_path,
@@ -2108,7 +2117,8 @@ mod tests {
             20,
             Network::Testnet,
         );
-        let platform_account = ManagedPlatformAccount::new(0, 0, pool, false);
+        let platform_account =
+            ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
         info.core_wallet
             .accounts
             .insert_platform_account(platform_account);

@@ -24,19 +24,86 @@ credits, and must be signed with a private key.
 
 ### Create an identity
 
-```typescript
-// Generate keys for the new identity
-const keyPair = await wallet.generateKeyPair('testnet');
+A new identity registers keys derived from the wallet's seed (see
+[Post-quantum identity keys](wallet-utilities.md#post-quantum-identity-keys)), and is funded
+either by an asset lock from Dash Core or from Platform addresses.
 
-const identity = await sdk.identities.create({
-  privateKeyWif: fundingKeyWif,     // key with Dash balance for the asset lock
-  identityPublicKeys: [{
-    type: 0,                         // ECDSA_SECP256K1
-    purpose: 0,                      // AUTHENTICATION
-    securityLevel: 0,                // MASTER
-    publicKeyHex: keyPair.publicKeyHex,
-  }],
-});
+```typescript
+import { EvoSDK, Identity, wallet } from '@dashevo/evo-sdk';
+
+const { publicKeys, signer } = await wallet.newIdentityKeys({ seed, network: 'testnet', identityIndex: 0 });
+
+// Check the keys at the protocol version the network runs before funding anything: a network
+// before protocol version 16 refuses ML_DSA_65 keys, and from 16 a classical master key.
+await sdk.identities.checkCreateKeys(publicKeys);
+
+// Fund an asset lock in Dash Core, then:
+const identity = new Identity(assetLockProof.createIdentityId());
+publicKeys.forEach((key) => identity.addPublicKey(key));
+
+await sdk.identities.create({ identity, assetLockProof, assetLockPrivateKey, signer });
+```
+
+`identities.create` and `addresses.createIdentity` check the keys again before they broadcast,
+and reject with the reason when Platform would refuse them.
+
+What the check covers, and what it does not:
+
+- It reads the keys alone, at the protocol version the network proves now: key types and
+  formats the network does not admit yet, classical keys a new identity may no longer register
+  (from protocol version 16), and Platform's key structure rules. A refusal carries the code of
+  the consensus error Platform would give.
+- It does not tell whether a key is registered already. Use an identity index this wallet has
+  not registered before (`findFromSeed` lists the ones it has): the keys of a used index belong
+  to its identity, and Platform refuses them again, charging the asset lock or the input
+  addresses for it.
+- It needs a proved answer. When the network's protocol version cannot be proved (proofs off,
+  or no quorum keys), `checkCreateKeys`, `create` and `createIdentity` refuse without sending
+  anything. An SDK older than the network's protocol version refuses too, with a `Config`
+  error that asks for an update.
+
+### Find a wallet's identities again
+
+An identity registered with `newIdentityKeys` is found from the seed alone: the SDK looks up the
+identity holding the MASTER key of each identity index in turn, by the key's unique hash, and
+stops after `gapLimit` (default 5) indices in a row hold none. An index is looked up by:
+
+- the `ML_DSA_65` key `newIdentityKeys` registers;
+- the secp256k1 key of a wallet's BIP32 identity path, which every identity a wallet registered
+  before protocol version 16 carries;
+- a MASTER key of each other post-quantum signature type the seed derives and Platform indexes
+  by its hash (`SLH_DSA_SHA2_128S`, `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`).
+
+The Rust wallet finds identities by the same rule, so both agree on which identity indices a
+seed has used. An identity found is one that carries the key as its MASTER key. Identities
+registered at the same index with MASTER keys of different types are all returned, under that
+index.
+
+Finding an identity is not having its keys. `identitySignerFromSeed` signs with the keys of the
+seed's own trees; for an identity registered with the BIP32 secp256k1 keys it holds none, and the
+wallet that derives those keys signs for it. Such an identity is still returned, so that its
+index is known to be used: do not register a new identity at it.
+
+Each index costs a key pair and a proved query for each of those key types, the queries sent
+together. The search looks up every index from `startIndex` to the end of the first run of
+`gapLimit` empty indices, the empty indices between identities included.
+
+The proofs authenticate the answers, not the questions: the nodes answering learn the hash of
+each MASTER key asked for, the empty indices included, so they can link the identities found in
+one search and recognise an identity registered later at an index they were asked about. An app
+that needs its identities kept apart asks a node it trusts with that.
+
+```typescript
+const found = await sdk.identities.findFromSeed({ seed });
+for (const { identityIndex, identity } of found) {
+  // A signer for the identity's keys the seed reproduces
+  const signer = await wallet.identitySignerFromSeed({
+    seed,
+    network: 'testnet',
+    identityIndex,
+    publicKeys: identity.publicKeys,
+  });
+}
 ```
 
 ### Top up an identity

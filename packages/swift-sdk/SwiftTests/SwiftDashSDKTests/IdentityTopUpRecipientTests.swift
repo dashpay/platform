@@ -31,7 +31,7 @@ final class IdentityTopUpRecipientTests: XCTestCase {
         // Through the Swift seam: a `strdup` message would hand a libc
         // allocation to Rust's `CString` deallocator.
         let error = PlatformWalletError(code: .errorAssetLockRecipientUnknown, message: "no recorded recipient")
-        guard case .assetLockRecipientUnknown(let detail) = error else {
+        guard case .assetLockRecipientUnknown(let detail, _) = error else {
             return XCTFail("expected assetLockRecipientUnknown, got \(error)")
         }
         XCTAssertEqual(detail, "no recorded recipient")
@@ -48,11 +48,28 @@ final class IdentityTopUpRecipientTests: XCTestCase {
         // Through the Swift seam: a `strdup` message would hand a libc
         // allocation to Rust's `CString` deallocator.
         let error = PlatformWalletError(code: .errorAssetLockConsumptionUnknown, message: "may already be used")
-        guard case .assetLockConsumptionUnknown(let detail) = error else {
+        guard case .assetLockConsumptionUnknown(let detail, _) = error else {
             return XCTFail("expected assetLockConsumptionUnknown, got \(error)")
         }
         XCTAssertEqual(detail, "may already be used")
         XCTAssertEqual(error.localizedDescription, "may already be used")
+    }
+
+    // MARK: - Code 93
+
+    /// A lock built but removed before anything was sent keeps its own code: the typed case, not `unknown`, so a
+    /// caller can tell that a new call is safe.
+    func testShouldMapCode93ToAssetLockAbandonedBeforeSend() {
+        XCTAssertEqual(PlatformWalletResultCode.errorAssetLockAbandonedBeforeSend.rawValue, 93)
+        XCTAssertEqual(
+            PlatformWalletResultCode(ffi: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_ASSET_LOCK_ABANDONED_BEFORE_SEND),
+            .errorAssetLockAbandonedBeforeSend)
+        let error = PlatformWalletError(code: .errorAssetLockAbandonedBeforeSend, message: "row not stored")
+        guard case .assetLockAbandonedBeforeSend(let detail, _) = error else {
+            return XCTFail("expected assetLockAbandonedBeforeSend, got \(error)")
+        }
+        XCTAssertEqual(detail, "row not stored")
+        XCTAssertEqual(error.localizedDescription, "row not stored")
     }
 
     // MARK: - Built outpoint

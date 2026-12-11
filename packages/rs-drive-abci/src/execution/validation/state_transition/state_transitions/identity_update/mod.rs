@@ -27,6 +27,7 @@ use crate::rpc::core::CoreRPCLike;
 use crate::execution::validation::state_transition::identity_update::basic_structure::v0::IdentityUpdateStateTransitionStructureValidationV0;
 use crate::execution::validation::state_transition::identity_update::state::v0::IdentityUpdateStateTransitionStateValidationV0;
 use crate::execution::validation::state_transition::identity_update::state::v1::IdentityUpdateStateTransitionStateValidationV1;
+use crate::execution::validation::state_transition::identity_update::state::v2::IdentityUpdateStateTransitionStateValidationV2;
 use crate::execution::validation::state_transition::processor::basic_structure::StateTransitionBasicStructureValidationV0;
 use crate::execution::validation::state_transition::processor::state::StateTransitionStateValidation;
 use crate::execution::validation::state_transition::transformer::StateTransitionActionTransformer;
@@ -117,9 +118,16 @@ impl StateTransitionStateValidation for IdentityUpdateTransition {
                 tx,
                 platform_version,
             ),
+            2 => self.validate_state_v2(
+                platform,
+                block_info,
+                execution_context,
+                tx,
+                platform_version,
+            ),
             version => Err(Error::Execution(ExecutionError::UnknownVersionMismatch {
                 method: "identity update transition: validate_state".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -140,6 +148,9 @@ mod tests {
     use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::ConsensusError;
     use dpp::dash_to_credits;
+    use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
+    use dpp::dashcore::key::rand::rngs::StdRng as SecpStdRng;
+    use dpp::dashcore::key::rand::SeedableRng as _;
     use dpp::dashcore::signer;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::identifier::Identifier;
@@ -149,9 +160,6 @@ mod tests {
     use dpp::identity::signer::Signer;
     use dpp::identity::KeyType::ECDSA_SECP256K1;
     use dpp::identity::{KeyType, Purpose, SecurityLevel};
-    use dpp::secp256k1::rand::rngs::StdRng as SecpStdRng;
-    use dpp::secp256k1::rand::SeedableRng as _;
-    use dpp::secp256k1::Keypair;
     use dpp::serialization::{PlatformSerializable, Signable};
     use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
     use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
@@ -159,6 +167,8 @@ mod tests {
     use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
     use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
     use dpp::state_transition::StateTransition;
+    use dpp::util::ecdsa::random_secret_key;
+    use dpp::util::ml_dsa_65;
     use drive::drive::Drive;
     use platform_version::version::PlatformVersion;
     use rand::rngs::StdRng;
@@ -260,17 +270,15 @@ mod tests {
 
         let platform_state = platform.state.load();
 
-        let mut rng = SecpStdRng::seed_from_u64(292);
-
-        let new_key_pair = Keypair::new(&mut rng);
+        let new_key_seed = [0x24; 32];
 
         let mut new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
-            key_type: ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65,
             read_only: false,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: ml_dsa_65::public_key_from_seed(&new_key_seed).into(),
             signature: Default::default(),
             contract_bounds: None,
         };
@@ -292,12 +300,9 @@ mod tests {
         let signable_bytes = update_transition
             .signable_bytes()
             .expect("expected signable bytes");
+        let signature = ml_dsa_65::sign(&signable_bytes, &new_key_seed).expect("expected to sign");
 
-        let secret = new_key_pair.secret_key();
-        let signature =
-            signer::sign(&signable_bytes, &secret.to_secret_bytes()).expect("expected to sign");
-
-        new_key.signature = signature.to_vec().into();
+        new_key.signature = signature.into();
 
         let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
             identity_id: identity.id(),
@@ -541,15 +546,14 @@ mod tests {
             document_type_name: "profile".into(),
         };
         let platform_state = platform.state.load();
-        let mut rng = SecpStdRng::seed_from_u64(292);
-        let new_key_pair = Keypair::new(&mut rng);
+        let new_key_seed = [0x24; 32];
         let mut new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
-            key_type: ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65,
             read_only: false,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: ml_dsa_65::public_key_from_seed(&new_key_seed).into(),
             signature: Default::default(),
             contract_bounds: Some(bounds.clone()),
         };
@@ -567,13 +571,9 @@ mod tests {
             .into()
         };
         let signable_bytes = build(new_key.clone()).signable_bytes().unwrap();
-        new_key.signature = signer::sign(
-            &signable_bytes,
-            &new_key_pair.secret_key().to_secret_bytes(),
-        )
-        .unwrap()
-        .to_vec()
-        .into();
+        new_key.signature = ml_dsa_65::sign(&signable_bytes, &new_key_seed)
+            .unwrap()
+            .into();
         let mut update_transition = build(new_key);
         update_transition
             .set_signature(signer.sign(&key, signable_bytes.as_slice()).await.unwrap());
@@ -751,8 +751,7 @@ mod tests {
             id: contract_group_id,
         };
         let platform_state = platform.state.load();
-        let mut rng = SecpStdRng::seed_from_u64(293);
-        let new_key_pair = Keypair::new(&mut rng);
+        let new_key_seed = [0x25; 32];
         let build =
             |revision: u64, nonce: u64, add: Vec<IdentityPublicKeyInCreationV0>, disable| {
                 StateTransition::from(IdentityUpdateTransition::from(IdentityUpdateTransitionV0 {
@@ -775,22 +774,18 @@ mod tests {
                 id: 2,
                 purpose: Purpose::AUTHENTICATION,
                 security_level: SecurityLevel::HIGH,
-                key_type: ECDSA_SECP256K1,
+                key_type: KeyType::ML_DSA_65,
                 read_only: false,
-                data: new_key_pair.public_key().serialize().to_vec().into(),
+                data: ml_dsa_65::public_key_from_seed(&new_key_seed).into(),
                 signature: Default::default(),
                 contract_bounds: Some(bounds.clone()),
             };
             let signable_bytes = build(revision, nonce, vec![new_key.clone()], vec![])
                 .signable_bytes()
                 .unwrap();
-            new_key.signature = signer::sign(
-                &signable_bytes,
-                &new_key_pair.secret_key().to_secret_bytes(),
-            )
-            .unwrap()
-            .to_vec()
-            .into();
+            new_key.signature = ml_dsa_65::sign(&signable_bytes, &new_key_seed)
+                .unwrap()
+                .into();
             let mut update = build(revision, nonce, vec![new_key], vec![]);
             update.set_signature(signer.sign(&key, signable_bytes.as_slice()).await.unwrap());
             signed_updates.push(update);
@@ -1110,18 +1105,17 @@ mod tests {
             .load_dashpay(version)
             .unwrap();
         let bounds = ContractBounds::SingleContract { id: dashpay.id() };
-        let mut rng = SecpStdRng::seed_from_u64(292);
-        let pairs: BTreeMap<u32, Keypair> = [2u32, 3, 4]
+        let pairs: BTreeMap<u32, [u8; 32]> = [2u32, 3, 4]
             .into_iter()
-            .map(|id| (id, Keypair::new(&mut rng)))
+            .map(|id| (id, [0x40 + id as u8; 32]))
             .collect();
         let bound_key = |id: u32| IdentityPublicKeyInCreationV0 {
             id,
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
-            key_type: ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65,
             read_only: false,
-            data: pairs[&id].public_key().serialize().to_vec().into(),
+            data: ml_dsa_65::public_key_from_seed(&pairs[&id]).into(),
             signature: Default::default(),
             contract_bounds: Some(bounds.clone()),
         };
@@ -1228,10 +1222,7 @@ mod tests {
         let mut adds = vec![bound_key(3), bound_key(2)];
         let signable = unsigned(1, adds.clone(), vec![]).signable_bytes().unwrap();
         for key in &mut adds {
-            key.signature = signer::sign(&signable, &pairs[&key.id].secret_key().to_secret_bytes())
-                .unwrap()
-                .to_vec()
-                .into();
+            key.signature = ml_dsa_65::sign(&signable, &pairs[&key.id]).unwrap().into();
         }
         let mut registration = unsigned(1, adds, vec![]);
         registration.set_signature(signer.sign(&master, &signable).await.unwrap());
@@ -1243,10 +1234,7 @@ mod tests {
         let mut adds = vec![bound_key(4)];
         let signable = unsigned(2, adds.clone(), vec![3]).signable_bytes().unwrap();
         for key in &mut adds {
-            key.signature = signer::sign(&signable, &pairs[&key.id].secret_key().to_secret_bytes())
-                .unwrap()
-                .to_vec()
-                .into();
+            key.signature = ml_dsa_65::sign(&signable, &pairs[&key.id]).unwrap().into();
         }
         let mut replacement = unsigned(2, adds, vec![3]);
         replacement.set_signature(signer.sign(&master, &signable).await.unwrap());
@@ -1677,7 +1665,7 @@ mod tests {
 
         let mut rng = SecpStdRng::seed_from_u64(1292);
 
-        let new_key_pair = Keypair::new(&mut rng);
+        let new_key_pair = random_secret_key(&mut rng);
 
         let new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
@@ -1685,7 +1673,7 @@ mod tests {
             security_level: SecurityLevel::HIGH,
             key_type: KeyType::ECDSA_SECP256K1,
             read_only: false,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: new_key_pair.public_key().to_compressed().to_vec().into(),
             signature: Default::default(),
             contract_bounds: None,
         };
@@ -1864,7 +1852,7 @@ mod tests {
 
         let mut rng = SecpStdRng::seed_from_u64(1292);
 
-        let new_key_pair = Keypair::new(&mut rng);
+        let new_key_pair = random_secret_key(&mut rng);
 
         let mut new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
@@ -1872,7 +1860,7 @@ mod tests {
             security_level: SecurityLevel::MEDIUM,
             key_type: ECDSA_SECP256K1,
             read_only: false,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: new_key_pair.public_key().to_compressed().to_vec().into(),
             signature: Default::default(),
             contract_bounds: Some(ContractBounds::SingleContract {
                 id: data_contract.id(),
@@ -1898,9 +1886,9 @@ mod tests {
             .expect("expected signable bytes");
 
         // Sign the new key with its own private key
-        let secret = new_key_pair.secret_key();
+        let secret = &new_key_pair;
         let signature =
-            signer::sign(&signable_bytes, &secret.to_secret_bytes()).expect("expected to sign");
+            signer::sign(&signable_bytes, secret.to_bytes().as_ref()).expect("expected to sign");
 
         new_key.signature = signature.to_vec().into();
 
@@ -2148,10 +2136,10 @@ mod tests {
         let mut rng = SecpStdRng::seed_from_u64(1292);
         // Two encryption keys, the newer one listed first: both write the encryption
         // current-key alias, and the one naming the highest key id must win.
-        let pairs: Vec<(u32, Purpose, Keypair)> = vec![
-            (4, Purpose::ENCRYPTION, Keypair::new(&mut rng)),
-            (2, Purpose::ENCRYPTION, Keypair::new(&mut rng)),
-            (3, Purpose::DECRYPTION, Keypair::new(&mut rng)),
+        let pairs: Vec<(u32, Purpose, EcdsaSecretKey)> = vec![
+            (4, Purpose::ENCRYPTION, random_secret_key(&mut rng)),
+            (2, Purpose::ENCRYPTION, random_secret_key(&mut rng)),
+            (3, Purpose::DECRYPTION, random_secret_key(&mut rng)),
         ];
         let mut adds: Vec<IdentityPublicKeyInCreationV0> = pairs
             .iter()
@@ -2161,7 +2149,7 @@ mod tests {
                 security_level: SecurityLevel::MEDIUM,
                 key_type: ECDSA_SECP256K1,
                 read_only: false,
-                data: pair.public_key().serialize().to_vec().into(),
+                data: pair.public_key().to_compressed().to_vec().into(),
                 signature: Default::default(),
                 contract_bounds: Some(bounds.clone()),
             })
@@ -2267,7 +2255,7 @@ mod tests {
             .signable_bytes()
             .expect("expected signable bytes");
         for (key, (_, _, pair)) in adds.iter_mut().zip(&pairs) {
-            key.signature = signer::sign(&signable, &pair.secret_key().to_secret_bytes())
+            key.signature = signer::sign(&signable, pair.to_bytes().as_ref())
                 .expect("expected to sign")
                 .to_vec()
                 .into();
@@ -2636,7 +2624,7 @@ mod tests {
 
         let mut rng = SecpStdRng::seed_from_u64(1292);
 
-        let new_key_pair = Keypair::new(&mut rng);
+        let new_key_pair = random_secret_key(&mut rng);
 
         let mut new_key = IdentityPublicKeyInCreationV0 {
             id: 2,
@@ -2644,7 +2632,7 @@ mod tests {
             security_level: SecurityLevel::MEDIUM,
             key_type: ECDSA_SECP256K1,
             read_only: false,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: new_key_pair.public_key().to_compressed().to_vec().into(),
             signature: Default::default(),
             contract_bounds: Some(ContractBounds::SingleContractDocumentType {
                 id: data_contract.id(),
@@ -2671,9 +2659,9 @@ mod tests {
             .expect("expected signable bytes");
 
         // Sign the new key with its own private key
-        let secret = new_key_pair.secret_key();
+        let secret = &new_key_pair;
         let signature =
-            signer::sign(&signable_bytes, &secret.to_secret_bytes()).expect("expected to sign");
+            signer::sign(&signable_bytes, secret.to_bytes().as_ref()).expect("expected to sign");
 
         new_key.signature = signature.to_vec().into();
 
@@ -3007,7 +2995,7 @@ mod tests {
         let platform_state = platform.state.load();
 
         let mut rng = SecpStdRng::seed_from_u64(292);
-        let new_key_pair = Keypair::new(&mut rng);
+        let new_key_pair = random_secret_key(&mut rng);
 
         // Add a key with id 2 and also disable key id 2 in the same transition
         let new_key = IdentityPublicKeyInCreationV0 {
@@ -3016,7 +3004,7 @@ mod tests {
             security_level: SecurityLevel::HIGH,
             key_type: ECDSA_SECP256K1,
             read_only: false,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: new_key_pair.public_key().to_compressed().to_vec().into(),
             signature: Default::default(),
             contract_bounds: None,
         };
@@ -3235,8 +3223,7 @@ mod tests {
 
         let platform_state = platform.state.load();
 
-        let mut rng = SecpStdRng::seed_from_u64(292);
-        let new_key_pair = Keypair::new(&mut rng);
+        let new_key_seed = [0x24; 32];
 
         let signable_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
             identity_id: identity.id(),
@@ -3247,9 +3234,9 @@ mod tests {
                     id: 1, // key id 1 already exists on the identity
                     purpose: Purpose::AUTHENTICATION,
                     security_level: SecurityLevel::HIGH,
-                    key_type: ECDSA_SECP256K1,
+                    key_type: KeyType::ML_DSA_65,
                     read_only: false,
-                    data: new_key_pair.public_key().serialize().to_vec().into(),
+                    data: ml_dsa_65::public_key_from_seed(&new_key_seed).into(),
                     signature: Default::default(),
                     contract_bounds: None,
                 },
@@ -3267,21 +3254,19 @@ mod tests {
             .expect("expected signable bytes");
 
         // Sign the new key
-        let secret = new_key_pair.secret_key();
-        let key_sig =
-            signer::sign(&signable_bytes, &secret.to_secret_bytes()).expect("expected to sign");
+        let key_sig = ml_dsa_65::sign(&signable_bytes, &new_key_seed).expect("expected to sign");
 
         let mut new_key = IdentityPublicKeyInCreationV0 {
             id: 1, // existing key ID
             purpose: Purpose::AUTHENTICATION,
             security_level: SecurityLevel::HIGH,
-            key_type: ECDSA_SECP256K1,
+            key_type: KeyType::ML_DSA_65,
             read_only: false,
-            data: new_key_pair.public_key().serialize().to_vec().into(),
+            data: ml_dsa_65::public_key_from_seed(&new_key_seed).into(),
             signature: Default::default(),
             contract_bounds: None,
         };
-        new_key.signature = key_sig.to_vec().into();
+        new_key.signature = key_sig.into();
 
         let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
             identity_id: identity.id(),
@@ -3371,14 +3356,14 @@ mod tests {
             let platform_state = platform.state.load();
 
             let mut rng = SecpStdRng::seed_from_u64(292);
-            let new_key_pair = Keypair::new(&mut rng);
+            let new_key_pair = random_secret_key(&mut rng);
             let mut new_key = IdentityPublicKeyInCreationV1 {
                 id: NEW_KEY_ID,
                 purpose: added_key.purpose,
                 security_level: added_key.security_level,
                 key_type: ECDSA_SECP256K1,
                 read_only: false,
-                data: new_key_pair.public_key().serialize().to_vec().into(),
+                data: new_key_pair.public_key().to_compressed().to_vec().into(),
                 contract_bounds: None,
                 total_budget: added_key.total_budget,
                 expires_at: added_key.expires_at,
@@ -3405,13 +3390,10 @@ mod tests {
             let signable_bytes = transition_adding(new_key.clone())
                 .signable_bytes()
                 .expect("expected signable bytes");
-            new_key.signature = signer::sign(
-                &signable_bytes,
-                &new_key_pair.secret_key().to_secret_bytes(),
-            )
-            .expect("expected to sign")
-            .to_vec()
-            .into();
+            new_key.signature = signer::sign(&signable_bytes, new_key_pair.to_bytes().as_ref())
+                .expect("expected to sign")
+                .to_vec()
+                .into();
 
             let mut update_transition = transition_adding(new_key);
             update_transition.set_signature(
@@ -3754,9 +3736,11 @@ mod tests {
         /// above come from the key data alone.
         #[tokio::test]
         async fn should_add_a_hash_key_of_20_bytes_at_protocol_versions_13_and_14() {
+            // From protocol version 16 a new ECDSA_HASH160 key is refused whatever its size, as
+            // a key of a classical type.
             for platform_version in [
                 PlatformVersion::get(13).expect("expected protocol version 13"),
-                PlatformVersion::latest(),
+                PlatformVersion::get(14).expect("expected protocol version 14"),
             ] {
                 let (platform, transition) =
                     identity_update_adding_a_hash_key(KeyType::ECDSA_HASH160, 20, platform_version)
@@ -3768,6 +3752,4183 @@ mod tests {
                     platform_version.protocol_version
                 );
             }
+        }
+    }
+
+    mod ml_dsa_65_keys {
+        use super::*;
+        use crate::execution::check_tx::CheckTxLevel;
+        use crate::platform_types::platform::PlatformRef;
+        use crate::rpc::core::MockCoreRPCLike;
+        use crate::test::helpers::setup::TempPlatform;
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::signature::SignatureError;
+        use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyID};
+        use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
+        use dpp::util::ml_dsa_44;
+        use dpp::util::ml_dsa_65;
+        use dpp::util::ml_dsa_65_ecdsa_p384;
+        use dpp::util::slh_dsa_sha2_128s;
+        use simple_signer::signer::SimpleSigner;
+        use std::collections::BTreeMap;
+
+        pub(super) const ADDED_KEY_ID: KeyID = 1;
+        /// The private key of an ML_DSA_65 key is the 32 byte seed its key pair is expanded
+        /// from.
+        pub(super) const MASTER_KEY_SEED: [u8; 32] = [0x4d; 32];
+
+        /// The private key of an ML_DSA_65_ECDSA_P384 master key: [`MASTER_KEY_SEED`], then a
+        /// P-384 scalar.
+        pub(super) fn composite_master_private_key() -> [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE]
+        {
+            let mut private_key = [0x4d; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+            private_key[..32].copy_from_slice(&MASTER_KEY_SEED);
+            private_key
+        }
+        pub(super) const ADDED_KEY_SEED: [u8; 32] = [0x65; 32];
+
+        /// An identity with a master key alone, and the signer holding that key.
+        pub(super) struct Owner {
+            pub(super) identity: Identity,
+            pub(super) master_key: IdentityPublicKey,
+            pub(super) signer: SimpleSigner,
+        }
+
+        pub(super) fn new_platform(
+            platform_version: &PlatformVersion,
+        ) -> TempPlatform<MockCoreRPCLike> {
+            TestPlatformBuilder::new()
+                .with_initial_protocol_version(platform_version.protocol_version)
+                .build_with_mock_rpc()
+                .set_genesis_state()
+        }
+
+        /// Adds to the platform an identity at revision 0 whose only key is a master key of
+        /// `master_key_type`: ECDSA_SECP256K1, or ML_DSA_65, ML_DSA_44, SLH_DSA_SHA2_128S or
+        /// ML_DSA_65_HASH256, whose key pair is the one `MASTER_KEY_SEED` gives, or
+        /// ML_DSA_65_ECDSA_P384, whose key pair is the one `composite_master_private_key` gives.
+        pub(super) fn owner(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            master_key_type: KeyType,
+            platform_version: &PlatformVersion,
+        ) -> Owner {
+            owner_from_seed(platform, master_key_type, 1952, platform_version)
+        }
+
+        /// The same, with the identity's id and an ECDSA_SECP256K1 master key drawn from
+        /// `rng_seed`, so that two seeds give two identities.
+        fn owner_from_seed(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            master_key_type: KeyType,
+            rng_seed: u64,
+            platform_version: &PlatformVersion,
+        ) -> Owner {
+            let mut rng = StdRng::seed_from_u64(rng_seed);
+            let mut signer = SimpleSigner::default();
+            let seeded_master_key_data = match master_key_type {
+                KeyType::ML_DSA_65 => Some(ml_dsa_65::public_key_from_seed(&MASTER_KEY_SEED)),
+                KeyType::ML_DSA_44 => Some(ml_dsa_44::public_key_from_seed(&MASTER_KEY_SEED)),
+                KeyType::SLH_DSA_SHA2_128S => {
+                    Some(slh_dsa_sha2_128s::public_key_from_seed(&MASTER_KEY_SEED))
+                }
+                KeyType::ML_DSA_65_HASH256 => {
+                    Some(ml_dsa_65::public_key_hash_from_seed(&MASTER_KEY_SEED).to_vec())
+                }
+                KeyType::ML_DSA_65_ECDSA_P384 => Some(
+                    ml_dsa_65_ecdsa_p384::public_key_from_private_key(
+                        &composite_master_private_key(),
+                    )
+                    .expect("expected a public key"),
+                ),
+                _ => None,
+            };
+            let master_key: IdentityPublicKey = if let Some(data) = seeded_master_key_data {
+                let master_key: IdentityPublicKey = IdentityPublicKeyV0 {
+                    id: 0,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::MASTER,
+                    contract_bounds: None,
+                    key_type: master_key_type,
+                    read_only: false,
+                    data: data.into(),
+                    disabled_at: None,
+                }
+                .into();
+                if master_key_type == KeyType::ML_DSA_65_ECDSA_P384 {
+                    signer.add_identity_public_key_with_private_key_bytes(
+                        master_key.clone(),
+                        composite_master_private_key().to_vec(),
+                    );
+                } else {
+                    signer.add_identity_public_key(master_key.clone(), MASTER_KEY_SEED);
+                }
+                master_key
+            } else {
+                let (master_key, master_private_key) =
+                    IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                        0,
+                        &mut rng,
+                        platform_version,
+                    )
+                    .expect("expected to get key pair");
+                signer.add_identity_public_key(master_key.clone(), master_private_key);
+                master_key
+            };
+            let identity: Identity = IdentityV0 {
+                id: Identifier::random_with_rng(&mut rng),
+                public_keys: BTreeMap::from([(master_key.id(), master_key.clone())]),
+                balance: dash_to_credits!(0.1),
+                revision: 0,
+            }
+            .into();
+            platform
+                .drive
+                .add_new_identity(
+                    identity.clone(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to add a new identity");
+            Owner {
+                identity,
+                master_key,
+                signer,
+            }
+        }
+
+        /// An identity update at revision 1 and nonce 1 adding a high level authentication key
+        /// of `key_type` with `key_data`, whose proof of possession is what `prove` makes of the
+        /// signable bytes, then signed by the owner's master key.
+        pub(super) async fn update(
+            owner: &Owner,
+            key_type: KeyType,
+            key_data: Vec<u8>,
+            prove: impl FnOnce(&[u8]) -> Vec<u8>,
+        ) -> StateTransition {
+            update_for_purpose(
+                owner,
+                key_type,
+                Purpose::AUTHENTICATION,
+                SecurityLevel::HIGH,
+                key_data,
+                prove,
+            )
+            .await
+        }
+
+        /// The same update, adding the key for `purpose` at `security_level`.
+        pub(super) async fn update_for_purpose(
+            owner: &Owner,
+            key_type: KeyType,
+            purpose: Purpose,
+            security_level: SecurityLevel,
+            key_data: Vec<u8>,
+            prove: impl FnOnce(&[u8]) -> Vec<u8>,
+        ) -> StateTransition {
+            let mut prove = Some(prove);
+            update_adding_keys(
+                owner,
+                vec![(key_type, purpose, security_level, key_data)],
+                |_, signable_bytes| {
+                    prove.take().expect("expected one key to prove")(signable_bytes)
+                },
+            )
+            .await
+        }
+
+        /// An identity update at revision 1 and nonce 1 adding `keys`, each as its key type,
+        /// purpose, security level and data, with the ids `ADDED_KEY_ID` onwards. The proof of
+        /// possession of the key at a position is what `prove` makes of that position and the
+        /// signable bytes, and the update is then signed by the owner's master key.
+        pub(super) async fn update_adding_keys(
+            owner: &Owner,
+            keys: Vec<(KeyType, Purpose, SecurityLevel, Vec<u8>)>,
+            mut prove: impl FnMut(usize, &[u8]) -> Vec<u8>,
+        ) -> StateTransition {
+            let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
+                identity_id: owner.identity.id(),
+                revision: 1,
+                nonce: 1,
+                add_public_keys: keys
+                    .into_iter()
+                    .enumerate()
+                    .map(
+                        |(position, (key_type, purpose, security_level, key_data))| {
+                            IdentityPublicKeyInCreationV0 {
+                                id: ADDED_KEY_ID + position as KeyID,
+                                key_type,
+                                purpose,
+                                security_level,
+                                contract_bounds: None,
+                                read_only: false,
+                                data: key_data.into(),
+                                signature: Default::default(),
+                            }
+                            .into()
+                        },
+                    )
+                    .collect(),
+                disable_public_keys: vec![],
+                user_fee_increase: 0,
+                signature_public_key_id: owner.master_key.id(),
+                signature: Default::default(),
+            }
+            .into();
+            let mut transition: StateTransition = update_transition.into();
+            let signable_bytes = transition
+                .signable_bytes()
+                .expect("expected signable bytes");
+
+            let StateTransition::IdentityUpdate(IdentityUpdateTransition::V0(update_v0)) =
+                &mut transition
+            else {
+                panic!("expected an identity update v0 transition");
+            };
+            for (position, key) in update_v0.add_public_keys.iter_mut().enumerate() {
+                key.set_signature(prove(position, &signable_bytes).into());
+            }
+
+            transition.set_signature(
+                owner
+                    .signer
+                    .sign(&owner.master_key, signable_bytes.as_slice())
+                    .await
+                    .expect("expected to sign"),
+            );
+            transition
+        }
+
+        /// An identity update adding an ML_DSA_65 key whose proof of possession is made with
+        /// `proving_seed`; the key's own seed is `ADDED_KEY_SEED`.
+        async fn update_adding_an_ml_dsa_65_key(
+            owner: &Owner,
+            proving_seed: [u8; 32],
+        ) -> StateTransition {
+            update(
+                owner,
+                KeyType::ML_DSA_65,
+                ml_dsa_65::public_key_from_seed(&ADDED_KEY_SEED),
+                |signable_bytes| {
+                    ml_dsa_65::sign(signable_bytes, &proving_seed).expect("expected to sign")
+                },
+            )
+            .await
+        }
+
+        /// An identity update adding a high level key that may be added from protocol version 16:
+        /// the hash of an ML-DSA-65 key, which carries no proof of possession. It is the update
+        /// the tests of a signing key's own signature use, where the key added does not matter.
+        pub(super) async fn update_adding_a_key(owner: &Owner) -> StateTransition {
+            update(
+                owner,
+                KeyType::ML_DSA_65_HASH256,
+                ml_dsa_65::public_key_hash_from_seed(&[0x48; 32]).to_vec(),
+                |_| vec![],
+            )
+            .await
+        }
+
+        pub(super) fn check_tx(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            transition: &StateTransition,
+            platform_version: &PlatformVersion,
+        ) -> Vec<ConsensusError> {
+            let platform_state = platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &platform.drive,
+                state: &platform_state,
+                config: &platform.config,
+                core_rpc: &platform.core_rpc,
+            };
+            platform
+                .check_tx(
+                    &transition
+                        .serialize_to_bytes()
+                        .expect("expected to serialize"),
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected to check tx")
+                .errors
+        }
+
+        pub(super) fn process_block(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            transition: &StateTransition,
+            platform_version: &PlatformVersion,
+        ) -> StateTransitionExecutionResult {
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[transition
+                        .serialize_to_bytes()
+                        .expect("expected to serialize")],
+                    &platform_state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process state transition");
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit");
+            processing_result.execution_results()[0].clone()
+        }
+
+        pub(super) fn stored_identity(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            owner: &Owner,
+            platform_version: &PlatformVersion,
+        ) -> Identity {
+            platform
+                .drive
+                .fetch_full_identity(owner.identity.id().to_buffer(), None, platform_version)
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist")
+        }
+
+        /// An identity adds an ML_DSA_65 key the way it adds any key that signs: the update
+        /// carries the 1,952 byte public key and the key's own signature over the update, its
+        /// proof of possession. The key is stored whole, and like an ECDSA_SECP256K1 or a
+        /// BLS12_381 key it belongs to one identity, which is found by the key's hash.
+        #[tokio::test]
+        async fn should_add_an_ml_dsa_65_key_with_its_proof_of_possession() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update_adding_an_ml_dsa_65_key(&owner, ADDED_KEY_SEED).await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+
+            let identity = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(identity.revision(), 1);
+            let added_key = identity
+                .public_keys()
+                .get(&ADDED_KEY_ID)
+                .expect("expected the added key to be stored");
+            assert_eq!(added_key.key_type(), KeyType::ML_DSA_65);
+            assert_eq!(
+                added_key.data().as_slice(),
+                ml_dsa_65::public_key_from_seed(&ADDED_KEY_SEED).as_slice()
+            );
+            assert_eq!(
+                platform
+                    .drive
+                    .fetch_identity_id_by_unique_public_key_hash(
+                        added_key
+                            .public_key_hash()
+                            .expect("expected the key's hash"),
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to look the key hash up"),
+                Some(owner.identity.id().to_buffer())
+            );
+        }
+
+        /// An added ML_DSA_65 key is found by a hash the node computes from its 1,952 bytes,
+        /// and the update that adds it pays for that hash: 161,000 credits of processing more
+        /// than with the method that writes a unique key's reference set back to its
+        /// generation 0, which built the hash operation and left it out of what it returned.
+        /// Storage costs the same.
+        #[tokio::test]
+        async fn should_charge_an_update_for_hashing_the_ml_dsa_65_key_it_adds() {
+            let platform_version = PlatformVersion::latest();
+            let mut generation_0 = platform_version.clone();
+            generation_0
+                .drive
+                .methods
+                .identity
+                .keys
+                .insert_key_hash_identity_reference
+                .insert_reference_to_unique_key = 0;
+
+            let mut fees = vec![];
+            for version in [&generation_0, platform_version] {
+                let platform = new_platform(version);
+                let owner = owner(&platform, KeyType::ML_DSA_65, version);
+                let transition = update_adding_an_ml_dsa_65_key(&owner, ADDED_KEY_SEED).await;
+                let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                    process_block(&platform, &transition, version)
+                else {
+                    panic!("expected the update to be executed");
+                };
+                fees.push(fee_result);
+            }
+            assert_eq!(fees[1].processing_fee, fees[0].processing_fee + 161_000);
+            assert_eq!(fees[1].storage_fee, fees[0].storage_fee);
+        }
+
+        /// An identity whose master key is an ML_DSA_65 key signs its transitions with it: the
+        /// signature is 3,309 bytes over the transition's signable bytes.
+        #[tokio::test]
+        async fn should_accept_an_identity_update_signed_by_an_ml_dsa_65_master_key() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, KeyType::ML_DSA_65, platform_version);
+            let transition = update_adding_a_key(&owner).await;
+            assert_eq!(
+                transition.signature().expect("expected a signature").len(),
+                ml_dsa_65::SIGNATURE_SIZE
+            );
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+            let identity = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(identity.revision(), 1);
+            assert!(identity.public_keys().contains_key(&ADDED_KEY_ID));
+        }
+
+        /// A transition whose ML_DSA_65 signature does not verify is refused like one with a bad
+        /// signature of any other type: by check_tx, and unpaid by a block, which leaves the
+        /// identity as it was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_update_whose_ml_dsa_65_signature_does_not_verify()
+        {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, KeyType::ML_DSA_65, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+
+            let mut transition = update_adding_a_key(&owner).await;
+            let mut signature = transition
+                .signature()
+                .expect("expected a signature")
+                .to_vec();
+            signature[100] ^= 0x01;
+            transition.set_signature(signature.into());
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::SignatureError(
+                    SignatureError::InvalidStateTransitionSignatureError(_)
+                )],
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::SignatureError(
+                        SignatureError::InvalidStateTransitionSignatureError(_)
+                    )
+                )
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// The proof of possession of an added ML_DSA_65 key must be that key's signature. One
+        /// made by another key is refused by check_tx, and unpaid by a block, as a failed proof
+        /// of possession of any key is from protocol version 15.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_65_key_whose_proof_of_possession_does_not_verify() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+            let transition = update_adding_an_ml_dsa_65_key(&owner, [0x66; 32]).await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::SignatureError(
+                    SignatureError::BasicMLDSAError(_)
+                )],
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::SignatureError(SignatureError::BasicMLDSAError(_))
+                )
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// An ML_DSA_65 public key is 1,952 bytes. Key data of any other size fails basic
+        /// structure validation, before any signature is checked.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_65_key_whose_data_is_not_1952_bytes() {
+            let platform_version = PlatformVersion::latest();
+            for data_len in [33, 1951, 1953] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let transition = update(
+                    &owner,
+                    KeyType::ML_DSA_65,
+                    vec![0x5a; data_len],
+                    |signable_bytes| {
+                        ml_dsa_65::sign(signable_bytes, &ADDED_KEY_SEED).expect("expected to sign")
+                    },
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID,
+                    "{data_len} bytes: {errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(BasicError::InvalidIdentityPublicKeyDataError(
+                            _
+                        ))
+                    ),
+                    "{data_len} bytes"
+                );
+            }
+        }
+
+        /// An ML_DSA_65 key signs and cannot encrypt or decrypt. One added for either purpose,
+        /// with a proof of possession that verifies, fails basic structure validation: check_tx
+        /// refuses it and a block refuses it unpaid, and the identity is left as it was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_65_key_for_encryption_or_decryption() {
+            let platform_version = PlatformVersion::latest();
+            for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition = update_for_purpose(
+                    &owner,
+                    KeyType::ML_DSA_65,
+                    purpose,
+                    SecurityLevel::MEDIUM,
+                    ml_dsa_65::public_key_from_seed(&ADDED_KEY_SEED),
+                    |signable_bytes| {
+                        ml_dsa_65::sign(signable_bytes, &ADDED_KEY_SEED).expect("expected to sign")
+                    },
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID && error.purpose() == purpose,
+                    "{purpose:?}: {errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(
+                            BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(_)
+                        )
+                    ),
+                    "{purpose:?}"
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before,
+                    "{purpose:?}"
+                );
+            }
+        }
+
+        /// The key type exists from protocol version 16. Before it an identity update adding an
+        /// ML_DSA_65 key is not active: check_tx refuses it and a block refuses it unpaid, as
+        /// software that cannot decode the key type does, and the identity is left as it was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_65_key_before_protocol_version_16() {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+            let transition = update_adding_an_ml_dsa_65_key(&owner, ADDED_KEY_SEED).await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                ))
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// The hashed form of the key type: the identity holds the SHA-256 of an ML-DSA-65
+        /// public key, and a transition signed with the key carries the key in front of its
+        /// signature.
+        mod hash256 {
+            use super::*;
+
+            /// An identity update adding an ML_DSA_65_HASH256 key that is the hash of the key
+            /// pair of `ADDED_KEY_SEED`, with no proof of possession.
+            async fn update_adding_an_ml_dsa_65_hash256_key(owner: &Owner) -> StateTransition {
+                update(
+                    owner,
+                    KeyType::ML_DSA_65_HASH256,
+                    ml_dsa_65::public_key_hash_from_seed(&ADDED_KEY_SEED).to_vec(),
+                    |_| vec![],
+                )
+                .await
+            }
+
+            fn assert_refused_as_an_invalid_signature(
+                platform: &TempPlatform<MockCoreRPCLike>,
+                transition: &StateTransition,
+                label: &str,
+                platform_version: &PlatformVersion,
+            ) {
+                let errors = check_tx(platform, transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::SignatureError(
+                        SignatureError::InvalidStateTransitionSignatureError(_)
+                    )],
+                    "{label}: {errors:?}"
+                );
+                assert_matches!(
+                    process_block(platform, transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::SignatureError(
+                            SignatureError::InvalidStateTransitionSignatureError(_)
+                        )
+                    ),
+                    "{label}"
+                );
+            }
+
+            /// An identity adds an ML_DSA_65_HASH256 key the way it adds any hash key: the
+            /// update carries the 32 byte hash and no proof of possession. The hash is what is
+            /// stored, and like the other hash keys the key is not unique to the identity: it
+            /// is found among the keys several identities may share.
+            #[tokio::test]
+            async fn should_add_an_ml_dsa_65_hash256_key_without_a_proof_of_possession() {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let transition = update_adding_an_ml_dsa_65_hash256_key(&owner).await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                );
+
+                let identity = stored_identity(&platform, &owner, platform_version);
+                assert_eq!(identity.revision(), 1);
+                let added_key = identity
+                    .public_keys()
+                    .get(&ADDED_KEY_ID)
+                    .expect("expected the added key to be stored");
+                assert_eq!(added_key.key_type(), KeyType::ML_DSA_65_HASH256);
+                assert_eq!(
+                    added_key.data().as_slice(),
+                    ml_dsa_65::public_key_hash_from_seed(&ADDED_KEY_SEED).as_slice()
+                );
+                let key_hash = added_key
+                    .public_key_hash()
+                    .expect("expected the key's hash");
+                assert_eq!(
+                    platform
+                        .drive
+                        .fetch_identity_ids_by_non_unique_public_key_hash(
+                            key_hash,
+                            None,
+                            None,
+                            None,
+                            platform_version,
+                        )
+                        .expect("expected to look the key hash up"),
+                    vec![owner.identity.id().to_buffer()]
+                );
+                assert_eq!(
+                    platform
+                        .drive
+                        .fetch_identity_id_by_unique_public_key_hash(
+                            key_hash,
+                            None,
+                            platform_version
+                        )
+                        .expect("expected to look the key hash up"),
+                    None
+                );
+            }
+
+            /// An identity whose master key is an ML_DSA_65_HASH256 key signs its transitions
+            /// with it: the signature field is the 1,952 byte public key followed by the 3,309
+            /// byte signature, 5,261 bytes, which check_tx and a block take.
+            #[tokio::test]
+            async fn should_accept_an_identity_update_signed_by_an_ml_dsa_65_hash256_master_key() {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, KeyType::ML_DSA_65_HASH256, platform_version);
+                let transition = update_adding_a_key(&owner).await;
+                let signature = transition.signature().expect("expected a signature");
+                assert_eq!(signature.len(), 5261);
+                assert_eq!(
+                    signature.as_slice()[..ml_dsa_65::PUBLIC_KEY_SIZE],
+                    ml_dsa_65::public_key_from_seed(&MASTER_KEY_SEED)
+                );
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "{errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. }
+                );
+                let identity = stored_identity(&platform, &owner, platform_version);
+                assert_eq!(identity.revision(), 1);
+                assert!(identity.public_keys().contains_key(&ADDED_KEY_ID));
+            }
+
+            /// The signature field of a transition signed with an ML_DSA_65_HASH256 key must be
+            /// the hashed public key followed by its signature. Anything else is refused like a
+            /// bad signature of any other type: by check_tx, and unpaid by a block, which
+            /// leaves the identity as it was.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_identity_update_whose_ml_dsa_65_hash256_signature_does_not_verify(
+            ) {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, KeyType::ML_DSA_65_HASH256, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+
+                let signed = update_adding_a_key(&owner).await;
+                let signature = signed.signature().expect("expected a signature").to_vec();
+                let signable_bytes = signed.signable_bytes().expect("expected signable bytes");
+                let by_another_key = ml_dsa_65::sign_with_public_key(&signable_bytes, &[0x66; 32])
+                    .expect("expected to sign");
+
+                let mut altered_signature = signature.clone();
+                altered_signature[ml_dsa_65::PUBLIC_KEY_SIZE + 100] ^= 0x01;
+                let mut altered_key = signature.clone();
+                altered_key[100] ^= 0x01;
+                let mut another_keys_signature = signature[..ml_dsa_65::PUBLIC_KEY_SIZE].to_vec();
+                another_keys_signature
+                    .extend_from_slice(&by_another_key[ml_dsa_65::PUBLIC_KEY_SIZE..]);
+                let mut one_byte_more = signature.clone();
+                one_byte_more.push(0);
+                // As long as a signature field can be in a transition of the largest size
+                let oversized = vec![0x5a; 14_000];
+
+                for (bytes, label) in [
+                    (altered_signature, "an altered signature"),
+                    (altered_key, "an altered public key"),
+                    (by_another_key, "another key and its signature"),
+                    (another_keys_signature, "another key's signature"),
+                    (
+                        signature[ml_dsa_65::PUBLIC_KEY_SIZE..].to_vec(),
+                        "the signature without the public key",
+                    ),
+                    (
+                        signature[..ml_dsa_65::PUBLIC_KEY_SIZE].to_vec(),
+                        "the public key without a signature",
+                    ),
+                    (signature[1..].to_vec(), "one byte less"),
+                    (one_byte_more, "one byte more"),
+                    (oversized, "14,000 bytes"),
+                ] {
+                    let mut transition = signed.clone();
+                    transition.set_signature(bytes.into());
+                    assert_refused_as_an_invalid_signature(
+                        &platform,
+                        &transition,
+                        label,
+                        platform_version,
+                    );
+                }
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before
+                );
+            }
+
+            /// A hash key carries no proof of possession: one that does is refused, by check_tx
+            /// and unpaid by a block, as it is for the other hash key types. The signature
+            /// would put the public key on the chain, which the hash is there to avoid.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_ml_dsa_65_hash256_key_that_carries_a_proof_of_possession(
+            ) {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition = update(
+                    &owner,
+                    KeyType::ML_DSA_65_HASH256,
+                    ml_dsa_65::public_key_hash_from_seed(&ADDED_KEY_SEED).to_vec(),
+                    |signable_bytes| {
+                        ml_dsa_65::sign_with_public_key(signable_bytes, &ADDED_KEY_SEED)
+                            .expect("expected to sign")
+                    },
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::SignatureError(
+                        SignatureError::SignatureShouldNotBePresentError(_)
+                    )],
+                    "{errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::SignatureError(
+                            SignatureError::SignatureShouldNotBePresentError(_)
+                        )
+                    )
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before
+                );
+            }
+
+            /// The data of an ML_DSA_65_HASH256 key is 32 bytes. Key data of any other size,
+            /// the 20 bytes of the other hash keys and the 1,952 of the key itself among them,
+            /// fails basic structure validation.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_ml_dsa_65_hash256_key_whose_data_is_not_32_bytes() {
+                let platform_version = PlatformVersion::latest();
+                for data_len in [20, 31, 33, 1952] {
+                    let platform = new_platform(platform_version);
+                    let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                    let transition = update(
+                        &owner,
+                        KeyType::ML_DSA_65_HASH256,
+                        vec![0x5a; data_len],
+                        |_| vec![],
+                    )
+                    .await;
+
+                    let errors = check_tx(&platform, &transition, platform_version);
+                    assert_matches!(
+                        errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::InvalidIdentityPublicKeyDataError(error)
+                        )] if error.public_key_id() == ADDED_KEY_ID,
+                        "{data_len} bytes: {errors:?}"
+                    );
+                    assert_matches!(
+                        process_block(&platform, &transition, platform_version),
+                        StateTransitionExecutionResult::UnpaidConsensusError(
+                            ConsensusError::BasicError(
+                                BasicError::InvalidIdentityPublicKeyDataError(_)
+                            )
+                        ),
+                        "{data_len} bytes"
+                    );
+                }
+            }
+
+            /// The hash of a signing key is refused for ENCRYPTION and DECRYPTION, as the key
+            /// is: check_tx refuses it and a block refuses it unpaid.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_ml_dsa_65_hash256_key_for_encryption_or_decryption() {
+                let platform_version = PlatformVersion::latest();
+                for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+                    let platform = new_platform(platform_version);
+                    let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                    let identity_before = stored_identity(&platform, &owner, platform_version);
+                    let transition = update_for_purpose(
+                        &owner,
+                        KeyType::ML_DSA_65_HASH256,
+                        purpose,
+                        SecurityLevel::MEDIUM,
+                        ml_dsa_65::public_key_hash_from_seed(&ADDED_KEY_SEED).to_vec(),
+                        |_| vec![],
+                    )
+                    .await;
+
+                    let errors = check_tx(&platform, &transition, platform_version);
+                    assert_matches!(
+                        errors.as_slice(),
+                        [ConsensusError::BasicError(
+                            BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(error)
+                        )] if error.public_key_id() == ADDED_KEY_ID && error.purpose() == purpose,
+                        "{purpose:?}: {errors:?}"
+                    );
+                    assert_matches!(
+                        process_block(&platform, &transition, platform_version),
+                        StateTransitionExecutionResult::UnpaidConsensusError(
+                            ConsensusError::BasicError(
+                                BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(_)
+                            )
+                        ),
+                        "{purpose:?}"
+                    );
+                    assert_eq!(
+                        stored_identity(&platform, &owner, platform_version),
+                        identity_before,
+                        "{purpose:?}"
+                    );
+                }
+            }
+
+            /// The key type exists from protocol version 16. Before it an identity update
+            /// adding an ML_DSA_65_HASH256 key is not active: check_tx refuses it and a block
+            /// refuses it unpaid, as software that cannot decode the key type does.
+            #[tokio::test]
+            async fn should_refuse_unpaid_an_ml_dsa_65_hash256_key_before_protocol_version_16() {
+                let platform_version =
+                    PlatformVersion::get(15).expect("expected protocol version 15");
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition = update_adding_an_ml_dsa_65_hash256_key(&owner).await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::StateTransitionNotActiveError(_)
+                    )],
+                    "{errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
+                    )
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before
+                );
+            }
+
+            /// An identity holding one key pair in both forms: master key 0 is the ML_DSA_65 key
+            /// and master key 2 the ML_DSA_65_HASH256 key of `MASTER_KEY_SEED`. The owner signs
+            /// with whichever of the two `signing_key_id` names.
+            fn owner_holding_a_key_in_both_forms(
+                platform: &TempPlatform<MockCoreRPCLike>,
+                signing_key_id: KeyID,
+                platform_version: &PlatformVersion,
+            ) -> Owner {
+                let master_key =
+                    |id: KeyID, key_type: KeyType, data: Vec<u8>| -> IdentityPublicKey {
+                        IdentityPublicKeyV0 {
+                            id,
+                            purpose: Purpose::AUTHENTICATION,
+                            security_level: SecurityLevel::MASTER,
+                            contract_bounds: None,
+                            key_type,
+                            read_only: false,
+                            data: data.into(),
+                            disabled_at: None,
+                        }
+                        .into()
+                    };
+                let full_key = master_key(
+                    0,
+                    KeyType::ML_DSA_65,
+                    ml_dsa_65::public_key_from_seed(&MASTER_KEY_SEED),
+                );
+                let hashed_key = master_key(
+                    2,
+                    KeyType::ML_DSA_65_HASH256,
+                    ml_dsa_65::public_key_hash_from_seed(&MASTER_KEY_SEED).to_vec(),
+                );
+                let mut signer = SimpleSigner::default();
+                signer.add_identity_public_key(full_key.clone(), MASTER_KEY_SEED);
+                signer.add_identity_public_key(hashed_key.clone(), MASTER_KEY_SEED);
+                let identity: Identity = IdentityV0 {
+                    id: Identifier::random_with_rng(&mut StdRng::seed_from_u64(5261)),
+                    public_keys: BTreeMap::from([
+                        (full_key.id(), full_key.clone()),
+                        (hashed_key.id(), hashed_key.clone()),
+                    ]),
+                    balance: dash_to_credits!(0.1),
+                    revision: 0,
+                }
+                .into();
+                platform
+                    .drive
+                    .add_new_identity(
+                        identity.clone(),
+                        false,
+                        &BlockInfo::default(),
+                        true,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to add a new identity");
+                Owner {
+                    identity,
+                    master_key: if signing_key_id == full_key.id() {
+                        full_key
+                    } else {
+                        hashed_key
+                    },
+                    signer,
+                }
+            }
+
+            /// One identity can hold a key pair as an ML_DSA_65 key and as its hash, each with
+            /// its own security level, budget and expiry, and a transition does not sign the id
+            /// of the key that signed it. A signature made with one of the two must not be
+            /// accepted under the other: not the full key's signature put behind the public
+            /// key and handed in as the hashed key's, and not the hashed key's signature with
+            /// the public key taken off and handed in as the full key's. Each is refused by
+            /// check_tx and unpaid by a block, while the transition as its owner signed it is
+            /// admitted.
+            #[tokio::test]
+            async fn should_refuse_unpaid_a_signature_made_for_one_form_of_a_key_under_the_other() {
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let public_key = ml_dsa_65::public_key_from_seed(&MASTER_KEY_SEED);
+
+                let signing_with_the_full_key =
+                    owner_holding_a_key_in_both_forms(&platform, 0, platform_version);
+                let identity_before =
+                    stored_identity(&platform, &signing_with_the_full_key, platform_version);
+                let by_the_full_key = update_adding_a_key(&signing_with_the_full_key).await;
+                assert_eq!(by_the_full_key.signature_public_key_id(), Some(0));
+                let errors = check_tx(&platform, &by_the_full_key, platform_version);
+                assert!(errors.is_empty(), "{errors:?}");
+
+                let mut handed_in_as_the_hashed_key = by_the_full_key.clone();
+                let mut behind_the_public_key = public_key.clone();
+                behind_the_public_key.extend_from_slice(
+                    by_the_full_key
+                        .signature()
+                        .expect("expected a signature")
+                        .as_slice(),
+                );
+                handed_in_as_the_hashed_key.set_signature(behind_the_public_key.into());
+                handed_in_as_the_hashed_key.set_signature_public_key_id(2);
+                assert_eq!(
+                    handed_in_as_the_hashed_key
+                        .signable_bytes()
+                        .expect("expected signable bytes"),
+                    by_the_full_key
+                        .signable_bytes()
+                        .expect("expected signable bytes"),
+                    "the id of the signing key is not signed"
+                );
+                assert_refused_as_an_invalid_signature(
+                    &platform,
+                    &handed_in_as_the_hashed_key,
+                    "the full key's signature under the hashed key",
+                    platform_version,
+                );
+
+                // The other way round, signed with the hashed key of the same identity.
+                let signing_with_the_hashed_key = Owner {
+                    identity: signing_with_the_full_key.identity.clone(),
+                    master_key: signing_with_the_full_key
+                        .identity
+                        .public_keys()
+                        .get(&2)
+                        .expect("expected the hashed key")
+                        .clone(),
+                    signer: signing_with_the_full_key.signer.clone(),
+                };
+                let by_the_hashed_key = update_adding_a_key(&signing_with_the_hashed_key).await;
+                assert_eq!(by_the_hashed_key.signature_public_key_id(), Some(2));
+                let errors = check_tx(&platform, &by_the_hashed_key, platform_version);
+                assert!(errors.is_empty(), "{errors:?}");
+
+                let mut handed_in_as_the_full_key = by_the_hashed_key.clone();
+                handed_in_as_the_full_key.set_signature(
+                    by_the_hashed_key
+                        .signature()
+                        .expect("expected a signature")
+                        .as_slice()[ml_dsa_65::PUBLIC_KEY_SIZE..]
+                        .to_vec()
+                        .into(),
+                );
+                handed_in_as_the_full_key.set_signature_public_key_id(0);
+                assert_refused_as_an_invalid_signature(
+                    &platform,
+                    &handed_in_as_the_full_key,
+                    "the hashed key's signature under the full key",
+                    platform_version,
+                );
+
+                assert_eq!(
+                    stored_identity(&platform, &signing_with_the_full_key, platform_version),
+                    identity_before
+                );
+            }
+
+            /// Adding an ML_DSA_65_HASH256 key checks no signature, so the update is not charged
+            /// the verification of one: the operation recorded for the added key costs nothing,
+            /// where the one recorded for an added ML_DSA_65 key costs a signature check.
+            #[tokio::test]
+            async fn should_not_charge_a_signature_check_for_adding_an_ml_dsa_65_hash256_key() {
+                use crate::execution::types::execution_operation::{
+                    OperationLike, ValidationOperation,
+                };
+                use crate::execution::types::state_transition_execution_context::{
+                    StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+                };
+                use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
+                use dpp::identity::PartialIdentity;
+                use dpp::version::DefaultForPlatformVersion;
+                use std::collections::BTreeSet;
+
+                let platform_version = PlatformVersion::latest();
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                for (transition, expected_cost) in [
+                    (update_adding_an_ml_dsa_65_hash256_key(&owner).await, 0),
+                    (
+                        update_adding_an_ml_dsa_65_key(&owner, ADDED_KEY_SEED).await,
+                        100_000,
+                    ),
+                ] {
+                    let identity = PartialIdentity {
+                        id: owner.identity.id(),
+                        loaded_public_keys: BTreeMap::new(),
+                        balance: None,
+                        revision: Some(0),
+                        not_found_public_keys: BTreeSet::new(),
+                    };
+                    let mut execution_context =
+                        StateTransitionExecutionContext::default_for_platform_version(
+                            platform_version,
+                        )
+                        .expect("expected an execution context");
+                    let result = transition
+                        .validate_advanced_structure(
+                            &identity,
+                            &mut execution_context,
+                            platform_version,
+                        )
+                        .expect("expected to validate the advanced structure");
+                    assert!(result.is_valid(), "{:?}", result.errors);
+
+                    let costs: Vec<_> = execution_context
+                        .operations_slice()
+                        .iter()
+                        .map(|operation| match operation {
+                            ValidationOperation::SignatureVerification(verification) => {
+                                verification
+                                    .processing_cost(platform_version)
+                                    .expect("expected a cost")
+                            }
+                            other => panic!("unexpected operation {other:?}"),
+                        })
+                        .collect();
+                    assert_eq!(costs, vec![expected_cost]);
+                }
+            }
+
+            /// The full key is unique to one identity and its hash is not, and the two are found
+            /// by different hashes. So one identity can hold a key pair as an ML_DSA_65 key
+            /// while another holds its hash, whichever of them registers first: registering the
+            /// hash of a key seen in someone else's transition does not keep that key out.
+            #[tokio::test]
+            async fn should_let_one_identity_hold_a_key_and_another_the_hash_of_the_same_key() {
+                let platform_version = PlatformVersion::latest();
+                for hash_first in [false, true] {
+                    let platform = new_platform(platform_version);
+                    let holder_of_the_key = owner(&platform, ECDSA_SECP256K1, platform_version);
+                    let holder_of_the_hash =
+                        owner_from_seed(&platform, ECDSA_SECP256K1, 3309, platform_version);
+                    let adding_the_key =
+                        update_adding_an_ml_dsa_65_key(&holder_of_the_key, ADDED_KEY_SEED).await;
+                    let adding_the_hash =
+                        update_adding_an_ml_dsa_65_hash256_key(&holder_of_the_hash).await;
+
+                    let in_order = if hash_first {
+                        [&adding_the_hash, &adding_the_key]
+                    } else {
+                        [&adding_the_key, &adding_the_hash]
+                    };
+                    for transition in in_order {
+                        let errors = check_tx(&platform, transition, platform_version);
+                        assert!(errors.is_empty(), "hash first {hash_first}: {errors:?}");
+                        assert_matches!(
+                            process_block(&platform, transition, platform_version),
+                            StateTransitionExecutionResult::SuccessfulExecution { .. },
+                            "hash first {hash_first}"
+                        );
+                    }
+
+                    assert_eq!(
+                        stored_identity(&platform, &holder_of_the_key, platform_version)
+                            .public_keys()
+                            .get(&ADDED_KEY_ID)
+                            .map(|key| key.key_type()),
+                        Some(KeyType::ML_DSA_65)
+                    );
+                    assert_eq!(
+                        stored_identity(&platform, &holder_of_the_hash, platform_version)
+                            .public_keys()
+                            .get(&ADDED_KEY_ID)
+                            .map(|key| key.key_type()),
+                        Some(KeyType::ML_DSA_65_HASH256)
+                    );
+                }
+            }
+        }
+    }
+
+    mod ml_kem_keys {
+        use super::*;
+        use crate::execution::check_tx::CheckTxLevel;
+        use crate::platform_types::platform::PlatformRef;
+        use crate::rpc::core::MockCoreRPCLike;
+        use crate::test::helpers::setup::TempPlatform;
+        use dapi_grpc::platform::v0::get_identity_by_public_key_hash_request::GetIdentityByPublicKeyHashRequestV0;
+        use dapi_grpc::platform::v0::get_identity_by_public_key_hash_response::{
+            get_identity_by_public_key_hash_response_v0, GetIdentityByPublicKeyHashResponseV0,
+        };
+        use dapi_grpc::platform::v0::get_identity_request::GetIdentityRequestV0;
+        use dapi_grpc::platform::v0::get_identity_response::{
+            get_identity_response_v0, GetIdentityResponseV0,
+        };
+        use dapi_grpc::platform::v0::{
+            get_identity_by_public_key_hash_request, get_identity_by_public_key_hash_response,
+            get_identity_request, get_identity_response, GetIdentityByPublicKeyHashRequest,
+            GetIdentityByPublicKeyHashResponse, GetIdentityRequest, GetIdentityResponse,
+        };
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::signature::SignatureError;
+        use dpp::consensus::state::state_error::StateError;
+        use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+        use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+        use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyID};
+        use dpp::serialization::PlatformDeserializableUntrusted;
+        use dpp::util::{ml_kem, ml_kem_768_ecdh_p384};
+        use simple_signer::signer::SimpleSigner;
+        use std::collections::BTreeMap;
+
+        /// The key types to encrypt to, which sign nothing: the two ML-KEM parameter sets, and
+        /// the composite of ML-KEM-768 with a P-384 key exchange, which is held to the same
+        /// rules.
+        const ML_KEM_KEY_TYPES: [KeyType; 3] = [
+            KeyType::ML_KEM_768,
+            KeyType::ML_KEM_1024,
+            KeyType::ML_KEM_768_ECDH_P384,
+        ];
+        const ADDED_KEY_ID: KeyID = 1;
+        /// The byte the private key of the added key is filled with: the 64 byte seed of an
+        /// ML-KEM key, and for an ML_KEM_768_ECDH_P384 key that seed and then a 48 byte P-384
+        /// scalar.
+        const ADDED_KEY_SEED_BYTE: u8 = 0x4b;
+
+        /// An identity, its master key and the signer holding that key.
+        struct Owner {
+            identity: Identity,
+            master_key: IdentityPublicKey,
+            signer: SimpleSigner,
+        }
+
+        fn new_platform(platform_version: &PlatformVersion) -> TempPlatform<MockCoreRPCLike> {
+            TestPlatformBuilder::new()
+                .with_initial_protocol_version(platform_version.protocol_version)
+                .build_with_mock_rpc()
+                .set_genesis_state()
+        }
+
+        /// The encapsulation key for `key_type` of the private key filled with `seed_byte`.
+        fn encapsulation_key_of(key_type: KeyType, seed_byte: u8) -> Vec<u8> {
+            match key_type.ml_kem_parameter_set() {
+                Some(parameter_set) => ml_kem::encapsulation_key_from_seed(
+                    parameter_set,
+                    &[seed_byte; ml_kem::SEED_SIZE],
+                ),
+                None => {
+                    assert_eq!(key_type, KeyType::ML_KEM_768_ECDH_P384);
+                    ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
+                        &[seed_byte; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
+                    )
+                    .expect("expected an encapsulation key")
+                }
+            }
+        }
+
+        /// The encapsulation key of the added key for `key_type`.
+        fn encapsulation_key(key_type: KeyType) -> Vec<u8> {
+            encapsulation_key_of(key_type, ADDED_KEY_SEED_BYTE)
+        }
+
+        /// Adds to the platform an identity at revision 0 holding an ECDSA_SECP256K1 master key
+        /// made from `seed`, and `other_keys`.
+        fn owner(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            seed: u64,
+            other_keys: Vec<IdentityPublicKey>,
+            platform_version: &PlatformVersion,
+        ) -> Owner {
+            let mut rng = StdRng::seed_from_u64(seed);
+            let mut signer = SimpleSigner::default();
+            let (master_key, master_private_key) =
+                IdentityPublicKey::random_ecdsa_master_authentication_key_with_rng(
+                    0,
+                    &mut rng,
+                    platform_version,
+                )
+                .expect("expected to get key pair");
+            signer.add_identity_public_key(master_key.clone(), master_private_key);
+            let identity: Identity = IdentityV0 {
+                id: Identifier::random_with_rng(&mut rng),
+                public_keys: std::iter::once(master_key.clone())
+                    .chain(other_keys)
+                    .map(|key| (key.id(), key))
+                    .collect::<BTreeMap<_, _>>(),
+                balance: dash_to_credits!(1),
+                revision: 0,
+            }
+            .into();
+            platform
+                .drive
+                .add_new_identity(
+                    identity.clone(),
+                    false,
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to add a new identity");
+            Owner {
+                identity,
+                master_key,
+                signer,
+            }
+        }
+
+        /// A medium level key of `key_type` for `purpose`, as an identity update adds it: with no
+        /// signature, as an ML-KEM key has no proof of possession to give.
+        fn key_to_add(
+            id: KeyID,
+            key_type: KeyType,
+            purpose: Purpose,
+            data: Vec<u8>,
+        ) -> IdentityPublicKeyInCreationV0 {
+            IdentityPublicKeyInCreationV0 {
+                id,
+                key_type,
+                purpose,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: None,
+                read_only: false,
+                data: data.into(),
+                signature: Default::default(),
+            }
+        }
+
+        /// An identity update at `revision`, which is also its nonce, adding `keys`, signed by
+        /// the owner's master key unless `signed_as` names another key and the bytes to carry
+        /// as its signature.
+        async fn update(
+            owner: &Owner,
+            revision: u64,
+            keys: Vec<IdentityPublicKeyInCreationV0>,
+            signed_as: Option<(KeyID, Vec<u8>)>,
+        ) -> StateTransition {
+            update_disabling(owner, revision, keys, vec![], signed_as).await
+        }
+
+        /// `update`, also disabling the keys `disabled` names.
+        async fn update_disabling(
+            owner: &Owner,
+            revision: u64,
+            keys: Vec<IdentityPublicKeyInCreationV0>,
+            disabled: Vec<KeyID>,
+            signed_as: Option<(KeyID, Vec<u8>)>,
+        ) -> StateTransition {
+            let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
+                identity_id: owner.identity.id(),
+                revision,
+                nonce: revision,
+                add_public_keys: keys.into_iter().map(Into::into).collect(),
+                disable_public_keys: disabled,
+                user_fee_increase: 0,
+                signature_public_key_id: signed_as
+                    .as_ref()
+                    .map_or(owner.master_key.id(), |(key_id, _)| *key_id),
+                signature: Default::default(),
+            }
+            .into();
+            let mut transition: StateTransition = update_transition.into();
+            let signature = match signed_as {
+                Some((_, signature)) => signature.into(),
+                None => {
+                    let signable_bytes = transition
+                        .signable_bytes()
+                        .expect("expected signable bytes");
+                    owner
+                        .signer
+                        .sign(&owner.master_key, signable_bytes.as_slice())
+                        .await
+                        .expect("expected to sign")
+                }
+            };
+            transition.set_signature(signature);
+            transition
+        }
+
+        fn check_tx(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            transition: &StateTransition,
+            platform_version: &PlatformVersion,
+        ) -> Vec<ConsensusError> {
+            let platform_state = platform.state.load();
+            let platform_ref = PlatformRef {
+                drive: &platform.drive,
+                state: &platform_state,
+                config: &platform.config,
+                core_rpc: &platform.core_rpc,
+            };
+            platform
+                .check_tx(
+                    &transition
+                        .serialize_to_bytes()
+                        .expect("expected to serialize"),
+                    CheckTxLevel::FirstTimeCheck,
+                    &platform_ref,
+                    platform_version,
+                )
+                .expect("expected to check tx")
+                .errors
+        }
+
+        fn process_block(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            transition: &StateTransition,
+            platform_version: &PlatformVersion,
+        ) -> StateTransitionExecutionResult {
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[transition
+                        .serialize_to_bytes()
+                        .expect("expected to serialize")],
+                    &platform_state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process state transition");
+            platform
+                .drive
+                .grove
+                .commit_transaction(transaction)
+                .unwrap()
+                .expect("expected to commit");
+            processing_result.execution_results()[0].clone()
+        }
+
+        fn stored_identity(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            owner: &Owner,
+            platform_version: &PlatformVersion,
+        ) -> Identity {
+            platform
+                .drive
+                .fetch_full_identity(owner.identity.id().to_buffer(), None, platform_version)
+                .expect("expected to fetch the identity")
+                .expect("expected the identity to exist")
+        }
+
+        /// Asserts that check_tx refuses `transition` with one error `is_expected` accepts, that
+        /// a block refuses it the same way without charging, and that the identity is left as
+        /// it was.
+        fn assert_refused_unpaid(
+            platform: &TempPlatform<MockCoreRPCLike>,
+            owner: &Owner,
+            transition: &StateTransition,
+            is_expected: impl Fn(&ConsensusError) -> bool,
+            label: &str,
+            platform_version: &PlatformVersion,
+        ) {
+            let identity_before = stored_identity(platform, owner, platform_version);
+            let errors = check_tx(platform, transition, platform_version);
+            assert!(
+                matches!(errors.as_slice(), [error] if is_expected(error)),
+                "{label}: check_tx gave {errors:?}"
+            );
+            let result = process_block(platform, transition, platform_version);
+            assert!(
+                matches!(
+                    &result,
+                    StateTransitionExecutionResult::UnpaidConsensusError(error)
+                        if is_expected(error)
+                ),
+                "{label}: a block gave {result:?}"
+            );
+            assert_eq!(
+                stored_identity(platform, owner, platform_version),
+                identity_before,
+                "{label}"
+            );
+        }
+
+        /// An identity adds an ML-KEM key for ENCRYPTION or DECRYPTION with its encapsulation
+        /// key alone: the key cannot sign, so it carries no proof of possession. The key is
+        /// stored whole and found by its hash among the keys that are not held to one identity.
+        #[tokio::test]
+        async fn should_add_an_ml_kem_key_for_encryption_and_for_decryption() {
+            let platform_version = PlatformVersion::latest();
+            for key_type in ML_KEM_KEY_TYPES {
+                for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+                    let platform = new_platform(platform_version);
+                    let owner = owner(&platform, 768, vec![], platform_version);
+                    let transition = update(
+                        &owner,
+                        1,
+                        vec![key_to_add(
+                            ADDED_KEY_ID,
+                            key_type,
+                            purpose,
+                            encapsulation_key(key_type),
+                        )],
+                        None,
+                    )
+                    .await;
+
+                    let errors = check_tx(&platform, &transition, platform_version);
+                    assert!(errors.is_empty(), "{key_type}/{purpose:?}: {errors:?}");
+                    assert_matches!(
+                        process_block(&platform, &transition, platform_version),
+                        StateTransitionExecutionResult::SuccessfulExecution { .. },
+                        "{key_type}/{purpose:?}"
+                    );
+
+                    let identity = stored_identity(&platform, &owner, platform_version);
+                    assert_eq!(identity.revision(), 1);
+                    let added_key = identity
+                        .public_keys()
+                        .get(&ADDED_KEY_ID)
+                        .expect("expected the added key to be stored");
+                    assert_eq!(added_key.key_type(), key_type);
+                    assert_eq!(added_key.purpose(), purpose);
+                    assert_eq!(
+                        added_key.data().as_slice(),
+                        encapsulation_key(key_type).as_slice()
+                    );
+                    let key_hash = added_key
+                        .public_key_hash()
+                        .expect("expected the key's hash");
+                    assert_eq!(
+                        platform
+                            .drive
+                            .fetch_identity_ids_by_non_unique_public_key_hash(
+                                key_hash,
+                                None,
+                                None,
+                                None,
+                                platform_version,
+                            )
+                            .expect("expected to look the key hash up"),
+                        vec![owner.identity.id().to_buffer()],
+                        "{key_type}/{purpose:?}"
+                    );
+                    assert_eq!(
+                        platform
+                            .drive
+                            .fetch_identity_id_by_unique_public_key_hash(
+                                key_hash,
+                                None,
+                                platform_version,
+                            )
+                            .expect("expected to look the key hash up"),
+                        None,
+                        "{key_type}/{purpose:?}"
+                    );
+                }
+            }
+        }
+
+        /// An added ML-KEM key is found by a hash the node computes from its 1,184 or 1,568
+        /// bytes, and an added ML_KEM_768_ECDH_P384 key by one of its 1,233, and the update
+        /// that adds it pays for that hash: 101,000, 131,000 and 106,000 credits of processing
+        /// more than with the method that writes the key's reference set back to
+        /// its generation 0, which built the hash operation and left it out of what it
+        /// returned. Storage costs the same.
+        #[tokio::test]
+        async fn should_charge_an_update_for_hashing_the_ml_kem_key_it_adds() {
+            let platform_version = PlatformVersion::latest();
+            let mut generation_0 = platform_version.clone();
+            generation_0
+                .drive
+                .methods
+                .identity
+                .keys
+                .insert_key_hash_identity_reference
+                .insert_reference_to_non_unique_key = 0;
+
+            for (key_type, hash_price) in [
+                (KeyType::ML_KEM_768, 101_000),
+                (KeyType::ML_KEM_1024, 131_000),
+                (KeyType::ML_KEM_768_ECDH_P384, 106_000),
+            ] {
+                let mut fees = vec![];
+                for version in [&generation_0, platform_version] {
+                    let platform = new_platform(version);
+                    let owner = owner(&platform, 768, vec![], version);
+                    let transition = update(
+                        &owner,
+                        1,
+                        vec![key_to_add(
+                            ADDED_KEY_ID,
+                            key_type,
+                            Purpose::ENCRYPTION,
+                            encapsulation_key(key_type),
+                        )],
+                        None,
+                    )
+                    .await;
+                    let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                        process_block(&platform, &transition, version)
+                    else {
+                        panic!("{key_type}: expected the update to be executed");
+                    };
+                    fees.push(fee_result);
+                }
+                assert_eq!(
+                    fees[1].processing_fee,
+                    fees[0].processing_fee + hash_price,
+                    "{key_type}"
+                );
+                assert_eq!(fees[1].storage_fee, fees[0].storage_fee, "{key_type}");
+            }
+        }
+
+        /// An ML-KEM key carries no proof of possession, so registering one says nothing about
+        /// who holds its private key. It is therefore not held to one identity: a second
+        /// identity registers the same key, and the first to register it keeps nobody out.
+        #[tokio::test]
+        async fn should_let_two_identities_register_the_same_ml_kem_key() {
+            let platform_version = PlatformVersion::latest();
+            for key_type in ML_KEM_KEY_TYPES {
+                let platform = new_platform(platform_version);
+                let first = owner(&platform, 1, vec![], platform_version);
+                let second = owner(&platform, 2, vec![], platform_version);
+                for owner in [&first, &second] {
+                    let transition = update(
+                        owner,
+                        1,
+                        vec![key_to_add(
+                            ADDED_KEY_ID,
+                            key_type,
+                            Purpose::DECRYPTION,
+                            encapsulation_key(key_type),
+                        )],
+                        None,
+                    )
+                    .await;
+                    let errors = check_tx(&platform, &transition, platform_version);
+                    assert!(errors.is_empty(), "{key_type}: {errors:?}");
+                    assert_matches!(
+                        process_block(&platform, &transition, platform_version),
+                        StateTransitionExecutionResult::SuccessfulExecution { .. },
+                        "{key_type}"
+                    );
+                }
+
+                let key_hash = stored_identity(&platform, &second, platform_version)
+                    .public_keys()
+                    .get(&ADDED_KEY_ID)
+                    .expect("expected the added key to be stored")
+                    .public_key_hash()
+                    .expect("expected the key's hash");
+                let mut holders = platform
+                    .drive
+                    .fetch_identity_ids_by_non_unique_public_key_hash(
+                        key_hash,
+                        None,
+                        None,
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to look the key hash up");
+                holders.sort();
+                let mut expected = vec![
+                    first.identity.id().to_buffer(),
+                    second.identity.id().to_buffer(),
+                ];
+                expected.sort();
+                assert_eq!(holders, expected, "{key_type}");
+            }
+        }
+
+        /// A key bound to the DashPay contact request, as that contract asks of the keys it
+        /// encrypts to, may be an ML-KEM key: the contract's rules read a key's purpose and
+        /// bounds, not its type.
+        #[tokio::test]
+        async fn should_add_an_ml_kem_key_bound_to_the_dashpay_contact_request() {
+            let platform_version = PlatformVersion::latest();
+            for key_type in ML_KEM_KEY_TYPES {
+                let platform = new_platform(platform_version);
+                let dashpay = platform
+                    .drive
+                    .cache
+                    .system_data_contracts
+                    .load_dashpay(platform_version)
+                    .expect("expected the dashpay system contract");
+                let bounds = ContractBounds::SingleContractDocumentType {
+                    id: dashpay.id(),
+                    document_type_name: "contactRequest".to_string(),
+                };
+                let owner = owner(&platform, 15, vec![], platform_version);
+                let transition = update(
+                    &owner,
+                    1,
+                    [(1, Purpose::ENCRYPTION), (2, Purpose::DECRYPTION)]
+                        .into_iter()
+                        .map(|(id, purpose)| IdentityPublicKeyInCreationV0 {
+                            contract_bounds: Some(bounds.clone()),
+                            // A key pair of its own for each purpose: the same key data twice
+                            // in one transition is refused for every key type.
+                            data: encapsulation_key_of(key_type, id as u8).into(),
+                            ..key_to_add(id, key_type, purpose, vec![])
+                        })
+                        .collect(),
+                    None,
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "{key_type}: {errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "{key_type}"
+                );
+                let identity = stored_identity(&platform, &owner, platform_version);
+                for (id, purpose) in [(1, Purpose::ENCRYPTION), (2, Purpose::DECRYPTION)] {
+                    let key = identity
+                        .public_keys()
+                        .get(&id)
+                        .expect("expected the bound key to be stored");
+                    assert_eq!(key.key_type(), key_type);
+                    assert_eq!(key.purpose(), purpose);
+                    assert_eq!(key.contract_bounds(), Some(&bounds));
+                }
+            }
+        }
+
+        /// The data of an ML-KEM key must pass the encapsulation key check of FIPS 203 section
+        /// 7.2: the size of its parameter set, and every coefficient below the modulus. Data
+        /// that fails it fails basic structure validation, so the key is never stored.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_kem_key_whose_data_is_not_an_encapsulation_key() {
+            let platform_version = PlatformVersion::latest();
+            for key_type in ML_KEM_KEY_TYPES {
+                let valid = encapsulation_key(key_type);
+                let other_key_type = match key_type {
+                    KeyType::ML_KEM_768 => KeyType::ML_KEM_1024,
+                    // For the composite, its own ML-KEM-768 half alone.
+                    _ => KeyType::ML_KEM_768,
+                };
+                // An ML_KEM_768_ECDH_P384 key ends with a compressed P-384 point; here the
+                // first byte of an uncompressed one. For an ML-KEM key the last 32 bytes are
+                // the seed of the matrix, which may be any bytes, so this stands for a second
+                // key with a coefficient above the modulus.
+                let mut point_not_compressed = valid.clone();
+                if key_type == KeyType::ML_KEM_768_ECDH_P384 {
+                    point_not_compressed[ml_kem::ML_KEM_768_ENCAPSULATION_KEY_SIZE] = 0x04;
+                } else {
+                    point_not_compressed[2] = 0xff;
+                    point_not_compressed[3] |= 0x0f;
+                }
+                // The first coefficient is the low 12 bits of the first two bytes: 0xfff is
+                // above the modulus, 3329.
+                let mut coefficient_above_the_modulus = valid.clone();
+                coefficient_above_the_modulus[0] = 0xff;
+                coefficient_above_the_modulus[1] |= 0x0f;
+
+                for (data, label) in [
+                    (vec![], "no data"),
+                    (vec![0x4b; 33], "the size of an ECDSA key"),
+                    (valid[1..].to_vec(), "a byte short"),
+                    ([valid.clone(), vec![0]].concat(), "a byte long"),
+                    (
+                        encapsulation_key(other_key_type),
+                        "a key of the other parameter set",
+                    ),
+                    (
+                        coefficient_above_the_modulus,
+                        "a coefficient above the modulus",
+                    ),
+                    (
+                        point_not_compressed,
+                        "a P-384 half that is no compressed point",
+                    ),
+                    (
+                        vec![0xff; valid.len()],
+                        "every coefficient above the modulus",
+                    ),
+                ] {
+                    let platform = new_platform(platform_version);
+                    let owner = owner(&platform, 7, vec![], platform_version);
+                    let transition = update(
+                        &owner,
+                        1,
+                        vec![key_to_add(
+                            ADDED_KEY_ID,
+                            key_type,
+                            Purpose::ENCRYPTION,
+                            data,
+                        )],
+                        None,
+                    )
+                    .await;
+                    assert_refused_unpaid(
+                        &platform,
+                        &owner,
+                        &transition,
+                        |error| {
+                            matches!(
+                                error,
+                                ConsensusError::BasicError(
+                                    BasicError::InvalidIdentityPublicKeyDataError(e)
+                                ) if e.public_key_id() == ADDED_KEY_ID
+                            )
+                        },
+                        &format!("{key_type}: {label}"),
+                        platform_version,
+                    );
+                }
+            }
+        }
+
+        /// An ML-KEM key is a key to encrypt to and signs nothing. One added for a purpose that
+        /// signs fails basic structure validation, whatever its security level.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_kem_key_for_a_purpose_that_signs() {
+            let platform_version = PlatformVersion::latest();
+            for key_type in ML_KEM_KEY_TYPES {
+                for (purpose, security_level) in [
+                    (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+                    (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+                    (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+                    (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+                ] {
+                    let platform = new_platform(platform_version);
+                    let owner = owner(&platform, 7, vec![], platform_version);
+                    let transition = update(
+                        &owner,
+                        1,
+                        vec![IdentityPublicKeyInCreationV0 {
+                            security_level,
+                            ..key_to_add(
+                                ADDED_KEY_ID,
+                                key_type,
+                                purpose,
+                                encapsulation_key(key_type),
+                            )
+                        }],
+                        None,
+                    )
+                    .await;
+                    assert_refused_unpaid(
+                        &platform,
+                        &owner,
+                        &transition,
+                        |error| {
+                            matches!(
+                                error,
+                                ConsensusError::BasicError(
+                                    BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(e)
+                                ) if e.public_key_id() == ADDED_KEY_ID
+                                    && e.key_type() == key_type
+                                    && e.purpose() == purpose
+                            )
+                        },
+                        &format!("{key_type}: {purpose:?}/{security_level:?}"),
+                        platform_version,
+                    );
+                }
+            }
+        }
+
+        /// An ML-KEM key cannot sign, so bytes in the place of its proof of possession are not
+        /// one: the update is refused, as it is for a hash key that carries a signature.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_kem_key_that_carries_a_signature() {
+            let platform_version = PlatformVersion::latest();
+            for key_type in ML_KEM_KEY_TYPES {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, 7, vec![], platform_version);
+                let transition = update(
+                    &owner,
+                    1,
+                    vec![IdentityPublicKeyInCreationV0 {
+                        signature: vec![0x30; 65].into(),
+                        ..key_to_add(
+                            ADDED_KEY_ID,
+                            key_type,
+                            Purpose::ENCRYPTION,
+                            encapsulation_key(key_type),
+                        )
+                    }],
+                    None,
+                )
+                .await;
+                assert_refused_unpaid(
+                    &platform,
+                    &owner,
+                    &transition,
+                    |error| {
+                        matches!(
+                            error,
+                            ConsensusError::SignatureError(
+                                SignatureError::SignatureShouldNotBePresentError(_)
+                            )
+                        )
+                    },
+                    &key_type.to_string(),
+                    platform_version,
+                );
+            }
+        }
+
+        /// No state transition can be signed with an ML-KEM key. One that names such a key as
+        /// its signing key is refused for the key's type before any signature is looked at,
+        /// whatever bytes it carries as a signature: by check_tx, and unpaid by a block.
+        #[tokio::test]
+        async fn should_refuse_unpaid_a_transition_that_names_an_ml_kem_key_as_its_signing_key() {
+            let platform_version = PlatformVersion::latest();
+            for key_type in ML_KEM_KEY_TYPES {
+                for signature in [vec![0x30; 65], vec![0x30; 96], vec![]] {
+                    let platform = new_platform(platform_version);
+                    let ml_kem_key: IdentityPublicKey = IdentityPublicKeyV0 {
+                        id: ADDED_KEY_ID,
+                        purpose: Purpose::ENCRYPTION,
+                        security_level: SecurityLevel::MEDIUM,
+                        contract_bounds: None,
+                        key_type,
+                        read_only: false,
+                        data: encapsulation_key(key_type).into(),
+                        disabled_at: None,
+                    }
+                    .into();
+                    let owner = owner(&platform, 7, vec![ml_kem_key], platform_version);
+                    let signature_len = signature.len();
+                    let transition = update(
+                        &owner,
+                        1,
+                        vec![key_to_add(
+                            2,
+                            KeyType::ML_DSA_65_HASH256,
+                            Purpose::AUTHENTICATION,
+                            vec![0x16; 32],
+                        )],
+                        Some((ADDED_KEY_ID, signature)),
+                    )
+                    .await;
+                    assert_refused_unpaid(
+                        &platform,
+                        &owner,
+                        &transition,
+                        |error| {
+                            matches!(
+                                error,
+                                ConsensusError::SignatureError(
+                                    SignatureError::InvalidIdentityPublicKeyTypeError(e)
+                                ) if e.public_key_type() == key_type
+                            )
+                        },
+                        &format!("{key_type}: a signature of {signature_len} bytes"),
+                        platform_version,
+                    );
+                }
+            }
+        }
+
+        /// The key types exist from protocol version 16. Before it an identity update adding an
+        /// ML-KEM key is not active: check_tx refuses it and a block refuses it unpaid, as
+        /// software that cannot decode the key type does, and the identity is left as it was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_kem_key_before_protocol_version_16() {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            for key_type in ML_KEM_KEY_TYPES {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, 7, vec![], platform_version);
+                let transition = update(
+                    &owner,
+                    1,
+                    vec![key_to_add(
+                        ADDED_KEY_ID,
+                        key_type,
+                        Purpose::ENCRYPTION,
+                        encapsulation_key(key_type),
+                    )],
+                    None,
+                )
+                .await;
+                assert_refused_unpaid(
+                    &platform,
+                    &owner,
+                    &transition,
+                    |error| {
+                        matches!(
+                            error,
+                            ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(
+                                _
+                            ))
+                        )
+                    },
+                    &key_type.to_string(),
+                    platform_version,
+                );
+            }
+        }
+
+        /// An ML-KEM key is found by the hash of its data, and the data of a hash key is its
+        /// hash. An update adding an ML-KEM key and a hash key that carries that key's hash
+        /// names one entry of the key hash index twice, under data that differs: it fails
+        /// basic structure validation.
+        #[tokio::test]
+        async fn should_refuse_unpaid_a_hash_key_carrying_the_hash_of_an_ml_kem_key_added_with_it()
+        {
+            let platform_version = PlatformVersion::latest();
+            for key_type in ML_KEM_KEY_TYPES {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, 7, vec![], platform_version);
+                let ml_kem_key: IdentityPublicKeyInCreation = key_to_add(
+                    1,
+                    key_type,
+                    Purpose::ENCRYPTION,
+                    encapsulation_key(key_type),
+                )
+                .into();
+                let key_hash = ml_kem_key.hash().expect("expected the key's hash");
+                let transition = update(
+                    &owner,
+                    1,
+                    vec![
+                        key_to_add(
+                            1,
+                            key_type,
+                            Purpose::ENCRYPTION,
+                            encapsulation_key(key_type),
+                        ),
+                        key_to_add(
+                            2,
+                            KeyType::ECDSA_HASH160,
+                            Purpose::DECRYPTION,
+                            key_hash.to_vec(),
+                        ),
+                    ],
+                    None,
+                )
+                .await;
+                assert_refused_unpaid(
+                    &platform,
+                    &owner,
+                    &transition,
+                    |error| {
+                        matches!(
+                            error,
+                            ConsensusError::BasicError(
+                                BasicError::DuplicatedIdentityPublicKeyBasicError(e)
+                            ) if e.duplicated_public_keys_ids() == &vec![2]
+                        )
+                    },
+                    &key_type.to_string(),
+                    platform_version,
+                );
+            }
+        }
+
+        /// The data of a hash key, a hash of nothing in particular.
+        const HASH_KEY_DATA: [u8; 20] = [0x16; 20];
+
+        /// The key data a test adds for `key_type`.
+        fn key_data(key_type: KeyType) -> Vec<u8> {
+            match key_type {
+                KeyType::ECDSA_HASH160 => HASH_KEY_DATA.to_vec(),
+                KeyType::ML_DSA_65_HASH256 => vec![0x16; 32],
+                _ => encapsulation_key(key_type),
+            }
+        }
+
+        /// A key that is not held to one identity is still held once by each: an identity is
+        /// listed once under the key's hash. An update adding key data the identity already
+        /// holds, under another key id, is refused with a fee, for an ML-KEM key and for a
+        /// hash key alike. check_tx does not read the identity's keys, so a block refuses it.
+        #[tokio::test]
+        async fn should_refuse_with_a_fee_a_key_the_identity_already_holds() {
+            let platform_version = PlatformVersion::latest();
+            // The hash key is an ML_DSA_65_HASH256 key, the hash key type a transition may add
+            // from protocol version 16; it is a signing key, so it authenticates.
+            for (key_type, first_purpose, second_purpose) in [
+                (
+                    KeyType::ML_KEM_768,
+                    Purpose::ENCRYPTION,
+                    Purpose::DECRYPTION,
+                ),
+                (
+                    KeyType::ML_KEM_1024,
+                    Purpose::ENCRYPTION,
+                    Purpose::DECRYPTION,
+                ),
+                (
+                    KeyType::ML_DSA_65_HASH256,
+                    Purpose::AUTHENTICATION,
+                    Purpose::AUTHENTICATION,
+                ),
+            ] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, 7, vec![], platform_version);
+                let first = update(
+                    &owner,
+                    1,
+                    vec![key_to_add(1, key_type, first_purpose, key_data(key_type))],
+                    None,
+                )
+                .await;
+                assert_matches!(
+                    process_block(&platform, &first, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "{key_type}"
+                );
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+
+                let second = update(
+                    &owner,
+                    2,
+                    vec![
+                        key_to_add(2, key_type, second_purpose, key_data(key_type)),
+                        key_to_add(
+                            3,
+                            KeyType::ML_DSA_65_HASH256,
+                            Purpose::AUTHENTICATION,
+                            vec![0x17; 32],
+                        ),
+                    ],
+                    None,
+                )
+                .await;
+                let errors = check_tx(&platform, &second, platform_version);
+                assert!(errors.is_empty(), "{key_type}: {errors:?}");
+                let result = process_block(&platform, &second, platform_version);
+                assert_matches!(
+                    &result,
+                    StateTransitionExecutionResult::PaidConsensusError {
+                        error: ConsensusError::StateError(
+                            StateError::DuplicatedIdentityPublicKeyStateError(error)
+                        ),
+                        ..
+                    } if error.duplicated_public_key_ids() == &vec![2],
+                    "{key_type}: {result:?}"
+                );
+
+                // The fee is paid and nothing else changes: neither key of the update is added.
+                let identity = stored_identity(&platform, &owner, platform_version);
+                assert!(identity.balance() < identity_before.balance(), "{key_type}");
+                assert_eq!(identity.revision(), identity_before.revision());
+                assert_eq!(identity.public_keys(), identity_before.public_keys());
+            }
+        }
+
+        /// Protocol version 15 does not look for key data the identity already holds: the
+        /// update fails when its keys are written, as an internal error that keeps it out of
+        /// every block. That history replays unchanged.
+        #[tokio::test]
+        async fn should_fail_a_hash_key_the_identity_already_holds_when_written_before_protocol_version_16(
+        ) {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, 7, vec![], platform_version);
+            let first = update(
+                &owner,
+                1,
+                vec![key_to_add(
+                    1,
+                    KeyType::ECDSA_HASH160,
+                    Purpose::ENCRYPTION,
+                    HASH_KEY_DATA.to_vec(),
+                )],
+                None,
+            )
+            .await;
+            assert_matches!(
+                process_block(&platform, &first, platform_version),
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+
+            let second = update(
+                &owner,
+                2,
+                vec![key_to_add(
+                    2,
+                    KeyType::ECDSA_HASH160,
+                    Purpose::DECRYPTION,
+                    HASH_KEY_DATA.to_vec(),
+                )],
+                None,
+            )
+            .await;
+            let platform_state = platform.state.load();
+            let transaction = platform.drive.grove.start_transaction();
+            let processing_result = platform
+                .platform
+                .process_raw_state_transitions(
+                    &[second.serialize_to_bytes().expect("expected to serialize")],
+                    &platform_state,
+                    &BlockInfo::default(),
+                    &transaction,
+                    platform_version,
+                    false,
+                    None,
+                )
+                .expect("expected to process state transition");
+            assert_matches!(
+                processing_result.execution_results().as_slice(),
+                [StateTransitionExecutionResult::InternalError(_)]
+            );
+            drop(transaction);
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// Drive stores the keys of an identity one by one, an update adds at most six, and a
+        /// disabled key stays in the identity, so successive updates grow an identity past any
+        /// one transition. The unproved identity queries send the identity whole, and a client
+        /// reads back what they send: here 18 ML_KEM_1024 keys, 28,224 bytes of key data, six
+        /// of them disabled, where the decoder of a whole identity used to stop at 15,000 bytes.
+        #[tokio::test]
+        async fn should_read_back_a_whole_identity_after_successive_updates_add_large_keys() {
+            const KEYS_PER_UPDATE: KeyID = 6;
+            const UPDATES: u64 = 3;
+
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, 1024, vec![], platform_version);
+            let key_type = KeyType::ML_KEM_1024;
+            let parameter_set = key_type
+                .ml_kem_parameter_set()
+                .expect("expected an ML-KEM key type");
+
+            for revision in 1..=UPDATES {
+                let first_key_id = (revision as KeyID - 1) * KEYS_PER_UPDATE + 1;
+                let keys = (first_key_id..first_key_id + KEYS_PER_UPDATE)
+                    .map(|key_id| {
+                        key_to_add(
+                            key_id,
+                            key_type,
+                            Purpose::ENCRYPTION,
+                            ml_kem::encapsulation_key_from_seed(
+                                parameter_set,
+                                &[key_id as u8; ml_kem::SEED_SIZE],
+                            ),
+                        )
+                    })
+                    .collect();
+                // The second update disables the keys the first one added.
+                let disabled = if revision == 2 {
+                    (1..=KEYS_PER_UPDATE).collect()
+                } else {
+                    vec![]
+                };
+                let transition = update_disabling(&owner, revision, keys, disabled, None).await;
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "update {revision}: {errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "update {revision}"
+                );
+            }
+
+            let stored = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(stored.revision(), UPDATES);
+            assert_eq!(
+                stored.public_keys().len(),
+                1 + (UPDATES as usize) * (KEYS_PER_UPDATE as usize)
+            );
+            assert_eq!(
+                stored
+                    .public_keys()
+                    .values()
+                    .filter(|key| key.disabled_at().is_some())
+                    .count(),
+                KEYS_PER_UPDATE as usize
+            );
+
+            let platform_state = platform.state.load();
+            let by_id = platform
+                .query_identity(
+                    GetIdentityRequest {
+                        version: Some(get_identity_request::Version::V0(GetIdentityRequestV0 {
+                            id: owner.identity.id().to_vec(),
+                            prove: false,
+                        })),
+                    },
+                    &platform_state,
+                    platform_version,
+                )
+                .expect("expected to query the identity");
+            assert!(by_id.errors.is_empty(), "{:?}", by_id.errors);
+            let Some(GetIdentityResponse {
+                version:
+                    Some(get_identity_response::Version::V0(GetIdentityResponseV0 {
+                        result: Some(get_identity_response_v0::Result::Identity(by_id)),
+                        ..
+                    })),
+            }) = by_id.data
+            else {
+                panic!("expected the identity by its id");
+            };
+
+            let master_key_hash = owner
+                .master_key
+                .public_key_hash()
+                .expect("expected the master key's hash");
+            let by_key_hash = platform
+                .query_identity_by_public_key_hash(
+                    GetIdentityByPublicKeyHashRequest {
+                        version: Some(get_identity_by_public_key_hash_request::Version::V0(
+                            GetIdentityByPublicKeyHashRequestV0 {
+                                public_key_hash: master_key_hash.to_vec(),
+                                prove: false,
+                            },
+                        )),
+                    },
+                    &platform_state,
+                    platform_version,
+                )
+                .expect("expected to query the identity by its key hash");
+            assert!(by_key_hash.errors.is_empty(), "{:?}", by_key_hash.errors);
+            let Some(GetIdentityByPublicKeyHashResponse {
+                version:
+                    Some(get_identity_by_public_key_hash_response::Version::V0(
+                        GetIdentityByPublicKeyHashResponseV0 {
+                            result:
+                                Some(get_identity_by_public_key_hash_response_v0::Result::Identity(
+                                    by_key_hash,
+                                )),
+                            ..
+                        },
+                    )),
+            }) = by_key_hash.data
+            else {
+                panic!("expected the identity by its key hash");
+            };
+
+            for (query, bytes) in [("by id", by_id), ("by key hash", by_key_hash)] {
+                assert!(bytes.len() > 28_224, "{query}: {} bytes", bytes.len());
+                let identity = Identity::deserialize_from_bytes_untrusted(&bytes)
+                    .unwrap_or_else(|error| panic!("{query}, {} bytes: {error}", bytes.len()));
+                assert_eq!(identity, stored, "{query}");
+            }
+        }
+    }
+
+    mod slh_dsa_sha2_128s_keys {
+        use super::ml_dsa_65_keys::{
+            check_tx, new_platform, owner, process_block, stored_identity, update,
+            update_adding_a_key, update_adding_keys, update_for_purpose, Owner, ADDED_KEY_ID,
+            ADDED_KEY_SEED, MASTER_KEY_SEED,
+        };
+        use super::*;
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::signature::SignatureError;
+        use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+        use dpp::identity::KeyID;
+        use dpp::util::slh_dsa_sha2_128s;
+
+        /// An identity update adding an SLH_DSA_SHA2_128S key whose proof of possession is
+        /// made with `proving_seed`; the key's own seed is `ADDED_KEY_SEED`.
+        async fn update_adding_an_slh_dsa_sha2_128s_key(
+            owner: &Owner,
+            proving_seed: [u8; 32],
+        ) -> StateTransition {
+            update(
+                owner,
+                KeyType::SLH_DSA_SHA2_128S,
+                slh_dsa_sha2_128s::public_key_from_seed(&ADDED_KEY_SEED),
+                |signable_bytes| {
+                    slh_dsa_sha2_128s::sign(signable_bytes, &proving_seed)
+                        .expect("expected to sign")
+                },
+            )
+            .await
+        }
+
+        /// The seed of the key added at `position` of an update adding several keys.
+        fn seed_of_added_key(position: usize) -> [u8; 32] {
+            [0x80 + position as u8; 32]
+        }
+
+        /// An identity update adding `count` SLH_DSA_SHA2_128S keys, each with its proof of
+        /// possession, the first a critical key and the others high level keys.
+        async fn update_adding_slh_dsa_sha2_128s_keys(
+            owner: &Owner,
+            count: usize,
+        ) -> StateTransition {
+            update_adding_keys(
+                owner,
+                (0..count)
+                    .map(|position| {
+                        (
+                            KeyType::SLH_DSA_SHA2_128S,
+                            Purpose::AUTHENTICATION,
+                            if position == 0 {
+                                SecurityLevel::CRITICAL
+                            } else {
+                                SecurityLevel::HIGH
+                            },
+                            slh_dsa_sha2_128s::public_key_from_seed(&seed_of_added_key(position)),
+                        )
+                    })
+                    .collect(),
+                |position, signable_bytes| {
+                    slh_dsa_sha2_128s::sign(signable_bytes, &seed_of_added_key(position))
+                        .expect("expected to sign")
+                },
+            )
+            .await
+        }
+
+        fn serialized_size(transition: &StateTransition) -> u64 {
+            transition
+                .serialize_to_bytes()
+                .expect("expected to serialize")
+                .len() as u64
+        }
+
+        /// An identity adds an SLH_DSA_SHA2_128S key the way it adds any key that signs: the
+        /// update carries the 32 byte public key and the key's own signature over the update,
+        /// its proof of possession. Like an ECDSA_SECP256K1, a BLS12_381 or an ML_DSA_65 key it
+        /// belongs to one identity, which is found by the key's hash.
+        #[tokio::test]
+        async fn should_add_an_slh_dsa_sha2_128s_key_with_its_proof_of_possession() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update_adding_an_slh_dsa_sha2_128s_key(&owner, ADDED_KEY_SEED).await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+
+            let identity = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(identity.revision(), 1);
+            let added_key = identity
+                .public_keys()
+                .get(&ADDED_KEY_ID)
+                .expect("expected the added key to be stored");
+            assert_eq!(added_key.key_type(), KeyType::SLH_DSA_SHA2_128S);
+            assert_eq!(
+                added_key.data().as_slice(),
+                slh_dsa_sha2_128s::public_key_from_seed(&ADDED_KEY_SEED).as_slice()
+            );
+            assert_eq!(
+                platform
+                    .drive
+                    .fetch_identity_id_by_unique_public_key_hash(
+                        added_key
+                            .public_key_hash()
+                            .expect("expected the key's hash"),
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to look the key hash up"),
+                Some(owner.identity.id().to_buffer())
+            );
+        }
+
+        /// An identity whose master key is an SLH_DSA_SHA2_128S key signs its transitions with
+        /// it: the signature is 7,856 bytes over the transition's signable bytes.
+        #[tokio::test]
+        async fn should_accept_an_identity_update_signed_by_an_slh_dsa_sha2_128s_master_key() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, KeyType::SLH_DSA_SHA2_128S, platform_version);
+            assert_eq!(
+                owner.master_key.data().as_slice(),
+                slh_dsa_sha2_128s::public_key_from_seed(&MASTER_KEY_SEED).as_slice()
+            );
+            let transition = update_adding_a_key(&owner).await;
+            assert_eq!(
+                transition.signature().expect("expected a signature").len(),
+                slh_dsa_sha2_128s::SIGNATURE_SIZE
+            );
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+            let identity = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(identity.revision(), 1);
+            assert!(identity.public_keys().contains_key(&ADDED_KEY_ID));
+        }
+
+        /// A transition whose SLH_DSA_SHA2_128S signature does not verify is refused like one
+        /// with a bad signature of any other type: by check_tx, and unpaid by a block, which
+        /// leaves the identity as it was. So is one signed with a signature of another scheme
+        /// or of no scheme at all.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_update_whose_slh_dsa_sha2_128s_signature_does_not_verify(
+        ) {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, KeyType::SLH_DSA_SHA2_128S, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+
+            let signed = update_adding_a_key(&owner).await;
+            let mut altered = signed.signature().expect("expected a signature").to_vec();
+            altered[100] ^= 0x01;
+
+            for (signature, label) in [
+                (altered, "one bit changed"),
+                (vec![0x5a; 65], "the size of an ECDSA signature"),
+                (vec![0x5a; 3309], "the size of an ML_DSA_65 signature"),
+                (
+                    vec![0xff; slh_dsa_sha2_128s::SIGNATURE_SIZE],
+                    "bytes no key signed",
+                ),
+            ] {
+                let mut transition = signed.clone();
+                transition.set_signature(signature.into());
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::SignatureError(
+                        SignatureError::InvalidStateTransitionSignatureError(_)
+                    )],
+                    "{label}: {errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::SignatureError(
+                            SignatureError::InvalidStateTransitionSignatureError(_)
+                        )
+                    ),
+                    "{label}"
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before,
+                    "{label}"
+                );
+            }
+        }
+
+        /// The proof of possession of an added SLH_DSA_SHA2_128S key must be that key's
+        /// signature. One made by another key is refused by check_tx, and unpaid by a block, as
+        /// a failed proof of possession of any key is from protocol version 15.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_slh_dsa_sha2_128s_key_whose_proof_of_possession_does_not_verify(
+        ) {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+            let transition = update_adding_an_slh_dsa_sha2_128s_key(&owner, [0x66; 32]).await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::SignatureError(
+                    SignatureError::BasicSLHDSAError(_)
+                )],
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::SignatureError(SignatureError::BasicSLHDSAError(_))
+                )
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// An SLH_DSA_SHA2_128S public key is 32 bytes. Key data of any other size fails basic
+        /// structure validation, before any signature is checked.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_slh_dsa_sha2_128s_key_whose_data_is_not_32_bytes() {
+            let platform_version = PlatformVersion::latest();
+            for data_len in [31, 33, 1952] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                // The proof of possession is never looked at, so it is not made.
+                let transition = update(
+                    &owner,
+                    KeyType::SLH_DSA_SHA2_128S,
+                    vec![0x5a; data_len],
+                    |_| vec![0x5a; slh_dsa_sha2_128s::SIGNATURE_SIZE],
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID,
+                    "{data_len} bytes: {errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(BasicError::InvalidIdentityPublicKeyDataError(
+                            _
+                        ))
+                    ),
+                    "{data_len} bytes"
+                );
+            }
+        }
+
+        /// An SLH_DSA_SHA2_128S key signs and cannot encrypt or decrypt. One added for either
+        /// purpose, with a proof of possession that verifies, fails basic structure validation:
+        /// check_tx refuses it and a block refuses it unpaid, and the identity is left as it
+        /// was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_slh_dsa_sha2_128s_key_for_encryption_or_decryption() {
+            let platform_version = PlatformVersion::latest();
+            for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition = update_for_purpose(
+                    &owner,
+                    KeyType::SLH_DSA_SHA2_128S,
+                    purpose,
+                    SecurityLevel::MEDIUM,
+                    slh_dsa_sha2_128s::public_key_from_seed(&ADDED_KEY_SEED),
+                    |signable_bytes| {
+                        slh_dsa_sha2_128s::sign(signable_bytes, &ADDED_KEY_SEED)
+                            .expect("expected to sign")
+                    },
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID
+                        && error.key_type() == KeyType::SLH_DSA_SHA2_128S
+                        && error.purpose() == purpose,
+                    "{purpose:?}: {errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(
+                            BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(_)
+                        )
+                    ),
+                    "{purpose:?}"
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before,
+                    "{purpose:?}"
+                );
+            }
+        }
+
+        /// The key type exists from protocol version 16. Before it an identity update adding
+        /// an SLH_DSA_SHA2_128S key is not active: check_tx refuses it and a block refuses it
+        /// unpaid, as software that cannot decode the key type does, and the identity is left
+        /// as it was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_slh_dsa_sha2_128s_key_before_protocol_version_16() {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+            let transition = update_adding_an_slh_dsa_sha2_128s_key(&owner, ADDED_KEY_SEED).await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                ))
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// A state transition holds two SLH_DSA_SHA2_128S signatures: an identity whose master
+        /// key is of the type adds another key of the type, which is how it rotates to a new
+        /// one. The update carries its own signature and the added key's proof of possession,
+        /// 15,712 bytes of signatures, which the 20,480 bytes of a transition before protocol
+        /// version 16 would hold too.
+        #[tokio::test]
+        async fn should_add_one_slh_dsa_sha2_128s_key_in_an_update_signed_by_one() {
+            let platform_version = PlatformVersion::latest();
+            let max_size = platform_version.system_limits.max_state_transition_size;
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, KeyType::SLH_DSA_SHA2_128S, platform_version);
+            let transition = update_adding_slh_dsa_sha2_128s_keys(&owner, 1).await;
+
+            let size = serialized_size(&transition);
+            assert!(
+                size > 2 * slh_dsa_sha2_128s::SIGNATURE_SIZE as u64 && size <= max_size,
+                "{size} bytes"
+            );
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+            let identity = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(
+                identity
+                    .public_keys()
+                    .get(&ADDED_KEY_ID)
+                    .expect("expected the added key to be stored")
+                    .key_type(),
+                KeyType::SLH_DSA_SHA2_128S
+            );
+        }
+
+        /// From protocol version 16 a state transition is up to 65,535 bytes and holds three
+        /// signatures of the type: the same identity adds two keys of the type in one update,
+        /// which carries 23,568 bytes of signatures. Protocol version 15 holds a transition to
+        /// 20,480 bytes, so the same bytes are refused there for their size before anything in
+        /// them is read, by check_tx and unpaid by a block.
+        #[tokio::test]
+        async fn should_add_two_slh_dsa_sha2_128s_keys_in_an_update_signed_by_one() {
+            let platform_version = PlatformVersion::latest();
+            let max_size = platform_version.system_limits.max_state_transition_size;
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, KeyType::SLH_DSA_SHA2_128S, platform_version);
+            let transition = update_adding_slh_dsa_sha2_128s_keys(&owner, 2).await;
+
+            let size = serialized_size(&transition);
+            assert!(
+                size > 3 * slh_dsa_sha2_128s::SIGNATURE_SIZE as u64 && size <= max_size,
+                "{size} bytes"
+            );
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+            let identity = stored_identity(&platform, &owner, platform_version);
+            for position in 0..2 {
+                assert_eq!(
+                    identity
+                        .public_keys()
+                        .get(&(ADDED_KEY_ID + position as KeyID))
+                        .expect("expected the added key to be stored")
+                        .data()
+                        .as_slice(),
+                    slh_dsa_sha2_128s::public_key_from_seed(&seed_of_added_key(position))
+                        .as_slice()
+                );
+            }
+
+            let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+            let max_size_15 = version_15.system_limits.max_state_transition_size;
+            assert!(size > max_size_15, "{size} bytes");
+            let platform_15 = new_platform(version_15);
+            let errors = check_tx(&platform_15, &transition, version_15);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionMaxSizeExceededError(error)
+                )] if error.actual_size_bytes() == size && error.max_size_bytes() == max_size_15,
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform_15, &transition, version_15),
+                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
+                    BasicError::StateTransitionMaxSizeExceededError(_)
+                ))
+            );
+        }
+
+        /// Signed by a key with a small signature, an update adds three SLH_DSA_SHA2_128S keys,
+        /// which the 20,480 bytes of a transition before protocol version 16 did not hold.
+        #[tokio::test]
+        async fn should_add_three_slh_dsa_sha2_128s_keys_in_an_update_signed_by_an_ecdsa_key() {
+            let platform_version = PlatformVersion::latest();
+            let max_size = platform_version.system_limits.max_state_transition_size;
+            let max_size_15 = PlatformVersion::get(15)
+                .expect("expected protocol version 15")
+                .system_limits
+                .max_state_transition_size;
+
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let three = update_adding_slh_dsa_sha2_128s_keys(&owner, 3).await;
+            let size = serialized_size(&three);
+            assert!(size > max_size_15 && size <= max_size, "{size} bytes");
+            let errors = check_tx(&platform, &three, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            assert_matches!(
+                process_block(&platform, &three, platform_version),
+                StateTransitionExecutionResult::SuccessfulExecution { .. }
+            );
+            let identity = stored_identity(&platform, &owner, platform_version);
+            for position in 0..3 {
+                assert_eq!(
+                    identity
+                        .public_keys()
+                        .get(&(ADDED_KEY_ID + position as KeyID))
+                        .expect("expected the added key to be stored")
+                        .data()
+                        .as_slice(),
+                    slh_dsa_sha2_128s::public_key_from_seed(&seed_of_added_key(position))
+                        .as_slice()
+                );
+            }
+        }
+    }
+
+    mod ecdsa_p384_keys {
+        use super::ml_dsa_65_keys::{
+            check_tx, new_platform, owner, process_block, stored_identity, update,
+            update_for_purpose, Owner, ADDED_KEY_ID,
+        };
+        use super::*;
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::signature::SignatureError;
+        use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
+        use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+        use dpp::identity::TimestampMillis;
+        use dpp::state_transition::public_key_in_creation::v1::IdentityPublicKeyInCreationV1;
+        use dpp::util::ecdsa_p384;
+
+        /// The private key of the added key: a P-384 scalar.
+        const ADDED_KEY_PRIVATE_KEY: [u8; ecdsa_p384::PRIVATE_KEY_SIZE] =
+            [0x38; ecdsa_p384::PRIVATE_KEY_SIZE];
+
+        fn added_key_data() -> Vec<u8> {
+            ecdsa_p384::public_key_from_private_key(&ADDED_KEY_PRIVATE_KEY)
+                .expect("expected a public key")
+        }
+
+        /// An identity update adding an ECDSA_P384 authentication key at `security_level`,
+        /// whose proof of possession is made with `proving_private_key`.
+        async fn update_adding_an_ecdsa_p384_key(
+            owner: &Owner,
+            security_level: SecurityLevel,
+            proving_private_key: [u8; ecdsa_p384::PRIVATE_KEY_SIZE],
+        ) -> StateTransition {
+            update_for_purpose(
+                owner,
+                KeyType::ECDSA_P384,
+                Purpose::AUTHENTICATION,
+                security_level,
+                added_key_data(),
+                |signable_bytes| {
+                    ecdsa_p384::sign(signable_bytes, &proving_private_key)
+                        .expect("expected to sign")
+                },
+            )
+            .await
+        }
+
+        /// An identity update adding an ECDSA_P384 authentication key at `security_level` as a
+        /// version 1 key that expires at `expires_at`, with its proof of possession, signed by
+        /// the owner's master key.
+        async fn update_adding_a_temporary_ecdsa_p384_key(
+            owner: &Owner,
+            security_level: SecurityLevel,
+            expires_at: TimestampMillis,
+        ) -> StateTransition {
+            let transition_adding = |key: IdentityPublicKeyInCreationV1| -> StateTransition {
+                let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
+                    identity_id: owner.identity.id(),
+                    revision: 1,
+                    nonce: 1,
+                    add_public_keys: vec![key.into()],
+                    disable_public_keys: vec![],
+                    user_fee_increase: 0,
+                    signature_public_key_id: owner.master_key.id(),
+                    signature: Default::default(),
+                }
+                .into();
+                update_transition.into()
+            };
+            let mut key = IdentityPublicKeyInCreationV1 {
+                id: ADDED_KEY_ID,
+                key_type: KeyType::ECDSA_P384,
+                purpose: Purpose::AUTHENTICATION,
+                security_level,
+                contract_bounds: None,
+                read_only: false,
+                data: added_key_data().into(),
+                total_budget: None,
+                expires_at: Some(expires_at),
+                signature: Default::default(),
+            };
+            // The expiry is part of the signable bytes: the added key and the master key both
+            // sign over it.
+            let signable_bytes = transition_adding(key.clone())
+                .signable_bytes()
+                .expect("expected signable bytes");
+            key.signature = ecdsa_p384::sign(&signable_bytes, &ADDED_KEY_PRIVATE_KEY)
+                .expect("expected to sign")
+                .into();
+            let mut transition = transition_adding(key);
+            transition.set_signature(
+                owner
+                    .signer
+                    .sign(&owner.master_key, signable_bytes.as_slice())
+                    .await
+                    .expect("expected to sign"),
+            );
+            transition
+        }
+
+        /// An ECDSA_P384 key at the MEDIUM security level is added the way any key that signs
+        /// is: with its proof of possession. It belongs to one identity, which is found by the
+        /// key's hash, and the check of its proof is charged as one P-384 signature check.
+        #[tokio::test]
+        async fn should_add_an_ecdsa_p384_key_at_medium_with_its_proof_of_possession() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update_adding_an_ecdsa_p384_key(
+                &owner,
+                SecurityLevel::MEDIUM,
+                ADDED_KEY_PRIVATE_KEY,
+            )
+            .await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                process_block(&platform, &transition, platform_version)
+            else {
+                panic!("expected the update to succeed");
+            };
+            assert!(
+                fee_result.processing_fee
+                    > platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ecdsa_p384,
+                "{fee_result:?}"
+            );
+
+            let identity = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(identity.revision(), 1);
+            let added_key = identity
+                .public_keys()
+                .get(&ADDED_KEY_ID)
+                .expect("expected the added key to be stored");
+            assert_eq!(added_key.key_type(), KeyType::ECDSA_P384);
+            assert_eq!(added_key.security_level(), SecurityLevel::MEDIUM);
+            assert_eq!(added_key.data().as_slice(), added_key_data().as_slice());
+            assert_eq!(
+                platform
+                    .drive
+                    .fetch_identity_id_by_unique_public_key_hash(
+                        added_key
+                            .public_key_hash()
+                            .expect("expected the key's hash"),
+                        None,
+                        platform_version,
+                    )
+                    .expect("expected to look the key hash up"),
+                Some(owner.identity.id().to_buffer())
+            );
+        }
+
+        /// Adding an ECDSA_P384 key records exactly one operation: the check of its proof of
+        /// possession, at the P-384 rate. A second charge for the same proof would still pass
+        /// a comparison of the total fee.
+        #[tokio::test]
+        async fn should_record_one_p384_signature_check_for_the_added_keys_proof() {
+            use crate::execution::types::execution_operation::{
+                OperationLike, ValidationOperation,
+            };
+            use crate::execution::types::state_transition_execution_context::{
+                StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+            };
+            use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
+            use dpp::identity::PartialIdentity;
+            use dpp::version::DefaultForPlatformVersion;
+            use std::collections::{BTreeMap, BTreeSet};
+
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update_adding_an_ecdsa_p384_key(
+                &owner,
+                SecurityLevel::MEDIUM,
+                ADDED_KEY_PRIVATE_KEY,
+            )
+            .await;
+            let identity = PartialIdentity {
+                id: owner.identity.id(),
+                loaded_public_keys: BTreeMap::new(),
+                balance: None,
+                revision: Some(0),
+                not_found_public_keys: BTreeSet::new(),
+            };
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("expected an execution context");
+            let result = transition
+                .validate_advanced_structure(&identity, &mut execution_context, platform_version)
+                .expect("expected to validate the advanced structure");
+            assert!(result.is_valid(), "{:?}", result.errors);
+
+            let costs: Vec<_> = execution_context
+                .operations_slice()
+                .iter()
+                .map(|operation| match operation {
+                    ValidationOperation::SignatureVerification(verification) => verification
+                        .processing_cost(platform_version)
+                        .expect("expected a cost"),
+                    other => panic!("unexpected operation {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                costs,
+                vec![
+                    platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ecdsa_p384
+                ]
+            );
+        }
+
+        /// A temporary ECDSA_P384 key, one with an expiry, may be added above MEDIUM: at HIGH
+        /// and at CRITICAL. It is stored with its expiry.
+        #[tokio::test]
+        async fn should_add_a_temporary_ecdsa_p384_key_above_medium() {
+            let platform_version = PlatformVersion::latest();
+            for security_level in [SecurityLevel::HIGH, SecurityLevel::CRITICAL] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let transition =
+                    update_adding_a_temporary_ecdsa_p384_key(&owner, security_level, 5_000_000)
+                        .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "{security_level:?}: {errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "{security_level:?}"
+                );
+                let identity = stored_identity(&platform, &owner, platform_version);
+                let added_key = identity
+                    .public_keys()
+                    .get(&ADDED_KEY_ID)
+                    .expect("expected the added key to be stored");
+                assert_eq!(added_key.security_level(), security_level);
+                assert_eq!(added_key.expires_at(), Some(5_000_000));
+            }
+        }
+
+        /// Above MEDIUM, an ECDSA_P384 key without an expiry would be a lasting classical key.
+        /// It fails basic structure validation: check_tx refuses it and a block refuses it
+        /// unpaid, and the identity is left as it was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_a_lasting_ecdsa_p384_key_above_medium() {
+            let platform_version = PlatformVersion::latest();
+            for security_level in [SecurityLevel::HIGH, SecurityLevel::CRITICAL] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition =
+                    update_adding_an_ecdsa_p384_key(&owner, security_level, ADDED_KEY_PRIVATE_KEY)
+                        .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::ClassicalIdentityPublicKeyNotAllowedError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID
+                        && error.key_type() == KeyType::ECDSA_P384
+                        && error.security_level() == security_level,
+                    "{security_level:?}: {errors:?}"
+                );
+                assert_eq!(errors[0].code(), 10541);
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(
+                            BasicError::ClassicalIdentityPublicKeyNotAllowedError(_)
+                        )
+                    ),
+                    "{security_level:?}"
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before,
+                    "{security_level:?}"
+                );
+            }
+        }
+
+        /// The proof of possession of an added ECDSA_P384 key must be that key's signature. One
+        /// made by another key is refused by check_tx, and unpaid by a block.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ecdsa_p384_key_whose_proof_of_possession_does_not_verify()
+        {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+            let transition =
+                update_adding_an_ecdsa_p384_key(&owner, SecurityLevel::MEDIUM, [0x66; 48]).await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::SignatureError(
+                    SignatureError::BasicECDSAP384Error(_)
+                )],
+                "{errors:?}"
+            );
+            assert_eq!(errors[0].code(), 20021);
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(
+                    ConsensusError::SignatureError(SignatureError::BasicECDSAP384Error(_))
+                )
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// The data of an ECDSA_P384 key is a compressed point of the curve. Data of another
+        /// size, or 49 bytes that are no such point, fail basic structure validation before any
+        /// signature is checked.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ecdsa_p384_key_whose_data_is_not_a_compressed_point() {
+            let platform_version = PlatformVersion::latest();
+            let mut not_on_the_curve = vec![0xff; ecdsa_p384::PUBLIC_KEY_SIZE];
+            not_on_the_curve[0] = 0x02;
+            for data in [vec![0x02; 33], vec![0x04; 97], not_on_the_curve] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                // The proof of possession is never looked at, so it is not made.
+                let transition = update_for_purpose(
+                    &owner,
+                    KeyType::ECDSA_P384,
+                    Purpose::AUTHENTICATION,
+                    SecurityLevel::MEDIUM,
+                    data.clone(),
+                    |_| vec![0x5a; ecdsa_p384::SIGNATURE_SIZE],
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID,
+                    "{} bytes: {errors:?}",
+                    data.len()
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(BasicError::InvalidIdentityPublicKeyDataError(
+                            _
+                        ))
+                    ),
+                    "{} bytes",
+                    data.len()
+                );
+            }
+        }
+
+        /// An ECDSA_P384 key alone authenticates: added for TRANSFER it fails basic structure
+        /// validation, unpaid.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ecdsa_p384_transfer_key() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update_for_purpose(
+                &owner,
+                KeyType::ECDSA_P384,
+                Purpose::TRANSFER,
+                SecurityLevel::CRITICAL,
+                added_key_data(),
+                |signable_bytes| {
+                    ecdsa_p384::sign(signable_bytes, &ADDED_KEY_PRIVATE_KEY)
+                        .expect("expected to sign")
+                },
+            )
+            .await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(error)
+                )] if error.key_type() == KeyType::ECDSA_P384
+                    && error.purpose() == Purpose::TRANSFER,
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(_)
+                ))
+            );
+        }
+
+        /// The key type exists from protocol version 16. Before it an identity update adding
+        /// an ECDSA_P384 key is not active: check_tx refuses it and a block refuses it unpaid.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ecdsa_p384_key_before_protocol_version_16() {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+            let transition = update_adding_an_ecdsa_p384_key(
+                &owner,
+                SecurityLevel::MEDIUM,
+                ADDED_KEY_PRIVATE_KEY,
+            )
+            .await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                ))
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// `update` is the plain form of the helper, for a high level key: an ECDSA_P384 key
+        /// added through it is refused, as HIGH needs an expiry.
+        #[tokio::test]
+        async fn should_refuse_a_high_level_ecdsa_p384_key_added_without_limits() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update(&owner, KeyType::ECDSA_P384, added_key_data(), |bytes| {
+                ecdsa_p384::sign(bytes, &ADDED_KEY_PRIVATE_KEY).expect("expected to sign")
+            })
+            .await;
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::ClassicalIdentityPublicKeyNotAllowedError(_)
+                )],
+                "{errors:?}"
+            );
+        }
+    }
+
+    mod ml_dsa_65_ecdsa_p384_keys {
+        use super::ml_dsa_65_keys::{
+            check_tx, new_platform, owner, process_block, stored_identity, update,
+            update_for_purpose, Owner, ADDED_KEY_ID,
+        };
+        use super::*;
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::signature::SignatureError;
+        use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+        use dpp::util::ml_dsa_65;
+        use dpp::util::ml_dsa_65_ecdsa_p384;
+
+        /// The private key of the added key: an ML-DSA-65 seed, then a P-384 scalar.
+        const ADDED_KEY_PRIVATE_KEY: [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE] =
+            [0x39; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+
+        fn added_key_data() -> Vec<u8> {
+            ml_dsa_65_ecdsa_p384::public_key_from_private_key(&ADDED_KEY_PRIVATE_KEY)
+                .expect("expected a public key")
+        }
+
+        fn prove_with(
+            private_key: [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE],
+        ) -> impl FnOnce(&[u8]) -> Vec<u8> {
+            move |signable_bytes| {
+                ml_dsa_65_ecdsa_p384::sign(signable_bytes, &private_key).expect("expected to sign")
+            }
+        }
+
+        /// An ML_DSA_65_ECDSA_P384 key is added where an ML_DSA_65 key is, a HIGH
+        /// authentication key and a CRITICAL transfer key included, with its proof of
+        /// possession: both halves over the transition. It belongs to one identity, found by
+        /// the key's hash, and the check of its proof is charged as one composite check.
+        #[tokio::test]
+        async fn should_add_an_ml_dsa_65_ecdsa_p384_key_with_its_proof_of_possession() {
+            let platform_version = PlatformVersion::latest();
+            for (purpose, security_level) in [
+                (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+                (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+            ] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let transition = update_for_purpose(
+                    &owner,
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    purpose,
+                    security_level,
+                    added_key_data(),
+                    prove_with(ADDED_KEY_PRIVATE_KEY),
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "{purpose:?}: {errors:?}");
+                let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                    process_block(&platform, &transition, platform_version)
+                else {
+                    panic!("expected the update to succeed for {purpose:?}");
+                };
+                assert!(
+                    fee_result.processing_fee
+                        > platform_version
+                            .fee_version
+                            .signature
+                            .verify_signature_ml_dsa_65_ecdsa_p384,
+                    "{fee_result:?}"
+                );
+
+                let identity = stored_identity(&platform, &owner, platform_version);
+                let added_key = identity
+                    .public_keys()
+                    .get(&ADDED_KEY_ID)
+                    .expect("expected the added key to be stored");
+                assert_eq!(added_key.key_type(), KeyType::ML_DSA_65_ECDSA_P384);
+                assert_eq!(added_key.purpose(), purpose);
+                assert_eq!(added_key.data().as_slice(), added_key_data().as_slice());
+                assert_eq!(
+                    platform
+                        .drive
+                        .fetch_identity_id_by_unique_public_key_hash(
+                            added_key
+                                .public_key_hash()
+                                .expect("expected the key's hash"),
+                            None,
+                            platform_version,
+                        )
+                        .expect("expected to look the key hash up"),
+                    Some(owner.identity.id().to_buffer())
+                );
+            }
+        }
+
+        /// The proof of possession must be the key's composite signature, both halves. One made
+        /// by another key, or one where only one half is the key's, is refused by check_tx and
+        /// unpaid by a block, as `BasicMLDSAECDSAP384Error` (20022).
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_65_ecdsa_p384_key_whose_proof_of_possession_does_not_verify(
+        ) {
+            let platform_version = PlatformVersion::latest();
+            let only_one_half_is_the_keys = |own_half_first: bool| {
+                move |signable_bytes: &[u8]| {
+                    let own = ml_dsa_65_ecdsa_p384::sign(signable_bytes, &ADDED_KEY_PRIVATE_KEY)
+                        .expect("expected to sign");
+                    let other = ml_dsa_65_ecdsa_p384::sign(signable_bytes, &[0x66; 80])
+                        .expect("expected to sign");
+                    let (first, second) = if own_half_first {
+                        (&own, &other)
+                    } else {
+                        (&other, &own)
+                    };
+                    [
+                        &first[..ml_dsa_65::SIGNATURE_SIZE],
+                        &second[ml_dsa_65::SIGNATURE_SIZE..],
+                    ]
+                    .concat()
+                }
+            };
+            for prove in [
+                Box::new(prove_with([0x66; 80])) as Box<dyn FnOnce(&[u8]) -> Vec<u8>>,
+                Box::new(only_one_half_is_the_keys(true)),
+                Box::new(only_one_half_is_the_keys(false)),
+            ] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition = update(
+                    &owner,
+                    KeyType::ML_DSA_65_ECDSA_P384,
+                    added_key_data(),
+                    prove,
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::SignatureError(
+                        SignatureError::BasicMLDSAECDSAP384Error(_)
+                    )],
+                    "{errors:?}"
+                );
+                assert_eq!(errors[0].code(), 20022);
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::SignatureError(SignatureError::BasicMLDSAECDSAP384Error(_))
+                    )
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before
+                );
+            }
+        }
+
+        /// Adding an ML_DSA_65_ECDSA_P384 key records exactly one operation: the check of its
+        /// proof of possession, at the composite rate.
+        #[tokio::test]
+        async fn should_record_one_composite_signature_check_for_the_added_keys_proof() {
+            use crate::execution::types::execution_operation::{
+                OperationLike, ValidationOperation,
+            };
+            use crate::execution::types::state_transition_execution_context::{
+                StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+            };
+            use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
+            use dpp::identity::PartialIdentity;
+            use dpp::version::DefaultForPlatformVersion;
+            use std::collections::{BTreeMap, BTreeSet};
+
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update(
+                &owner,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                added_key_data(),
+                prove_with(ADDED_KEY_PRIVATE_KEY),
+            )
+            .await;
+            let identity = PartialIdentity {
+                id: owner.identity.id(),
+                loaded_public_keys: BTreeMap::new(),
+                balance: None,
+                revision: Some(0),
+                not_found_public_keys: BTreeSet::new(),
+            };
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("expected an execution context");
+            let result = transition
+                .validate_advanced_structure(&identity, &mut execution_context, platform_version)
+                .expect("expected to validate the advanced structure");
+            assert!(result.is_valid(), "{:?}", result.errors);
+
+            let costs: Vec<_> = execution_context
+                .operations_slice()
+                .iter()
+                .map(|operation| match operation {
+                    ValidationOperation::SignatureVerification(verification) => verification
+                        .processing_cost(platform_version)
+                        .expect("expected a cost"),
+                    other => panic!("unexpected operation {other:?}"),
+                })
+                .collect();
+            assert_eq!(
+                costs,
+                vec![
+                    platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ml_dsa_65_ecdsa_p384
+                ]
+            );
+        }
+
+        /// The data of the key is 2,001 bytes whose P-384 half is a compressed point of the
+        /// curve. A P-384 half that is no point, or data of another size, fails basic structure
+        /// validation before any signature is checked, unpaid.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_65_ecdsa_p384_key_whose_data_is_not_a_composite_key(
+        ) {
+            let platform_version = PlatformVersion::latest();
+            let valid = added_key_data();
+            let mut not_on_the_curve = valid[..ml_dsa_65::PUBLIC_KEY_SIZE].to_vec();
+            not_on_the_curve.push(0x02);
+            not_on_the_curve.extend_from_slice(&[0xff; 48]);
+            for data in [
+                valid[..ml_dsa_65::PUBLIC_KEY_SIZE].to_vec(),
+                not_on_the_curve,
+            ] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                // The proof of possession is never looked at, so it is not made.
+                let transition =
+                    update(&owner, KeyType::ML_DSA_65_ECDSA_P384, data.clone(), |_| {
+                        vec![0x5a; ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE]
+                    })
+                    .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID,
+                    "{} bytes: {errors:?}",
+                    data.len()
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(BasicError::InvalidIdentityPublicKeyDataError(
+                            _
+                        ))
+                    ),
+                    "{} bytes",
+                    data.len()
+                );
+            }
+        }
+
+        /// It signs and cannot encrypt: added for ENCRYPTION it fails basic structure
+        /// validation, unpaid.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_65_ecdsa_p384_encryption_key() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update_for_purpose(
+                &owner,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                Purpose::ENCRYPTION,
+                SecurityLevel::MEDIUM,
+                added_key_data(),
+                prove_with(ADDED_KEY_PRIVATE_KEY),
+            )
+            .await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(error)
+                )] if error.key_type() == KeyType::ML_DSA_65_ECDSA_P384
+                    && error.purpose() == Purpose::ENCRYPTION,
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
+                    BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(_)
+                ))
+            );
+        }
+
+        /// The key type exists from protocol version 16. Before it an identity update adding
+        /// one is not active: check_tx refuses it and a block refuses it unpaid.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_65_ecdsa_p384_key_before_protocol_version_16() {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+            let transition = update(
+                &owner,
+                KeyType::ML_DSA_65_ECDSA_P384,
+                added_key_data(),
+                prove_with(ADDED_KEY_PRIVATE_KEY),
+            )
+            .await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                ))
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
+        }
+
+        /// An identity whose master key is an ML_DSA_65_ECDSA_P384 key signs an update with it,
+        /// and the update is charged at least one composite check for that signature and one
+        /// ML_DSA_65 check for the proof of the key it adds.
+        #[tokio::test]
+        async fn should_accept_an_update_signed_by_an_ml_dsa_65_ecdsa_p384_master_key() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, KeyType::ML_DSA_65_ECDSA_P384, platform_version);
+            let seed = [0x52; 32];
+            let transition = update(
+                &owner,
+                KeyType::ML_DSA_65,
+                ml_dsa_65::public_key_from_seed(&seed),
+                |signable_bytes| ml_dsa_65::sign(signable_bytes, &seed).expect("expected to sign"),
+            )
+            .await;
+            assert_eq!(
+                transition.signature().map(|signature| signature.len()),
+                Some(ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE)
+            );
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                process_block(&platform, &transition, platform_version)
+            else {
+                panic!("expected the update to succeed");
+            };
+            let signature_fees = &platform_version.fee_version.signature;
+            assert!(
+                fee_result.processing_fee
+                    > signature_fees.verify_signature_ml_dsa_65_ecdsa_p384
+                        + signature_fees.verify_signature_ml_dsa_65,
+                "{fee_result:?}"
+            );
+            let identity = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(identity.revision(), 1);
+        }
+    }
+
+    mod ml_dsa_44_keys {
+        use super::ml_dsa_65_keys::{
+            check_tx, new_platform, owner, process_block, stored_identity, update,
+            update_adding_a_key, update_for_purpose, ADDED_KEY_ID, ADDED_KEY_SEED,
+        };
+        use super::*;
+        use dpp::consensus::basic::BasicError;
+        use dpp::consensus::codes::ErrorWithCode;
+        use dpp::consensus::signature::SignatureError;
+        use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
+        use dpp::util::ml_dsa_44;
+        use dpp::util::ml_dsa_65;
+
+        fn added_key_data() -> Vec<u8> {
+            ml_dsa_44::public_key_from_seed(&ADDED_KEY_SEED)
+        }
+
+        fn prove_with(seed: [u8; 32]) -> impl FnOnce(&[u8]) -> Vec<u8> {
+            move |signable_bytes| ml_dsa_44::sign(signable_bytes, &seed).expect("expected to sign")
+        }
+
+        /// An identity update takes an ML_DSA_44 key exactly where it takes an ML_DSA_65 key:
+        /// at each purpose and security level a key that signs may have, check_tx answers the
+        /// two with the same error codes, or with none. Where the update is taken, the key was
+        /// added with its proof of possession, the key's own 2,420 byte signature over the
+        /// update; it is stored whole and belongs to one identity, which is found by the key's
+        /// hash.
+        #[tokio::test]
+        async fn should_add_an_ml_dsa_44_key_with_its_proof_of_possession() {
+            let platform_version = PlatformVersion::latest();
+            for (purpose, security_level) in [
+                (Purpose::AUTHENTICATION, SecurityLevel::MASTER),
+                (Purpose::AUTHENTICATION, SecurityLevel::CRITICAL),
+                (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+                (Purpose::AUTHENTICATION, SecurityLevel::MEDIUM),
+                (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+                (Purpose::VOTING, SecurityLevel::HIGH),
+                (Purpose::OWNER, SecurityLevel::CRITICAL),
+            ] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let transition = update_for_purpose(
+                    &owner,
+                    KeyType::ML_DSA_44,
+                    purpose,
+                    security_level,
+                    added_key_data(),
+                    prove_with(ADDED_KEY_SEED),
+                )
+                .await;
+
+                // What an ML_DSA_65 key of the same purpose and level meets is what this key
+                // meets: the two are placed by one rule.
+                let ml_dsa_65_transition = update_for_purpose(
+                    &owner,
+                    KeyType::ML_DSA_65,
+                    purpose,
+                    security_level,
+                    ml_dsa_65::public_key_from_seed(&ADDED_KEY_SEED),
+                    |signable_bytes| {
+                        ml_dsa_65::sign(signable_bytes, &ADDED_KEY_SEED).expect("expected to sign")
+                    },
+                )
+                .await;
+                let errors = check_tx(&platform, &transition, platform_version);
+                let ml_dsa_65_errors = check_tx(&platform, &ml_dsa_65_transition, platform_version);
+                assert_eq!(
+                    errors.iter().map(|error| error.code()).collect::<Vec<_>>(),
+                    ml_dsa_65_errors
+                        .iter()
+                        .map(|error| error.code())
+                        .collect::<Vec<_>>(),
+                    "{purpose:?} {security_level:?}"
+                );
+                if !errors.is_empty() {
+                    // A place an identity update takes no key of either type for.
+                    continue;
+                }
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "{purpose:?} {security_level:?}"
+                );
+
+                let identity = stored_identity(&platform, &owner, platform_version);
+                assert_eq!(identity.revision(), 1);
+                let added_key = identity
+                    .public_keys()
+                    .get(&ADDED_KEY_ID)
+                    .expect("expected the added key to be stored");
+                assert_eq!(added_key.key_type(), KeyType::ML_DSA_44);
+                assert_eq!(added_key.purpose(), purpose);
+                assert_eq!(added_key.security_level(), security_level);
+                assert_eq!(added_key.data().as_slice(), added_key_data().as_slice());
+                assert_eq!(
+                    platform
+                        .drive
+                        .fetch_identity_id_by_unique_public_key_hash(
+                            added_key
+                                .public_key_hash()
+                                .expect("expected the key's hash"),
+                            None,
+                            platform_version,
+                        )
+                        .expect("expected to look the key hash up"),
+                    Some(owner.identity.id().to_buffer()),
+                    "{purpose:?} {security_level:?}"
+                );
+            }
+        }
+
+        /// The cases of the test above that an identity update takes: at least a HIGH
+        /// authentication key and a CRITICAL transfer key are added, so the comparison with
+        /// ML_DSA_65 there is not a comparison of two refusals.
+        #[tokio::test]
+        async fn should_add_an_ml_dsa_44_authentication_key_and_transfer_key() {
+            let platform_version = PlatformVersion::latest();
+            for (purpose, security_level) in [
+                (Purpose::AUTHENTICATION, SecurityLevel::HIGH),
+                (Purpose::TRANSFER, SecurityLevel::CRITICAL),
+            ] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let transition = update_for_purpose(
+                    &owner,
+                    KeyType::ML_DSA_44,
+                    purpose,
+                    security_level,
+                    added_key_data(),
+                    prove_with(ADDED_KEY_SEED),
+                )
+                .await;
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert!(errors.is_empty(), "{purpose:?}: {errors:?}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::SuccessfulExecution { .. },
+                    "{purpose:?}"
+                );
+            }
+        }
+
+        /// An identity whose master key is an ML_DSA_44 key signs its transitions with it: the
+        /// signature is 2,420 bytes over the transition's signable bytes, and the update is
+        /// charged at least one ML_DSA_44 check for it.
+        #[tokio::test]
+        async fn should_accept_an_identity_update_signed_by_an_ml_dsa_44_master_key() {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, KeyType::ML_DSA_44, platform_version);
+            let transition = update_adding_a_key(&owner).await;
+            assert_eq!(
+                transition.signature().expect("expected a signature").len(),
+                ml_dsa_44::SIGNATURE_SIZE
+            );
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert!(errors.is_empty(), "{errors:?}");
+            let StateTransitionExecutionResult::SuccessfulExecution { fee_result, .. } =
+                process_block(&platform, &transition, platform_version)
+            else {
+                panic!("expected the update to succeed");
+            };
+            assert!(
+                fee_result.processing_fee
+                    > platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ml_dsa_44,
+                "{fee_result:?}"
+            );
+            let identity = stored_identity(&platform, &owner, platform_version);
+            assert_eq!(identity.revision(), 1);
+            assert!(identity.public_keys().contains_key(&ADDED_KEY_ID));
+        }
+
+        /// A transition whose ML_DSA_44 signature does not verify is refused like one with a bad
+        /// signature of any other type: by check_tx, and unpaid by a block, which leaves the
+        /// identity as it was. That holds for an altered signature and for the signature the
+        /// ML_DSA_65 key of the same seed makes over the same transition.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_identity_update_whose_ml_dsa_44_signature_does_not_verify()
+        {
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, KeyType::ML_DSA_44, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+
+            let signed = update_adding_a_key(&owner).await;
+            let mut altered = signed.signature().expect("expected a signature").to_vec();
+            altered[100] ^= 0x01;
+            let by_the_ml_dsa_65_key_of_the_seed = ml_dsa_65::sign(
+                &signed.signable_bytes().expect("expected signable bytes"),
+                &super::ml_dsa_65_keys::MASTER_KEY_SEED,
+            )
+            .expect("expected to sign");
+
+            for (signature, label) in [
+                (altered, "an altered signature"),
+                (
+                    by_the_ml_dsa_65_key_of_the_seed,
+                    "the signature of the ML_DSA_65 key of the same seed",
+                ),
+            ] {
+                let mut transition = signed.clone();
+                transition.set_signature(signature.into());
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::SignatureError(
+                        SignatureError::InvalidStateTransitionSignatureError(_)
+                    )],
+                    "{label}: {errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::SignatureError(
+                            SignatureError::InvalidStateTransitionSignatureError(_)
+                        )
+                    ),
+                    "{label}"
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before,
+                    "{label}"
+                );
+            }
+        }
+
+        /// The proof of possession of an added ML_DSA_44 key must be that key's signature. One
+        /// made by another ML_DSA_44 key, and one made by the ML_DSA_65 key of the added key's
+        /// seed, are refused by check_tx and unpaid by a block, as `BasicMLDSA44Error` (20023).
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_44_key_whose_proof_of_possession_does_not_verify() {
+            let platform_version = PlatformVersion::latest();
+            let by_another_key: Box<dyn FnOnce(&[u8]) -> Vec<u8>> =
+                Box::new(prove_with([0x66; 32]));
+            let by_the_ml_dsa_65_key_of_the_seed: Box<dyn FnOnce(&[u8]) -> Vec<u8>> =
+                Box::new(|signable_bytes| {
+                    ml_dsa_65::sign(signable_bytes, &ADDED_KEY_SEED).expect("expected to sign")
+                });
+            for (prove, label) in [
+                (by_another_key, "another ML_DSA_44 key"),
+                (
+                    by_the_ml_dsa_65_key_of_the_seed,
+                    "the ML_DSA_65 key of the same seed",
+                ),
+            ] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition = update(&owner, KeyType::ML_DSA_44, added_key_data(), prove).await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::SignatureError(
+                        SignatureError::BasicMLDSA44Error(_)
+                    )],
+                    "{label}: {errors:?}"
+                );
+                assert_eq!(errors[0].code(), 20023, "{label}");
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::SignatureError(SignatureError::BasicMLDSA44Error(_))
+                    ),
+                    "{label}"
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before,
+                    "{label}"
+                );
+            }
+        }
+
+        /// Adding an ML_DSA_44 key records exactly one operation: the check of its proof of
+        /// possession, at the ML_DSA_44 rate.
+        #[tokio::test]
+        async fn should_record_one_ml_dsa_44_signature_check_for_the_added_keys_proof() {
+            use crate::execution::types::execution_operation::{
+                OperationLike, ValidationOperation,
+            };
+            use crate::execution::types::state_transition_execution_context::{
+                StateTransitionExecutionContext, StateTransitionExecutionContextMethodsV0,
+            };
+            use crate::execution::validation::state_transition::processor::advanced_structure_without_state::StateTransitionAdvancedStructureValidationV0;
+            use dpp::identity::PartialIdentity;
+            use dpp::version::DefaultForPlatformVersion;
+            use std::collections::{BTreeMap, BTreeSet};
+
+            let platform_version = PlatformVersion::latest();
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let transition = update(
+                &owner,
+                KeyType::ML_DSA_44,
+                added_key_data(),
+                prove_with(ADDED_KEY_SEED),
+            )
+            .await;
+            let identity = PartialIdentity {
+                id: owner.identity.id(),
+                loaded_public_keys: BTreeMap::new(),
+                balance: None,
+                revision: Some(0),
+                not_found_public_keys: BTreeSet::new(),
+            };
+            let mut execution_context =
+                StateTransitionExecutionContext::default_for_platform_version(platform_version)
+                    .expect("expected an execution context");
+            let result = transition
+                .validate_advanced_structure(&identity, &mut execution_context, platform_version)
+                .expect("expected to validate the advanced structure");
+            assert!(result.is_valid(), "{:?}", result.errors);
+
+            let costs: Vec<_> = execution_context
+                .operations_slice()
+                .iter()
+                .map(|operation| match operation {
+                    ValidationOperation::SignatureVerification(verification) => verification
+                        .processing_cost(platform_version)
+                        .expect("expected a cost"),
+                    other => panic!("unexpected operation {other:?}"),
+                })
+                .collect();
+            assert_eq!(costs, vec![60_000]);
+            assert_eq!(
+                costs,
+                vec![
+                    platform_version
+                        .fee_version
+                        .signature
+                        .verify_signature_ml_dsa_44
+                ]
+            );
+        }
+
+        /// An ML_DSA_44 public key is 1,312 bytes. Key data of any other size, the 1,952 bytes
+        /// of an ML-DSA-65 key included, fails basic structure validation, before any signature
+        /// is checked.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_44_key_whose_data_is_not_1312_bytes() {
+            let platform_version = PlatformVersion::latest();
+            for data_len in [33, 1311, 1313, 1952] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let transition = update(
+                    &owner,
+                    KeyType::ML_DSA_44,
+                    vec![0x5a; data_len],
+                    prove_with(ADDED_KEY_SEED),
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::InvalidIdentityPublicKeyDataError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID,
+                    "{data_len} bytes: {errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(BasicError::InvalidIdentityPublicKeyDataError(
+                            _
+                        ))
+                    ),
+                    "{data_len} bytes"
+                );
+            }
+        }
+
+        /// An ML_DSA_44 key signs and cannot encrypt or decrypt. One added for either purpose,
+        /// with a proof of possession that verifies, fails basic structure validation: check_tx
+        /// refuses it and a block refuses it unpaid, and the identity is left as it was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_44_key_for_encryption_or_decryption() {
+            let platform_version = PlatformVersion::latest();
+            for purpose in [Purpose::ENCRYPTION, Purpose::DECRYPTION] {
+                let platform = new_platform(platform_version);
+                let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+                let identity_before = stored_identity(&platform, &owner, platform_version);
+                let transition = update_for_purpose(
+                    &owner,
+                    KeyType::ML_DSA_44,
+                    purpose,
+                    SecurityLevel::MEDIUM,
+                    added_key_data(),
+                    prove_with(ADDED_KEY_SEED),
+                )
+                .await;
+
+                let errors = check_tx(&platform, &transition, platform_version);
+                assert_matches!(
+                    errors.as_slice(),
+                    [ConsensusError::BasicError(
+                        BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(error)
+                    )] if error.public_key_id() == ADDED_KEY_ID
+                        && error.purpose() == purpose
+                        && error.key_type() == KeyType::ML_DSA_44,
+                    "{purpose:?}: {errors:?}"
+                );
+                assert_matches!(
+                    process_block(&platform, &transition, platform_version),
+                    StateTransitionExecutionResult::UnpaidConsensusError(
+                        ConsensusError::BasicError(
+                            BasicError::IdentityPublicKeyTypeNotAllowedForPurposeError(_)
+                        )
+                    ),
+                    "{purpose:?}"
+                );
+                assert_eq!(
+                    stored_identity(&platform, &owner, platform_version),
+                    identity_before,
+                    "{purpose:?}"
+                );
+            }
+        }
+
+        /// The key type exists from protocol version 16. Before it an identity update adding an
+        /// ML_DSA_44 key is not active: check_tx refuses it and a block refuses it unpaid, as
+        /// software that cannot decode the key type does, and the identity is left as it was.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_ml_dsa_44_key_before_protocol_version_16() {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            let platform = new_platform(platform_version);
+            let owner = owner(&platform, ECDSA_SECP256K1, platform_version);
+            let identity_before = stored_identity(&platform, &owner, platform_version);
+            let transition = update(
+                &owner,
+                KeyType::ML_DSA_44,
+                added_key_data(),
+                prove_with(ADDED_KEY_SEED),
+            )
+            .await;
+
+            let errors = check_tx(&platform, &transition, platform_version);
+            assert_matches!(
+                errors.as_slice(),
+                [ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                )],
+                "{errors:?}"
+            );
+            assert_matches!(
+                process_block(&platform, &transition, platform_version),
+                StateTransitionExecutionResult::UnpaidConsensusError(ConsensusError::BasicError(
+                    BasicError::StateTransitionNotActiveError(_)
+                ))
+            );
+            assert_eq!(
+                stored_identity(&platform, &owner, platform_version),
+                identity_before
+            );
         }
     }
 
@@ -3798,14 +7959,20 @@ mod tests {
             IdentityPublicKeyInCreationV0Getters, IdentityPublicKeyInCreationV0Setters,
         };
         use dpp::version::ProtocolVersion;
-        use platform_version::version::LATEST_VERSION;
+        /// The last protocol version these tests run at: 15, the last where the classical keys
+        /// they add (ECDSA_SECP256K1 and BLS12_381 keys without an expiry, ECDSA_HASH160 keys)
+        /// may still be added. From 16 key structure validation 2 refuses such keys before their
+        /// proofs of possession are looked at; the proofs of the key types that may be added
+        /// there are tested with those types.
+        const LAST_VERSION_ADDING_CLASSICAL_KEYS: ProtocolVersion = 15;
         use simple_signer::signer::SimpleSigner;
         use std::collections::BTreeMap;
 
         /// The protocol versions the check_tx tests run at: 1 (the first), 13 and 14 (whose
-        /// identity update advanced structure charges these faults) and the latest (which refuses
-        /// them unpaid).
-        const CHECK_TX_PROTOCOL_VERSIONS: [ProtocolVersion; 4] = [1, 13, 14, LATEST_VERSION];
+        /// identity update advanced structure charges these faults) and 15 (which refuses them
+        /// unpaid, and is the last to let these keys be added).
+        const CHECK_TX_PROTOCOL_VERSIONS: [ProtocolVersion; 4] =
+            [1, 13, 14, LAST_VERSION_ADDING_CLASSICAL_KEYS];
 
         /// Protocol versions whose identity update advanced structure charges these faults: the
         /// first, and the two before they are refused unpaid.
@@ -3927,7 +8094,7 @@ mod tests {
             nonce: IdentityNonce,
         ) -> StateTransition {
             let mut rng = SecpStdRng::seed_from_u64(292);
-            let authentication_key_pair = Keypair::new(&mut rng);
+            let authentication_key_pair = random_secret_key(&mut rng);
             let (authentication_key_type, authentication_key_data) = match fault {
                 Some(Fault::UndecodableBlsKeyData) => (KeyType::BLS12_381, vec![0xff; 48]),
                 Some(Fault::ShortBlsKeyData) => (KeyType::BLS12_381, vec![0xa0; 47]),
@@ -3938,7 +8105,10 @@ mod tests {
                 }
                 _ => (
                     ECDSA_SECP256K1,
-                    authentication_key_pair.public_key().serialize().to_vec(),
+                    authentication_key_pair
+                        .public_key()
+                        .to_compressed()
+                        .to_vec(),
                 ),
             };
             let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
@@ -3985,11 +8155,9 @@ mod tests {
             else {
                 panic!("expected an identity update v0 transition");
             };
-            let proof_of_possession = signer::sign(
-                &signable_bytes,
-                &authentication_key_pair.secret_key().to_secret_bytes(),
-            )
-            .expect("expected to sign");
+            let proof_of_possession =
+                signer::sign(&signable_bytes, authentication_key_pair.to_bytes().as_ref())
+                    .expect("expected to sign");
             update_v0.add_public_keys[0].set_signature(proof_of_possession.to_vec().into());
             match fault {
                 None => {}
@@ -4076,7 +8244,9 @@ mod tests {
         /// keys, each with its proof of possession, signed by the owner's master key.
         async fn update_adding_ecdsa_keys(owner: &Owner, key_count: usize) -> StateTransition {
             let mut rng = SecpStdRng::seed_from_u64(517);
-            let key_pairs: Vec<Keypair> = (0..key_count).map(|_| Keypair::new(&mut rng)).collect();
+            let key_pairs: Vec<EcdsaSecretKey> = (0..key_count)
+                .map(|_| random_secret_key(&mut rng))
+                .collect();
             let update_transition: IdentityUpdateTransition = IdentityUpdateTransitionV0 {
                 identity_id: owner.identity.id(),
                 revision: 1,
@@ -4091,7 +8261,7 @@ mod tests {
                             security_level: SecurityLevel::HIGH,
                             key_type: ECDSA_SECP256K1,
                             read_only: false,
-                            data: key_pair.public_key().serialize().to_vec().into(),
+                            data: key_pair.public_key().to_compressed().to_vec().into(),
                             signature: Default::default(),
                             contract_bounds: None,
                         }
@@ -4116,7 +8286,7 @@ mod tests {
             };
             for (key, key_pair) in update_v0.add_public_keys.iter_mut().zip(&key_pairs) {
                 let proof_of_possession =
-                    signer::sign(&signable_bytes, &key_pair.secret_key().to_secret_bytes())
+                    signer::sign(&signable_bytes, key_pair.to_bytes().as_ref())
                         .expect("expected to sign");
                 key.set_signature(proof_of_possession.to_vec().into());
             }
@@ -4196,7 +8366,8 @@ mod tests {
         /// balance, revision, keys and nonce are left as they were. An update with valid proofs
         /// at the same nonce then adds the keys.
         async fn assert_refused_unpaid_leaving_the_identity_untouched(fault: Fault) {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = PlatformVersion::get(LAST_VERSION_ADDING_CLASSICAL_KEYS)
+                .expect("expected protocol version 15");
             let platform = new_platform(platform_version.protocol_version);
             let owner = owner(&platform, platform_version);
             let identity_before = stored_identity(&platform, &owner, platform_version);
@@ -4267,7 +8438,7 @@ mod tests {
         #[tokio::test]
         async fn should_charge_a_signature_verification_for_each_key_a_valid_identity_update_adds()
         {
-            for protocol_version in [14, LATEST_VERSION] {
+            for protocol_version in [14, LAST_VERSION_ADDING_CLASSICAL_KEYS] {
                 let platform_version =
                     PlatformVersion::get(protocol_version).expect("expected a platform version");
                 let platform = new_platform(protocol_version);
@@ -4300,10 +8471,14 @@ mod tests {
                     execution_context.operations_slice(),
                     [
                         ValidationOperation::SignatureVerification(
-                            SignatureVerificationOperation::new(ECDSA_SECP256K1)
+                            SignatureVerificationOperation::for_proof_of_possession(
+                                ECDSA_SECP256K1
+                            )
                         ),
                         ValidationOperation::SignatureVerification(
-                            SignatureVerificationOperation::new(KeyType::ECDSA_HASH160)
+                            SignatureVerificationOperation::for_proof_of_possession(
+                                KeyType::ECDSA_HASH160
+                            )
                         ),
                     ],
                     "at protocol version {protocol_version}"
@@ -4369,7 +8544,8 @@ mod tests {
         /// update at a wrong revision is charged whatever its added keys hold.
         #[tokio::test]
         async fn should_charge_an_identity_update_for_a_wrong_revision_whatever_its_added_keys() {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = PlatformVersion::get(LAST_VERSION_ADDING_CLASSICAL_KEYS)
+                .expect("expected protocol version 15");
             let platform = new_platform(platform_version.protocol_version);
             let owner = owner(&platform, platform_version);
             let identity_before = stored_identity(&platform, &owner, platform_version);
@@ -4515,7 +8691,7 @@ mod tests {
         #[tokio::test]
         async fn should_refuse_unpaid_an_identity_update_whose_identity_signature_does_not_verify_whatever_its_added_keys(
         ) {
-            for protocol_version in [14, LATEST_VERSION] {
+            for protocol_version in [14, LAST_VERSION_ADDING_CLASSICAL_KEYS] {
                 let platform_version =
                     PlatformVersion::get(protocol_version).expect("expected a platform version");
                 let platform = new_platform(protocol_version);
@@ -4597,7 +8773,8 @@ mod tests {
         /// most keys an update may add, and refuses an update adding more.
         #[tokio::test]
         async fn should_admit_at_check_tx_an_identity_update_adding_the_most_keys_allowed() {
-            let platform_version = PlatformVersion::latest();
+            let platform_version = PlatformVersion::get(LAST_VERSION_ADDING_CLASSICAL_KEYS)
+                .expect("expected protocol version 15");
             let platform = new_platform(platform_version.protocol_version);
             let owner = owner(&platform, platform_version);
             let most_keys = platform_version

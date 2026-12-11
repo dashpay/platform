@@ -36,9 +36,10 @@ use std::sync::{Arc, Mutex};
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::prelude::Identifier;
-use platform_wallet::{AssetLockFunding, PlatformWalletError};
+use platform_wallet::{panicked_payment_class, AssetLockFunding, PlatformWalletError};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
+use crate::asset_lock::fee_ceiling;
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
 use crate::error::*;
@@ -72,6 +73,8 @@ fn catch_address_top_up_panic(
     catch_panic_to_code(
         operation,
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The panic may come after the broadcast: maybe sent, never retried.
+        Some(panicked_payment_class()),
         ADDRESS_TOP_UP_PANIC_GUIDANCE,
         body,
     )
@@ -407,6 +410,35 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
 ) -> PlatformWalletFFIResult {
+    // A panic must not unwind across this `extern "C"` frame: it can strike after the
+    // asset lock reached the wire, so it becomes the ambiguous funding result.
+    catch_funding_panic("funded identity top-up", || {
+        platform_wallet_top_up_identity_with_funding_signer_inner(
+            wallet_handle,
+            identity_id,
+            amount_duffs,
+            account_index,
+            core_signer_handle,
+            out_new_balance,
+        )
+    })
+}
+
+/// Body of [`platform_wallet_top_up_identity_with_funding_signer`].
+///
+/// An ordinary Rust function, so a panic unwinds into [`catch_funding_panic`] instead of
+/// across the C ABI.
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
+    wallet_handle: Handle,
+    identity_id: *const [u8; 32],
+    amount_duffs: u64,
+    account_index: u32,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_new_balance: *mut u64,
+) -> PlatformWalletFFIResult {
     check_ptr!(identity_id);
     check_ptr!(core_signer_handle);
     check_ptr!(out_new_balance);
@@ -449,6 +481,7 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
                     AssetLockFunding::FromWalletBalance {
                         amount_duffs,
                         account_index,
+                        max_fee_duffs: None,
                     },
                     &asset_lock_signer,
                     None,
@@ -478,6 +511,12 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
 /// local balance updated). On success
 /// `out_new_balance` receives the identity's proved post-transition balance.
 ///
+/// `max_fee_duffs` is the highest Core miner fee the asset lock may pay: the
+/// fee the user approved. `u64::MAX` sets no ceiling. A selection that would
+/// pay more is refused before anything is tracked or broadcast, with
+/// `ErrorAssetLockFeeAboveCeiling` (94) carrying the fee it would pay; the
+/// outpoint is then all zero and a new call is safe.
+///
 /// Errors before anything is built: `ErrorInvalidParameter` for an amount
 /// below [`min_top_up_duffs`](platform_wallet::wallet::identity::network::min_top_up_duffs)
 /// (the largest top-up minimum across the supported protocol versions, 50_500
@@ -494,7 +533,8 @@ pub unsafe extern "C" fn platform_wallet_top_up_identity_with_funding_signer(
 /// built, on success and on failure alike (a panic included), and is all zero
 /// when nothing was built, or when the lock was built but its row could not
 /// be stored and was removed with its inputs released before anything was
-/// sent: then too a new call is safe. The error code alone does not tell a failure
+/// sent (`ErrorAssetLockAbandonedBeforeSend`, 93): then too a new call is
+/// safe. The error code alone does not tell a failure
 /// before the build from one after it (a failed lookup and a failed Platform
 /// submit can share a code); the outpoint does. Once it is non-zero:
 ///
@@ -525,13 +565,21 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
     wallet_handle: Handle,
     identity_id: *const [u8; 32],
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
     out_asset_lock_outpoint: *mut OutPointFFI,
 ) -> PlatformWalletFFIResult {
-    check_ptr!(identity_id);
     check_ptr!(out_asset_lock_outpoint);
+    if identity_id.is_null() {
+        // Nothing was built: the outpoint is all zero, as documented.
+        *out_asset_lock_outpoint = OutPointFFI {
+            txid: [0; 32],
+            vout: 0,
+        };
+    }
+    check_ptr!(identity_id);
     // Copied before the outpoint output is cleared: a caller may stage the
     // identity id in that output's buffer.
     let identity_id: [u8; 32] = *identity_id;
@@ -545,6 +593,7 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
                 wallet_handle,
                 &identity_id,
                 amount_duffs,
+                max_fee_duffs,
                 account_index,
                 core_signer_handle,
                 out_new_balance,
@@ -587,10 +636,12 @@ unsafe fn report_built_outpoint(
 ///
 /// # Safety
 /// Identical contract to the export that calls it.
+#[allow(clippy::too_many_arguments)]
 unsafe fn top_up_external_identity_with_funding_signer_inner(
     wallet_handle: Handle,
     identity_id: *const [u8; 32],
     amount_duffs: u64,
+    max_fee_duffs: u64,
     account_index: u32,
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
@@ -640,6 +691,7 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
                 AssetLockFunding::FromWalletBalance {
                     amount_duffs,
                     account_index,
+                    max_fee_duffs: fee_ceiling(max_fee_duffs),
                 },
                 &asset_lock_signer,
                 None,
@@ -697,6 +749,8 @@ pub(crate) fn catch_top_up_panic(
     catch_panic_to_code(
         operation,
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The panic may come after the broadcast: maybe sent, never retried.
+        Some(panicked_payment_class()),
         TOP_UP_PANIC_GUIDANCE,
         body,
     )
@@ -812,13 +866,14 @@ mod top_up_with_funding_guard_tests {
                 u64::MAX,
                 identity,
                 AMOUNT_DUFFS,
+                u64::MAX,
                 0,
                 signer,
                 out,
                 out_outpoint,
             )
         };
-        for code in [
+        assert_eq!(
             call(
                 std::ptr::null(),
                 dangling_core_signer(),
@@ -826,6 +881,14 @@ mod top_up_with_funding_guard_tests {
                 outpoint_ptr,
             )
             .code,
+            PlatformWalletFFIResultCode::ErrorNullPointer
+        );
+        assert_eq!(
+            (outpoint.txid, outpoint.vout),
+            ([0; 32], 0),
+            "a null identity id still leaves the outpoint all zero"
+        );
+        for code in [
             call(&id, std::ptr::null_mut(), &mut balance, outpoint_ptr).code,
             call(
                 &id,
@@ -859,12 +922,9 @@ mod top_up_with_funding_guard_tests {
         );
     }
 
-    /// The built lock's outpoint reaches the host whatever the call returns:
-    /// on a failure after the build, and after a panic the body caught. It
-    /// stays all zero when nothing was built.
     /// The export's outpoint after a lock was built and reported, for typed
     /// wallet results through the production conversion: all zero only for
-    /// a lock abandoned before it was sent; kept for a failed submit (99) and
+    /// a lock abandoned before it was sent (93); kept for a failed submit (99) and
     /// for an unknown outcome such as a wallet turned over meanwhile (20).
     #[test]
     fn should_withdraw_the_built_outpoint_only_for_a_lock_abandoned_before_send() {
@@ -874,8 +934,9 @@ mod top_up_with_funding_guard_tests {
                 PlatformWalletError::AssetLockAbandonedBeforeSend {
                     out_point: built_at,
                     reason: "recipient row not durable".into(),
+                    retryable: false,
                 },
-                PlatformWalletFFIResultCode::ErrorUnknown,
+                PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend,
                 None,
             ),
             (

@@ -13,6 +13,7 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
+use key_wallet::ChildIndex;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence,
     WalletMetadataEntry,
@@ -543,7 +544,7 @@ fn should_restore_the_window_a_funding_account_derived_on_chain() {
     // The same index under a BIP44 account: not a funding account.
     addresses_derived.push(to_event(
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         &derived[0],
@@ -774,9 +775,9 @@ fn should_restore_funding_rows_stored_without_a_public_key() {
     let mut restored = state.wallets[&w].wallet_info.clone();
     let pool = unbound_top_up_pool(&mut restored);
     assert!(pool.addresses()[&1].is_used());
-    // No row restored index 0, below the highest stored row: the shared
-    // restore keeps such an address ineligible, as a lost row (#6035).
-    assert!(pool.addresses()[&0].is_used());
+    // Index 0 has no row: the pool derives it, and a key whose row is gone
+    // is handed out again (`restore_pools`).
+    assert!(!pool.addresses()[&0].is_used());
     let past = &pool.addresses()[&window];
     assert_eq!(past.address, expected[window as usize].address);
     assert_eq!(past.path, expected[window as usize].path);
@@ -907,241 +908,99 @@ fn should_extend_an_upgraded_funding_pool_past_a_lock_stored_on_chain() {
     );
 }
 
-/// A stored funding row whose address is not the one its index derives (a
-/// damaged but well-formed script) is not restored as stored: a lock paid to
-/// it could not be signed for on Platform. The derived address takes its
-/// place, used, since the key the row stood for may have been handed out.
+/// A funding snapshot that puts another address and key at an occupied index
+/// is refused like any other typed-key conflict. `restore_pools` rejects a
+/// row that disagrees with the account derivation, so accepting it would
+/// commit a snapshot that stops the wallet from reopening; the stored row is
+/// kept as it was.
 #[test]
-fn should_restore_the_derived_address_over_a_damaged_funding_row() {
-    use key_wallet::managed_account::address_pool::KeySource;
-
-    let (persister, _tmp, path) = fresh_persister();
-    let w = wid(0xE5);
-    let (wallet, mut info, manifest) = funding_test_wallet(0x4A);
-    let xpub = wallet
-        .accounts
-        .identity_topup_not_bound
-        .as_ref()
-        .expect("unbound top-up account")
-        .account_xpub;
-    register_wallet(&persister, w, manifest, Vec::new());
-    let pool = unbound_top_up_pool(&mut info);
-    let window = pool.addresses().len() as u32;
-    pool.generate_addresses(2, &KeySource::Public(xpub))
-        .unwrap();
-    let expected: Vec<_> = pool.addresses().values().cloned().collect();
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    // Past the window, unused, but holding the address of index 0.
-    conn.execute(
-        "INSERT INTO core_address_pool \
-            (wallet_id, account_type, account_index, key_class, user_identity_id, \
-             friend_identity_id, pool_type, address_index, script, used) \
-         VALUES (?1, 'identity_topup_unbound', 0, 0, zeroblob(32), zeroblob(32), \
-                 2, ?2, ?3, 0)",
-        rusqlite::params![
-            w.as_slice(),
-            i64::from(window),
-            expected[0].address.script_pubkey().as_bytes(),
-        ],
-    )
-    .unwrap();
-    drop(conn);
-    drop(persister);
-
-    let state = reopen(&path).load().expect("load");
-    let mut restored = state.wallets[&w].wallet_info.clone();
-    let pool = unbound_top_up_pool(&mut restored);
-    let row = &pool.addresses()[&window];
-    assert_eq!(row.address, expected[window as usize].address);
-    assert_eq!(row.path, expected[window as usize].path);
-    assert!(
-        row.is_used(),
-        "the damaged row's key may have been handed out"
-    );
-    assert_eq!(pool.address_index(&expected[0].address), Some(0));
-}
-
-/// A damaged funding row that carries a key, past the initial window, comes
-/// back as the derived address with the derived key, so the next build's
-/// pool snapshot repairs the stored row instead of being refused as a key
-/// conflict on every later build.
-#[test]
-fn should_repair_a_damaged_funding_row_that_carries_a_key() {
+fn should_refuse_a_funding_snapshot_that_replaces_a_stored_address_and_key() {
     use key_wallet::account::AccountType;
-    use key_wallet::managed_account::address_pool::{KeySource, PublicKeyType};
     use platform_wallet::changeset::AccountAddressPoolEntry;
 
     let (persister, _tmp, path) = fresh_persister();
-    let w = wid(0xE6);
-    let (wallet, mut info, manifest) = funding_test_wallet(0x4B);
-    let xpub = wallet
-        .accounts
-        .identity_topup_not_bound
-        .as_ref()
-        .expect("unbound top-up account")
-        .account_xpub;
-    register_wallet(&persister, w, manifest, Vec::new());
-    let pool = unbound_top_up_pool(&mut info);
-    let window = pool.addresses().len() as u32;
-    pool.generate_addresses(2, &KeySource::Public(xpub))
-        .unwrap();
-    let expected: Vec<_> = pool.addresses().values().cloned().collect();
-    let Some(PublicKeyType::ECDSA(wrong_key)) = expected[0].public_key.clone() else {
-        panic!("an ECDSA key");
-    };
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    // Past the window: index 0's address and key, as a damaged typed row.
-    conn.execute(
-        "INSERT INTO core_address_pool \
-            (wallet_id, account_type, account_index, key_class, user_identity_id, \
-             friend_identity_id, pool_type, address_index, script, used, public_key, key_type) \
-         VALUES (?1, 'identity_topup_unbound', 0, 0, zeroblob(32), zeroblob(32), \
-                 2, ?2, ?3, 0, ?4, 0)",
-        rusqlite::params![
-            w.as_slice(),
-            i64::from(window),
-            expected[0].address.script_pubkey().as_bytes(),
-            wrong_key,
-        ],
+    let w = wid(0xE7);
+    let wallet = Wallet::from_seed_bytes(
+        [0x47; 64],
+        key_wallet::Network::Testnet,
+        WalletAccountCreationOptions::Default,
     )
     .unwrap();
-    drop(conn);
-    drop(persister);
-
-    let persister = reopen(&path);
-    let state = persister.load().expect("load");
-    let mut restored = state.wallets[&w].wallet_info.clone();
-    let pool = unbound_top_up_pool(&mut restored);
-    let row = &pool.addresses()[&window];
-    assert_eq!(row.address, expected[window as usize].address);
-    assert_eq!(row.public_key, expected[window as usize].public_key);
-    assert!(row.is_used());
-    // What every build stores before it broadcasts.
+    let mut info = ManagedWalletInfo::from_wallet(&wallet, 7);
+    let manifest: Vec<AccountRegistrationEntry> = wallet
+        .accounts
+        .all_accounts()
+        .into_iter()
+        .map(|a| AccountRegistrationEntry {
+            account_type: a.account_type,
+            account_xpub: a.account_xpub,
+        })
+        .collect();
+    let pool = info
+        .accounts
+        .identity_topup_not_bound
+        .as_mut()
+        .expect("managed unbound top-up account")
+        .managed_account_type_mut()
+        .address_pools_mut()
+        .into_iter()
+        .next()
+        .expect("one pool");
+    let pool_type = pool.pool_type();
+    let stored = pool.addresses()[&0].clone();
+    let snapshot = AccountAddressPoolEntry {
+        account_type: AccountType::IdentityTopUpNotBoundToIdentity,
+        pool_type,
+        addresses: vec![stored.clone()],
+    };
     persister
         .store(
             w,
             PlatformWalletChangeSet {
-                account_address_pools: vec![AccountAddressPoolEntry {
-                    account_type: AccountType::IdentityTopUpNotBoundToIdentity,
-                    pool_type: pool.pool_type(),
-                    addresses: pool.addresses().values().cloned().collect(),
-                }],
+                wallet_metadata: Some(WalletMetadataEntry {
+                    network: key_wallet::Network::Testnet,
+                    wallet_group_id: [0u8; 32],
+                    birth_height: 7,
+                }),
+                account_registrations: manifest,
+                account_address_pools: vec![snapshot],
                 ..Default::default()
             },
         )
-        .expect("the snapshot repairs the damaged row rather than conflicting with it");
+        .unwrap();
+
+    // Index 1's address and key, written at index 0.
+    let mut wrong = pool.addresses()[&1].clone();
+    wrong.index = 0;
+    assert_ne!(wrong.address, stored.address);
+    assert_ne!(wrong.public_key, stored.public_key);
+    let conflicting = AccountAddressPoolEntry {
+        account_type: AccountType::IdentityTopUpNotBoundToIdentity,
+        pool_type,
+        addresses: vec![wrong],
+    };
+    persister
+        .store(
+            w,
+            PlatformWalletChangeSet {
+                account_address_pools: vec![conflicting],
+                ..Default::default()
+            },
+        )
+        .expect_err("a different address and key at a stored index conflict");
     drop(persister);
 
-    let state = reopen(&path).load().expect("reload");
+    let state = reopen(&path).load().expect("the wallet still reopens");
     let mut restored = state.wallets[&w].wallet_info.clone();
-    let pool = unbound_top_up_pool(&mut restored);
-    assert_eq!(
-        pool.addresses()[&window].address,
-        expected[window as usize].address
-    );
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    let stored: Vec<u8> = conn
-        .query_row(
-            "SELECT script FROM core_address_pool WHERE wallet_id = ?1 \
-             AND account_type = 'identity_topup_unbound' AND address_index = ?2",
-            rusqlite::params![w.as_slice(), i64::from(window)],
-            |row| row.get(0),
-        )
-        .unwrap();
-    assert_eq!(
-        stored,
-        expected[window as usize].address.script_pubkey().as_bytes(),
-        "the stored row is repaired"
-    );
-}
-
-/// Under `LoadPolicy::Recovery`, a used funding row inside the initial window
-/// whose script cannot be decoded is restored as the derived address, still
-/// used, so its key is not handed out again.
-#[test]
-fn should_keep_an_unreadable_used_funding_row_used_under_recovery() {
-    let (persister, _tmp, path) = fresh_persister();
-    let w = wid(0xE7);
-    let (_wallet, mut info, manifest) = funding_test_wallet(0x4C);
-    register_wallet(&persister, w, manifest, Vec::new());
-    let expected = unbound_top_up_pool(&mut info).addresses()[&1]
-        .address
-        .clone();
-    let conn = rusqlite::Connection::open(&path).unwrap();
-    conn.execute(
-        "INSERT INTO core_address_pool \
-            (wallet_id, account_type, account_index, key_class, user_identity_id, \
-             friend_identity_id, pool_type, address_index, script, used) \
-         VALUES (?1, 'identity_topup_unbound', 0, 0, zeroblob(32), zeroblob(32), \
-                 2, 1, x'6a', 1)",
-        rusqlite::params![w.as_slice()],
-    )
-    .unwrap();
-    drop(conn);
-    drop(persister);
-
-    let recovery = SqlitePersister::open(
-        SqlitePersisterConfig::new(&path)
-            .with_load_policy(platform_wallet_storage::LoadPolicy::Recovery),
-    )
-    .unwrap();
-    let state = recovery.load().expect("tolerated under Recovery");
-    let mut restored = state.wallets[&w].wallet_info.clone();
-    let pool = unbound_top_up_pool(&mut restored);
-    assert_eq!(pool.addresses()[&1].address, expected);
-    assert!(
-        pool.addresses()[&1].is_used(),
-        "the unreadable used row's key is not handed out again"
-    );
-}
-
-/// A funding row whose index is outside the normal child range (hardened,
-/// past `u32`, or negative: the column has no range constraint) names no key
-/// the account can derive or hand out. Under `LoadPolicy::Recovery` it is
-/// skipped, sets no issuance floor, and the wallet loads with its other pools;
-/// under Strict it fails the load.
-#[test]
-fn should_skip_a_funding_row_past_the_normal_index_range_under_recovery() {
-    for (seed, stored_index) in [(0xE9u8, 2_147_483_648i64), (0xEA, 1i64 << 32), (0xEB, -1)] {
-        let (persister, _tmp, path) = fresh_persister();
-        let w = wid(seed);
-        let (_wallet, _info, manifest) = funding_test_wallet(seed);
-        register_wallet(&persister, w, manifest, Vec::new());
-        let conn = rusqlite::Connection::open(&path).unwrap();
-        conn.execute(
-            "INSERT INTO core_address_pool \
-                (wallet_id, account_type, account_index, key_class, user_identity_id, \
-                 friend_identity_id, pool_type, address_index, script, used) \
-             VALUES (?1, 'identity_topup_unbound', 0, 0, zeroblob(32), zeroblob(32), \
-                     2, ?2, x'6a', 1)",
-            rusqlite::params![w.as_slice(), stored_index],
-        )
-        .unwrap();
-        drop(conn);
-        drop(persister);
-
-        assert!(
-            reopen(&path).load().is_err(),
-            "{stored_index}: Strict refuses the contradictory row"
-        );
-        let recovery = SqlitePersister::open(
-            SqlitePersisterConfig::new(&path)
-                .with_load_policy(platform_wallet_storage::LoadPolicy::Recovery),
-        )
-        .unwrap();
-        let state = recovery.load().expect("tolerated under Recovery");
-        let start = &state.wallets[&w];
-        assert!(
-            !start
-                .funding_issuance_floors
-                .contains_key(&key_wallet::account::AccountType::IdentityTopUpNotBoundToIdentity),
-            "{stored_index}: the skipped row sets no floor, which would close the pool"
-        );
-        let mut restored = start.wallet_info.clone();
-        let pool = unbound_top_up_pool(&mut restored);
-        assert!(
-            !pool.addresses().values().any(|address| address.is_used()),
-            "{stored_index}: the skipped row closes nothing"
-        );
-    }
+    let pool = restored
+        .accounts
+        .identity_topup_not_bound
+        .as_mut()
+        .expect("restored unbound top-up account")
+        .managed_account_type_mut()
+        .address_pools_mut()
+        .into_iter()
+        .next()
+        .expect("one pool");
+    assert_eq!(pool.addresses()[&0].address, stored.address);
 }

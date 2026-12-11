@@ -12,6 +12,7 @@ use super::protocol_gate::{
 };
 use super::Sdk;
 use crate::error::{Error, StaleNodeError};
+use crate::platform::address_public_keys::AddressPublicKey;
 use crate::platform::contract_fee_pots::ContractFeePots;
 use crate::platform::contract_groups::{
     ContractGroupInfo, ContractGroupMembersPage, ContractGroupMembershipsForContract,
@@ -36,6 +37,7 @@ use crate::platform::types::epoch::current_epoch_probe_query;
 use crate::platform::types::identity::{
     IdentityRequest, IdentityResponse, NonUniquePublicKeyHashQuery,
 };
+use crate::platform::types::identity_with_keys::IdentityWithKeysQuery;
 use crate::platform::yes_no_vote_polls::{
     MasternodeYesNoVote, MasternodeYesNoVoteQuery, YesNoVotePollState,
 };
@@ -45,6 +47,7 @@ use crate::platform::{
 };
 use crate::SdkBuilder;
 use dapi_grpc::mock::Mockable;
+use dapi_grpc::platform::v0::get_addresses_public_keys_request::GetAddressesPublicKeysRequestV0;
 use dapi_grpc::platform::v0::get_contested_resources_response::{
     get_contested_resources_response_v0, GetContestedResourcesResponseV0,
 };
@@ -55,6 +58,8 @@ use dapi_grpc::platform::v0::get_data_contracts_latest_versions_response::{
     GetDataContractsLatestVersionsResponseV0,
 };
 use dapi_grpc::platform::v0::get_documents_request::WhereClause;
+use dapi_grpc::platform::v0::get_identity_request::GetIdentityRequestV0;
+use dapi_grpc::platform::v0::GetAddressesPublicKeysRequest;
 use dapi_grpc::platform::v0::{
     get_contested_resources_response, GetContestedResourcesRequest, GetContestedResourcesResponse,
 };
@@ -84,14 +89,18 @@ use dapi_grpc::platform::v0::{
     get_data_contract_request, get_data_contract_response, get_epochs_info_response,
     GetDataContractRequest, GetDataContractResponse,
 };
-use dapi_grpc::tonic::Status;
+use dapi_grpc::tonic::{Code, Status};
 use dapi_grpc::Message;
 use dash_context_provider::{ContextProvider, ContextProviderError};
+use dash_platform_queries::subscriptions::{subscribe_request, Role, StateTransitionFilter};
+use dpp::address_funds::PlatformAddress;
 use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::TokenConfiguration;
 use dpp::document::Document;
 use dpp::identity::accessors::IdentityGettersV0;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::{IdentityPublicKey, IdentityV0, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{CoreBlockHeight, DataContract, Identifier, Identity};
 use dpp::serialization::PlatformSerializableWithPlatformVersion;
@@ -105,6 +114,7 @@ use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
 use dpp::version::v13::PROTOCOL_VERSION_13;
 use dpp::version::v14::PROTOCOL_VERSION_14;
 use dpp::version::v15::PROTOCOL_VERSION_15;
+use dpp::version::v16::PROTOCOL_VERSION_16;
 use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
 use dpp::voting::vote_polls::yes_no_vote_poll::{
     YesNoMinimumVotingPower, YesNoVotePoll, YesNoVotePollPurpose,
@@ -115,7 +125,7 @@ use drive::query::{
     SelectProjection, TimeRangeSelector, WhereClause as DriveWhereClause, WhereOperator,
 };
 use drive_proof_verifier::types::{
-    ContestedResource, Documents, MostRecentShieldedAnchor, ShieldedAnchors,
+    ContestedResource, Documents, IdentityWithKeys, MostRecentShieldedAnchor, ShieldedAnchors,
     ShieldedEncryptedNotes, ShieldedNotesCount, ShieldedNullifierStatuses, ShieldedPoolState,
 };
 use drive_proof_verifier::{
@@ -127,6 +137,7 @@ use rs_dapi_client::CanRetry;
 use rs_dapi_client::{
     Address, DapiClientError, ExecutionError, ExecutionResponse, RequestSettings,
 };
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -1702,12 +1713,140 @@ async fn should_send_a_v1_non_unique_key_lookup_once_protocol_14_is_verified() {
     assert_eq!(sent(&sdk, &v1).await, 1);
 }
 
+/// The status tonic gives for an answer longer than the client receives.
+fn too_large() -> Status {
+    Status::out_of_range(
+        "Error, decoded message length too large: found 5000000 bytes, the limit is: 4194304 bytes",
+    )
+}
+
+/// An identity of one key, the request answered with it whole, and the request for the
+/// first page of its keys.
+fn identity_and_its_requests(sdk: &Sdk) -> (Identity, IdentityRequest, IdentityRequest) {
+    let key: IdentityPublicKey = IdentityPublicKeyV0 {
+        id: 0,
+        purpose: Purpose::AUTHENTICATION,
+        security_level: SecurityLevel::MASTER,
+        contract_bounds: None,
+        key_type: KeyType::ECDSA_SECP256K1,
+        read_only: false,
+        data: vec![3; 33].into(),
+        disabled_at: None,
+    }
+    .into();
+    let identity: Identity = IdentityV0 {
+        id: Identifier::new([0x21; 32]),
+        public_keys: [(0, key)].into(),
+        balance: 77,
+        revision: 5,
+    }
+    .into();
+    let whole = IdentityRequest::GetIdentity(
+        GetIdentityRequestV0 {
+            id: identity.id().to_vec(),
+            prove: true,
+        }
+        .into(),
+    );
+    let first_page = IdentityWithKeysQuery::by_id(identity.id())
+        .with_first_page_of_all_keys()
+        .query(&sdk.query_settings())
+        .expect("the request for the first page");
+    (identity, whole, first_page)
+}
+
+/// An SDK kept running across the upgrade to protocol 16 still has 15 verified, so it reads
+/// an identity in one answer without asking the network first. An answer larger than it
+/// receives shows it nothing of the network's version: it asks then, and reads the identity
+/// in pages once the network shows that it serves them.
+#[tokio::test]
+async fn should_read_an_identity_in_pages_when_one_answer_is_too_large_and_the_network_serves_pages(
+) {
+    let latest = PlatformVersion::latest().protocol_version;
+    let mut sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
+    let (identity, whole, first_page) = identity_and_its_requests(&sdk);
+    answer_probe(&sdk, "newer").await;
+    answer(&sdk, &whole, Err(too_large())).await;
+    sdk.mock()
+        .expect_fetch(
+            first_page.clone(),
+            Some(IdentityWithKeys {
+                id: identity.id(),
+                balance: Some(identity.balance()),
+                revision: identity.revision(),
+                public_keys: identity.public_keys().clone(),
+                next_start_after: None,
+            }),
+        )
+        .await
+        .expect("the first page is registered");
+
+    let fetched = Identity::fetch(&sdk, identity.id())
+        .await
+        .expect("read in pages");
+    assert_eq!(fetched, Some(identity));
+    assert_eq!(sent(&sdk, &whole).await, 1, "one answer was tried first");
+    assert_eq!(probes(&sdk).await, 1, "asked the network after it");
+    assert_eq!(sent(&sdk, &first_page).await, 1);
+    assert!(!sdk.address_list().is_banned(&node()));
+}
+
+/// The network is asked only after an answer that was too large, and its failure is returned
+/// as it is when the network does not serve pages.
+#[tokio::test]
+async fn should_return_the_failure_of_one_answer_when_the_network_serves_no_pages() {
+    let latest = PlatformVersion::latest().protocol_version;
+
+    let sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
+    let (identity, whole, first_page) = identity_and_its_requests(&sdk);
+    answer_probe(&sdk, "pv14").await;
+    answer(&sdk, &whole, Err(too_large())).await;
+    let error = Identity::fetch(&sdk, identity.id())
+        .await
+        .expect_err("the answer is too large and no pages are served");
+    assert!(
+        matches!(
+            &error,
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status)))
+                if status.code() == Code::OutOfRange
+        ),
+        "{error:?}"
+    );
+    assert_eq!(probes(&sdk).await, 1, "asked the network after it");
+    assert_eq!(sent(&sdk, &first_page).await, 0);
+
+    // Another failure says nothing about the size of the answer: the network is not asked.
+    let sdk = mock_sdk(latest, false, PROTOCOL_VERSION_15);
+    answer_probe(&sdk, "newer").await;
+    answer(&sdk, &whole, Err(Status::invalid_argument("refused"))).await;
+    let error = Identity::fetch(&sdk, identity.id())
+        .await
+        .expect_err("the node refused the request");
+    assert!(
+        matches!(
+            &error,
+            Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(status)))
+                if status.code() == Code::InvalidArgument
+        ),
+        "{error:?}"
+    );
+    assert_eq!(probes(&sdk).await, 0);
+    assert_eq!(sent(&sdk, &first_page).await, 0);
+}
+
+/// The request `R` at version 0 with every field at its default: on the wire, field 1 (the
+/// `v0` arm of the version) with an empty message. A request without a version would be
+/// refused before the gate is asked.
+fn version_0<R: dapi_grpc::Message + Default>() -> R {
+    R::decode(&[0x0a, 0x00][..]).expect("version 0 of the request")
+}
+
 /// Fetches each method protocol 14 added, from a node that answers UNIMPLEMENTED as a 4.x
 /// node does; returns, per method, the result and how many times the request reached it.
 async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, usize)> {
     macro_rules! fetch {
         ($object:ty, $request:ty) => {{
-            let request = <$request>::default();
+            let request = version_0::<$request>();
             answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
             let result = <$object>::fetch_with_settings(sdk, request.clone(), once())
                 .await
@@ -1716,7 +1855,7 @@ async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, u
         }};
     }
     let latest_versions = {
-        let request = GetDataContractsLatestVersionsRequest::default();
+        let request = version_0::<GetDataContractsLatestVersionsRequest>();
         answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
         let result =
             DataContractLatestVersion::fetch_many_with_metadata(sdk, request.clone(), Some(once()))
@@ -1765,7 +1904,7 @@ async fn fetch_new_methods(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, u
 async fn fetch_new_methods_unproved(sdk: &Sdk) -> Vec<(&'static str, Result<(), Error>, usize)> {
     macro_rules! fetch_unproved {
         ($object:ty, $request:ty) => {{
-            let request = <$request>::default();
+            let request = version_0::<$request>();
             answer(sdk, &request, Err(Status::unimplemented("unknown method"))).await;
             let result = <$object>::fetch_unproved_with_settings(sdk, request.clone(), once())
                 .await
@@ -2000,7 +2139,7 @@ async fn should_speak_the_newest_known_version_on_a_network_proven_newer() {
             assert_eq!(speaks, PlatformVersion::latest().protocol_version);
             assert!(matches!(
                 lookup.version,
-                Some(get_identity_by_non_unique_public_key_hash_request::Version::V1(_))
+                Some(get_identity_by_non_unique_public_key_hash_request::Version::V2(_))
             ));
             let request = contains.expect("encoded with the newest rules");
             let Some(get_documents_request::Version::V1(v1)) = request.version else {
@@ -2749,7 +2888,7 @@ fn should_keep_the_hold_of_the_newest_epoch_when_probes_finish_out_of_order() {
 async fn fetch_methods_protocol_15_added(
     sdk: &Sdk,
 ) -> Vec<(&'static str, [Result<(), Error>; 2], usize)> {
-    let poll_state = GetYesNoVotePollStateRequest::default();
+    let poll_state = version_0::<GetYesNoVotePollStateRequest>();
     answer(
         sdk,
         &poll_state,
@@ -2764,7 +2903,7 @@ async fn fetch_methods_protocol_15_added(
             .await
             .map(drop),
     ];
-    let masternode_vote = GetMasternodeYesNoVoteRequest::default();
+    let masternode_vote = version_0::<GetMasternodeYesNoVoteRequest>();
     answer(
         sdk,
         &masternode_vote,
@@ -2779,15 +2918,21 @@ async fn fetch_methods_protocol_15_added(
             .await
             .map(drop),
     ];
-    let private_entries = GetPrivateDocumentEntriesRequest::default();
-    answer(
-        sdk,
-        &private_entries,
-        Err(Status::unimplemented("unknown method")),
-    )
-    .await;
+    // A read of the entries says in the request whether it asks a proof, and the SDK refuses
+    // a fetch that disagrees with it: one request for each form.
+    let private_entries = version_0::<GetPrivateDocumentEntriesRequest>();
+    let mut proved_private_entries = private_entries.clone();
+    let Some(dapi_grpc::platform::v0::get_private_document_entries_request::Version::V0(v0)) =
+        &mut proved_private_entries.version
+    else {
+        panic!("version 0 of the request");
+    };
+    v0.prove = true;
+    for request in [&private_entries, &proved_private_entries] {
+        answer(sdk, request, Err(Status::unimplemented("unknown method"))).await;
+    }
     let private_entries_results = [
-        PrivateDocumentEntries::fetch_with_settings(sdk, private_entries.clone(), once())
+        PrivateDocumentEntries::fetch_with_settings(sdk, proved_private_entries.clone(), once())
             .await
             .map(drop),
         PrivateDocumentEntries::fetch_unproved_with_settings(sdk, private_entries.clone(), once())
@@ -2808,7 +2953,7 @@ async fn fetch_methods_protocol_15_added(
         (
             private_entries.method_name(),
             private_entries_results,
-            sent(sdk, &private_entries).await,
+            sent(sdk, &private_entries).await + sent(sdk, &proved_private_entries).await,
         ),
     ]
 }
@@ -3031,6 +3176,116 @@ async fn should_not_take_a_version_verified_earlier_as_the_network_below_now() {
         "a test's version"
     );
     assert!(!mock.network_proven_below(V13).await.unwrap());
+}
+
+/// A probe's epoch hold can outlast its epoch, while the next one already runs a newer
+/// version: `network_proven_below` answers from the hold without asking, and
+/// `network_protocol_version_now` asks the network past it, pinned SDK or not, and returns the
+/// version the answer shows. An unpinned SDK learns it too.
+#[tokio::test]
+async fn should_read_the_network_version_now_past_a_probe_hold() {
+    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+    for pinned in [false, true] {
+        let sdk = mock_sdk(V13, pinned, V13);
+        sdk.probe_hold.set(ProbeHold {
+            network: V13,
+            epoch: 4,
+            until_ms: now_ms + 3_600_000,
+        });
+        answer_probe(&sdk, "pv14").await;
+        let context = format!("pinned {pinned}");
+        assert!(
+            sdk.network_proven_below(V14).await.expect(&context),
+            "{context}: the hold answers"
+        );
+        assert_eq!(probes(&sdk).await, 0, "{context}");
+
+        assert_eq!(
+            sdk.network_protocol_version_now().await.expect(&context),
+            V14,
+            "{context}"
+        );
+        assert_eq!(probes(&sdk).await, 1, "{context}");
+        assert_eq!(verified(&sdk), V14, "{context}");
+        let own = if pinned { V13 } else { V14 };
+        assert_eq!(sdk.protocol_version_number(), own, "{context}");
+    }
+}
+
+/// A probe that fails (here the node has no answer) fails the call, whatever a hold or an
+/// earlier verified answer showed: neither tells what the network runs now.
+#[tokio::test]
+async fn should_fail_to_read_the_network_version_now_when_the_probe_fails() {
+    let now_ms = chrono::Utc::now().timestamp_millis() as u64;
+    let sdk = mock_sdk(V13, false, V13);
+    sdk.probe_hold.set(ProbeHold {
+        network: V13,
+        epoch: 4,
+        until_ms: now_ms + 3_600_000,
+    });
+
+    let result = sdk.network_protocol_version_now().await;
+
+    assert!(result.is_err(), "no answer, got {result:?}");
+    assert_eq!(probes(&sdk).await, 1, "the network was asked");
+}
+
+/// A mock SDK enforces no gate and its expectations are not verified answers, so it asks
+/// nothing: a version a test set stands for the network's answer, and without one there is
+/// none.
+#[tokio::test]
+async fn should_read_the_network_version_now_of_a_mock_from_the_version_a_test_set() {
+    let mock = SdkBuilder::new_mock().build().unwrap();
+    assert!(
+        matches!(
+            mock.network_protocol_version_now().await,
+            Err(Error::Config(_))
+        ),
+        "no version set"
+    );
+
+    mock.mock_verified_protocol_version(V13).unwrap();
+
+    assert_eq!(mock.network_protocol_version_now().await.unwrap(), V13);
+}
+
+/// What a protocol version brought can be used by an SDK that is not pinned below the version,
+/// on a network no verified answer shows below it. An SDK pinned below cannot build it,
+/// whatever the network runs, and an unpinned one still at an older version can: the answer
+/// that shows the network's version raises its own.
+#[tokio::test]
+async fn should_say_a_protocol_version_can_be_used_only_where_the_sdk_and_the_network_have_it() {
+    for (own, pinned, network, expected) in [
+        (V13, true, V14, false),
+        (V14, true, V13, false),
+        (V14, true, V14, true),
+        (V13, false, V14, true),
+        (V13, false, V13, false),
+        (V14, false, V13, false),
+    ] {
+        let version = PlatformVersion::get(own).unwrap();
+        let builder = SdkBuilder::new_mock();
+        let sdk = if pinned {
+            builder.with_version(version)
+        } else {
+            builder.with_initial_version(version)
+        }
+        .build()
+        .unwrap();
+        sdk.mock_verified_protocol_version(network).unwrap();
+
+        assert_eq!(
+            sdk.can_use_protocol_version(V14).await.unwrap(),
+            expected,
+            "SDK at {own}, pinned {pinned}, network at {network}"
+        );
+    }
+
+    let nothing_shown = SdkBuilder::new_mock().build().unwrap();
+    assert!(
+        nothing_shown.can_use_protocol_version(V14).await.unwrap(),
+        "an SDK shown nothing is not told the network lacks it"
+    );
 }
 
 /// A private document send from an SDK at protocol version 15, seeded or pinned, on a network
@@ -3899,4 +4154,145 @@ mod document_history {
         }
         assert_eq!(probes(&sdk).await, 0);
     }
+}
+
+/// A 5.1 node does not know `subscribeToStateTransitions`. An SDK at protocol version 16,
+/// seeded or pinned, on a network a verified answer shows below it opens no stream; once the
+/// network is verified at 16 it does.
+#[tokio::test]
+async fn should_open_no_state_transition_stream_until_the_network_is_verified_at_16() {
+    let filters = vec![StateTransitionFilter::Addresses {
+        addresses: vec![PlatformAddress::P2pkh([1; 20])],
+        role: Role::Any,
+    }];
+    let request = subscribe_request(&filters, Some(42)).unwrap();
+
+    for pinned in [false, true] {
+        let sdk = mock_sdk(PROTOCOL_VERSION_16, pinned, V14);
+        answer_probe(&sdk, "pv14").await;
+        match sdk
+            .subscribe_to_state_transitions(filters.clone(), Some(42), None)
+            .await
+            .map(drop)
+        {
+            Err(Error::ProtocolVersionNotActive {
+                method: "subscribe_to_state_transitions",
+                required: PROTOCOL_VERSION_16,
+                network: V14,
+                pinned: false,
+                cause: None,
+                ..
+            }) => {}
+            other => panic!("pinned {pinned}: expected a local refusal, got {other:?}"),
+        }
+        assert_eq!(probes(&sdk).await, 1, "pinned {pinned}");
+        assert_eq!(sent(&sdk, &request).await, 0, "pinned {pinned}");
+        assert!(!sdk.address_list().is_banned(&node()), "pinned {pinned}");
+    }
+
+    // The mock holds no stream to answer with, so the open fails, but it was sent.
+    let sdk = mock_sdk(PROTOCOL_VERSION_16, false, PROTOCOL_VERSION_16);
+    let result = sdk
+        .subscribe_to_state_transitions(filters, Some(42), None)
+        .await
+        .map(drop);
+    assert!(
+        matches!(&result, Err(Error::DapiClientError(_))),
+        "the node's own answer surfaces, got {result:?}"
+    );
+    assert_eq!(probes(&sdk).await, 0);
+    assert_eq!(sent(&sdk, &request).await, 1);
+}
+
+/// A subscription started at the tip names no height. It reads the network first, with a
+/// proof whether or not the SDK asks for proofs, and opens at the block after the one the read
+/// shows (the vector is signed at height 10), not where a node's opening checkpoint would put
+/// it.
+#[tokio::test]
+async fn should_start_a_live_subscription_after_the_block_a_proved_read_shows() {
+    let filters = vec![StateTransitionFilter::Addresses {
+        addresses: vec![PlatformAddress::P2pkh([1; 20])],
+        role: Role::Any,
+    }];
+    for proofs in [true, false] {
+        let sdk = sdk_with_proofs(PROTOCOL_VERSION_16, false, PROTOCOL_VERSION_16, proofs);
+        answer_probe(&sdk, "pv15").await;
+        // The mock holds no stream to answer with, so the open fails, but it was sent.
+        let result = sdk
+            .subscribe_to_state_transitions(filters.clone(), None, None)
+            .await
+            .map(drop);
+        assert!(
+            matches!(&result, Err(Error::DapiClientError(_))),
+            "proofs {proofs}: the node's own answer surfaces, got {result:?}"
+        );
+        assert_eq!(probes(&sdk).await, 1, "proofs {proofs}");
+        let at_the_next_block = subscribe_request(&filters, Some(11)).unwrap();
+        assert_eq!(sent(&sdk, &at_the_next_block).await, 1, "proofs {proofs}");
+    }
+}
+
+/// Fetches the public key `address` has stored, in one attempt.
+async fn fetch_stored_public_keys(sdk: &Sdk, address: PlatformAddress) -> Result<(), Error> {
+    AddressPublicKey::fetch_many_with_metadata(sdk, BTreeSet::from([address]), Some(once()))
+        .await
+        .map(drop)
+}
+
+/// A 5.1 node does not know `getAddressesPublicKeys`, and answers it UNIMPLEMENTED, which
+/// bans it. An SDK at protocol version 16, seeded or pinned, on a network a verified answer
+/// shows below it sends no such request; once the network is verified at 16 it does.
+#[tokio::test]
+async fn should_ask_for_stored_address_public_keys_only_once_16_is_verified() {
+    let address = PlatformAddress::P2pqkh([3; 32]);
+    let request: GetAddressesPublicKeysRequest = GetAddressesPublicKeysRequestV0 {
+        addresses: vec![address.to_bytes()],
+        prove: true,
+    }
+    .into();
+
+    for pinned in [false, true] {
+        let sdk = mock_sdk(PROTOCOL_VERSION_16, pinned, V14);
+        answer_probe(&sdk, "pv14").await;
+        match fetch_stored_public_keys(&sdk, address).await {
+            Err(Error::ProtocolVersionNotActive {
+                method: "get_addresses_public_keys",
+                required: PROTOCOL_VERSION_16,
+                network: V14,
+                pinned: false,
+                cause: None,
+                ..
+            }) => {}
+            other => panic!("pinned {pinned}: expected a local refusal, got {other:?}"),
+        }
+        assert_eq!(probes(&sdk).await, 1, "pinned {pinned}");
+        assert_eq!(sent(&sdk, &request).await, 0, "pinned {pinned}");
+        assert!(!sdk.address_list().is_banned(&node()), "pinned {pinned}");
+    }
+
+    let sdk = mock_sdk(PROTOCOL_VERSION_16, false, PROTOCOL_VERSION_16);
+    answer(&sdk, &request, Err(Status::unimplemented("unknown method"))).await;
+    let result = fetch_stored_public_keys(&sdk, address).await;
+    assert!(
+        matches!(&result, Err(Error::DapiClientError(_))),
+        "the node's own answer surfaces, got {result:?}"
+    );
+    assert_eq!(probes(&sdk).await, 0);
+    assert_eq!(sent(&sdk, &request).await, 1);
+
+    // A request built by hand without a proof reaches the node as the proved one.
+    let unproved: GetAddressesPublicKeysRequest = GetAddressesPublicKeysRequestV0 {
+        addresses: vec![address.to_bytes()],
+        prove: false,
+    }
+    .into();
+    let result = AddressPublicKey::fetch_many_with_metadata(&sdk, unproved.clone(), Some(once()))
+        .await
+        .map(drop);
+    assert!(
+        matches!(&result, Err(Error::DapiClientError(_))),
+        "the node's own answer surfaces, got {result:?}"
+    );
+    assert_eq!(sent(&sdk, &unproved).await, 0);
+    assert_eq!(sent(&sdk, &request).await, 2);
 }

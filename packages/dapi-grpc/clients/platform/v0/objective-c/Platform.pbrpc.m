@@ -1607,6 +1607,42 @@
              responseClass:[GetAddressesInfosResponse class]];
 }
 
+#pragma mark getAddressesPublicKeys(GetAddressesPublicKeysRequest) returns (GetAddressesPublicKeysResponse)
+
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getAddressesPublicKeysWithRequest:(GetAddressesPublicKeysRequest *)request handler:(void(^)(GetAddressesPublicKeysResponse *_Nullable response, NSError *_Nullable error))handler{
+  [[self RPCTogetAddressesPublicKeysWithRequest:request handler:handler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetAddressesPublicKeysWithRequest:(GetAddressesPublicKeysRequest *)request handler:(void(^)(GetAddressesPublicKeysResponse *_Nullable response, NSError *_Nullable error))handler{
+  return [self RPCToMethod:@"getAddressesPublicKeys"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[GetAddressesPublicKeysResponse class]
+        responsesWriteable:[GRXWriteable writeableWithSingleHandler:handler]];
+}
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getAddressesPublicKeysWithMessage:(GetAddressesPublicKeysRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"getAddressesPublicKeys"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[GetAddressesPublicKeysResponse class]];
+}
+
 #pragma mark getAddressesTrunkState(GetAddressesTrunkStateRequest) returns (GetAddressesTrunkStateResponse)
 
 - (void)getAddressesTrunkStateWithRequest:(GetAddressesTrunkStateRequest *)request handler:(void(^)(GetAddressesTrunkStateResponse *_Nullable response, NSError *_Nullable error))handler{
@@ -1900,6 +1936,48 @@
            responseHandler:handler
                callOptions:callOptions
              responseClass:[GetBlocksResponse class]];
+}
+
+#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)subscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
+  [[self RPCTosubscribeToStateTransitionsWithRequest:request eventHandler:eventHandler] start];
+}
+// Returns a not-yet-started RPC object.
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTosubscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler{
+  return [self RPCToMethod:@"subscribeToStateTransitions"
+            requestsWriter:[GRXWriter writerWithValue:request]
+             responseClass:[SubscribeToStateTransitionsResponse class]
+        responsesWriteable:[GRXWriteable writeableWithEventHandler:eventHandler]];
+}
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ */
+- (GRPCUnaryProtoCall *)subscribeToStateTransitionsWithMessage:(SubscribeToStateTransitionsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions {
+  return [self RPCToMethod:@"subscribeToStateTransitions"
+                   message:message
+           responseHandler:handler
+               callOptions:callOptions
+             responseClass:[SubscribeToStateTransitionsResponse class]];
 }
 
 @end

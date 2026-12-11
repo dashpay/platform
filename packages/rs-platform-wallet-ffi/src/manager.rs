@@ -20,7 +20,7 @@ use crate::persistence::{
     PersistWalletChangesetOutpointLocksFn, PersistWalletChangesetSweepsFn,
     PersistWalletChangesetUtxoVerdictsFn, PersistWalletDashPayBackfillFn, PersistenceCallbacks,
     PersistenceCallbacksExtension, PersistenceCapabilitiesFFI, PersistenceExtensionCallbacks,
-    PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
+    ResetAccountAddressPoolsFn, PLATFORM_WALLET_PERSISTENCE_CALLBACKS_EXTENSION_VERSION,
 };
 use crate::runtime::{big_stack_spawn_failed, run_on_big_stack_thread, runtime};
 use crate::types::{FFINetwork, Network};
@@ -421,6 +421,10 @@ unsafe fn persistence_extension_callbacks(
         load_wallet_locked_outpoints_free: slot!(
             on_load_wallet_locked_outpoints_free_fn,
             FreeWalletLockedOutpointsFn
+        ),
+        reset_account_address_pools: slot!(
+            on_reset_account_address_pools_fn,
+            ResetAccountAddressPoolsFn
         ),
         persist_asset_lock_identity_recipient: slot!(
             on_persist_asset_lock_identity_recipient_fn,
@@ -2011,6 +2015,41 @@ mod tests {
         assert!(read.wallet_changeset_utxo_verdicts.is_some());
     }
 
+    /// A host whose `struct_size` stops right before the pool-reset slot
+    /// (built before it existed) keeps every earlier slot and is never asked
+    /// to reset a pool; a host declaring the full size yields the slot.
+    #[test]
+    fn should_gate_the_account_pool_reset_slot_by_struct_size() {
+        use crate::core_wallet_types::OutPointFFI;
+        use crate::wallet_restore_types::AccountSpecFFI;
+
+        unsafe extern "C" fn free_locks(_: *mut c_void, _: *const OutPointFFI, _: usize) {}
+        unsafe extern "C" fn reset(
+            _: *mut c_void,
+            _: *const u8,
+            _: *const AccountSpecFFI,
+            _: usize,
+        ) -> i32 {
+            0
+        }
+        let mut ext = PersistenceCallbacksExtension {
+            on_load_wallet_locked_outpoints_free_fn: Some(free_locks),
+            on_reset_account_address_pools_fn: Some(reset),
+            ..Default::default()
+        };
+        let read = unsafe { persistence_extension_callbacks(&ext) };
+        assert!(read.load_wallet_locked_outpoints_free.is_some());
+        assert!(read.reset_account_address_pools.is_some());
+
+        ext.struct_size = std::mem::offset_of!(
+            PersistenceCallbacksExtension,
+            on_reset_account_address_pools_fn
+        );
+        let read = unsafe { persistence_extension_callbacks(&ext) };
+        assert!(read.load_wallet_locked_outpoints_free.is_some());
+        assert!(read.reset_account_address_pools.is_none());
+    }
+
     /// A caller whose `struct_size` covers only the dpns field (an
     /// older host recompiled before the tracked-masternode trio existed)
     /// yields the dpns callback and nothing else — additive size gating.
@@ -2318,6 +2357,7 @@ mod tests {
 mod remove_wallet_lifecycle_tests {
     use super::*;
     use crate::core_wallet::signed_payment::SIGNED_PAYMENT_REGISTRY;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::wallet::managed_wallet_info::transaction_building::AccountTypePreference;
     use platform_wallet::test_support::test_platform_wallet_manager;
     use platform_wallet::{
@@ -2350,7 +2390,7 @@ mod remove_wallet_lifecycle_tests {
                     dummy_tx(),
                     0,
                     vec![AccountTypePreference::BIP44
-                        .account_type(0)
+                        .account_type(ChildIndex::ZERO)
                         .expect("single account")],
                     0,
                     None,
@@ -2619,7 +2659,7 @@ mod remove_wallet_lifecycle_tests {
                     dummy_tx(),
                     0,
                     vec![AccountTypePreference::BIP44
-                        .account_type(0)
+                        .account_type(ChildIndex::ZERO)
                         .expect("single account")],
                     0,
                     None,
@@ -2684,6 +2724,12 @@ mod remove_wallet_lifecycle_tests {
             PlatformWalletFFIResultCode::NotFound,
             "a finalized handle whose wallet was removed must be refused without a send"
         );
+        assert_eq!(
+            result.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::Unknown,
+            "the FFI's own refusal carries no wallet class"
+        );
+        assert!(!result.retryable);
         assert!(
             out_txid.is_null(),
             "no txid may be produced for a refused broadcast"

@@ -12,6 +12,7 @@
 use crate::common;
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
+use key_wallet::bip32::ChildIndex;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
@@ -35,8 +36,8 @@ fn test_xpub() -> key_wallet::bip32::ExtendedPubKey {
 /// `platform_addresses.balance`: a negative on-disk value must abort
 /// the production `load()` with `IntegerOverflow{field:
 /// "platform_addresses.balance"}`, NOT load a sign-extended u64
-/// balance. This rides `load() -> platform_addrs::load_all ->
-/// decode_address_row -> i64_to_u64`.
+/// balance. This rides `load() -> platform_addrs::load_entry ->
+/// list_per_wallet -> decode_address_row -> i64_to_u64`.
 ///
 /// An `account_registrations` row for account 0 is seeded so the test
 /// exercises the realistic production path where platform addresses are
@@ -53,8 +54,8 @@ fn platform_address_balance_negative_on_disk_errors_on_load() {
     let mut cs = PlatformWalletChangeSet::default();
     cs.account_registrations = vec![AccountRegistrationEntry {
         account_type: key_wallet::account::AccountType::PlatformPayment {
-            account: 0,
-            key_class: 0,
+            account: ChildIndex::ZERO,
+            key_class: ChildIndex::ZERO,
         },
         account_xpub: test_xpub(),
     }];

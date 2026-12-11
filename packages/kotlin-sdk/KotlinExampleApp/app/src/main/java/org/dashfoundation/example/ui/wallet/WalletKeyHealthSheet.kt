@@ -52,10 +52,12 @@ import org.dashfoundation.example.util.toHex
  * Keychain lookup) opens the stored blob, so a present-but-stranded/
  * undecryptable key reads as unrecoverable, not just an absent one.
  *
- * Unrecoverable rows offer a Repair action: it re-derives the canonical private
- * key at `(identityIndex, keyId)` from the wallet mnemonic via the
- * resolver-keyed derive FFI (`dash_sdk_derive_identity_key_at_slot`,
- * surfaced as `PlatformWalletManager.repairIdentityKey`) and re-encrypts it
+ * Unrecoverable rows offer a Repair action: it re-derives the private key of
+ * the row's key type at `(identityIndex, keyId)` from the wallet mnemonic via
+ * the resolver-keyed derive FFI
+ * (`dash_sdk_derive_identity_key_of_type_at_slot_with_resolver`, which hands
+ * the key back only when it is the row's key; surfaced as
+ * `PlatformWalletManager.repairIdentityKey`) and re-encrypts it
  * into `WalletStorage` — the Android realization of the iOS re-derive path
  * in `WalletKeyHealthSheet.swift` (`deriveIdentityAuthKeyAtSlot`). A
  * successful repair flips the row to Healthy on the next check pass.
@@ -115,12 +117,23 @@ fun WalletKeyHealthSheet(
                             // reported unrecoverable and gets the same repair as a
                             // truly-absent one (the cheap isPrivateKeyDecryptable
                             // is reserved for the signer's capability callback).
-                            isRecoverable = runCatching {
-                                container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex)
+                            // Asked for the row's key type: a refusal recorded
+                            // for another key type with the same data does not
+                            // make this key unrecoverable. The key's own row
+                            // says first whether Rust refused its copy (at
+                            // persist time nothing is marked next to the copy).
+                            isRecoverable = !row.privateKeyRefused && runCatching {
+                                val keyType = row.keyType.toIntOrNull()
+                                if (keyType != null) {
+                                    container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex, keyType)
+                                } else {
+                                    container.walletStorage.probeIdentityKeyRecoverability(pubkeyHex)
+                                }
                             }.getOrDefault(false),
                         )
                     }
                     IdentityKeyReport(
+                        identityId = identity.identityId,
                         identityIdBase58 = Base58.encode(identity.identityId),
                         identityIndex = identity.identityIndex,
                         keys = keys,
@@ -198,9 +211,13 @@ fun WalletKeyHealthSheet(
                                                         // scalar that round-trips fine and
                                                         // persists an unusable key
                                                         // (dashpay/platform#4060 blocker 1).
+                                                        // The key is named by its identity and
+                                                        // key id: another key may hold the same
+                                                        // data and has its own repair state.
                                                         activeManager.repairIdentityKey(
                                                             walletId = walletId,
-                                                            publicKeyData = key.publicKeyData,
+                                                            identityId = report.identityId,
+                                                            keyId = key.keyId,
                                                         )
                                                     }
                                                 }
@@ -240,6 +257,8 @@ private data class KeyHealthRow(
 )
 
 private data class IdentityKeyReport(
+    /** The identity's 32-byte id, which names its keys for a repair. */
+    val identityId: ByteArray,
     val identityIdBase58: String,
     val identityIndex: Int,
     val keys: List<KeyHealthRow>,

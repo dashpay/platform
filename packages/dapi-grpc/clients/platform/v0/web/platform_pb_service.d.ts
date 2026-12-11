@@ -616,6 +616,15 @@ type PlatformgetAddressesInfos = {
   readonly responseType: typeof platform_pb.GetAddressesInfosResponse;
 };
 
+type PlatformgetAddressesPublicKeys = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: false;
+  readonly requestType: typeof platform_pb.GetAddressesPublicKeysRequest;
+  readonly responseType: typeof platform_pb.GetAddressesPublicKeysResponse;
+};
+
 type PlatformgetAddressesTrunkState = {
   readonly methodName: string;
   readonly service: typeof Platform;
@@ -733,6 +742,15 @@ type PlatformgetBlocks = {
   readonly responseType: typeof platform_pb.GetBlocksResponse;
 };
 
+type PlatformsubscribeToStateTransitions = {
+  readonly methodName: string;
+  readonly service: typeof Platform;
+  readonly requestStream: false;
+  readonly responseStream: true;
+  readonly requestType: typeof platform_pb.SubscribeToStateTransitionsRequest;
+  readonly responseType: typeof platform_pb.SubscribeToStateTransitionsResponse;
+};
+
 export class Platform {
   static readonly serviceName: string;
   static readonly broadcastStateTransition: PlatformbroadcastStateTransition;
@@ -803,6 +821,7 @@ export class Platform {
   static readonly getGroupActionSigners: PlatformgetGroupActionSigners;
   static readonly getAddressInfo: PlatformgetAddressInfo;
   static readonly getAddressesInfos: PlatformgetAddressesInfos;
+  static readonly getAddressesPublicKeys: PlatformgetAddressesPublicKeys;
   static readonly getAddressesTrunkState: PlatformgetAddressesTrunkState;
   static readonly getAddressesBranchState: PlatformgetAddressesBranchState;
   static readonly getRecentAddressBalanceChanges: PlatformgetRecentAddressBalanceChanges;
@@ -816,6 +835,7 @@ export class Platform {
   static readonly getPrivateDocumentEntries: PlatformgetPrivateDocumentEntries;
   static readonly getOwnerTransactionsInBlock: PlatformgetOwnerTransactionsInBlock;
   static readonly getBlocks: PlatformgetBlocks;
+  static readonly subscribeToStateTransitions: PlatformsubscribeToStateTransitions;
 }
 
 export type ServiceError = { message: string, code: number; metadata: grpc.Metadata }
@@ -1462,6 +1482,15 @@ export class PlatformClient {
     requestMessage: platform_pb.GetAddressesInfosRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetAddressesInfosResponse|null) => void
   ): UnaryResponse;
+  getAddressesPublicKeys(
+    requestMessage: platform_pb.GetAddressesPublicKeysRequest,
+    metadata: grpc.Metadata,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetAddressesPublicKeysResponse|null) => void
+  ): UnaryResponse;
+  getAddressesPublicKeys(
+    requestMessage: platform_pb.GetAddressesPublicKeysRequest,
+    callback: (error: ServiceError|null, responseMessage: platform_pb.GetAddressesPublicKeysResponse|null) => void
+  ): UnaryResponse;
   getAddressesTrunkState(
     requestMessage: platform_pb.GetAddressesTrunkStateRequest,
     metadata: grpc.Metadata,
@@ -1579,5 +1608,6 @@ export class PlatformClient {
     requestMessage: platform_pb.GetBlocksRequest,
     callback: (error: ServiceError|null, responseMessage: platform_pb.GetBlocksResponse|null) => void
   ): UnaryResponse;
+  subscribeToStateTransitions(requestMessage: platform_pb.SubscribeToStateTransitionsRequest, metadata?: grpc.Metadata): ResponseStream<platform_pb.SubscribeToStateTransitionsResponse>;
 }
 

@@ -550,6 +550,51 @@ pub trait PlatformWalletPersistence: Send + Sync {
     // a sentinel-scope flush path is still to be designed.
     fn flush(&self, wallet_id: WalletId) -> Result<(), PersistenceError>;
 
+    /// Drop what the store holds of `wallet_id`'s platform address state,
+    /// in one step that either happens whole or not at all: the wallet's
+    /// `P2pkh` balance rows, its sync watermark, and the proven state
+    /// (balance, nonce, height) of each of its `P2pqkh` addresses. The
+    /// `P2pqkh` addresses themselves and their used markers stay: they
+    /// cannot be derived again from what a stored wallet holds.
+    ///
+    /// The wallet calls this when its platform address state is reset
+    /// (`PlatformAddressWallet::reset_sync_state`), before it clears what
+    /// it holds in memory, and clears memory only on `Ok`.
+    ///
+    /// # Contract
+    ///
+    /// - `Ok`: the reset is durable. Every platform address write handed to
+    ///   this backend before the call is either on disk under the reset or
+    ///   gone; none can reach the disk after it.
+    /// - `Err`: no part of the reset was applied and none of it is kept for
+    ///   later, so the wallet keeps what it holds in memory and the caller
+    ///   may ask again. That is all it says. Writes that were pending in the
+    ///   backend when the call was made follow the backend's own rules for
+    ///   a flush: an implementation may have committed them before it
+    ///   attempted the reset, or dropped them when committing them failed
+    ///   for good (the SQLite store does both), so the store need not be
+    ///   byte for byte what it was. The error's kind is the backend's: a
+    ///   transient one means the same call can succeed later.
+    ///
+    /// It is not a changeset on purpose. A changeset that fails to commit
+    /// may stay in a backend's write buffer and be written later, and a
+    /// reset that may or may not land later cannot be ordered with the
+    /// writes that follow it.
+    ///
+    /// # Default
+    ///
+    /// Does nothing and answers `Ok`: for a backend that keeps no such
+    /// rows, or whose host clears its own rows (the FFI callbacks carry no
+    /// reset; a host that stores through them clears its rows after the
+    /// wallet's reset returns). With the default, a wallet's reset is what
+    /// it was before this method existed: it clears memory.
+    ///
+    /// Like `store`, it can run under the wallet-manager write lock and
+    /// must not call back into the wallet.
+    fn reset_platform_address_state(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+        Ok(())
+    }
+
     /// Whether this backend offers [`store_and_commit`](Self::store_and_commit).
     ///
     /// **Fail-closed:** the default is `false`. A caller that needs a record
@@ -701,6 +746,14 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// records it kept marked for that id
     /// (`ClientStartState::retained_private_contact_scan_states`, see
     /// [`PersistenceCapabilities::PRIVATE_CONTACT_REQUEST_SCAN_STATE`]).
+    ///
+    /// A reload of a running wallet (`PlatformWallet::load_and_apply_persisted`)
+    /// calls this while it holds that wallet's platform address state
+    /// exclusively, so that nothing changes it between the read and the load. An
+    /// implementation must not wait, inside `load`, for wallet work that
+    /// reads or writes that wallet's platform address state (its sync
+    /// watermark, its balances, a sync pass): that work waits for the
+    /// reload, and the reload for `load`.
     fn load(&self) -> Result<ClientStartState, PersistenceError>;
 
     /// Look up a single core transaction record by `txid` for `wallet_id`.
@@ -795,11 +848,10 @@ pub trait PlatformWalletPersistence: Send + Sync {
     ///
     /// `PlatformWalletInfo::dpns_name_states` — the map the sync pass
     /// diffs against — is **session-scoped**: the load path initializes
-    /// it EMPTY on every process start and nothing rehydrates it (the
-    /// SQLite backend deliberately does not attest
-    /// [`PersistenceCapabilities::WALLET_RESTORE`](crate::changeset::PersistenceCapabilities),
-    /// and `ClientStartState::wallets` is still unimplemented). The
-    /// durable copy is the host mirror this trait feeds — Swift
+    /// it EMPTY on every process start and nothing rehydrates it
+    /// ([`PersistenceCapabilities::WALLET_RESTORE`](crate::changeset::PersistenceCapabilities)
+    /// attests the Core wallet snapshot, which does not include this
+    /// map). The durable copy is the host mirror this trait feeds — Swift
     /// `PersistentDPNSName`, the Android Room `dpns_names` table.
     ///
     /// Marketplace rows are keyed by `document_id`, but a departure is
@@ -888,6 +940,43 @@ pub trait PlatformWalletPersistence: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A backend that does not implement the store-side platform address
+    /// reset answers `Ok` and is asked nothing else: no store, no flush.
+    #[test]
+    fn should_do_nothing_for_a_platform_address_reset_by_default() {
+        #[derive(Default)]
+        struct CountingBackend {
+            calls: std::sync::atomic::AtomicUsize,
+        }
+        impl PlatformWalletPersistence for CountingBackend {
+            fn store(
+                &self,
+                _wallet_id: WalletId,
+                _changeset: PlatformWalletChangeSet,
+            ) -> Result<(), PersistenceError> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(())
+            }
+
+            fn load(&self) -> Result<ClientStartState, PersistenceError> {
+                self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(ClientStartState::default())
+            }
+        }
+        let backend = CountingBackend::default();
+
+        backend
+            .reset_platform_address_state([7u8; 32])
+            .expect("the default has nothing to refuse");
+
+        assert_eq!(backend.calls.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
 
     /// The severity ranking is the enum's declaration order, and the FFI round
     /// accumulator reduces a round's failures by comparing kinds directly. A

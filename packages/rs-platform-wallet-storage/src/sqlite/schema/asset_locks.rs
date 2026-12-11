@@ -65,7 +65,31 @@ struct AssetLockRecoveryRow {
     shielded_recipient: Option<Vec<u8>>,
     identity_recipient: Option<Vec<u8>>,
     lifecycle_blob: Vec<u8>,
-    status: String,
+    status: StoredStatus,
+}
+
+/// The `asset_locks.status` column, read as the two states the snapshot write
+/// tells apart: a terminal `consumed` row, and every live label. The column's
+/// CHECK constraint admits only [`status_str`]'s labels; any other text is a
+/// read error, never a live row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StoredStatus {
+    Live,
+    Consumed,
+}
+
+impl rusqlite::types::FromSql for StoredStatus {
+    fn column_result(value: rusqlite::types::ValueRef<'_>) -> rusqlite::types::FromSqlResult<Self> {
+        match value.as_str()? {
+            "consumed" => Ok(Self::Consumed),
+            "built" | "broadcast" | "is_locked" | "chain_locked" | "recovered_from_chain" => {
+                Ok(Self::Live)
+            }
+            other => Err(rusqlite::types::FromSqlError::Other(
+                format!("unknown asset_locks.status {other:?}").into(),
+            )),
+        }
+    }
 }
 
 /// Encode an [`AssetLockEntry`] to its on-disk `lifecycle_blob` form via the
@@ -222,7 +246,7 @@ pub fn apply(
                     // (and, on a fatal error, the wallet's buffered changes).
                     if existing
                         .as_ref()
-                        .is_some_and(|row| row.status == "consumed")
+                        .is_some_and(|row| row.status == StoredStatus::Consumed)
                     {
                         continue;
                     }
@@ -1004,6 +1028,24 @@ mod tests {
             "ASSET_LOCK_STATUS_LABELS ({:?}) drifted from status_str codomain ({:?})",
             from_const, from_writer
         );
+    }
+
+    /// Every label the writer stores reads back as a [`StoredStatus`], and
+    /// only `consumed` reads as terminal.
+    #[test]
+    fn should_read_every_stored_status_label() {
+        use rusqlite::types::{FromSql, ValueRef};
+        for status in all_asset_lock_status_variants() {
+            let label = status_str(&status);
+            let read = StoredStatus::column_result(ValueRef::Text(label.as_bytes()))
+                .unwrap_or_else(|e| panic!("{label}: {e}"));
+            assert_eq!(
+                read == StoredStatus::Consumed,
+                label == "consumed",
+                "{label}"
+            );
+        }
+        assert!(StoredStatus::column_result(ValueRef::Text(b"spent")).is_err());
     }
 
     /// Pins the live label set to the domain frozen in the LATEST

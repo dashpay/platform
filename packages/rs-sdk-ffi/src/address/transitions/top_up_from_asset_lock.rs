@@ -2,11 +2,9 @@
 //!
 //! This module provides FFI functions to top up Platform addresses using asset lock proofs.
 
-use dash_sdk::dpp::address_funds::{
-    AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress,
-};
+use dash_sdk::dpp::address_funds::PlatformAddress;
 use dash_sdk::dpp::fee::Credits;
-use dash_sdk::platform::transition::top_up_address::TopUpAddress;
+use dash_sdk::platform::transition::top_up_address::{remainder_output_fee_strategy, TopUpAddress};
 use std::collections::BTreeMap;
 use std::panic::{self, AssertUnwindSafe};
 
@@ -40,9 +38,14 @@ pub enum DashSDKAssetLockProofType {
 /// - For Instant: `instant_lock_bytes`, `instant_lock_len`, `transaction_bytes`, `transaction_len`, `output_index`
 /// - For Chain: `core_chain_locked_height`, `out_point_bytes` (36 bytes)
 /// - `asset_lock_private_key`: Private key for the asset lock (32 bytes)
-/// - `outputs`: Array of output addresses with optional amounts
+/// - `outputs`: Array of output addresses with their amounts; an amount of 0
+///   marks the remainder output, which receives what is left of the lock
+///   after the explicit amounts and pays the fee
 /// - `outputs_count`: Number of output entries
-/// - `fee_from_input_index`: Which input index to deduct fees from (0-based, max 65535)
+/// - `fee_from_input_index`: Ignored. The top-up has no address inputs to
+///   deduct from: the remainder output pays the fee, named by `dash-sdk`
+///   (`remainder_output_fee_strategy`) by its position in the outputs map.
+///   Kept for ABI compatibility.
 /// - `put_settings`: Optional settings for the operation (can be null for defaults)
 ///
 /// # Returns
@@ -129,7 +132,7 @@ unsafe fn dash_sdk_address_top_up_from_asset_lock_inner(
     asset_lock_private_key: *const [u8; 32],
     outputs: *const DashSDKAddressTransferOutput,
     outputs_count: usize,
-    fee_from_input_index: u16,
+    _fee_from_input_index: u16,
     put_settings: *const DashSDKPutSettings,
 ) -> DashSDKResult {
     // Validate parameters
@@ -223,7 +226,8 @@ unsafe fn dash_sdk_address_top_up_from_asset_lock_inner(
         }
 
         let address_bytes = std::slice::from_raw_parts(output.address, output.address_len);
-        let address = match PlatformAddress::from_bytes(address_bytes) {
+        // Exact: an output is paid, so bytes past the address are refused, not dropped.
+        let address = match PlatformAddress::from_bytes_exact(address_bytes) {
             Ok(addr) => addr,
             Err(e) => {
                 return DashSDKResult::error(DashSDKError::new(
@@ -243,11 +247,13 @@ unsafe fn dash_sdk_address_top_up_from_asset_lock_inner(
         output_map.insert(address, amount);
     }
 
-    // Create fee strategy: deduct from input (index 0, since we have no inputs)
-    // For asset lock top-up, fees are typically deducted from the asset lock output
-    let fee_strategy: AddressFundsFeeStrategy = vec![AddressFundsFeeStrategyStep::DeductFromInput(
-        fee_from_input_index,
-    )];
+    // The top-up has no address inputs, so the remainder output pays the fee:
+    // `dash-sdk` names it by its position in the outputs map, and refuses
+    // outputs without one. `fee_from_input_index` has no input to name.
+    let fee_strategy = match remainder_output_fee_strategy(&output_map) {
+        Ok(strategy) => strategy,
+        Err(e) => return DashSDKResult::error(FFIError::from(e).into()),
+    };
 
     // Create signer (empty since we don't have address inputs for asset lock top-up)
     let signer = AddressSigner::new();
@@ -314,5 +320,94 @@ unsafe fn dash_sdk_address_top_up_from_asset_lock_inner(
     match result {
         Ok(map) => DashSDKResult::success_address_info_map(map),
         Err(e) => DashSDKResult::error(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::error::dash_sdk_error_free;
+    use crate::test_utils::test_utils::{
+        create_mock_sdk_handle_at_latest_version, destroy_mock_sdk_handle,
+    };
+
+    /// Top up `outputs` (an amount of 0 marks the remainder) from a chain
+    /// asset lock on a mock SDK at the latest protocol version, passing
+    /// `fee_from_input_index` through; returns the error message.
+    fn top_up(outputs: &[(PlatformAddress, Credits)], fee_from_input_index: u16) -> String {
+        let handle = create_mock_sdk_handle_at_latest_version();
+        let bytes: Vec<Vec<u8>> = outputs.iter().map(|(a, _)| a.to_bytes()).collect();
+        let rows: Vec<DashSDKAddressTransferOutput> = bytes
+            .iter()
+            .zip(outputs)
+            .map(|(b, (_, amount))| DashSDKAddressTransferOutput {
+                address: b.as_ptr(),
+                address_len: b.len(),
+                amount: *amount,
+            })
+            .collect();
+        let out_point = [0x44u8; 36];
+        let private_key = [0x11u8; 32];
+        let result = unsafe {
+            dash_sdk_address_top_up_from_asset_lock(
+                handle,
+                DashSDKAssetLockProofType::Chain,
+                std::ptr::null(),
+                0,
+                std::ptr::null(),
+                0,
+                0,
+                1_000,
+                &out_point,
+                &private_key,
+                rows.as_ptr(),
+                rows.len(),
+                fee_from_input_index,
+                std::ptr::null(),
+            )
+        };
+        destroy_mock_sdk_handle(handle);
+        assert!(
+            !result.error.is_null(),
+            "the mock SDK cannot complete a top-up"
+        );
+        let message = unsafe { std::ffi::CStr::from_ptr((*result.error).message) }
+            .to_string_lossy()
+            .into_owned();
+        unsafe { dash_sdk_error_free(result.error) };
+        message
+    }
+
+    /// The remainder output pays the fee, whatever `fee_from_input_index`
+    /// says: the transition (a P2PQKH remainder and a P2PQSH payee, no
+    /// address inputs) passes structure validation and reaches the
+    /// broadcast, which the mock SDK fails. Charged to an input, as before,
+    /// it was refused there for an input index out of bounds.
+    #[test]
+    fn should_charge_the_fee_to_the_remainder_output() {
+        for fee_from_input_index in [0, 3] {
+            let message = top_up(
+                &[
+                    (PlatformAddress::P2pqkh([0x22; 32]), 0),
+                    (PlatformAddress::P2pqsh([0x33; 32]), 500_000),
+                ],
+                fee_from_input_index,
+            );
+            assert!(
+                !message.contains("FeeStrategyIndexOutOfBounds"),
+                "{message}"
+            );
+            assert!(!message.contains("out of bounds"), "{message}");
+            assert!(message.contains("BroadcastStateTransition"), "{message}");
+        }
+    }
+
+    /// Outputs with no remainder name no output to charge: refused before
+    /// anything is built or broadcast.
+    #[test]
+    fn should_refuse_outputs_without_a_remainder() {
+        let message = top_up(&[(PlatformAddress::P2pqkh([0x22; 32]), 500_000)], 0);
+        assert!(!message.contains("BroadcastStateTransition"), "{message}");
+        assert!(message.to_lowercase().contains("remainder"), "{message}");
     }
 }

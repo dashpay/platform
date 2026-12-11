@@ -22,6 +22,7 @@ mod spv_quorums;
 #[cfg(feature = "spv-context")]
 pub use spv_quorums::claim_spv_quorum_lease;
 pub mod startup;
+pub mod state_transition_watch;
 mod sync_loop;
 pub mod txo_reconcile;
 mod wallet_lifecycle;
@@ -54,6 +55,7 @@ use crate::manager::identity_sync::IdentitySyncManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
+use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
@@ -87,6 +89,9 @@ pub enum WalletWorker {
     DpnsSync,
     /// Shielded (Orchard) note sync coordinator.
     ShieldedSync,
+    /// The state transition stream that wakes the platform address and
+    /// DashPay coordinators, started with the first of them.
+    StateTransitionWatch,
     /// SPV runtime — the network event source feeding every persister-
     /// visible wallet event. Not a registry worker: `SpvRuntime::stop`
     /// owns its teardown task and bounds only the wait for it, and
@@ -419,10 +424,14 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(super) sdk: Arc<dash_sdk::Sdk>,
     pub(super) wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     /// Map of registered wallets. Held in an `Arc` so the
-    /// `BalanceUpdateHandler` can hold a clone and look up wallets to
-    /// update their lock-free balance atomics from event-handler
-    /// context, without touching the SPV-contended `wallet_manager`
-    /// lock.
+    /// `BalanceUpdateHandler` and `SpendObservationHandler` can hold a
+    /// `Weak` and look up wallets to update their lock-free balance
+    /// atomics and fences from event-handler context, without touching
+    /// the SPV-contended `wallet_manager` lock. Only `Weak`s may reach
+    /// it from the event fan-out: a strong clone there closes a cycle
+    /// through each wallet's SPV broadcaster. The sync coordinators and
+    /// a `TxoReconciler` hold strong clones, which can keep it alive
+    /// past the manager until they drop.
     ///
     /// An [`arc_swap::ArcSwap`] rather than a lock: readers take a
     /// wait-free snapshot that can never fail or block, which the
@@ -459,6 +468,9 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// auto-started — call `start` after wallets are registered. See
     /// [`DashPaySyncManager`].
     pub(super) dashpay_sync_manager: Arc<DashPaySyncManager>,
+    /// Keeps a state transition subscription on what the platform address
+    /// and DashPay coordinators sync, and wakes them on a match.
+    pub(super) state_transition_watch: Arc<StateTransitionWatch>,
     /// Periodic DPNS username-marketplace sync coordinator. Drives
     /// `sync_dpns_marketplace()` (owned-name sale state + departure
     /// detection) on **every** registered wallet each sweep; shares the
@@ -602,7 +614,7 @@ pub(crate) fn retain_coverage_for_held_accounts(
             (
                 Identifier::from(key.user_identity_id),
                 Identifier::from(key.friend_identity_id),
-                key.index,
+                key.index.get(),
             )
         })
         .collect();
@@ -676,22 +688,21 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         );
 
         // Build handler list: app handler + internal handlers.
-        // BalanceUpdateHandler holds a clone of the wallets map (a
+        // BalanceUpdateHandler holds a weak handle on the wallets map (a
         // wait-free `ArcSwap`, separate from the wallet_manager lock)
         // so it can look up PlatformWallets and write to their
         // lock-free balance atomics from broadcast-handler context
         // without contending with SPV's write lock — and without any
         // window in which a lifecycle write could make the lookup fail.
         let lock_handler = Arc::new(LockNotifyHandler::new(Arc::clone(&lock_notify)));
-        let balance_handler = Arc::new(BalanceUpdateHandler::new(Arc::clone(&wallets)));
+        let balance_handler = Arc::new(BalanceUpdateHandler::new(&wallets));
         // SpendObservationHandler releases in-broadcast input fences when the
         // wallet observes the fenced outpoints spent — the evidence that ends
         // the fence a dispatch installs. It takes the
         // same `wallets` map, and for the same lock reason as the balance
         // handler: the event fires inside SPV's block-processing write section,
         // so the generation cannot be resolved through the wallet-manager lock.
-        let spend_observation_handler =
-            Arc::new(SpendObservationHandler::new(Arc::clone(&wallets)));
+        let spend_observation_handler = Arc::new(SpendObservationHandler::new(&wallets));
         // DashPayPaymentHandler records incoming DashPay payments and
         // confirms sent ones off the wallet-event fan-out, keeping that
         // domain logic out of the generic core-changeset bridge. It holds
@@ -729,6 +740,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&wallets),
             Arc::clone(&registry),
         ));
+        let state_transition_watch = StateTransitionWatch::new(
+            Arc::clone(&sdk),
+            Arc::clone(&wallets),
+            Arc::clone(&platform_address_sync),
+            Arc::clone(&dashpay_sync),
+            Arc::clone(&registry),
+        );
         // DPNS marketplace sync also sweeps the `wallets` map; it takes
         // the event manager to dispatch its pass-completion event.
         let dpns_sync = Arc::new(DpnsSyncManager::new(
@@ -755,6 +773,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             platform_address_sync_manager: platform_address_sync,
             identity_sync_manager: identity_sync,
             dashpay_sync_manager: dashpay_sync,
+            state_transition_watch,
             dpns_sync_manager: dpns_sync,
             dashpay_payment_handler,
             #[cfg(feature = "shielded")]
@@ -1005,6 +1024,16 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// once per manager and can't be repointed at a different
     /// file mid-flight. (Design-doc choice (c): the path is a
     /// manager-level concern, not per-wallet.)
+    ///
+    /// One file has one live store. While another manager, in this process
+    /// or another, still holds the store of `db_path`, this fails with
+    /// [`PlatformWalletError::ShieldedStoreError`] naming the file as
+    /// already open. The lock is released when the store is dropped.
+    /// In-flight work, such as a sync or a send, and cloned coordinator or
+    /// store handles can keep it alive after the manager is dropped. A host
+    /// that replaces a manager on the same path shuts the old one down,
+    /// drops it and every handle taken from it, and retries this call if
+    /// the file is still held.
     #[cfg(feature = "shielded")]
     pub async fn configure_shielded(
         &self,
@@ -1334,12 +1363,56 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// would leave sibling wallets' in-memory watermarks to
     /// re-populate the deleted rows on the next sync.
     ///
+    /// Each wallet's store is reset first, whole or not at all
+    /// ([`PlatformWalletPersistence::reset_platform_address_state`](crate::changeset::PlatformWalletPersistence::reset_platform_address_state)),
+    /// and that wallet's memory is cleared only when it was. So a wallet
+    /// opened again does not come back with what the reset dropped. The
+    /// SQLite store implements it.
+    ///
+    /// A store that keeps the default does nothing there. The FFI callbacks
+    /// carry no reset, so for a host that stores through them this resets
+    /// what Rust holds and nothing in the host's store: the host clears
+    /// its own platform address rows after this returns, as the example
+    /// apps do, and a process that ends between the two steps reloads
+    /// those rows at its next start. Carrying the reset to such a host is
+    /// a new persistence callback and a host change.
+    ///
+    /// # Errors
+    ///
+    /// [`PersisterStore`](crate::error::PlatformWalletError::PersisterStore)
+    /// when a wallet's store refused the reset, with the store's own error
+    /// kind. That wallet and the ones after it are not reset, in the store
+    /// or in memory; the ones before it are reset in both; and the call
+    /// can be made again. Writes that were pending in the refusing store
+    /// may have been committed or dropped on the way, by its rules for a
+    /// flush.
+    ///
     /// Quiesces the platform-address sync manager first so no in-flight
     /// pass can call `update_sync_state` and re-write the watermark (or
     /// re-seed balances) *after* the reset. Does NOT restart the loop —
     /// manual "Sync Now" works without it, and leaving it stopped is
     /// the desired UX: data stays cleared until the user explicitly
     /// resyncs. `quiesce` leaves the manager stopped-but-restartable.
+    ///
+    /// # Errors
+    ///
+    /// [`PlatformWalletError::ShutdownIncomplete`](crate::error::PlatformWalletError::ShutdownIncomplete),
+    /// which is worth a retry, when the reset is incomplete. It has two
+    /// causes, and they leave different things done:
+    ///
+    /// - A sync pass did not drain within the quiesce budget. Returned
+    ///   before any wallet is touched: nothing was reset.
+    /// - A wallet was being registered under the id of a wallet this call
+    ///   was to reset, and its handle was not published yet. Returned
+    ///   after the loop: every wallet that could be reached was reset in
+    ///   memory, and in its store if the backend implements the reset (see
+    ///   above: a host that stores through the FFI callbacks keeps its
+    ///   rows). The unreachable wallet was not reset.
+    ///
+    /// The error does not say which. Either way a host must not treat the
+    /// state as cleared and must not go on to clear its own platform
+    /// address rows: it calls this again, once sync is idle or the
+    /// registration has finished. Resetting a wallet twice is harmless.
     pub async fn reset_platform_address_sync_state(
         &self,
     ) -> Result<(), crate::error::PlatformWalletError> {
@@ -1366,8 +1439,58 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // `.await`s below.
         let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
 
+        let mut unreachable = Vec::new();
         for wallet in wallets {
-            wallet.platform().reset_sync_state().await;
+            match wallet.platform().reset_sync_state().await {
+                // Removed since the snapshot above: there is nothing of it
+                // to reset. A wallet registered again under its id has
+                // loaded the rows this call is to reset, so that one is
+                // reset in its place.
+                Err(crate::error::PlatformWalletError::WalletNotFound(_)) => {
+                    let wallet_id = wallet.wallet_id();
+                    let current = self
+                        .wallets
+                        .load()
+                        .get(&wallet_id)
+                        .cloned()
+                        .filter(|current| !Arc::ptr_eq(current, &wallet));
+                    let reset = match current {
+                        Some(current) => match current.platform().reset_sync_state().await {
+                            Err(crate::error::PlatformWalletError::WalletNotFound(_)) => false,
+                            other => other.map(|()| true)?,
+                        },
+                        None => false,
+                    };
+                    // Nothing was reset for the id, in memory or in the
+                    // store. That is right when no wallet is registered
+                    // under it. When the manager holds one all the same, it
+                    // is being registered and its handle is not published
+                    // yet: it has read, or will read, the stored rows this
+                    // call was to reset, and there is no handle to reset it
+                    // through. The call must not report that as done.
+                    if !reset
+                        && self
+                            .wallet_manager
+                            .read()
+                            .await
+                            .get_wallet_info(&wallet_id)
+                            .is_some()
+                    {
+                        unreachable.push(wallet_id);
+                    }
+                }
+                other => other?,
+            }
+        }
+        if let Some(wallet_id) = unreachable.first() {
+            return Err(crate::error::PlatformWalletError::ShutdownIncomplete(
+                format!(
+                    "the platform address state of wallet {} was not reset: a wallet is being \
+                     registered under that id and cannot be reached yet; reset incomplete, \
+                     retry once the registration has finished",
+                    hex::encode(wallet_id)
+                ),
+            ));
         }
         Ok(())
     }
@@ -1644,6 +1767,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 /// the manager, and with it the persister, alive while it joins the task, and
 /// reports a status back.
 ///
+/// A dirty drop does not stop SPV, and neither does a shutdown whose SPV stop
+/// did not complete. Once the wallets map is gone, the balance and
+/// spend-observation handlers ignore events for a wallet the host still holds:
+/// its balance goes stale and its fences stay up until restart.
+///
 /// Having a `Drop` at all changes teardown for every holder of this public
 /// type: a plain drop stops the adapter instead of detaching it, and the type's
 /// fields can no longer be moved out.
@@ -1661,6 +1789,9 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
         // The balance emitter exits at its next await once cancelled.
         #[cfg(feature = "shielded")]
         self.shielded_balance_emitter_cancel.cancel();
+        // The stream watch outlives the coordinators that started it, which a host may have
+        // stopped: it exits at its next await once cancelled, persisting nothing.
+        self.registry.cancel(WalletWorker::StateTransitionWatch);
     }
 }
 
@@ -2020,6 +2151,7 @@ mod tests {
             WalletWorker::DpnsSync,
             #[cfg(feature = "shielded")]
             WalletWorker::ShieldedSync,
+            WalletWorker::StateTransitionWatch,
         ] {
             assert_eq!(
                 report.per_worker.get(&worker),
@@ -2361,7 +2493,7 @@ mod tests {
 
         // The production unit under test, holding the same map the
         // manager registers at construction.
-        let handler = BalanceUpdateHandler::new(Arc::clone(&manager.wallets));
+        let handler = BalanceUpdateHandler::new(&manager.wallets);
 
         // Park a lifecycle writer mid-publication: its `rcu` closure has
         // read the current map but not yet committed the replacement.
@@ -2487,6 +2619,49 @@ mod tests {
         );
     }
 
+    /// The balance handler the constructor registers holds only a `Weak` on
+    /// the wallets map, so it must be the manager's own map that it upgrades:
+    /// a balance-bearing event dispatched through the manager's fan-out has to
+    /// reach a wallet registered through the public lifecycle. A handler built
+    /// over a map nobody else owns would upgrade to nothing and drop every
+    /// snapshot, which this catches.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn should_deliver_a_balance_event_through_the_manager_fanout_to_a_live_wallet() {
+        use std::collections::BTreeMap;
+
+        use crate::test_support::test_platform_wallet_manager;
+        use key_wallet::wallet::balance::WalletCoreBalance;
+
+        let (manager, wallet_id) = test_platform_wallet_manager().await;
+        let wallet = manager
+            .get_wallet(&wallet_id)
+            .await
+            .expect("fixture wallet is registered");
+        assert_ne!(wallet.balance().confirmed(), 4_321);
+
+        let snapshot = WalletCoreBalance::new(4_321, 0, 0, 0);
+        manager
+            .event_manager
+            .on_wallet_event(&crate::events::WalletEvent::BlockProcessed {
+                wallet_id,
+                height: 1_000,
+                chain_lock: None,
+                inserted: vec![],
+                updated: vec![],
+                matured: vec![],
+                balance: snapshot,
+                account_balances: BTreeMap::new(),
+                addresses_derived: vec![],
+                locked_outpoints: vec![],
+            });
+
+        assert_eq!(
+            wallet.balance().confirmed(),
+            snapshot.confirmed(),
+            "a balance event through the manager's fan-out must reach the live wallet"
+        );
+    }
+
     /// A dirty drop CANCELS the wallet-event adapter; it must never `abort` it.
     /// An aborted task dies at whatever await it is parked on, taking with it
     /// the events it had already pulled off the lossless channel — the loss the
@@ -2516,5 +2691,90 @@ mod tests {
             .await
             .expect("the parked adapter task never resumed after the manager was dropped")
             .expect("the adapter task was aborted on drop: it never finished");
+    }
+
+    /// A platform address reset ("Clear") must not report a wallet as reset that it could
+    /// not reach. While a wallet is being registered, the inner wallet manager holds it before
+    /// its handle is published in `wallets`. A reset that took its list of handles earlier
+    /// then finds the handle it had refused (its wallet is no longer the registered one) and
+    /// no other handle for the id, and has reset nothing, in memory or in the store, for a
+    /// wallet that has read the stored rows. It says so with the error a host retries on, and
+    /// the same call succeeds once the handle is published.
+    #[tokio::test]
+    async fn should_report_an_incomplete_reset_for_a_wallet_whose_registration_is_not_published() {
+        use key_wallet::mnemonic::Mnemonic;
+        use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+        // Canonical all-`abandon` BIP-39 test vector.
+        const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
+             abandon abandon abandon abandon abandon about";
+
+        let manager = make_manager();
+        let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
+            .expect("valid test mnemonic")
+            .to_seed("");
+        let register = || {
+            manager.create_wallet_from_seed_bytes(
+                key_wallet::Network::Testnet,
+                &seed,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+        };
+        let publish = |wallet: &Arc<PlatformWallet>| {
+            manager.wallets.rcu(|wallets| {
+                let mut next = std::collections::BTreeMap::clone(wallets);
+                next.insert(wallet.wallet_id(), Arc::clone(wallet));
+                next
+            });
+        };
+
+        let old = register().await.expect("the wallet registers");
+        let wallet_id = old.wallet_id();
+        manager
+            .remove_wallet(&wallet_id)
+            .await
+            .expect("the wallet is removed");
+        let current = register().await.expect("the wallet registers again");
+        assert_eq!(current.wallet_id(), wallet_id);
+        current.platform().restore_sync_state(120, 999, 119).await;
+
+        // As a reset finds things that took its list before the removal and runs while the
+        // registration has inserted the wallet and not yet published its handle: the handle
+        // it has is the old one.
+        publish(&old);
+        let incomplete = manager.reset_platform_address_sync_state().await;
+        assert!(
+            matches!(
+                incomplete,
+                Err(crate::error::PlatformWalletError::ShutdownIncomplete(_))
+            ),
+            "{incomplete:?}"
+        );
+        assert!(incomplete.expect_err("incomplete").is_retryable());
+        assert_eq!(
+            current.platform().sync_watermark().await,
+            Some(119),
+            "the wallet registered now was not reset"
+        );
+
+        // The registration publishes its handle, and the retry resets the wallet.
+        publish(&current);
+        manager
+            .reset_platform_address_sync_state()
+            .await
+            .expect("the reset");
+        assert_eq!(current.platform().sync_watermark().await, None);
+
+        // A wallet that is simply gone is nothing to reset, and no error.
+        manager
+            .remove_wallet(&wallet_id)
+            .await
+            .expect("the wallet is removed");
+        publish(&current);
+        manager
+            .reset_platform_address_sync_state()
+            .await
+            .expect("nothing is registered under the id");
     }
 }

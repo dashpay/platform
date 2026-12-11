@@ -20,6 +20,7 @@ use crate::manager::identity_sync::IdentitySyncManager;
 use crate::manager::platform_address_sync::PlatformAddressSyncManager;
 #[cfg(feature = "shielded")]
 use crate::manager::shielded_sync::ShieldedSyncManager;
+use crate::manager::state_transition_watch::StateTransitionWatch;
 use crate::spv::SpvRuntime;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -696,6 +697,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// invoke [`DashPaySyncManager::start`] which takes `&Arc<Self>`.
     pub fn dashpay_sync_arc(&self) -> Arc<DashPaySyncManager> {
         Arc::clone(&self.dashpay_sync_manager)
+    }
+
+    /// Access the state transition stream that wakes the platform address
+    /// and DashPay coordinators.
+    pub fn state_transition_watch(&self) -> &StateTransitionWatch {
+        &self.state_transition_watch
     }
 
     /// Access the recurring DPNS username-marketplace sync coordinator.
@@ -1723,6 +1730,7 @@ mod computed_balance_tests {
     use super::spv_rescan_tests::{NoopEventHandler, NoopPersister};
     use super::*;
     use key_wallet::account::StandardAccountType;
+    use key_wallet::bip32::ChildIndex;
     use key_wallet_manager::WalletManager;
     use tokio::sync::RwLock;
 
@@ -1814,7 +1822,7 @@ mod computed_balance_tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("bip44 account 0");
             account.update_balance(height);
             account.balance
@@ -1841,7 +1849,7 @@ mod computed_balance_tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("bip44 account 0");
             let first = *account.utxos.keys().next().expect("funded utxo");
             let utxo = account.utxos.get_mut(&first).expect("funded utxo");
@@ -1872,7 +1880,7 @@ mod computed_balance_tests {
                 .core_wallet
                 .accounts
                 .standard_bip44_accounts
-                .get_mut(&0)
+                .get_mut(&ChildIndex::ZERO)
                 .expect("bip44 account 0");
             account.utxos.clear();
             assert_eq!(
@@ -1918,7 +1926,7 @@ mod computed_balance_tests {
         // The contact's watch-only chain, built as
         // `register_external_contact_account` builds it, then paid into.
         let external_type = AccountType::DashpayExternalAccount {
-            index: 0,
+            index: ChildIndex::ZERO,
             user_identity_id: [0xAA; 32],
             friend_identity_id: [0xBB; 32],
         };
@@ -2044,7 +2052,7 @@ mod computed_balance_tests {
             .core_wallet
             .accounts
             .standard_bip44_accounts
-            .get_mut(&0)
+            .get_mut(&ChildIndex::ZERO)
             .expect("bip44 account 0");
 
         account.update_balance(height);
@@ -2100,6 +2108,7 @@ pub(crate) mod txo_inventory_tests {
 
     use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
     use key_wallet::account::{AccountType, StandardAccountType};
+    use key_wallet::bip32::ChildIndex;
     use key_wallet::test_utils::TestWalletContext;
     use key_wallet::transaction_checking::{BlockInfo, TransactionContext};
     use key_wallet_manager::WalletManager;
@@ -2114,7 +2123,7 @@ pub(crate) mod txo_inventory_tests {
 
     pub(crate) fn bip44_account_0() -> AccountType {
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         }
     }
@@ -2367,14 +2376,26 @@ pub(crate) mod txo_inventory_tests {
             // The right coin filed under the wrong account: the CoinJoin
             // account exists but its pools never monitored a BIP44 script,
             // so ownership fails before the txid is even consulted.
-            query(AccountType::CoinJoin { index: 0 }, burned_coin, &script),
+            query(
+                AccountType::CoinJoin {
+                    index: ChildIndex::ZERO,
+                },
+                burned_coin,
+                &script,
+            ),
             // A coin filed under an account the wallet does not have at all.
-            query(AccountType::CoinJoin { index: 7 }, burned_coin, &script),
+            query(
+                AccountType::CoinJoin {
+                    index: ChildIndex::new_const(7),
+                },
+                burned_coin,
+                &script,
+            ),
             // A held coin filed under a contact's watch-only chain: the
             // guard answers before the unspent search does.
             query(
                 AccountType::DashpayExternalAccount {
-                    index: 0,
+                    index: ChildIndex::ZERO,
                     user_identity_id: [0x11u8; 32],
                     friend_identity_id: [0x22u8; 32],
                 },

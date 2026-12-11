@@ -9,6 +9,7 @@
 use crate::common;
 
 use common::{ensure_wallet_meta, fresh_persister, wid};
+use key_wallet::bip32::ChildIndex;
 use key_wallet::Network;
 use platform_wallet::changeset::{
     CoreChangeSet, PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
@@ -344,7 +345,7 @@ fn tc014_account_registration_roundtrip() {
     ).unwrap()).unwrap();
     let entry = AccountRegistrationEntry {
         account_type: AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         account_xpub: xpub,
@@ -493,7 +494,7 @@ async fn tc010b_recovered_from_chain_lock_roundtrip() {
         ),
         "SQLite must support reconciliation of the asset-lock rows it restores"
     );
-    assert!(!persister
+    assert!(persister
         .persistence_capabilities()
         .contains(platform_wallet::changeset::PersistenceCapabilities::WALLET_RESTORE));
     let w = wid(0xFB);

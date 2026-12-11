@@ -55,6 +55,7 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     // Added in 5.2: a 5.1 node does not know the methods.
     ("rpc getEmergencySwitches GetEmergencySwitchesRequest", Verdict::Gate(16)),
     ("rpc getEmergencySwitchFlips GetEmergencySwitchFlipsRequest", Verdict::Gate(16)),
+    ("rpc getAddressesPublicKeys GetAddressesPublicKeysRequest", Verdict::Gate(16)),
     ("rpc getPrivateDocumentEntries GetPrivateDocumentEntriesRequest", Verdict::Gate(15)),
     (
         "rpc getRecentStateTransitionStatus GetRecentStateTransitionStatusRequest",
@@ -119,6 +120,30 @@ const ADDITIONS: &[(&str, Verdict)] = &[
         "field WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.request_user_balance = 3 bool",
         Verdict::NoGate("a node that drops it answers without the balance, which the result allows"),
     ),
+    // Added in 5.2: a 5.1 node does not know the method.
+    (
+        "rpc subscribeToStateTransitions SubscribeToStateTransitionsRequest",
+        Verdict::Gate(16),
+    ),
+    // Added in 5.2: the identity requests that say which keys they want, and the keys
+    // request that pages all keys with a proof. A node before protocol 16 refuses them,
+    // which gets it banned.
+    (
+        "field GetIdentityRequest.v1 = 2 GetIdentityRequest.GetIdentityRequestV1",
+        Verdict::Gate(16),
+    ),
+    (
+        "field GetIdentityKeysRequest.v1 = 2 GetIdentityKeysRequest.GetIdentityKeysRequestV1",
+        Verdict::Gate(16),
+    ),
+    (
+        "field GetIdentityByPublicKeyHashRequest.v1 = 2 GetIdentityByPublicKeyHashRequest.GetIdentityByPublicKeyHashRequestV1",
+        Verdict::Gate(16),
+    ),
+    (
+        "field GetIdentityByNonUniquePublicKeyHashRequest.v2 = 3 GetIdentityByNonUniquePublicKeyHashRequest.GetIdentityByNonUniquePublicKeyHashRequestV2",
+        Verdict::Gate(16),
+    ),
     (
         "field WaitForStateTransitionResultRequest.WaitForStateTransitionResultRequestV0.prove_state_before_block = 4 bool",
         Verdict::NoGate("a node that drops it answers with a proof of current state and no state_before_block, which the result allows"),
@@ -136,6 +161,19 @@ macro_rules! requests {
                     let request = proto::$request::decode(bytes)
                         .unwrap_or_else(|error| panic!("{method}: {error}"));
                     return Some(request.needs_protocol_version());
+                }
+            )+
+            None
+        }
+
+        /// `lacks_version` of the request of `method` decoded from `bytes`; `None` when no
+        /// request type is listed for the method.
+        fn lacks_version(method: &str, bytes: &[u8]) -> Option<bool> {
+            $(
+                if proto::$request::default().method_name() == method {
+                    let request = proto::$request::decode(bytes)
+                        .unwrap_or_else(|error| panic!("{method}: {error}"));
+                    return Some(request.lacks_version());
                 }
             )+
             None
@@ -215,6 +253,7 @@ requests!(
     GetGroupActionSignersRequest,
     GetAddressInfoRequest,
     GetAddressesInfosRequest,
+    GetAddressesPublicKeysRequest,
     GetAddressesTrunkStateRequest,
     GetAddressesBranchStateRequest,
     GetRecentAddressBalanceChangesRequest,
@@ -225,6 +264,7 @@ requests!(
     GetShieldedPoolStateRequest,
     GetShieldedNotesCountRequest,
     GetShieldedNullifiersRequest,
+    SubscribeToStateTransitionsRequest,
 );
 
 // ---------------------------------------------------------------------------------------
@@ -1005,6 +1045,65 @@ fn should_need_the_declared_protocol_version_for_each_addition() {
             }
         }
         assert!(checked > 0, "no request carries {addition}");
+    }
+}
+
+/// Methods whose request declares a version and is sent without one all the same, with why
+/// no node is banned for it.
+const SENT_WITHOUT_VERSION: &[(&str, &str)] = &[(
+    "getStatus",
+    "version 0 has no fields, and nodes answer the request with or without it",
+)];
+
+/// A request whose message declares a version lacks it exactly when none is set, whichever
+/// method it belongs to: the client refuses it without a node, where a node would answer
+/// with a status that gets it banned. A request whose message declares none never lacks one.
+#[test]
+fn should_lack_a_version_exactly_when_a_declared_version_is_not_set() {
+    let schema = head();
+    let sets = |_: &str| true;
+    let mut declaring = 0;
+    for (method, request) in &schema.rpcs {
+        let declares_a_version = schema.messages[request]
+            .iter()
+            .any(|field| field.oneof.as_deref() == Some("version"));
+        let exemption = SENT_WITHOUT_VERSION
+            .iter()
+            .find(|(exempt, _)| exempt == method);
+        if let Some((_, reason)) = exemption {
+            assert!(
+                declares_a_version && !reason.is_empty(),
+                "{method}: an exemption is for a request that declares a version, and says \
+                 why no node is banned"
+            );
+        }
+        declaring += usize::from(declares_a_version);
+        assert_eq!(
+            lacks_version(&snake(method), &[]),
+            Some(declares_a_version && exemption.is_none()),
+            "{method}({request}) without a version"
+        );
+        for (pick, (bytes, _)) in shapes(&schema, request, &sets, None, None)
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(
+                lacks_version(&snake(method), &bytes),
+                Some(false),
+                "{method}, oneof arms #{pick}: {}",
+                hex(&bytes)
+            );
+        }
+    }
+    assert!(
+        declaring > SENT_WITHOUT_VERSION.len(),
+        "no request declares a version: the proto reader no longer finds them"
+    );
+    for (exempt, _) in SENT_WITHOUT_VERSION {
+        assert!(
+            schema.rpcs.iter().any(|(method, _)| method == exempt),
+            "{exempt}: an exemption for a method the service does not have"
+        );
     }
 }
 

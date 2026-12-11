@@ -66,9 +66,9 @@ use dpp::group::group_action_status::GroupActionStatus;
 use dpp::platform_value::string_encoding::{encode, Encoding};
 use dpp::prelude::Identifier;
 use platform_wallet::{
-    ContractDocumentDeletion, ContractDocumentRestore, ContractModerationOffer,
-    ContractModeratorRole, ContractUserModerationKind, DocumentTypeModerationOffer,
-    PlatformWalletError,
+    panicked_payment_class, ContractDocumentDeletion, ContractDocumentRestore,
+    ContractModerationOffer, ContractModeratorRole, ContractUserModerationKind,
+    DocumentTypeModerationOffer, PlatformWalletError,
 };
 use rs_sdk_ffi::{
     contract_document_removal_json, contract_moderation_status_json, SignerHandle, VTableSigner,
@@ -251,9 +251,11 @@ pub(crate) fn moderated_user_status_json(status: &ModeratedUserStatus) -> JsonVa
     })
 }
 
-/// A JSON value that could not be written, as a serialization failure.
+/// A JSON value that could not be written, as a serialization failure. Every
+/// caller writes the outcome of a moderation that already went through, so it
+/// is a handback failure (`MaybeSent`, not retryable), never a refusal.
 fn serialization_error(what: &str, error: impl Display) -> PlatformWalletFFIResult {
-    PlatformWalletFFIResult::err(
+    PlatformWalletFFIResult::handback_failure(
         PlatformWalletFFIResultCode::ErrorSerialization,
         format!("cannot write {what}: {error}"),
     )
@@ -360,6 +362,22 @@ unsafe fn write_json(
     Ok(())
 }
 
+/// [`write_json`] for the outcome of a moderation that already went through:
+/// a failure to write it is a handback failure.
+///
+/// # Safety
+/// `out_json` must be a valid, writable pointer.
+unsafe fn write_paid_json(
+    json: JsonValue,
+    out_json: *mut *mut c_char,
+) -> Result<(), PlatformWalletFFIResult> {
+    *out_json = paid_output_c_string(
+        json.to_string(),
+        "the outcome JSON contained an interior NUL",
+    )?;
+    Ok(())
+}
+
 /// Which of this wallet's signing identities may moderate `contract_id`
 /// and what each may do, read through
 /// `IdentityWallet::contract_moderation_offer` on the platform-wallet 8 MB
@@ -413,6 +431,7 @@ pub unsafe extern "C" fn platform_wallet_contract_moderation_offer(
     catch_panic_to_code(
         "platform_wallet_contract_moderation_offer",
         PlatformWalletFFIResultCode::ErrorWalletOperation,
+        None,
         OFFER_PANIC_GUIDANCE,
         || unsafe { contract_moderation_offer_inner(wallet_handle, contract_id, out_json) },
     )
@@ -508,6 +527,8 @@ pub unsafe extern "C" fn platform_wallet_contract_user_moderate(
     catch_panic_to_code(
         "platform_wallet_contract_user_moderate",
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The write may be broadcast before the panic: maybe sent, never retried.
+        Some(panicked_payment_class()),
         WRITE_PANIC_GUIDANCE,
         || unsafe {
             contract_user_moderate_inner(
@@ -586,7 +607,7 @@ unsafe fn contract_user_moderate_inner(
     let result = unwrap_option_or_return!(option);
     let json = unwrap_result_or_return!(result);
 
-    unwrap_result_or_return!(write_json(json, out_json));
+    unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
 }
 
@@ -646,6 +667,8 @@ pub unsafe extern "C" fn platform_wallet_contract_document_delete(
     catch_panic_to_code(
         "platform_wallet_contract_document_delete",
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The write may be broadcast before the panic: maybe sent, never retried.
+        Some(panicked_payment_class()),
         WRITE_PANIC_GUIDANCE,
         || unsafe {
             contract_document_delete_inner(
@@ -722,7 +745,7 @@ unsafe fn contract_document_delete_inner(
         &deletion
     ));
 
-    unwrap_result_or_return!(write_json(json, out_json));
+    unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
 }
 
@@ -772,6 +795,8 @@ pub unsafe extern "C" fn platform_wallet_contract_document_restore(
     catch_panic_to_code(
         "platform_wallet_contract_document_restore",
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The write may be broadcast before the panic: maybe sent, never retried.
+        Some(panicked_payment_class()),
         WRITE_PANIC_GUIDANCE,
         || unsafe {
             contract_document_restore_inner(
@@ -850,7 +875,7 @@ unsafe fn contract_document_restore_inner(
         &restore
     ));
 
-    unwrap_result_or_return!(write_json(json, out_json));
+    unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
 }
 
@@ -910,6 +935,8 @@ pub unsafe extern "C" fn platform_wallet_contract_document_change_fields(
     catch_panic_to_code(
         "platform_wallet_contract_document_change_fields",
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The write may be broadcast before the panic: maybe sent, never retried.
+        Some(panicked_payment_class()),
         WRITE_PANIC_GUIDANCE,
         || unsafe {
             contract_document_change_fields_inner(
@@ -991,7 +1018,7 @@ unsafe fn contract_document_change_fields_inner(
         &document
     ));
 
-    unwrap_result_or_return!(write_json(json, out_json));
+    unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
 }
 
@@ -1042,6 +1069,8 @@ pub unsafe extern "C" fn platform_wallet_contract_document_propose_settled_delet
     catch_panic_to_code(
         "platform_wallet_contract_document_propose_settled_deletion",
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The write may be broadcast before the panic: maybe sent, never retried.
+        Some(panicked_payment_class()),
         WRITE_PANIC_GUIDANCE,
         || unsafe {
             contract_document_propose_settled_deletion_inner(
@@ -1117,7 +1146,7 @@ unsafe fn contract_document_propose_settled_deletion_inner(
     let result = unwrap_option_or_return!(option);
     let json = unwrap_result_or_return!(result);
 
-    unwrap_result_or_return!(write_json(json, out_json));
+    unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
 }
 
@@ -1157,6 +1186,8 @@ pub unsafe extern "C" fn platform_wallet_contract_team_action_approve(
     catch_panic_to_code(
         "platform_wallet_contract_team_action_approve",
         PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed,
+        // The write may be broadcast before the panic: maybe sent, never retried.
+        Some(panicked_payment_class()),
         WRITE_PANIC_GUIDANCE,
         || unsafe {
             contract_team_action_approve_inner(
@@ -1220,7 +1251,7 @@ unsafe fn contract_team_action_approve_inner(
     let result = unwrap_option_or_return!(option);
     let json = unwrap_result_or_return!(result);
 
-    unwrap_result_or_return!(write_json(json, out_json));
+    unwrap_result_or_return!(write_paid_json(json, out_json));
     PlatformWalletFFIResult::ok()
 }
 
@@ -1804,12 +1835,18 @@ mod tests {
     }
 
     /// A result that cannot be written as JSON reads as a serialization
-    /// failure, not an unknown error.
+    /// failure with the handback class, not an unknown error.
     #[test]
     fn should_report_a_result_it_cannot_write_as_a_serialization_error() {
         let error = serde_json::from_str::<JsonValue>("{").expect_err("not JSON");
         let result = serialization_error("the removal record", error);
         assert_eq!(result.code, PlatformWalletFFIResultCode::ErrorSerialization);
+        // The moderation already went through: a handback failure.
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+        assert!(!result.retryable);
     }
 
     /// A deletion whose read proves the document absent reaches the host as

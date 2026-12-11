@@ -4,8 +4,12 @@
 use crate::config::{PlatformConfig, PlatformTestConfig};
 use crate::execution::check_tx::CheckTxLevel;
 use crate::execution::validation::state_transition::processor::emergency_switches::StateTransitionEmergencySwitchValidationV0;
+use crate::execution::validation::state_transition::state_transitions::test_helpers::{
+    create_dummy_serialized_action, setup_address_with_balance, TestAddressSigner,
+};
 use crate::execution::validation::state_transition::state_transitions::tests::{
     setup_identity_with_withdrawal_key_and_system_credits, setup_masternode_voting_identity,
+    setup_masternode_voting_identity_with_key_type,
 };
 use crate::platform_types::platform::Platform;
 use crate::platform_types::platform_state::{PlatformState, PlatformStateV0Methods};
@@ -18,26 +22,36 @@ use crate::test::helpers::fast_forward_to_block::fast_forward_to_block;
 use crate::test::helpers::setup::{TempPlatform, TestPlatformBuilder};
 use crate::test::helpers::state_mutation_guard::check_tx_at_all_levels;
 use assert_matches::assert_matches;
+use dpp::address_funds::{AddressFundsFeeStrategyStep, P2pqkhWitnessForm, PlatformAddress};
 use dpp::block::block_info::BlockInfo;
+use dpp::consensus::signature::SignatureError;
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::dash_to_credits;
 use dpp::dashcore::hashes::Hash;
-use dpp::dashcore::ProTxHash;
+use dpp::dashcore::{Network, PrivateKey, ProTxHash};
 use dpp::dashcore_rpc::dashcore_rpc_json::{MasternodeListItem, MasternodeType};
 use dpp::identifier::Identifier;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::core_script::CoreScript;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{IdentityPublicKey, KeyType, PartialIdentity};
+use dpp::identity::{IdentityPublicKey, KeyType, PartialIdentity, Purpose, SecurityLevel};
 use dpp::prelude::IdentityNonce;
 use dpp::serialization::PlatformSerializable;
+use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
+use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::methods::{
     IdentityCreditWithdrawalTransitionMethodsV0, PreferredKeyPurposeForSigningWithdrawal,
 };
 use dpp::state_transition::identity_credit_withdrawal_transition::IdentityCreditWithdrawalTransition;
+use dpp::state_transition::identity_topup_transition::methods::IdentityTopUpTransitionMethodsV0;
+use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
 use dpp::state_transition::masternode_vote_transition::methods::MasternodeVoteTransitionMethodsV0;
 use dpp::state_transition::masternode_vote_transition::MasternodeVoteTransition;
+use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
+use dpp::state_transition::shielded_transfer_transition::ShieldedTransferTransition;
 use dpp::state_transition::StateTransition;
+use dpp::tests::fixtures::instant_asset_lock_proof_fixture;
 use dpp::version::PlatformVersion;
 use dpp::voting::emergency_switch::{EmergencySwitch, EmergencySwitchFlip, EmergencySwitchStatus};
 use dpp::voting::vote_choices::yes_no_abstain_vote_choice::YesNoAbstainVoteChoice;
@@ -116,6 +130,36 @@ fn add_voters(
                     masternode.node_type = MasternodeType::Evo
                 });
             }
+            Voter {
+                pro_tx_hash,
+                signer,
+                voting_key,
+                nonce: 1,
+            }
+        })
+        .collect()
+}
+
+/// Adds `count` evonodes whose voting key is of `key_type`, at consecutive seeds.
+fn add_evonodes_voting_with_key_type(
+    platform: &mut TempPlatform<MockCoreRPCLike>,
+    count: u64,
+    key_type: KeyType,
+    start_seed: u64,
+) -> Vec<Voter> {
+    let platform_version = PlatformVersion::latest();
+    (start_seed..start_seed + count)
+        .map(|seed| {
+            let (pro_tx_hash, _identity, signer, voting_key) =
+                setup_masternode_voting_identity_with_key_type(
+                    platform,
+                    seed,
+                    key_type,
+                    platform_version,
+                );
+            change_masternode(platform, pro_tx_hash, |masternode| {
+                masternode.node_type = MasternodeType::Evo
+            });
             Voter {
                 pro_tx_hash,
                 signer,
@@ -756,6 +800,415 @@ async fn should_refuse_the_signer_of_a_gated_key_type_and_spare_the_votes_on_swi
             StateError::StateTransitionRefusedByEmergencySwitchError(error)
         )] if error.switch() == switch && error.paused_until_ms().is_none()
     );
+}
+
+/// A masternode vote signed with an ML_DSA_44 voting key verifies: check tx admits it at both
+/// levels and a block takes it. One whose signature the key did not make is refused unpaid.
+///
+/// The voter identities hold the key in the shape the system writes a voting key in (VOTING,
+/// HIGH, read only), and are listed under the hash the key is found by. That is a fixture for
+/// what a vote is checked against, not how a masternode comes to hold such a key.
+#[tokio::test]
+async fn should_take_a_vote_signed_with_an_ml_dsa_44_voting_key() {
+    let mut platform = setup_platform();
+    let mut evonodes = add_evonodes_voting_with_key_type(&mut platform, 4, KeyType::ML_DSA_44, 10);
+    let voting_key = &evonodes[0].voting_key;
+    assert_eq!(voting_key.key_type(), KeyType::ML_DSA_44);
+    assert_eq!(voting_key.purpose(), Purpose::VOTING);
+    assert_eq!(voting_key.security_level(), SecurityLevel::HIGH);
+    assert!(voting_key.read_only());
+    assert_eq!(voting_key.data().len(), 1312);
+
+    vote(&platform, &mut evonodes[0], SWITCH, true)
+        .await
+        .expect("expected the vote of an ML_DSA_44 voting key to be accepted");
+    start_block(&platform, START + 1000);
+    assert!(status(&platform, SWITCH).is_paused_at(START + 1000));
+
+    // The same evonode's next vote, signed with the seed of another key: the signature is a
+    // well formed ML-DSA-44 signature that its voting key did not make.
+    let mut forger = SimpleSigner::default();
+    forger.add_identity_public_key(evonodes[1].voting_key.clone(), [0xEE; 32]);
+    let forged = MasternodeVoteTransition::try_from_vote_with_signer(
+        Vote::EmergencySwitchVote(EmergencySwitchVote::new(SWITCH, true)),
+        &forger,
+        evonodes[1].pro_tx_hash,
+        &evonodes[1].voting_key,
+        evonodes[1].nonce,
+        PlatformVersion::latest(),
+        None,
+    )
+    .await
+    .expect("expected to make the vote transition");
+    assert_matches!(
+        process(
+            &platform,
+            forged
+                .serialize_to_bytes()
+                .expect("expected to serialize the vote")
+        ),
+        Err(UnpaidConsensusError(ConsensusError::SignatureError(
+            SignatureError::InvalidStateTransitionSignatureError(_)
+        )))
+    );
+}
+
+/// The switch of the ML_DSA_44 key type gates what a key of the type signs, a vote on a poll
+/// included, and spares a vote on an emergency switch, as the switch of every key type does:
+/// the exemption is for the kind of vote, whatever key signs it. So evonodes that vote with
+/// ML_DSA_44 keys can turn the key type off and still vote on the switches.
+#[tokio::test]
+async fn should_spare_a_switch_vote_signed_with_an_ml_dsa_44_key_while_the_key_type_is_off() {
+    let mut platform = setup_platform();
+    let mut evonodes = add_evonodes_voting_with_key_type(&mut platform, 4, KeyType::ML_DSA_44, 10);
+    let switch = EmergencySwitch::KeyTypeMlDsa44;
+
+    // Three of four turn the key type off, each vote signed with a key of that very type.
+    flip_all(&platform, &mut evonodes[0..3], switch).await;
+    start_block(&platform, START + 1000);
+    assert!(status(&platform, switch).is_off());
+    // The switch of ML_DSA_65, the other parameter set of the scheme, is untouched.
+    assert!(!status(&platform, EmergencySwitch::KeyTypeMlDsa65).is_off());
+
+    // A vote on an emergency switch is still taken.
+    vote(&platform, &mut evonodes[3], SWITCH, true)
+        .await
+        .expect("expected a vote on another switch to be accepted");
+
+    // A vote on a poll, signed with the same key, is refused by the switch, in check tx at
+    // both levels and when the switches are checked for a block.
+    let yes_no_vote = MasternodeVoteTransition::try_from_vote_with_signer(
+        Vote::YesNoVote(YesNoVote::V0(YesNoVoteV0 {
+            vote_poll_id: Identifier::new([9; 32]),
+            vote_choice: YesNoAbstainVoteChoice::Yes,
+        })),
+        &evonodes[3].signer,
+        evonodes[3].pro_tx_hash,
+        &evonodes[3].voting_key,
+        evonodes[3].nonce,
+        PlatformVersion::latest(),
+        None,
+    )
+    .await
+    .expect("expected to make the vote transition");
+    let serialized_vote = yes_no_vote
+        .serialize_to_bytes()
+        .expect("expected to serialize the vote");
+    for (level, result) in check_tx_at_all_levels(&platform, &serialized_vote) {
+        let result = result.expect("expected check tx to answer");
+        assert_matches!(
+            result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            )] if error.switch() == switch,
+            "check tx {level:?}"
+        );
+    }
+    assert_matches!(
+        refusal(process(&platform, serialized_vote)),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == switch && error.paused_until_ms().is_none()
+    );
+}
+
+/// A serialized transfer of a hundredth of a Dash from `input` to `output`.
+async fn spend(
+    signer: &TestAddressSigner,
+    input: PlatformAddress,
+    output: PlatformAddress,
+    nonce: u32,
+) -> Vec<u8> {
+    AddressFundsTransferTransitionV0::try_from_inputs_with_signer(
+        [(input, (nonce, dash_to_credits!(0.01)))].into(),
+        [(output, dash_to_credits!(0.01))].into(),
+        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+        signer,
+        0,
+        PlatformVersion::latest(),
+    )
+    .await
+    .expect("expected to make the transfer")
+    .serialize_to_bytes()
+    .expect("expected to serialize the transfer")
+}
+
+/// A spend from a `P2pqkh` address is gated by the switch of the key type that signs it, in
+/// both forms of its witness, and not by `PlatformAddressSpends`: stopping the ECDSA
+/// addresses stops a `P2pkh` spend and lets a `P2pqkh` one through.
+#[tokio::test]
+async fn should_gate_a_p2pqkh_spend_by_its_key_type_and_not_by_platform_address_spends() {
+    let mut platform = setup_platform();
+    let mut evonodes = add_voters(&mut platform, 4, true, 10);
+
+    let mut signer = TestAddressSigner::new();
+    let p2pkh = signer.add_p2pkh([1; 32]);
+    let p2pqkh = signer.add_p2pqkh([2; 32]);
+    let output = PlatformAddress::P2pqkh([9; 32]);
+    for address in [p2pkh, p2pqkh] {
+        setup_address_with_balance(&mut platform, address, 0, dash_to_credits!(1.0));
+    }
+    // One of four evonodes pauses the ECDSA addresses for an hour. The P2PKH spend is
+    // refused, and the P2PQKH spend, which stores its key on the way, goes through.
+    flip_all(
+        &platform,
+        &mut evonodes[0..1],
+        EmergencySwitch::PlatformAddressSpends,
+    )
+    .await;
+    start_block(&platform, START + 1000);
+    assert_matches!(
+        refusal(process(&platform, spend(&signer, p2pkh, output, 1).await)),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == EmergencySwitch::PlatformAddressSpends
+    );
+    signer.set_p2pqkh_witness_form(&p2pqkh, P2pqkhWitnessForm::CarriesPublicKeyToStore);
+    process(&platform, spend(&signer, p2pqkh, output, 1).await)
+        .expect("expected the P2PQKH spend to go through");
+
+    // The pause over, the P2PKH spend goes through. Then the key type is paused: both forms
+    // of the P2PQKH witness are refused, and the P2PKH spend still goes through.
+    start_block(&platform, START + 1000 + HOUR);
+    process(&platform, spend(&signer, p2pkh, output, 1).await)
+        .expect("expected the P2PKH spend to go through");
+    flip_all(
+        &platform,
+        &mut evonodes[1..2],
+        EmergencySwitch::KeyTypeMlDsa65,
+    )
+    .await;
+    start_block(&platform, START + 2 * HOUR);
+    for form in [
+        P2pqkhWitnessForm::CarriesPublicKey,
+        P2pqkhWitnessForm::UsesStoredPublicKey,
+    ] {
+        signer.set_p2pqkh_witness_form(&p2pqkh, form);
+        assert_matches!(
+            refusal(process(&platform, spend(&signer, p2pqkh, output, 2).await)),
+            StateError::StateTransitionRefusedByEmergencySwitchError(error)
+                if error.switch() == EmergencySwitch::KeyTypeMlDsa65,
+            "{form:?}"
+        );
+    }
+    process(&platform, spend(&signer, p2pkh, output, 2).await)
+        .expect("expected the P2PKH spend to go through");
+
+    // The pause over, the witness that leaves the key out is taken.
+    start_block(&platform, START + 3 * HOUR);
+    process(&platform, spend(&signer, p2pqkh, output, 2).await)
+        .expect("expected the P2PQKH spend to go through");
+}
+
+/// A spend from a `P2pqkh` address of an ML_DSA_65_ECDSA_P384 key is gated by the switch of
+/// that key type alone. The switch of ML_DSA_65, the scheme of one of its halves, stops the
+/// address of an ML-DSA-65 key and lets the composite one through, and the reverse.
+#[tokio::test]
+async fn should_gate_a_composite_p2pqkh_spend_by_the_switch_of_its_own_key_type() {
+    let mut platform = setup_platform();
+    let mut evonodes = add_voters(&mut platform, 4, true, 10);
+
+    let mut signer = TestAddressSigner::new();
+    let ml_dsa_65 = signer.add_p2pqkh([1; 32]);
+    let composite = signer.add_p2pqkh_of_key_type(KeyType::ML_DSA_65_ECDSA_P384, [2; 32]);
+    let output = PlatformAddress::P2pqkh([9; 32]);
+    for address in [ml_dsa_65, composite] {
+        setup_address_with_balance(&mut platform, address, 0, dash_to_credits!(1.0));
+    }
+
+    // One of four evonodes pauses ML_DSA_65 for an hour.
+    flip_all(
+        &platform,
+        &mut evonodes[0..1],
+        EmergencySwitch::KeyTypeMlDsa65,
+    )
+    .await;
+    start_block(&platform, START + 1000);
+    assert_matches!(
+        refusal(process(&platform, spend(&signer, ml_dsa_65, output, 1).await)),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == EmergencySwitch::KeyTypeMlDsa65
+    );
+    signer.set_p2pqkh_witness_form(&composite, P2pqkhWitnessForm::CarriesPublicKeyToStore);
+    process(&platform, spend(&signer, composite, output, 1).await)
+        .expect("expected the composite spend to go through");
+
+    // The pause over, another evonode pauses the composite key type: both forms of its
+    // witness are refused, and the ML-DSA-65 address spends.
+    start_block(&platform, START + 1000 + HOUR);
+    flip_all(
+        &platform,
+        &mut evonodes[1..2],
+        EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
+    )
+    .await;
+    start_block(&platform, START + 2 * HOUR);
+    for form in [
+        P2pqkhWitnessForm::CarriesPublicKey,
+        P2pqkhWitnessForm::UsesStoredPublicKey,
+    ] {
+        signer.set_p2pqkh_witness_form(&composite, form);
+        assert_matches!(
+            refusal(process(&platform, spend(&signer, composite, output, 2).await)),
+            StateError::StateTransitionRefusedByEmergencySwitchError(error)
+                if error.switch() == EmergencySwitch::KeyTypeMlDsa65EcdsaP384,
+            "{form:?}"
+        );
+    }
+    process(&platform, spend(&signer, ml_dsa_65, output, 1).await)
+        .expect("expected the ML-DSA-65 spend to go through");
+
+    // The pause over, the witness that leaves the composite key out is taken.
+    start_block(&platform, START + 3 * HOUR);
+    process(&platform, spend(&signer, composite, output, 2).await)
+        .expect("expected the composite spend to go through");
+}
+
+#[tokio::test]
+async fn should_refuse_a_shielded_transition_while_the_shielded_pools_switch_is_paused() {
+    let platform_version = PlatformVersion::latest();
+    let mut platform = setup_platform();
+    let mut evonodes = add_voters(&mut platform, 4, true, 10);
+    let switch = EmergencySwitch::ShieldedPools;
+
+    // A shielded transfer of the right shape that pays the fee of its one action, with a
+    // proof that proves nothing.
+    let shielded_transfer = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
+        ShieldedTransferTransitionV0 {
+            actions: vec![create_dummy_serialized_action()],
+            value_balance: dpp::shielded::compute_minimum_shielded_fee(1, platform_version)
+                .expect("expected the minimum shielded fee"),
+            anchor: [42; 32],
+            proof: vec![0; 100],
+            binding_signature: [0; 64],
+        },
+    ))
+    .serialize_to_bytes()
+    .expect("expected to serialize the shielded transfer");
+    let refused_by_the_switch = |result: &Result<(), StateTransitionExecutionResult>| {
+        matches!(
+            result,
+            Err(UnpaidConsensusError(ConsensusError::StateError(
+                StateError::StateTransitionRefusedByEmergencySwitchError(_)
+            )))
+        )
+    };
+
+    // Before anyone flips the switch the transfer reaches the pool's own checks, and those
+    // refuse it.
+    let before = process(&platform, shielded_transfer.clone());
+    assert!(before.is_err());
+    assert!(!refused_by_the_switch(&before), "{before:?}");
+
+    // One of four evonodes pauses the shielded pools for an hour. The switch refuses the
+    // transfer, in check tx and in a block, before anything of its bundle is verified.
+    flip_all(&platform, &mut evonodes[0..1], switch).await;
+    let paused_at = START + 1000;
+    start_block(&platform, paused_at);
+    for (level, result) in check_tx_at_all_levels(&platform, &shielded_transfer) {
+        let result = result.expect("expected check tx to answer");
+        assert_matches!(
+            result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            )] if error.switch() == switch,
+            "check tx {level:?}"
+        );
+    }
+    assert_matches!(
+        refusal(process(&platform, shielded_transfer.clone())),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == switch && error.paused_until_ms() == Some(paused_at + HOUR)
+    );
+    // The other switches stand where they stood.
+    assert_eq!(status(&platform, SWITCH), EmergencySwitchStatus::default());
+
+    // The pause over, the transfer reaches the pool's own checks again.
+    start_block(&platform, paused_at + HOUR);
+    let after = process(&platform, shielded_transfer);
+    assert!(after.is_err());
+    assert!(!refused_by_the_switch(&after), "{after:?}");
+}
+
+#[tokio::test]
+async fn should_refuse_an_asset_lock_while_asset_lock_funding_is_paused_and_leave_it_unused() {
+    let platform_version = PlatformVersion::latest();
+    let mut platform = setup_platform();
+    let mut evonodes = add_voters(&mut platform, 4, true, 10);
+    let switch = EmergencySwitch::AssetLockFunding;
+    let mut rng = StdRng::seed_from_u64(567);
+    let (identity, _, _, _) = setup_identity_with_withdrawal_key_and_system_credits(
+        &mut platform,
+        77,
+        KeyType::ECDSA_SECP256K1,
+        dash_to_credits!(0.5),
+    );
+    // A top up of the identity from an asset lock of its own, claimed with the lock's
+    // one-time key.
+    let top_up = |rng: &mut StdRng| {
+        let (_, one_time_private_key) = KeyType::ECDSA_SECP256K1
+            .random_public_and_private_key_data(rng, platform_version)
+            .expect("expected a one-time key");
+        let asset_lock_proof = instant_asset_lock_proof_fixture(
+            Some(
+                PrivateKey::from_byte_array(&one_time_private_key, Network::Testnet)
+                    .expect("expected a private key"),
+            ),
+            None,
+        );
+        IdentityTopUpTransition::try_from_identity_with_private_key(
+            &identity,
+            asset_lock_proof,
+            one_time_private_key.as_slice(),
+            0,
+            platform_version,
+            None,
+        )
+        .expect("expected an identity top up transition")
+        .serialize_to_bytes()
+        .expect("expected to serialize the top up")
+    };
+    let balance = |platform: &TempPlatform<MockCoreRPCLike>| {
+        platform
+            .drive
+            .fetch_identity_balance(identity.id().into_buffer(), None, platform_version)
+            .expect("expected to read the balance")
+            .expect("expected the identity to have a balance")
+    };
+
+    // Before anyone flips the switch an asset lock tops the identity up.
+    let balance_at_start = balance(&platform);
+    process(&platform, top_up(&mut rng)).expect("expected the top up to be accepted");
+    let balance_after_first = balance(&platform);
+    assert!(balance_after_first > balance_at_start);
+
+    // One of four evonodes pauses funding from Core for an hour. The switch refuses a top up
+    // from another asset lock, in check tx and in a block, and nothing is credited.
+    flip_all(&platform, &mut evonodes[0..1], switch).await;
+    let paused_at = START + 1000;
+    start_block(&platform, paused_at);
+    let refused_top_up = top_up(&mut rng);
+    for (level, result) in check_tx_at_all_levels(&platform, &refused_top_up) {
+        let result = result.expect("expected check tx to answer");
+        assert_matches!(
+            result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            )] if error.switch() == switch,
+            "check tx {level:?}"
+        );
+    }
+    assert_matches!(
+        refusal(process(&platform, refused_top_up.clone())),
+        StateError::StateTransitionRefusedByEmergencySwitchError(error)
+            if error.switch() == switch && error.paused_until_ms() == Some(paused_at + HOUR)
+    );
+    assert_eq!(balance(&platform), balance_after_first);
+    // Transfers to Core are another switch, and it stands where it stood.
+    assert_eq!(status(&platform, SWITCH), EmergencySwitchStatus::default());
+
+    // The pause over, the same top up goes through: the refusal did not use its asset lock.
+    start_block(&platform, paused_at + HOUR);
+    process(&platform, refused_top_up).expect("expected the top up to be accepted");
+    assert!(balance(&platform) > balance_after_first);
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 mod factory_utils;
 pub mod identity_facade;
 mod identity_factory;
+mod identity_keys;
 mod identity_public_key;
 // mod validation;
 //
@@ -19,6 +20,7 @@ mod identity_public_key;
 // use crate::utils::{to_vec_of_serde_values, IntoWasm, WithJsError};
 // use crate::MetadataWasm;
 // use crate::{utils, with_js_error};
+pub use identity_keys::*;
 pub use identity_public_key::*;
 //
 // use crate::buffer::Buffer;

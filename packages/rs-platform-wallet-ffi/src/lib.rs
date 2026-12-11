@@ -32,6 +32,7 @@ pub mod derivation;
 pub mod derive_and_persist_callbacks;
 pub mod derive_connect_key;
 pub mod derive_identity_key_at_slot;
+pub mod derive_identity_key_of_type;
 pub mod document;
 pub mod dpns;
 pub mod dpns_marketplace;
@@ -49,6 +50,7 @@ pub mod identity_keys_from_mnemonic;
 pub mod identity_loading;
 pub mod identity_manager;
 pub mod identity_persistence;
+pub mod identity_private_key_match;
 pub mod identity_registration;
 pub mod identity_registration_funded_with_signer;
 pub mod identity_registration_with_signer;
@@ -68,10 +70,12 @@ pub mod manager_diagnostics;
 pub mod masternode_locator;
 pub mod masternode_update_registrar;
 pub mod masternode_update_service;
+pub mod masternode_vote;
 pub mod masternode_withdrawal;
 pub mod memory_explorer;
 pub mod mnemonic_words;
 pub mod multiple_choice_proposal;
+pub mod new_identity_keys;
 pub mod outpoint_locks;
 pub mod parse_state_transition;
 pub mod persistence;
@@ -94,10 +98,15 @@ pub mod shielded_sync;
 #[cfg(feature = "shielded")]
 pub mod shielded_tip;
 #[cfg(feature = "shielded")]
+pub mod shielded_token_deposit;
+#[cfg(feature = "shielded")]
+pub mod shielded_token_identity_spend;
+#[cfg(feature = "shielded")]
 pub mod shielded_token_pools;
 pub mod shielded_types;
 #[cfg(feature = "shielded")]
 pub mod shielded_wallet_drain;
+pub mod sign_with_identity_key_at_path;
 pub mod sign_with_mnemonic_resolver;
 pub mod spv;
 #[cfg(test)]
@@ -138,6 +147,7 @@ pub use derivation::*;
 pub use derive_and_persist_callbacks::*;
 pub use derive_connect_key::*;
 pub use derive_identity_key_at_slot::*;
+pub use derive_identity_key_of_type::*;
 pub use document::*;
 pub use dpns::*;
 pub use dpns_marketplace::*;
@@ -154,6 +164,7 @@ pub use identity_keys_from_mnemonic::*;
 pub use identity_loading::*;
 pub use identity_manager::*;
 pub use identity_persistence::*;
+pub use identity_private_key_match::*;
 pub use identity_registration::*;
 pub use identity_registration_funded_with_signer::*;
 pub use identity_registration_with_signer::*;
@@ -173,6 +184,7 @@ pub use manager_diagnostics::*;
 pub use memory_explorer::*;
 pub use mnemonic_words::*;
 pub use multiple_choice_proposal::*;
+pub use new_identity_keys::*;
 pub use outpoint_locks::*;
 pub use persistence::*;
 pub use platform_address_sync::*;
@@ -191,10 +203,15 @@ pub use shielded_sync::*;
 #[cfg(feature = "shielded")]
 pub use shielded_tip::*;
 #[cfg(feature = "shielded")]
+pub use shielded_token_deposit::*;
+#[cfg(feature = "shielded")]
+pub use shielded_token_identity_spend::*;
+#[cfg(feature = "shielded")]
 pub use shielded_token_pools::*;
 pub use shielded_types::*;
 #[cfg(feature = "shielded")]
 pub use shielded_wallet_drain::*;
+pub use sign_with_identity_key_at_path::*;
 pub use sign_with_mnemonic_resolver::*;
 pub use spv::*;
 pub use token_persistence::*;

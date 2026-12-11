@@ -13,6 +13,7 @@ use crate::common;
 use common::{ensure_wallet_meta, fresh_persister, fresh_recovery_persister, wid};
 use dashcore::Txid;
 use dpp::identity::accessors::IdentityGettersV0;
+use key_wallet::bip32::ChildIndex;
 use platform_wallet::changeset::{
     AccountRegistrationEntry, CoreChangeSet, IdentityEntry, PersistenceError,
     PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
@@ -126,7 +127,7 @@ fn confirmed_record() -> key_wallet::managed_account::transaction_record::Transa
             special_transaction_payload: None,
         },
         AccountType::Standard {
-            index: 0,
+            index: ChildIndex::ZERO,
             standard_account_type: StandardAccountType::BIP44Account,
         },
         TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -161,7 +162,7 @@ fn seed_registered_wallet(
     )
     .expect("test wallet");
     let info = ManagedWalletInfo::from_wallet(&wallet, 1);
-    let address = info.accounts.standard_bip44_accounts[&0]
+    let address = info.accounts.standard_bip44_accounts[&ChildIndex::ZERO]
         .managed_account_type()
         .address_pools()
         .into_iter()
@@ -396,9 +397,13 @@ fn account_registration_drift_is_strictly_fatal_and_recovery_drops_only_that_row
         .wallet
         .accounts
         .standard_bip32_accounts
-        .contains_key(&0));
-    assert!(loaded.wallet.accounts.coinjoin_accounts.contains_key(&0));
-    let fallback = &loaded.wallet_info.accounts.standard_bip32_accounts[&0];
+        .contains_key(&ChildIndex::ZERO));
+    assert!(loaded
+        .wallet
+        .accounts
+        .coinjoin_accounts
+        .contains_key(&ChildIndex::ZERO));
+    let fallback = &loaded.wallet_info.accounts.standard_bip32_accounts[&ChildIndex::ZERO];
     assert!(fallback.utxos.contains_key(&outpoint));
     assert_eq!(fallback.balance.total(), 7_000);
     assert_eq!(loaded.wallet_info.balance.total(), 7_000);
@@ -878,6 +883,51 @@ fn used_address_owner_conflict_is_tolerated_in_recovery() {
 
     persister.load().expect("recovery must complete the load");
     assert_only_site(&persister, LoadSite::UsedAddressOwnerConflict, 1);
+}
+
+/// The conflicting address and its owning accounts stay out of the error
+/// text and the log, under either policy.
+#[test]
+#[tracing_test::traced_test]
+fn used_address_owner_conflict_does_not_reveal_the_address_or_its_accounts() {
+    let address = dashcore::Address::new(
+        dashcore::Network::Testnet,
+        dashcore::address::Payload::PubkeyHash(dashcore::PubkeyHash::from_byte_array([0x3Cu8; 20])),
+    )
+    .to_string();
+    let withheld = [
+        address.as_str(),
+        &"3c".repeat(20),
+        "standard_bip44[0]",
+        "standard_bip44[1]",
+    ];
+
+    let wallet = wid(0x32);
+    let (persister, _tmp, _path) = fresh_persister();
+    seed_conflicting_used_address_owner(&persister, &wallet);
+    let err = typed(persister.load().expect_err("strict load fails"));
+    assert!(matches!(
+        err,
+        WalletStorageError::UsedAddressOwnerConflict { .. }
+    ));
+    let display = err.to_string();
+    for secret in withheld {
+        assert!(!display.contains(secret), "error names {secret}: {display}");
+    }
+
+    let recovery_wallet = wid(0x33);
+    let (recovery, _tmp, _path) = fresh_recovery_persister(|strict| {
+        seed_conflicting_used_address_owner(strict, &recovery_wallet)
+    });
+    recovery.load().expect("recovery must complete the load");
+
+    assert!(
+        logs_contain("used_address_owner_conflict"),
+        "the conflict must still be logged"
+    );
+    for secret in withheld {
+        assert!(!logs_contain(secret), "must not be logged: {secret}");
+    }
 }
 
 // ── (g) unowned identity carrying a registration index ──────────────────
@@ -1444,6 +1494,7 @@ fn a_torn_contact_blob_costs_the_contact_not_the_wallet() {
                 auto_accept_proof: None,
                 core_height_created_at: 0,
                 created_at: 0,
+                encrypted_shielded_address: None,
             },
         };
         let readable = dpp::prelude::Identifier::from([0x71; 32]);
@@ -1464,10 +1515,10 @@ fn a_torn_contact_blob_costs_the_contact_not_the_wallet() {
 
         let conn = strict.lock_conn_for_test();
         conn.execute(
-            "UPDATE contacts SET outgoing_request = X'00' WHERE contact_id = ?1",
+            "UPDATE contacts SET outgoing_sender_id = X'00' WHERE contact_id = ?1",
             params![torn.as_slice()],
         )
-        .expect("tear one request blob");
+        .expect("tear one request column");
     });
 
     let state = persister

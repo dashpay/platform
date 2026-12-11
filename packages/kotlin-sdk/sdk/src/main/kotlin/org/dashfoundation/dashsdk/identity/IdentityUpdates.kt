@@ -20,6 +20,95 @@ enum class KeyType(val ffiValue: Int) {
     ECDSA_HASH160(2),
     BIP13_SCRIPT_HASH(3),
     EDDSA_25519_HASH160(4),
+
+    /**
+     * Post-quantum ML-DSA-65 signing key (FIPS 204), from protocol version 16.
+     * Its private key is a 32-byte seed. The wallet derives it from its seed
+     * (Rust's hardened tree) and signs with the stored private key, through
+     * Rust.
+     */
+    ML_DSA_65(5),
+
+    /**
+     * Post-quantum ML-KEM-768 key to encrypt to (FIPS 203), from protocol
+     * version 16. Its data is the 1,184-byte encapsulation key and its
+     * private key the 64-byte seed. It signs nothing and is registered for
+     * ENCRYPTION or DECRYPTION only. The wallet derives it from its seed
+     * (Rust's hardened tree) and stores its private key.
+     */
+    ML_KEM_768(6),
+
+    /**
+     * Post-quantum ML-KEM-1024 key to encrypt to (FIPS 203), from protocol
+     * version 16. Its data is the 1,568-byte encapsulation key and its
+     * private key the 64-byte seed. Same rules as [ML_KEM_768].
+     */
+    ML_KEM_1024(7),
+
+    /**
+     * Post-quantum SLH-DSA-SHA2-128s signing key (FIPS 205, hash-based), from
+     * protocol version 16. Its data is the 32-byte public key and each of its
+     * signatures is 7,856 bytes. The wallet derives it from its seed (Rust's
+     * hardened tree) and signs with the stored private key (its 32-byte
+     * seed), through Rust.
+     */
+    SLH_DSA_SHA2_128S(8),
+
+    /**
+     * The hashed form of [ML_DSA_65], from protocol version 16. Its data is
+     * the 32-byte SHA-256 of the 1,952-byte ML-DSA-65 public key, and a
+     * signature carries the public key in front of the signature, 5,261 bytes.
+     * The wallet derives it from its seed (Rust's hardened tree) and signs
+     * with the stored private key (the seed of the ML-DSA-65 key pair),
+     * through Rust.
+     */
+    ML_DSA_65_HASH256(9),
+
+    /**
+     * ECDSA on NIST P-384 with SHA-384, from protocol version 16, an
+     * AUTHENTICATION key only. Its data is the 49-byte compressed public key,
+     * its private key the 48-byte scalar, and each of its signatures is
+     * 96 bytes (`r || s`). The wallet derives it from its seed and stores its
+     * private key, but does not sign with this type yet.
+     */
+    ECDSA_P384(10),
+
+    /**
+     * Post-quantum composite of [ML_DSA_65] and [ECDSA_P384] (RFC 10073), from
+     * protocol version 16; a signature is valid only when both halves verify.
+     * Allowed wherever [ML_DSA_65] is: every signing purpose and security
+     * level, MASTER included, never ENCRYPTION or DECRYPTION. Its data is the
+     * 2,001-byte public key (the 1,952-byte ML-DSA-65 key, then the 49-byte
+     * compressed P-384 point), its private key 80 bytes (the 32-byte ML-DSA-65
+     * seed, then the 48-byte P-384 scalar), and each of its signatures is
+     * 3,405 bytes. The wallet derives it from its seed and stores its private
+     * key, but does not sign with this type yet.
+     */
+    ML_DSA_65_ECDSA_P384(11),
+
+    /**
+     * Post-quantum ML-DSA-44 signing key (FIPS 204), the smaller parameter set
+     * beside [ML_DSA_65], from protocol version 16. Allowed wherever
+     * [ML_DSA_65] is. Its data is the 1,312-byte public key, its private key
+     * a 32-byte seed, and each of its signatures is 2,420 bytes. The wallet
+     * derives it from its seed (Rust's hardened tree) and signs with the
+     * stored private key, through Rust.
+     */
+    ML_DSA_44(12),
+
+    /**
+     * Post-quantum composite key to encrypt to, of ML-KEM-768 and a P-384 key
+     * exchange (`id-MLKEM768-ECDH-P384-SHA3-256` of the IETF Composite ML-KEM
+     * specification), from protocol version 16; the secret it shares stays
+     * hidden while either scheme holds. Its data is 1,233 bytes (the
+     * 1,184-byte ML-KEM-768 encapsulation key, then the 49-byte compressed
+     * P-384 point) and its private key 112 bytes (the 64-byte ML-KEM seed,
+     * then the 48-byte P-384 scalar). Same rules as [ML_KEM_768]: it signs
+     * nothing and is registered for ENCRYPTION or DECRYPTION only. The wallet
+     * derives it from its seed (Rust's hardened tree) and stores its private
+     * key.
+     */
+    ML_KEM_768_ECDH_P384(13),
 }
 
 /**

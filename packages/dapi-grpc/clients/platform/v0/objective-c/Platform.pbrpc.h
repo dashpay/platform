@@ -22,6 +22,8 @@
 @class GetAddressesBranchStateResponse;
 @class GetAddressesInfosRequest;
 @class GetAddressesInfosResponse;
+@class GetAddressesPublicKeysRequest;
+@class GetAddressesPublicKeysResponse;
 @class GetAddressesTrunkStateRequest;
 @class GetAddressesTrunkStateResponse;
 @class GetBlocksRequest;
@@ -172,6 +174,8 @@
 @class GetVotePollsByEndDateResponse;
 @class GetYesNoVotePollStateRequest;
 @class GetYesNoVotePollStateResponse;
+@class SubscribeToStateTransitionsRequest;
+@class SubscribeToStateTransitionsResponse;
 @class WaitForStateTransitionResultRequest;
 @class WaitForStateTransitionResultResponse;
 
@@ -519,6 +523,14 @@ NS_ASSUME_NONNULL_BEGIN
 
 - (GRPCUnaryProtoCall *)getAddressesInfosWithMessage:(GetAddressesInfosRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
+#pragma mark getAddressesPublicKeys(GetAddressesPublicKeysRequest) returns (GetAddressesPublicKeysResponse)
+
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ */
+- (GRPCUnaryProtoCall *)getAddressesPublicKeysWithMessage:(GetAddressesPublicKeysRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
 #pragma mark getAddressesTrunkState(GetAddressesTrunkStateRequest) returns (GetAddressesTrunkStateResponse)
 
 - (GRPCUnaryProtoCall *)getAddressesTrunkStateWithMessage:(GetAddressesTrunkStateRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
@@ -579,6 +591,16 @@ NS_ASSUME_NONNULL_BEGIN
  * syncing a chain: the gateway allows each IP very few of these requests.
  */
 - (GRPCUnaryProtoCall *)getBlocksWithMessage:(GetBlocksRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
+
+#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ */
+- (GRPCUnaryProtoCall *)subscribeToStateTransitionsWithMessage:(SubscribeToStateTransitionsRequest *)message responseHandler:(id<GRPCProtoResponseHandler>)handler callOptions:(GRPCCallOptions *_Nullable)callOptions;
 
 @end
 
@@ -1198,6 +1220,25 @@ NS_ASSUME_NONNULL_BEGIN
 - (GRPCProtoCall *)RPCTogetAddressesInfosWithRequest:(GetAddressesInfosRequest *)request handler:(void(^)(GetAddressesInfosResponse *_Nullable response, NSError *_Nullable error))handler;
 
 
+#pragma mark getAddressesPublicKeys(GetAddressesPublicKeysRequest) returns (GetAddressesPublicKeysResponse)
+
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)getAddressesPublicKeysWithRequest:(GetAddressesPublicKeysRequest *)request handler:(void(^)(GetAddressesPublicKeysResponse *_Nullable response, NSError *_Nullable error))handler;
+
+/**
+ * The public key each of some P2PQKH platform addresses has stored, so a
+ * spend can carry a short witness (protocol version 16 and later)
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTogetAddressesPublicKeysWithRequest:(GetAddressesPublicKeysRequest *)request handler:(void(^)(GetAddressesPublicKeysResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
 #pragma mark getAddressesTrunkState(GetAddressesTrunkStateRequest) returns (GetAddressesTrunkStateResponse)
 
 - (void)getAddressesTrunkStateWithRequest:(GetAddressesTrunkStateRequest *)request handler:(void(^)(GetAddressesTrunkStateResponse *_Nullable response, NSError *_Nullable error))handler;
@@ -1313,6 +1354,29 @@ NS_ASSUME_NONNULL_BEGIN
  * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
  */
 - (GRPCProtoCall *)RPCTogetBlocksWithRequest:(GetBlocksRequest *)request handler:(void(^)(GetBlocksResponse *_Nullable response, NSError *_Nullable error))handler;
+
+
+#pragma mark subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse)
+
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (void)subscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
+
+/**
+ * Streams every committed, successfully executed state transition that matches
+ * one of the request's filters, block by block, from a chosen height onward.
+ * Served by DAPI from the Tenderdash block store; see
+ * `SubscribeToStateTransitionsResponse` for the stream contract.
+ *
+ * This method belongs to a set of APIs that have been deprecated. Using the v2 API is recommended.
+ */
+- (GRPCProtoCall *)RPCTosubscribeToStateTransitionsWithRequest:(SubscribeToStateTransitionsRequest *)request eventHandler:(void(^)(BOOL done, SubscribeToStateTransitionsResponse *_Nullable response, NSError *_Nullable error))eventHandler;
 
 
 @end

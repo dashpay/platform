@@ -12,6 +12,7 @@ use crate::{request_settings::AppliedRequestSettings, RequestSettings, Uri};
 use dapi_grpc::core::v0::{self as core_proto};
 use dapi_grpc::platform::v0::{self as platform_proto};
 use dapi_grpc::tonic::{IntoRequest, Streaming};
+use dapi_grpc::MAX_DAPI_RESPONSE_BYTES;
 use futures::{future::BoxFuture, FutureExt, TryFutureExt};
 
 impl TransportClient for PlatformGrpcClient {
@@ -177,6 +178,27 @@ pub fn older_query_version_refusal(
 /// The text comes from tonic 0.14's `codec::decode`; re-check it on tonic upgrades.
 const DECOMPRESS_LIMIT_ERROR: &str = "Error decompressing: size limit";
 
+/// Start of the status tonic returns when an uncompressed message is longer than the
+/// `max_decoding_message_size` of whoever decodes it. The text comes from tonic 0.14's
+/// `codec::decode`; re-check it on tonic upgrades.
+const DECODE_LIMIT_ERROR: &str = "Error, decoded message length too large";
+
+/// Whether `status` is tonic's refusal of a message over a size limit, met while decoding or
+/// decompressing it.
+///
+/// The status does not say who decoded: this client reading the response, or an endpoint on
+/// the way reading the request or a response from further up, whose status is passed on as
+/// it is. So a larger limit on this client does not always get an answer. A request with a
+/// smaller answer does, wherever the response was too large.
+pub fn exceeds_message_size_limit(status: &dapi_grpc::tonic::Status) -> bool {
+    use dapi_grpc::tonic::Code::{OutOfRange, ResourceExhausted};
+    match status.code() {
+        OutOfRange => status.message().starts_with(DECODE_LIMIT_ERROR),
+        ResourceExhausted => status.message().starts_with(DECOMPRESS_LIMIT_ERROR),
+        _ => false,
+    }
+}
+
 impl CanRetry for dapi_grpc::tonic::Status {
     fn can_retry(&self) -> bool {
         // A failing SOCKS5 proxy fails every node alike: retrying elsewhere
@@ -322,6 +344,9 @@ impl CanRetry for dapi_grpc::tonic::Status {
 /// This will generate an implementation of the `TransportRequest` trait for `MyRequestType`
 /// that uses `MyClientType` to execute the `my_method` method, with the specified `my_settings`.
 ///
+/// A request type must have a `version` field, which the generated `lacks_version` reads, unless
+/// the invocation starts with `sent_without_version;`.
+///
 /// The generated implementation will:
 /// - Define the associated types `Client` and `Response`.
 /// - Set the `SETTINGS_OVERRIDES` constant to the provided settings.
@@ -330,17 +355,28 @@ impl CanRetry for dapi_grpc::tonic::Status {
 macro_rules! impl_transport_request_grpc {
     // `names_nothing: |request| ...;` gives the request's `TransportRequest::names_nothing`.
     (names_nothing: $names_nothing:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
-        impl_transport_request_grpc!(@impl $names_nothing; |_| None; $request, $response, $client, $settings, $($method)+);
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); $names_nothing; |_| None; $request, $response, $client, $settings, $($method)+);
     };
     // `needs_protocol_version: |request| ...;` gives the request's
     // `TransportRequest::needs_protocol_version`.
     (needs_protocol_version: $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
-        impl_transport_request_grpc!(@impl |_| None; $needs_protocol_version; $request, $response, $client, $settings, $($method)+);
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); |_| None; $needs_protocol_version; $request, $response, $client, $settings, $($method)+);
+    };
+    // Both, in this order.
+    (names_nothing: $names_nothing:expr; needs_protocol_version: $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); $names_nothing; $needs_protocol_version; $request, $response, $client, $settings, $($method)+);
+    };
+    // `sent_without_version;` marks a request that is sent as it is when it carries no
+    // version: its message declares none, or nodes serve it without one. Every other request
+    // must have a `version` field, and is refused without it
+    // (`TransportRequest::lacks_version`).
+    (sent_without_version; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
+        impl_transport_request_grpc!(@impl |_| false; |_| None; |_| None; $request, $response, $client, $settings, $($method)+);
     };
     ($request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
-        impl_transport_request_grpc!(@impl |_| None; |_| None; $request, $response, $client, $settings, $($method)+);
+        impl_transport_request_grpc!(@impl |request| request.version.is_none(); |_| None; |_| None; $request, $response, $client, $settings, $($method)+);
     };
-    (@impl $names_nothing:expr; $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
+    (@impl $lacks_version:expr; $names_nothing:expr; $needs_protocol_version:expr; $request:ty, $response:ty, $client:ty, $settings:expr, $($method:tt)+) => {
         impl TransportRequest for $request {
             type Client = $client;
 
@@ -350,6 +386,11 @@ macro_rules! impl_transport_request_grpc {
 
             fn method_name(&self) -> &'static str {
                 stringify!($($method)+)
+            }
+
+            fn lacks_version(&self) -> bool {
+                let lacks_version: fn(&$request) -> bool = $lacks_version;
+                lacks_version(self)
             }
 
             fn names_nothing(&self) -> Option<&'static str> {
@@ -415,6 +456,13 @@ const STREAMING_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 const LARGE_RESPONSE_TIMEOUT: Duration = Duration::from_secs(5 * 60);
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned. V1 is answered with
+        // the keys the request selects, at most 100, where V0 is answered with every key:
+        // an answer to V0 can pass tonic's default of 4 MiB, which refuses it.
+        Some(platform_proto::get_identity_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_identity_request::Version::V0(_)) | None => None,
+    };
     platform_proto::GetIdentityRequest,
     platform_proto::GetIdentityResponse,
     PlatformGrpcClient,
@@ -429,7 +477,16 @@ impl_transport_request_grpc!(
     platform_proto::GetDocumentsRequest,
     platform_proto::GetDocumentsResponse,
     PlatformGrpcClient,
-    RequestSettings::default(),
+    RequestSettings {
+        // A page holds up to 100 documents, and from protocol version 16 one document can
+        // take more than the 65,535 bytes of the transition that wrote it (a moderator's field
+        // change adds to what its owner wrote), so a page can pass tonic's default of 4 MiB.
+        // DAPI answers with at most `MAX_DAPI_RESPONSE_BYTES` (32 MiB), and so much takes the
+        // timeout of a large response on a slow link.
+        max_decoding_message_size: Some(MAX_DAPI_RESPONSE_BYTES),
+        timeout: Some(LARGE_RESPONSE_TIMEOUT),
+        ..RequestSettings::default()
+    },
     get_documents
 );
 
@@ -658,6 +715,11 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned.
+        Some(platform_proto::get_identity_by_public_key_hash_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_identity_by_public_key_hash_request::Version::V0(_)) | None => None,
+    };
     platform_proto::GetIdentityByPublicKeyHashRequest,
     platform_proto::GetIdentityByPublicKeyHashResponse,
     PlatformGrpcClient,
@@ -742,6 +804,11 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    needs_protocol_version: |request| match &request.version {
+        // A node before protocol 16 refuses V1, which gets it banned.
+        Some(platform_proto::get_identity_keys_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_2),
+        Some(platform_proto::get_identity_keys_request::Version::V0(_)) | None => None,
+    };
     platform_proto::GetIdentityKeysRequest,
     platform_proto::GetIdentityKeysResponse,
     PlatformGrpcClient,
@@ -1079,9 +1146,29 @@ impl_transport_request_grpc!(
     get_shielded_nullifiers
 );
 
+// rpc subscribeToStateTransitions(SubscribeToStateTransitionsRequest) returns (stream SubscribeToStateTransitionsResponse);
+impl_transport_request_grpc!(
+    // A 5.1 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::SubscribeToStateTransitionsRequest,
+    Streaming<platform_proto::SubscribeToStateTransitionsResponse>,
+    PlatformGrpcClient,
+    RequestSettings {
+        timeout: Some(STREAMING_TIMEOUT),
+        // A node admits a bounded number of streams, in all and from one source. One that has
+        // no room for another still serves every other request, so it is not banned for it.
+        // A node that fails in any other way is still banned.
+        ban_busy_address: Some(false),
+        ..RequestSettings::default()
+    },
+    subscribe_to_state_transitions
+);
+
 // Link to each core gRPC request what client and method to use:
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::GetTransactionRequest,
     core_proto::GetTransactionResponse,
     CoreGrpcClient,
@@ -1090,6 +1177,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::GetBlockRequest,
     core_proto::GetBlockResponse,
     CoreGrpcClient,
@@ -1098,6 +1187,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::GetBlockchainStatusRequest,
     core_proto::GetBlockchainStatusResponse,
     CoreGrpcClient,
@@ -1106,6 +1197,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::BroadcastTransactionRequest,
     core_proto::BroadcastTransactionResponse,
     CoreGrpcClient,
@@ -1114,6 +1207,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::TransactionsWithProofsRequest,
     Streaming<core_proto::TransactionsWithProofsResponse>,
     CoreGrpcClient,
@@ -1129,6 +1224,8 @@ impl_transport_request_grpc!(
 );
 
 impl_transport_request_grpc!(
+    // A Core request's message declares no version.
+    sent_without_version;
     core_proto::MasternodeListRequest,
     Streaming<core_proto::MasternodeListResponse>,
     CoreGrpcClient,
@@ -1141,6 +1238,9 @@ impl_transport_request_grpc!(
 
 // rpc getStatus(GetStatusRequest) returns (GetStatusResponse);
 impl_transport_request_grpc!(
+    // Version 0 of a status request has no fields, and nodes answer the request with or
+    // without it.
+    sent_without_version;
     platform_proto::GetStatusRequest,
     platform_proto::GetStatusResponse,
     PlatformGrpcClient,
@@ -1153,6 +1253,8 @@ impl_transport_request_grpc!(
     needs_protocol_version: |request| match &request.version {
         // A node before protocol 14 refuses V1 with UNKNOWN, which gets it banned.
         Some(platform_proto::get_identity_by_non_unique_public_key_hash_request::Version::V1(_)) => Some(PROTOCOL_VERSION_OF_5_0),
+        // A node before protocol 16 refuses V2 the same way.
+        Some(platform_proto::get_identity_by_non_unique_public_key_hash_request::Version::V2(_)) => Some(PROTOCOL_VERSION_OF_5_2),
         Some(platform_proto::get_identity_by_non_unique_public_key_hash_request::Version::V0(_)) | None => None,
     };
     platform_proto::GetIdentityByNonUniquePublicKeyHashRequest,
@@ -1340,6 +1442,23 @@ impl_transport_request_grpc!(
     PlatformGrpcClient,
     RequestSettings::default(),
     get_addresses_infos
+);
+
+// rpc getAddressesPublicKeys(GetAddressesPublicKeysRequest) returns (GetAddressesPublicKeysResponse);
+impl_transport_request_grpc!(
+    names_nothing: |request| match &request.version {
+        Some(platform_proto::get_addresses_public_keys_request::Version::V0(v0)) if v0.prove && v0.addresses.is_empty() => Some(
+            "addresses must contain at least one address when requesting a proof",
+        ),
+        _ => None,
+    };
+    // A 5.1 node does not know the method.
+    needs_protocol_version: |_| Some(PROTOCOL_VERSION_OF_5_2);
+    platform_proto::GetAddressesPublicKeysRequest,
+    platform_proto::GetAddressesPublicKeysResponse,
+    PlatformGrpcClient,
+    RequestSettings::default(),
+    get_addresses_public_keys
 );
 
 // rpc getAddressesTrunkState(GetAddressesTrunkStateRequest) returns (GetAddressesTrunkStateResponse);

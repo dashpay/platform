@@ -50,6 +50,7 @@ GROUPS = (
         "@dashevo/dash-spv",
         "@dashevo/dapi",
         "@dashevo/platform-test-suite",
+        "wasm-drive-verify",
     )),
     ("Evo SDK packages", (
         "@dashevo/evo-sdk",

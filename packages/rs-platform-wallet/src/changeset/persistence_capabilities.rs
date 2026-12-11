@@ -159,6 +159,23 @@ impl PersistenceCapabilities {
     /// extension's size-negotiated persist slot and come back through its
     /// load and free slots; all three must be wired.
     pub const OUTPOINT_LOCKS: Self = Self(1 << 16);
+    /// The wallet's `P2pqkh` platform addresses are persisted AND restored:
+    /// a stored `PlatformAddressChangeSet`'s `p2pqkh_addresses` are durably
+    /// applied (each address under where its key is derived, its proven
+    /// balance when the entry carries one, its used marker once set), and a
+    /// restart hands every stored address back in
+    /// `PlatformAddressSyncStartState::p2pqkh`.
+    ///
+    /// Required, not only reported. Such an address derives from the wallet's
+    /// seed alone, which a stored wallet does not hold, so an address that
+    /// is not stored is one a restarted wallet no longer watches, and what
+    /// is paid to it stays out of sight until the seed is handed in again.
+    /// A wallet therefore holds these addresses only on a backend that
+    /// declares this bit: without it none is derived at registration, none
+    /// can be derived later, and so none is offered to receive at or
+    /// accepted as the wallet's own recipient of a funding.
+    pub const PLATFORM_P2PQKH_ADDRESSES: Self = Self(1 << 17);
+
     /// The identity an unbound identity top-up (`IdentityTopUpNotBound`) was
     /// built to pay survives store/load with its row, so a resume after
     /// restart pays that identity and refuses another. Required, unlike
@@ -169,7 +186,7 @@ impl PersistenceCapabilities {
     /// implements
     /// [`assign_asset_lock_identity_recipient`](crate::changeset::PlatformWalletPersistence::assign_asset_lock_identity_recipient),
     /// which records an assigned recipient alone on the stored row.
-    pub const ASSET_LOCK_IDENTITY_RECIPIENTS: Self = Self(1 << 17);
+    pub const ASSET_LOCK_IDENTITY_RECIPIENTS: Self = Self(1 << 18);
 
     /// Index of the highest bit declared above. It lives here, beside the
     /// constants, so adding a bit and bumping this is one edit in one place
@@ -177,7 +194,7 @@ impl PersistenceCapabilities {
     /// bit that never reaches `KNOWN` fails a test instead of gating
     /// behaviour invisibly. The same test asserts nothing above it is named,
     /// which is what catches a bit added without bumping this.
-    const HIGHEST_DECLARED_BIT: u32 = 17;
+    const HIGHEST_DECLARED_BIT: u32 = 18;
 
     /// Capabilities required before exporting and funding an invitation voucher.
     pub const INVITATION_CREATION: Self = Self(
@@ -315,6 +332,10 @@ impl PersistenceCapabilities {
             ),
             (PersistenceCapabilities::OUTPOINT_LOCKS, "outpoint_locks"),
             (
+                PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES,
+                "platform_p2pqkh_addresses",
+            ),
+            (
                 PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS,
                 "asset_lock_identity_recipients",
             ),
@@ -377,8 +398,12 @@ mod tests {
         );
         assert_eq!(PersistenceCapabilities::OUTPOINT_LOCKS.bits(), 0x10000);
         assert_eq!(
-            PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS.bits(),
+            PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.bits(),
             0x20000
+        );
+        assert_eq!(
+            PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS.bits(),
+            0x40000
         );
         assert_eq!(PersistenceCapabilities::WALLET_DRAIN.bits(), 0x2285);
         assert_eq!(

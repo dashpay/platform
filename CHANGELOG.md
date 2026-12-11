@@ -2,6 +2,220 @@
 
 ### Changed
 
+- **dpp (protocol version 16):** a document's properties are checked against
+  their document type's schema as the platform values they are, where they
+  were converted to JSON first. No verdict and no error changes: every
+  document is accepted or refused as before, with the same error. The check
+  takes less time, about a third to a fifth of it on the documents of mainnet
+  and testnet. New: `platform_value::Value::validating_json_error`, the error
+  `try_into_validating_json` refuses a value with, found without converting
+  it. Protocol version 15 and below are unchanged.
+- **dpp, drive (breaking, protocol version 16):** an integer property of a
+  data contract names the type it is stored as. Write `"type": "u8"`, `"u16"`,
+  `"u32"`, `"u64"`, `"i8"`, `"i16"`, `"i32"` or `"i64"` where a schema said
+  `"type": "integer"`. The type is the one named: it is no longer read off
+  `minimum`, `maximum` and `enum`, and the config's `sizedIntegerTypes` does
+  not change it. `minimum`, `maximum`, `enum` and `const` must be whole
+  numbers inside the type, and a document's value must be an integer inside
+  its range (a float such as `5.0` is refused). `"integer"` is still written
+  inside a `contains`, which stores nothing. A contract create or update built
+  at protocol version 16 from a schema that still says `"type": "integer"` for
+  a stored value is refused when the transition is built
+  (`DocumentTypeDefinition::try_from_schema`); the error names the type the
+  bounds gave before. To convert a contract written before, call the new
+  `DataContract::naming_integer_types` (or
+  `DataContractInSerializationFormat::naming_integer_types`, or
+  `DocumentType::schema_naming_integer_types` for one document schema; in
+  JavaScript, `DataContract.namingIntegerTypes(platformVersion)` of
+  `wasm-dpp2`): each integer property names the type it was stored as, so its
+  documents are stored as before. Contracts already registered need nothing:
+  the first block of protocol version 16 names their types, and an update of
+  one names the type each existing integer property has. A schema read back
+  from a contract of protocol version 16 shows the names, so a client that
+  switches on `"integer"` to find integer fields has to take the eight names
+  too. Protocol version 15 and below are unchanged, and refuse the names.
+- **platform-wallet (breaking):** a new identity registers the keys the
+  wallet decides from the network's proved protocol version: the SDK's four
+  ML_DSA_65 keys (`dash_sdk::platform::identity_keys::derive_new_identity_keys`)
+  where the network admits them, the classical secp256k1 set before
+  (`new_identity_keys`, `new_identity_keys_now`; C ABI
+  `platform_wallet_derive_and_persist_new_identity_keys` and
+  `platform_wallet_new_identity_keys`). The two sets order their middle keys
+  differently (post-quantum: 1 HIGH, 2 CRITICAL; classical: 1 CRITICAL,
+  2 HIGH). `IdentityWallet::register_identity_with_funding` gains a
+  `key_seed: Option<IdentityKeySeedResolver>` parameter before `settings`:
+  with it, a registered key the wallet derives outside the secp256k1 family is
+  checked against the seed after Platform accepts and stored with its
+  derivation breadcrumb; pass `None` to keep the previous behaviour. The
+  shielded-pool identity create now refuses keys the network does not admit
+  before it proves anything. Swift's
+  `prePersistIdentityKeysForRegistration(identityIndex:)` drops `keyCount` and
+  `network` and is `async`; Kotlin's `RegistrationKeys` loses
+  `BASE_KEY_COUNT`, `keyCount` and the list-of-public-keys
+  `buildRegistrationRows`, replaced by `IdentityRegistration.newIdentityKeys`.
+- **platform-wallet (breaking):** a new identity's keys come with the credits
+  an asset lock funding them must hold: `new_identity_keys` and
+  `new_identity_keys_now` return `NewIdentityKeys` (`keys`, `network_version`,
+  `funding_minimum_credits`), and `new_identity_funding_minimum` /
+  `IdentityWallet::new_identity_funding_minimum_now` (C ABI
+  `platform_wallet_new_identity_funding_minimum`) give the figure before any
+  key is derived, with the DashPay pair the hosts add when asked. The estimate
+  is dpp's `IdentityCreateTransition::estimated_funding_for_keys` (and
+  `IdentityCreateFromAddressesTransition::estimated_fee_for_keys`), an upper
+  bound for funding, not consensus; both estimators take the user fee
+  increase the create is submitted with, which raises the processing part
+  only, as Drive does. `register_identity_with_funding` refuses a new lock
+  below it, at the fee increase of its `PutSettings`, before anything is built
+  (`PlatformWalletError::IdentityFundingBelowMinimum`, FFI code 100), and a
+  resumed lock below it that the resume would relay with no finality proof
+  (`Built` or `Broadcast`), before that relay, naming the lock as held. The keys'
+  owner refuses a seed that is not the wallet's, and keys the SDK's pinned
+  version cannot build (`IdentityKeysNeedNewerSdkVersion`, FFI code 75), and
+  stores keys only while the wallet is the manager's
+  (`IdentityWallet::persist_new_identity_keys`). `NewIdentityKeysFFI` gains
+  `funding_minimum_credits`. `PlatformWallet::register_from_addresses` takes
+  `IdentityFundingInputs` (`Explicit` inputs or `Auto` selection whose first
+  input keeps the fee at the settings' fee increase and whose signed create
+  fits `max_state_transition_size`, trading a post-quantum input for a smaller
+  one when that fits; C ABI `platform_wallet_register_identity_with_signer_auto`).
+  An `Auto` registration refuses, before it is sent, an address witness that
+  asks Platform to store its public key, which the reserved fee does not
+  cover. `classical_new_identity_keys` refuses a key count past the hardened
+  index range before deriving any key.
+  Swift adds `ManagedPlatformWallet.newIdentityFundingMinimumCredits` and
+  `registerIdentityFromAddresses(accountIndex:amountCredits:...)` and the
+  error case `identityFundingBelowMinimum`; Kotlin adds
+  `NewIdentityKeySet.fundingMinimumCredits`,
+  `IdentityRegistration.newIdentityFundingMinimumCredits`,
+  `registerFromAddressesAuto` and
+  `DashSdkError.PlatformWallet.IdentityFundingBelowMinimum`. A Swift
+  `switch` over every `PlatformWalletError` needs the new arm.
+- **platform-wallet:** identity discovery (`IdentityWallet::discover`,
+  `discover_from_seed`, the startup scan) and `load_identity_by_index` /
+  `load_identity_by_index_from_seed` find an identity registered with a
+  post-quantum MASTER key, which every identity registered from protocol
+  version 16 has. An identity index is looked up by the MASTER key of each
+  type the SDK lists (`dash_sdk::platform::identity_keys::master_key_types`:
+  `ML_DSA_65`, the secp256k1 key of DIP-9's BIP32 path, `SLH_DSA_SHA2_128S`,
+  `ML_DSA_65_ECDSA_P384`, `ML_DSA_44`), five proved queries per index sent
+  together instead of one, and counts as empty only when every one of them
+  answered and none found an identity. A wallet made from an extended private
+  key has no seed and is still looked up by its secp256k1 key alone. Signatures
+  are unchanged. A new error from existing calls: `discover*` returns
+  `WalletNotFound` once its wallet was removed or re-created.
+- **platform-wallet:** `IdentityManager::add_identity` returns
+  `InvalidIdentityData`, with nothing changed, for an identity index of the
+  wallet that already holds another identity. It used to replace that identity
+  in the wallet while a lookup by its id then answered with the new one. A
+  wallet holds one identity at an index: a caller adding a different identity
+  chooses a free index. A registration Platform accepted at a held index is
+  logged and not added to the wallet.
+- **sdk, evo-sdk:** `find_identities_from_seed` (Evo SDK
+  `identities.findFromSeed`, wasm-sdk `findIdentitiesFromSeed`) looks each
+  identity index up by the same five MASTER key types, so it also returns an
+  identity a wallet registered before protocol version 16 with the secp256k1
+  key of DIP-9's BIP32 path, and no longer takes such an index for a free
+  one. `identitySignerFromSeed` holds no key for that identity. Identities
+  registered at one index with MASTER keys of different types are all
+  returned, under that index, and an identity that holds the looked-up key in
+  another role than AUTHENTICATION MASTER is not returned. Each index costs
+  five key pairs and five proved queries instead of one.
+- **dpp (breaking):** the schema checks of protocol versions 1 to 14, which
+  held a document type's schema and its documents to JSON Schema, are behind
+  the new feature `legacy-schema-validation`. A node's features turn it on
+  (`abci`, and drive's `server`). A build with `validation` alone, as the SDKs
+  build dpp, gives no verdict at those versions: validating a document
+  (`validate_document`, `validate_document_properties`) and building a
+  contract under full validation (`full_validation: true`) each return
+  `ProtocolError::NotSupported`. Nothing changes from protocol version 15. Add
+  `legacy-schema-validation` to keep both, or, to load a contract already
+  trusted, pass the new `dpp::data_contract::full_validation_is_built_in` as
+  `full_validation`. `DataContract::reopen_untrusted` refuses a contract of
+  JSON schemas at those versions in that build, as not supported.
+  `dpp::BUILT_WITH_LEGACY_SCHEMA_VALIDATION` tells a dependent crate which
+  build it got.
+- **platform-wallet (breaking for a persister of your own):** the platform
+  address sync cursor in a `PlatformAddressChangeSet` (`sync_height`,
+  `sync_timestamp`, `last_known_recent_block`) is stored as it is given. A part
+  that is `Some` replaces the stored one, also when it is lower or zero; a part
+  that is `None` leaves it. `Merge` and the SQLite store kept the larger of each
+  part before, and a sync pass left a zero part out; a pass now writes all
+  three, and `sync_timestamp: Some(0)` says that the next pass has to scan the
+  address tree again. A persister that keeps the larger value has to keep the
+  value it is given, in the order the changesets were written. A cursor such a
+  persister already holds ahead of its balance rows is not repaired by this:
+  open that wallet with the changed persister and run `sync_balances` with
+  `AddressSyncConfig::force_full_scan` set, again if need be, until a result
+  has `scanned` set and a `new_sync_timestamp` above zero. A zero says that
+  the scan left an address unresolved, which `unresolved` does not list when
+  the address is a `P2pqkh` one. The scan writes the balances as they are and
+  a cursor that fits them. Both fields say what the scan found, not that your
+  persister kept the write: a pass whose write is refused logs that and
+  returns its result all the same.
+- **platform-wallet:** `sync_balances` covers a wallet's `P2pqkh` platform
+  addresses, on a store that keeps them (the SQLite store). The first pass
+  after every start of a wallet that holds such addresses scans the address
+  tree, whatever its configuration says, and so does the pass after an address
+  was derived, the wallet took a stored or replayed state later than the one
+  it held, or a reset. Loading or replaying what the wallet already holds does
+  not: set `AddressSyncConfig::force_full_scan` for a scan whatever the wallet
+  holds. The passes after it follow balance changes as before, and a wallet
+  without `P2pqkh` addresses syncs as it did. In a `P2pqkh` row a pass wrote
+  (`P2pqkhAddressEntry::funds`), `as_of_height` speaks for the balance and the
+  nonce is the one the pass started from: ask Platform for the nonce to spend
+  with. Nothing stored says that the `P2pqkh` balances fit
+  the stored cursor, so a wallet stored by an earlier development build needs
+  no repair of them: its first pass scans. A result's `new_sync_timestamp` can
+  be zero while its `unresolved` is empty: the address the scan could not
+  resolve was a `P2pqkh` one.
+
+- **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
+  updated to `546138ac`, where the Core RPC client gives a masternode payout as
+  the address Dash Core printed instead of its 20 bytes
+  (dashpay/rust-dashcore#1580). In the re-exported `dashcore_rpc` types,
+  `DMNState::payout_address`, `DMNState::operator_payout_address` and
+  `DMNStateDiff::payout_address` are `Option<Address<NetworkUnchecked>>`,
+  `DMNStateDiff::operator_payout_address` is
+  `Option<Option<Address<NetworkUnchecked>>>`, and `DMNPayout::address` is
+  `Option<Address<NetworkUnchecked>>`, `None` for an entry printed without one.
+  Code that needs the 20 bytes takes them from the address
+  (`address.payload_to_vec()`). The JSON these types serialize to changes with
+  them: a present payout was an array of 20 bytes, which the client itself did
+  not read back, and is now the base58 address string Dash Core prints, which
+  it does. A caller that publishes or keeps `DMNState` or `DMNPayout` JSON for
+  consumers that expect the arrays serializes its own type holding the
+  extracted bytes. Dash Core's RPC output is unchanged. What Platform stores
+  and which keys it gives masternode identities is unchanged. The masternode
+  lists of drive-abci's
+  platform state hold the 20 bytes of a payout address and of an operator
+  payout address, not the address Core pays: read them with
+  `platform_types::masternode::payout_address::payout_hash`.
+
+- **platform-wallet (breaking):** reloading stored state into a running wallet
+  (`PlatformWallet::load_and_apply_persisted`, C ABI
+  `platform_wallet_load_and_apply_persisted`) no longer waits for a platform
+  address balance sync that is running. It returns at once, having loaded
+  nothing, and the caller loads again later. In Rust the error is the new
+  variant `PlatformWalletError::PlatformAddressStateBusy` (boxed), for which
+  `is_retryable()` is `true`; a `match` on `PlatformWalletError` without a
+  wildcard arm needs an arm for it. Through the C ABI it is
+  `ErrorWalletOperation` (6) with payment class `NotSent` and
+  `PlatformWalletFFIResult.retryable` set, which Swift's
+  `loadAndApplyPersisted()` surfaces as `PlatformWalletError.isRetryable`:
+  read that flag to decide whether to load again, not the message. The
+  refusal has no result code of its own yet; one would tell this cause from
+  other failures, and is not needed to retry. Other errors of that C call that
+  are the wallet's own are now converted as the wallet's errors are everywhere
+  else, so the ones that have a result code carry it; the ones without one
+  (a stored account the wallet does not have, for instance) are still
+  `ErrorUnknown`.
+- **platform-wallet (breaking):** the wallet derives ML-KEM-768 and ML-KEM-1024
+  (64-byte), ECDSA P-384 (48-byte) and ML-DSA-65 + ECDSA P-384 (80-byte)
+  identity keys from its seed, so `IdentityWallet::derive_identity_key_bytes`
+  returns `Zeroizing<Vec<u8>>` instead of `Zeroizing<[u8; 32]>` for every key
+  type. Use the returned length (`KeyType::private_key_size`) instead of
+  assuming 32 bytes. `IdentityKeyDerivation` gains a `P384` variant, so a
+  `match` on it needs that arm.
 - **platform-wallet (breaking):** Core → Shielded funding
   (`PlatformWallet::shielded_fund_from_asset_lock`) proves its Orchard bundle
   while the asset lock's InstantSend lock is awaited, on Tokio's blocking pool,
@@ -9,6 +223,102 @@
   moved into that task, so the method now requires
   `P: OrchardProver + Copy + Send + 'static`: pass `&CachedOrchardProver`
   instead of a borrowed, non-`'static` prover.
+- **@dashevo/wasm-dpp2 (breaking):** `DataContract.setConfig(config, platformVersion)`
+  rebuilds the contract's document types for the new config
+  (`sizedIntegerTypes` sizes integer properties, and the contract defaults fill
+  in what a document type does not declare), where it assigned the config
+  alone. `config` names the fields to change: every field it leaves out keeps
+  the contract's value, where it took the default, so a part of a config can
+  be given as well as a whole one. Leaving `sizedIntegerTypes` out keeps the
+  contract's sizing (the default is `true` from protocol version 9): pass
+  `sizedIntegerTypes: true` to turn sizing on. The config keeps its
+  `$formatVersion` unless a field given needs a later one
+  (`sizedIntegerTypes: true` needs `"1"`, `moderation` needs `"2"`), where it
+  took the one the protocol version reads: from `"1"` a transferable or
+  tradeable document type has `$creatorId`, so a contract whose config is
+  `"0"` no longer gains it by an unrelated edit. A
+  `sizedIntegerTypes` that is not a boolean is refused at every protocol
+  version, where one before 9 passed over it. A field given as `undefined` is
+  a field left out, and `null` removes one that may be absent (`moderation`,
+  a bounded key requirement). Upgrading from 5.1: a caller that relied on a
+  field left out being reset now gives the default for it, and one that
+  relied on the `$formatVersion` being raised by any edit, to update a
+  contract whose `config.$formatVersion` is `"0"` on a network from protocol
+  version 12, calls `rebuildAt` with the network's protocol version first.
+  Read the value to tell: `"0"` is what protocol versions 1 to 8 give a
+  contract, and protocol versions 9 to 11 still registered one. A
+  contract read at protocol
+  version 1 to 8 and edited at 9 or later
+  becomes the contract a reader at that version builds. It throws, leaving the
+  contract unchanged, when the schemas cannot be built under the config, when
+  the contract is held in a form the version cannot rebuild (typed definitions
+  before protocol version 16), or when the version cannot hold the config
+  (`sizedIntegerTypes: true` before protocol version 9, where it was dropped,
+  and moderation before 14) or the contract's structure (a contract read at
+  protocol version 9 or later edited before 9). Read the contract at a version
+  that holds it first.
+- **@dashevo/wasm-dpp2:** `DataContract.setSchemas(schemas, definitions, …)`
+  keeps the definitions it compiles the schemas against: definitions given
+  replace the contract's, where they were used to compile and then dropped, and
+  without any the schemas are compiled against the contract's own, which it
+  keeps.
+- **@dashevo/wasm-dpp2 (breaking):** `DataContract.toBytes`, `toHex`,
+  `toBase64`, `toObject` and `toJSON` refuse a contract that is not whole at
+  the `platformVersion` they write at, where they lowered it to what that
+  version carries and said nothing. A contract is whole at a version when its
+  bytes written there read back there, as `fromBytes(bytes, false,
+  platformVersion)` reads them, as a copy of the contract, its document types
+  included. (Through protocol version 14 a contract built with full validation
+  checks documents with the schema as it was compiled then until it is copied;
+  the bytes are those of a copy.) Before protocol version 9 the format has no
+  tokens, groups,
+  keywords or description and the config no `sizedIntegerTypes`; moderation
+  needs protocol version 14; and an earlier version's parser builds another
+  document type from a keyword it does not read. The error has
+  `kind === WasmDppErrorKind.DataContractNotWhole` (`name`
+  `"DataContractNotWhole"`) and its message names the part. Write at a
+  version that carries the contract whole, or call the new
+  `DataContract.rebuildAt(platformVersion)` first: it makes the contract the
+  one a reader at that version builds (a config of the first generation is
+  raised to the lowest one the version registers, every value kept and integer
+  properties left as they are) and throws the same error, leaving the contract
+  as it was, where the version cannot hold something the contract declares.
+  Saved bytes do not record the version they were written at: read them at
+  that version, or call `rebuildAt` after reading them at a later one. The
+  check is of the bytes: an object from `toObject` or `toJSON` is not read
+  back, so save and reopen a contract through its bytes.
+- **wasm-sdk:** the browser contract store persists a fetched contract only
+  when this SDK's protocol version carries it whole; one it cannot is fetched
+  again on the next load instead of being seeded back reduced, and the row of
+  the revision it supersedes is removed. Each row records the protocol
+  version it was written at and is read only at that version; a row written
+  at another version, or by an earlier release, is skipped and the contract
+  is fetched again.
+- **dpp (Rust):** `ProtocolError` gains the variant
+  `DataContractNotWholeError`, which the new client functions
+  `DataContract::serialize_whole_to_bytes`, `ensure_whole_at`, `hash_whole`
+  and `rebuild_at` return. A `match` on `ProtocolError` without a wildcard
+  arm needs an arm for it. No node returns it.
+- **dpp (Rust), @dashevo/wasm-dpp2, wasm-sdk, @dashevo/wasm-dpp, dash
+  (breaking):** a contract create or update transition is refused before it is
+  signed when the contract's config is of a generation the network's protocol
+  version does not register: a config whose `$formatVersion` is `"0"` from
+  protocol version 12, which a node there refuses once the transition is sent.
+  `DataContractInSerializationFormat::try_from_data_contract_for_transition`,
+  which every transition builder goes through, returns
+  `DataContractNotWholeError`, and its message names the generation and the
+  way out: rebuild the contract at the network's version first
+  (`DataContract::rebuild_at`, `rebuildAt` in JavaScript), which raises the
+  config and keeps every value. The legacy `@dashevo/wasm-dpp` `DataContract`
+  gains `rebuildAt(protocolVersion)` for it.
+
+### [5.1.1](https://github.com/dashpay/platform/compare/v5.1.0...v5.1.1) (2026-11-27)
+
+
+### Bug Fixes
+
+* **dashmate:** keep a node's own ID out of its Tenderdash seeds ([#6349](https://github.com/dashpay/platform/issues/6349))
+* **release:** name the repository for changelog links ([#6348](https://github.com/dashpay/platform/issues/6348))
 
 ## [5.1.0](https://github.com/dashpay/platform/compare/v5.1.0-rc.2...v5.1.0) (2026-11-26)
 

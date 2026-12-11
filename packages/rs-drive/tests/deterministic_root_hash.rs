@@ -317,7 +317,13 @@ mod tests {
             // the insert creates, at chunk power 10 (605-byte stored entries under the 1 MiB
             // chunk target of `SYSTEM_LIMITS_V5`), and a contact request's optional
             // `encryptedShieldedAddress`.
-            _ => "16b4154171a9335540f24c1022765e1f24cd2f9720235c925825126dbf1e4ed8",
+            15 => "16b4154171a9335540f24c1022765e1f24cd2f9720235c925825126dbf1e4ed8",
+            // From protocol version 16 a system contract is held as its typed definitions and
+            // stored as them alone (format version 3), with no schema and no compiled document
+            // type. Each integer property of a definition names the type it is stored as. The
+            // contract is DashPay v4, whose profile holds a post-quantum Platform address in a
+            // new property, with a rule for it and one for the address of the earlier types.
+            _ => "1f61630ae5d669c095b673e13fe75fe9d0efb7033bf6a460823d3b84536794ea",
         };
 
         assert_eq!(

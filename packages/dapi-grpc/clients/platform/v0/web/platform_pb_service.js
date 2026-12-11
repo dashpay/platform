@@ -622,6 +622,15 @@ Platform.getAddressesInfos = {
   responseType: platform_pb.GetAddressesInfosResponse
 };
 
+Platform.getAddressesPublicKeys = {
+  methodName: "getAddressesPublicKeys",
+  service: Platform,
+  requestStream: false,
+  responseStream: false,
+  requestType: platform_pb.GetAddressesPublicKeysRequest,
+  responseType: platform_pb.GetAddressesPublicKeysResponse
+};
+
 Platform.getAddressesTrunkState = {
   methodName: "getAddressesTrunkState",
   service: Platform,
@@ -737,6 +746,15 @@ Platform.getBlocks = {
   responseStream: false,
   requestType: platform_pb.GetBlocksRequest,
   responseType: platform_pb.GetBlocksResponse
+};
+
+Platform.subscribeToStateTransitions = {
+  methodName: "subscribeToStateTransitions",
+  service: Platform,
+  requestStream: false,
+  responseStream: true,
+  requestType: platform_pb.SubscribeToStateTransitionsRequest,
+  responseType: platform_pb.SubscribeToStateTransitionsResponse
 };
 
 exports.Platform = Platform;
@@ -2854,6 +2872,37 @@ PlatformClient.prototype.getAddressesInfos = function getAddressesInfos(requestM
   };
 };
 
+PlatformClient.prototype.getAddressesPublicKeys = function getAddressesPublicKeys(requestMessage, metadata, callback) {
+  if (arguments.length === 2) {
+    callback = arguments[1];
+  }
+  var client = grpc.unary(Platform.getAddressesPublicKeys, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onEnd: function (response) {
+      if (callback) {
+        if (response.status !== grpc.Code.OK) {
+          var err = new Error(response.statusMessage);
+          err.code = response.status;
+          err.metadata = response.trailers;
+          callback(err, null);
+        } else {
+          callback(null, response.message);
+        }
+      }
+    }
+  });
+  return {
+    cancel: function () {
+      callback = null;
+      client.close();
+    }
+  };
+};
+
 PlatformClient.prototype.getAddressesTrunkState = function getAddressesTrunkState(requestMessage, metadata, callback) {
   if (arguments.length === 2) {
     callback = arguments[1];
@@ -3252,6 +3301,45 @@ PlatformClient.prototype.getBlocks = function getBlocks(requestMessage, metadata
   return {
     cancel: function () {
       callback = null;
+      client.close();
+    }
+  };
+};
+
+PlatformClient.prototype.subscribeToStateTransitions = function subscribeToStateTransitions(requestMessage, metadata) {
+  var listeners = {
+    data: [],
+    end: [],
+    status: []
+  };
+  var client = grpc.invoke(Platform.subscribeToStateTransitions, {
+    request: requestMessage,
+    host: this.serviceHost,
+    metadata: metadata,
+    transport: this.options.transport,
+    debug: this.options.debug,
+    onMessage: function (responseMessage) {
+      listeners.data.forEach(function (handler) {
+        handler(responseMessage);
+      });
+    },
+    onEnd: function (status, statusMessage, trailers) {
+      listeners.status.forEach(function (handler) {
+        handler({ code: status, details: statusMessage, metadata: trailers });
+      });
+      listeners.end.forEach(function (handler) {
+        handler({ code: status, details: statusMessage, metadata: trailers });
+      });
+      listeners = null;
+    }
+  });
+  return {
+    on: function (type, handler) {
+      listeners[type].push(handler);
+      return this;
+    },
+    cancel: function () {
+      listeners = null;
       client.close();
     }
   };

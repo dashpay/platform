@@ -155,6 +155,9 @@ pub struct DriveVerifyIdentityMethodVersions {
     pub verify_full_identity_by_non_unique_public_key_hash_two_proofs: FeatureVersion,
     pub verify_identity_id_by_non_unique_public_key_hash: FeatureVersion,
     pub verify_identity_keys_remaining_budgets: FeatureVersion,
+    /// Verifies an identity's balance and revision with the keys a request selects. `None`
+    /// before protocol version 16.
+    pub verify_identity_with_keys: OptionalFeatureVersion,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -247,4 +250,7 @@ pub struct DriveVerifyAddressFundsMethodVersions {
     pub verify_address_funds_branch_query: FeatureVersion,
     pub verify_recent_address_balance_changes: FeatureVersion,
     pub verify_compacted_address_balance_changes: FeatureVersion,
+    /// Verifies a proof of the stored public keys of addresses. `None` before protocol
+    /// version 16, where no address has a stored key.
+    pub verify_address_public_keys: OptionalFeatureVersion,
 }

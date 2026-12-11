@@ -4,6 +4,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
+use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
 use super::*;
@@ -67,11 +68,25 @@ pub(super) fn receiving_scan_checkpoint(
 /// vanishes on relaunch, so its persisted UTXOs are dropped at the next
 /// load (`load: ... dropped_no_account`) and received-payment history
 /// can't be rebuilt.
+///
+/// An outbound account also resets its stored pool in that round, before the
+/// snapshot is applied. Its key does not include the xpub, so an account
+/// rebuilt after the contact rotated theirs takes the place of the previous
+/// one, and a backend that keeps pool rows by address would otherwise keep
+/// the previous xpub's addresses under it: the next launch finds a pool the
+/// account does not derive, distrusts the marker and rebuilds the account,
+/// on every launch. A registration cannot tell a replacement from a first
+/// build (the stale account is already torn down by then), so every one
+/// resets; on a first build there is nothing stored to drop.
 fn dashpay_account_registration_changeset(
     account_type: AccountType,
     account_xpub: key_wallet::bip32::ExtendedPubKey,
     managed: &key_wallet::managed_account::ManagedCoreFundsAccount,
 ) -> PlatformWalletChangeSet {
+    let account_pool_resets = match account_type {
+        AccountType::DashpayExternalAccount { .. } => vec![account_type],
+        _ => Vec::new(),
+    };
     PlatformWalletChangeSet {
         account_registrations: vec![AccountRegistrationEntry {
             account_type,
@@ -81,6 +96,7 @@ fn dashpay_account_registration_changeset(
             account_type,
             managed.managed_account_type().address_pools(),
         ),
+        account_pool_resets,
         ..Default::default()
     }
 }
@@ -208,6 +224,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // is no resident-seed path — every caller supplies it.
         account_xpub: key_wallet::bip32::ExtendedPubKey,
     ) -> Result<(), PlatformWalletError> {
+        let account_index = ChildIndex::new(account_index).map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!("Invalid DashPay account index: {e}"))
+        })?;
         let account_type = AccountType::DashpayReceivingFunds {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
@@ -475,6 +494,16 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// the request the durable account was built from. Any other backend
     /// gets no marker from this round; the caller stamps it once the account
     /// is stored (dashpay/platform#4302 review).
+    ///
+    /// The shielded address the same request carries is stored on an
+    /// established contact in that round as well, on every backend: a round
+    /// that fails builds no account, and the retry reads the address again.
+    ///
+    /// The round also resets the account's stored address pool (see
+    /// `dashpay_account_registration_changeset`), so it is written under the
+    /// contact-payment gate, taken before the manager guard: a payment's pool
+    /// snapshot of the account this one replaces is stored before the reset,
+    /// never after it. A caller must not hold that gate.
     pub async fn register_external_contact_account(
         &self,
         our_identity_id: &Identifier,
@@ -483,7 +512,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         shared_key: zeroize::Zeroizing<[u8; 32]>,
     ) -> Result<ExternalAccountRegistration, RegisterExternalError> {
         use RegisterExternalError::{Permanent, Transient};
-        let account_index: u32 = 0;
+        let account_index = ChildIndex::ZERO;
         let contact_identity_id = contact_identity.id();
 
         // --- 1. Early-exit if the external account already exists. ---
@@ -608,8 +637,39 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 })
             })?;
 
+        // The shielded address the same request carries, read here so it is
+        // stored in the round that stores the account: `shared_key` has just
+        // opened the request's xpub to a well-formed key, which is what says
+        // it is the right key. Read before the write guard, which nothing
+        // below may wait under.
+        let shielded_address = self
+            .read_contact_shielded_address(
+                our_identity_id,
+                &contact_identity_id,
+                contact_encrypted_xpub,
+                &shared_key,
+            )
+            .await;
+
         #[cfg(test)]
         registration_rendezvous::wait(&contact_identity_id).await;
+        // The contact-payment gate, taken before the manager lock as the
+        // payment paths take it: the round below resets the account's stored
+        // pool, and a payment that reserved an address of the account this
+        // one replaces stores its pool snapshot under the gate. Held to the
+        // end, the reset comes after that snapshot and never before it,
+        // which would leave the previous xpub's rows beside the new pool.
+        // No caller holds the gate: the payment paths run their drain before
+        // they take it.
+        //
+        // The gate does not order the Core event adapter, which stores its
+        // changesets outside it: an event projected against the account this
+        // one replaces can be stored after the round below and write that
+        // account's used rows back. The next launch then finds a pool the
+        // account does not derive and rebuilds it once more, and that
+        // rebuild resets again. Closing this needs the adapter's pool rows
+        // to carry which build of the account they were read from.
+        let _payment_guard = self.persister.lock_contact_payments().await;
         let mut wm = self.wallet_manager.write().await;
         // Only on this handle's wallet generation, under the guard held to
         // the end: the decrypt above ran with no lock, and a wallet
@@ -662,12 +722,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 );
                 return Ok(ExternalAccountRegistration::Superseded);
             }
-            Some(contact) if binds_marker => {
+            Some(contact) => {
                 let mut bound = contact.clone();
-                bound.external_account_reference = Some(contact.incoming_request.account_reference);
-                Some(bound)
+                if binds_marker {
+                    bound.external_account_reference =
+                        Some(contact.incoming_request.account_reference);
+                }
+                // Only while the request still carries the field that was
+                // read; a contact not yet established, or a field replaced
+                // since, is left to `store_contact_shielded_address`.
+                if let Some(read) = shielded_address.filter(|read| {
+                    contact.incoming_request.encrypted_shielded_address == read.field
+                }) {
+                    bound.contact_shielded_address = read.address;
+                }
+                // A contact row rides the round only when it changes one.
+                (bound.external_account_reference != contact.external_account_reference
+                    || bound.contact_shielded_address != contact.contact_shielded_address)
+                    .then_some(bound)
             }
-            Some(_) | None => None,
+            None => None,
         };
 
         // Persist the registration BEFORE the in-memory inserts (same
@@ -722,6 +796,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .and_then(|managed| managed.established_contact_mut(&contact_identity_id))
             {
                 contact.external_account_reference = bound.external_account_reference;
+                contact.contact_shielded_address = bound.contact_shielded_address;
             }
         }
 

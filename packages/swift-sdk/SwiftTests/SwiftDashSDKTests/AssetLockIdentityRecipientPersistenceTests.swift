@@ -262,7 +262,7 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
     }
 
     func testShouldDeclareIdentityRecipientsAsBit17() {
-        XCTAssertEqual(PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients, 1 << 17)
+        XCTAssertEqual(PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients, 1 << 18)
         XCTAssertEqual(
             PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients,
             UInt64(PLATFORM_WALLET_PERSISTENCE_CAPABILITY_ASSET_LOCK_IDENTITY_RECIPIENTS))

@@ -1,5 +1,7 @@
 package org.dashfoundation.dashsdk.tokens
 
+import org.dashfoundation.dashsdk.errors.owningPaidHandle
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
 import org.dashfoundation.dashsdk.wallet.op
 
 import java.util.concurrent.atomic.AtomicLong
@@ -62,7 +64,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 accountLabel, autoAcceptProof, signerHandle, coreSignerHandle,
             )
         }
-        ContactRequestRef(handle)
+        // The request already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the sent contact request",
+            handle,
+            TokensNative::contactRequestDestroy,
+            own = ::ContactRequestRef,
+        )
     }
 
     /**
@@ -82,7 +91,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 walletHandle, request.value, signerHandle, coreSignerHandle,
             )
         }
-        EstablishedContactRef(handle)
+        // The reply already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the established contact",
+            handle,
+            TokensNative::establishedContactDestroy,
+            own = ::EstablishedContactRef,
+        )
     }
 
     /**
@@ -139,10 +155,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 coreSignerHandle,
             )
         } ?: return@op null
-        check(packed.size == 40) { "expected 40-byte txid||fee, got ${packed.size}" }
-        var fee = 0L
-        for (i in 0 until 8) fee = fee or ((packed[32 + i].toLong() and 0xFF) shl (8 * i))
-        SendPaymentResult(txid = packed.copyOfRange(0, 32), feeDuffs = fee)
+        // The payment already went out: a result Kotlin cannot read carries
+        // Rust's handback class.
+        readingPaidOutput("the DashPay payment result") {
+            check(packed.size == 40) { "expected 40-byte txid||fee, got ${packed.size}" }
+            var fee = 0L
+            for (i in 0 until 8) fee = fee or ((packed[32 + i].toLong() and 0xFF) shl (8 * i))
+            SendPaymentResult(txid = packed.copyOfRange(0, 32), feeDuffs = fee)
+        }
     }
 
     /**
@@ -168,7 +188,8 @@ class Dashpay internal constructor(private val walletHandle: Long,
      * avatarHash hex, avatarFingerprint hex, and the published
      * corePaymentAddress / platformPaymentAddress / shieldedAddress in their
      * stored form as hex, rendered by [DashPayPaymentAddresses.string]) or
-     * null when there is no cached profile.
+     * null when there is no cached profile. The Platform address is 21 bytes
+     * for a P2PKH or P2SH address and 33 for a post-quantum one.
      */
     suspend fun getProfile(identityId: ByteArray): String? = withContext(Dispatchers.IO) {
         mapNativeErrors { TokensNative.getDashPayProfile(walletHandle, identityId) }
@@ -679,7 +700,14 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 walletHandle, senderIdentityId, uri, signerHandle, coreSignerHandle,
             )
         }
-        ContactRequestRef(handle)
+        // The request already went out: an owner Kotlin cannot build releases
+        // the handle and carries Rust's handback class.
+        owningPaidHandle(
+            "the sent contact request",
+            handle,
+            TokensNative::contactRequestDestroy,
+            own = ::ContactRequestRef,
+        )
     }
 
     // ── DIP-13 invitations ────────────────────────────────────────────
@@ -750,7 +778,11 @@ class Dashpay internal constructor(private val walletHandle: Long,
                 inviterIdentityId, inviterUsername, nowUnix, coreSignerHandle,
             )
         }
-        checkNotNull(uri) { "native createInvitation returned no link" }
+        // The voucher is already funded: a missing link carries Rust's
+        // handback class.
+        readingPaidOutput("the invitation link") {
+            checkNotNull(uri) { "native createInvitation returned no link" }
+        }
     }
 
     // ── Profile / contactInfo writes (upstream #3841 parity) ──────────

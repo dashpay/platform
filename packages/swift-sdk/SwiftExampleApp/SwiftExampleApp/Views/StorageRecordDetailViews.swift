@@ -432,7 +432,10 @@ struct DashpayPaymentAddressesStorageDetailView: View {
             }
             Section("Payment Addresses (Hex)") {
                 FieldRow(label: "Core (21 B)", value: record.corePaymentAddress.map(hexString) ?? "—")
-                FieldRow(label: "Platform (21 B)", value: record.platformPaymentAddress.map(hexString) ?? "—")
+                FieldRow(
+                    label: record.platformPaymentAddress.map { "Platform (\($0.count) B)" } ?? "Platform",
+                    value: record.platformPaymentAddress.map(hexString) ?? "—"
+                )
                 FieldRow(label: "Shielded (43 B)", value: record.shieldedAddress.map(hexString) ?? "—")
             }
         }
@@ -597,6 +600,10 @@ struct DashpayContactRequestStorageDetailView: View {
                 FieldRow(label: "Recipient Key Index", value: "\(record.recipientKeyIndex)")
                 FieldRow(label: "Account Reference", value: "\(record.accountReference)")
                 FieldRow(
+                    label: "Outbound Account Built From",
+                    value: record.externalAccountReference.map { "\($0)" } ?? "—"
+                )
+                FieldRow(
                     label: "Core Height Created At",
                     value: "\(record.coreHeightCreatedAt)"
                 )
@@ -619,6 +626,14 @@ struct DashpayContactRequestStorageDetailView: View {
                 FieldRow(
                     label: "Account Label (decrypted)",
                     value: record.contactAccountLabel ?? "—"
+                )
+                FieldRow(
+                    label: "Encrypted Shielded Address",
+                    value: record.encryptedShieldedAddress.map { "\($0.count) bytes" } ?? "—"
+                )
+                FieldRow(
+                    label: "Shielded Address (decrypted)",
+                    value: record.contactShieldedAddress.map { "\($0.count) bytes" } ?? "—"
                 )
                 FieldRow(
                     label: "Auto-Accept Proof",
@@ -1811,9 +1826,6 @@ struct AccountStorageDetailView: View {
                                     if addr.isUsed {
                                         Text("• used")
                                     }
-                                    if addr.balance > 0 {
-                                        Text("• \(addr.balance)")
-                                    }
                                 }
                                 .font(.caption2)
                                 .foregroundColor(.secondary)
@@ -1895,8 +1907,7 @@ struct CoreAddressDetailView: View {
                 )
             }
             privateKeySection
-            Section("Balance / Activity") {
-                FieldRow(label: "Balance", value: "\(record.balance)")
+            Section("Activity") {
                 FieldRow(
                     label: "First Seen Height",
                     value: record.firstSeenHeight == 0 ? "—" : "\(record.firstSeenHeight)"

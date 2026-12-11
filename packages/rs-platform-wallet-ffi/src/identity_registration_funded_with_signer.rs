@@ -13,23 +13,52 @@
 //!   state-transition signature. It reuses the existing
 //!   Keychain-resolver vtable so the credit-output private key never
 //!   crosses the FFI boundary as raw bytes — see
-//!   [`rs_sdk_ffi::MnemonicResolverCoreSigner`].
+//!   [`rs_sdk_ffi::MnemonicResolverCoreSigner`]. The registrations also
+//!   hand it to the wallet as the seed to check the accepted identity's
+//!   keys against: once Platform accepted, a key of a type not stamped with
+//!   a derivation breadcrumb by type alone (`ML_DSA_65` among them) takes
+//!   one when the wallet derives it from that seed at its slot. The seed is
+//!   read then, only when such a key was registered, and wiped after.
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
-use platform_wallet::AssetLockFunding;
+use platform_wallet::{AssetLockFunding, PlatformWalletError};
 use rs_sdk_ffi::{SignerHandle, VTableSigner};
+use zeroize::Zeroizing;
 
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
 use crate::error::*;
 use crate::handle::*;
+use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
 use crate::identity_top_up::catch_top_up_panic;
 use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::MnemonicResolverCoreSigner;
 use rs_sdk_ffi::MnemonicResolverHandle;
+
+/// The wallet's BIP39 seed, read through the resolver at `resolver_addr` (a
+/// `*mut MnemonicResolverHandle` carried as an address) keyed by `wallet_id`,
+/// for a registration to check the keys of the identity Platform accepted
+/// (`IdentityKeySeedResolver`). A failure is reported by its result code only.
+///
+/// # Safety
+/// `resolver_addr` must be the address of a valid `MnemonicResolverHandle` for
+/// as long as the registration may call this.
+unsafe fn resolve_registration_seed(
+    resolver_addr: usize,
+    wallet_id: &[u8; 32],
+) -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
+    resolve_seed_from_resolver(resolver_addr as *mut MnemonicResolverHandle, wallet_id).map_err(
+        |failure| {
+            PlatformWalletError::KeyDerivation(format!(
+                "mnemonic resolver failed ({:?})",
+                failure.code
+            ))
+        },
+    )
+}
 
 fn existing_asset_lock_funding(
     out_point: dashcore::OutPoint,
@@ -62,6 +91,44 @@ fn existing_asset_lock_funding(
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
+    wallet_handle: Handle,
+    amount_duffs: u64,
+    account_index: u32,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    // A panic must not unwind across this `extern "C"` frame: it can strike after the
+    // asset lock reached the wire, so it becomes the ambiguous funding result.
+    catch_funding_panic("funded identity registration", || {
+        platform_wallet_register_identity_with_funding_signer_inner(
+            wallet_handle,
+            amount_duffs,
+            account_index,
+            identity_index,
+            identity_pubkeys,
+            identity_pubkeys_count,
+            signer_handle,
+            core_signer_handle,
+            out_identity_id,
+            out_identity_handle,
+        )
+    })
+}
+
+/// Body of [`platform_wallet_register_identity_with_funding_signer`].
+///
+/// An ordinary Rust function, so a panic unwinds into [`catch_funding_panic`] instead of
+/// across the C ABI.
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn platform_wallet_register_identity_with_funding_signer_inner(
     wallet_handle: Handle,
     amount_duffs: u64,
     account_index: u32,
@@ -115,16 +182,21 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
                     network,
                 )
             };
+            // SAFETY: the same resolver, pinned alive for this call.
+            let key_seed =
+                move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
             identity_wallet
                 .register_identity_with_funding(
                     AssetLockFunding::FromWalletBalance {
                         amount_duffs,
                         account_index,
+                        max_fee_duffs: None,
                     },
                     identity_index,
                     keys_map,
                     identity_signer,
                     &asset_lock_signer,
+                    Some(&key_seed),
                     None,
                 )
                 .await
@@ -165,6 +237,15 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
 /// can never be silently consumed into an unrelated local identity. Only the
 /// invitation reclaim flow passes `true`.
 ///
+/// Before this call relays a lock that has no finality proof (`Built`, or
+/// `Broadcast` after an attempt whose outcome was unknown), Rust checks the
+/// keys at the network's protocol version and the lock's recorded amount
+/// against what they need. A lock holding less is refused with
+/// `ErrorIdentityFundingBelowMinimum`, which means only that THIS call
+/// withheld a relay: the outpoint stays tracked (held, `LockHeld`), and an
+/// earlier send of the same lock may still confirm. A lock that already has
+/// its proof goes on without a relay and is never refused for its amount.
+///
 /// # Safety
 /// - `out_point` must be a valid, non-null pointer to an
 ///   `OutPointFFI` (32-byte raw txid + u32 vout). The caller retains
@@ -179,6 +260,44 @@ pub unsafe extern "C" fn platform_wallet_register_identity_with_funding_signer(
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "C" fn platform_wallet_resume_identity_with_existing_asset_lock_signer(
+    wallet_handle: Handle,
+    out_point: *const OutPointFFI,
+    identity_index: u32,
+    identity_pubkeys: *const IdentityPubkeyFFI,
+    identity_pubkeys_count: usize,
+    signer_handle: *mut SignerHandle,
+    core_signer_handle: *mut MnemonicResolverHandle,
+    consume_invitation_voucher: bool,
+    out_identity_id: *mut [u8; 32],
+    out_identity_handle: *mut Handle,
+) -> PlatformWalletFFIResult {
+    // A panic must not unwind across this `extern "C"` frame: it can strike after the
+    // asset lock reached the wire, so it becomes the ambiguous funding result.
+    catch_funding_panic("resumed identity registration", || {
+        platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
+            wallet_handle,
+            out_point,
+            identity_index,
+            identity_pubkeys,
+            identity_pubkeys_count,
+            signer_handle,
+            core_signer_handle,
+            consume_invitation_voucher,
+            out_identity_id,
+            out_identity_handle,
+        )
+    })
+}
+
+/// Body of [`platform_wallet_resume_identity_with_existing_asset_lock_signer`].
+///
+/// An ordinary Rust function, so a panic unwinds into [`catch_funding_panic`] instead of
+/// across the C ABI.
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+#[allow(clippy::too_many_arguments)]
+unsafe fn platform_wallet_resume_identity_with_existing_asset_lock_signer_inner(
     wallet_handle: Handle,
     out_point: *const OutPointFFI,
     identity_index: u32,
@@ -238,6 +357,9 @@ pub unsafe extern "C" fn platform_wallet_resume_identity_with_existing_asset_loc
                     network,
                 )
             };
+            // SAFETY: the same resolver, pinned alive for this call.
+            let key_seed =
+                move || unsafe { resolve_registration_seed(core_signer_addr, &wallet_id) };
             identity_wallet
                 .register_identity_with_funding(
                     existing_asset_lock_funding(resume_outpoint, consume_invitation_voucher),
@@ -245,6 +367,7 @@ pub unsafe extern "C" fn platform_wallet_resume_identity_with_existing_asset_loc
                     keys_map,
                     identity_signer,
                     &asset_lock_signer,
+                    Some(&key_seed),
                     None,
                 )
                 .await
@@ -304,6 +427,35 @@ pub unsafe extern "C" fn platform_wallet_resume_identity_with_existing_asset_loc
 /// - `out_new_balance` must be a valid `*mut u64`.
 #[no_mangle]
 pub unsafe extern "C" fn platform_wallet_topup_identity_with_existing_asset_lock_signer(
+    wallet_handle: Handle,
+    out_point: *const OutPointFFI,
+    identity_id: *const [u8; 32],
+    core_signer_handle: *mut MnemonicResolverHandle,
+    consume_invitation_voucher: bool,
+    out_new_balance: *mut u64,
+) -> PlatformWalletFFIResult {
+    // A panic must not unwind across this `extern "C"` frame: it can strike after the
+    // asset lock reached the wire, so it becomes the ambiguous funding result.
+    catch_funding_panic("resumed identity top-up", || {
+        platform_wallet_topup_identity_with_existing_asset_lock_signer_inner(
+            wallet_handle,
+            out_point,
+            identity_id,
+            core_signer_handle,
+            consume_invitation_voucher,
+            out_new_balance,
+        )
+    })
+}
+
+/// Body of [`platform_wallet_topup_identity_with_existing_asset_lock_signer`].
+///
+/// An ordinary Rust function, so a panic unwinds into [`catch_funding_panic`] instead of
+/// across the C ABI.
+///
+/// # Safety
+/// Identical contract to the export that calls it.
+unsafe fn platform_wallet_topup_identity_with_existing_asset_lock_signer_inner(
     wallet_handle: Handle,
     out_point: *const OutPointFFI,
     identity_id: *const [u8; 32],
@@ -499,11 +651,12 @@ unsafe fn resume_identity_top_up_to_recorded_recipient_signer_inner(
 ///
 /// The persister records the recipient alone, in a round of its own, and
 /// only once that commits can a resume pay it. On success the identity is
-/// assigned. A refused backend write (a persistence error) leaves no
-/// assignment, and any identity may be assigned again. Other errors do not
-/// establish that the lock is unassigned (the round may have committed before
-/// the lock was found swept, consumed or recording another identity); read
-/// the tracked outpoint before offering another recipient.
+/// assigned. A refused backend write (a persistence error) stored nothing of
+/// this call, but the backend may already record another recipient (it
+/// refuses to overwrite one). Other errors do not establish that the lock is
+/// unassigned either (the round may have committed before the lock was found
+/// swept, consumed or recording another identity). After any error, read the
+/// tracked outpoint before offering another recipient.
 ///
 /// Errors: `ErrorAssetLockNotTracked` (23) for an unknown outpoint or one the
 /// wallet stopped tracking meanwhile, `ErrorAssetLockAlreadyConsumed` (24) for
@@ -553,6 +706,8 @@ fn catch_assignment_panic(
     catch_panic_to_code(
         operation,
         PlatformWalletFFIResultCode::ErrorWalletOperation,
+        // An assignment sends nothing: no payment class.
+        None,
         "Nothing was paid. The assignment may or may not have been stored; assigning the same \
          identity again is safe.",
         body,
@@ -735,6 +890,7 @@ mod topup_existing_lock_guard_tests {
                         0,
                         &id,
                         100_000,
+                        u64::MAX,
                         0,
                         dangling_core_signer(),
                         &mut new_balance,
@@ -759,10 +915,7 @@ mod topup_existing_lock_guard_tests {
             let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
                 .to_string_lossy()
                 .into_owned();
-            assert!(
-                message.contains("from inside a wallet callback"),
-                "{message}"
-            );
+            assert!(message.contains("outside any Tokio runtime"), "{message}");
             unsafe { platform_wallet_ffi_result_free(&mut result) };
         }
     }

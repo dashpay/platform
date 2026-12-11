@@ -11,6 +11,7 @@ use crate::changeset::changeset::ShieldedRecipientRaw;
 use crate::changeset::PersistenceCapabilities;
 use crate::error::PlatformWalletError;
 use crate::wallet::core::WalletGeneration;
+use crate::wallet::persister::NotDurable;
 use dpp::prelude::Identifier;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
@@ -129,19 +130,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .and_then(|lock| lock.operation_id)
     }
 
-    /// The Orchard recipient a tracked shielded funding was built to pay, if
-    /// the row recorded one (see `TrackedAssetLock::shielded_recipient`).
-    #[cfg(feature = "shielded")]
-    pub(crate) async fn tracked_shielded_recipient(
-        &self,
-        out_point: &OutPoint,
-    ) -> Option<crate::changeset::ShieldedRecipientRaw> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
-            .and_then(|info| info.tracked_asset_locks.get(out_point))
-            .and_then(|lock| lock.shielded_recipient)
-    }
-
     /// Assign the identity an unbound identity top-up lock pays, for a lock
     /// that records none (see [`TrackedAssetLock::is_unassigned_identity_top_up`]):
     /// one rebuilt from the chain after a restore or recovered from a host's
@@ -172,11 +160,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// memory, where a resume reads it, and only on a lock that is still
     /// tracked and assignable: a lock swept meanwhile is
     /// [`PlatformWalletError::AssetLockNotTracked`]. A refused backend write
-    /// ([`PlatformWalletError::Persistence`]) left nothing behind, in memory
-    /// or in the backend, so any identity may be assigned afterwards. An error
-    /// after the commit (the lock swept, consumed, or recording another
-    /// recipient by then) leaves the recipient stored: the caller reads the
-    /// tracked lock before offering another identity.
+    /// ([`PlatformWalletError::Persistence`]) stored nothing of this call, in
+    /// memory or in the backend, but the backend may already record another
+    /// recipient (it refuses to overwrite one). An error after the commit (the
+    /// lock swept, consumed, or recording another recipient by then) leaves
+    /// the recipient stored. After any error the caller reads the tracked lock
+    /// before offering another identity.
     ///
     /// `generation` is the caller's handle's wallet generation. A wallet
     /// removed, or re-created under its id, since the handle was taken is
@@ -253,11 +242,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // its own recipient, which the store keeps. Never overwrite it.
             match lock.identity_recipient {
                 Some(recorded) if recorded != identity => {
-                    Err(PlatformWalletError::AssetLockIdentityRecipientMismatch {
-                        out_point,
-                        recorded,
-                        requested: identity,
-                    })
+                    Err(assignment_recipient_mismatch(lock, recorded, identity))
                 }
                 _ => {
                     lock.identity_recipient = Some(identity);
@@ -477,7 +462,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// The row moves to [`RecoveredFromChain`](AssetLockStatus::RecoveredFromChain),
     /// whose contract is deliberately nonterminal: Core finality is known, but
     /// Platform consumption is not. The proof is retained so a future explicit
-    /// recovery remains possible.
+    /// recovery remains possible. A row already consumed is left as it is and
+    /// the call fails as [`PlatformWalletError::AssetLockAlreadyConsumed`].
     ///
     /// Unlike the ordinary queued status updates, this user-visible recovery
     /// marker is stored and flushed synchronously. A failure rolls back the
@@ -517,6 +503,13 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .tracked_asset_locks
                 .get_mut(out_point)
                 .ok_or_else(|| PlatformWalletError::AssetLockNotTracked(*out_point))?;
+            // A tombstone is absorbing here as in `advance_asset_lock_status`:
+            // another consumer of this lock may have recorded its spend while
+            // this report was on its way, and an unauthenticated report never
+            // takes that record back.
+            if entry.status.is_consumed() {
+                return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
+            }
             let previous = entry.clone();
             entry.status = AssetLockStatus::RecoveredFromChain;
             entry.proof = Some(chain_proof);
@@ -526,20 +519,39 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             (previous, candidate, cs)
         };
 
-        let store_commits_inline = self.persister.store_commits_inline();
-        let persist_failure = match self.persister.store(PlatformWalletChangeSet {
+        // Durable only once no other flush of the wallet's records can have
+        // dropped the row (`WalletPersister::store_durably`). The row is
+        // rolled back in memory only when it is gone for good: a transient
+        // failure keeps it buffered, and a flush still unsettled may yet
+        // write it. A backend that commits the store in one step refuses it
+        // before staging anything, so its refusal leaves nothing to write
+        // later, whatever its kind.
+        let refusal_stages_nothing = self.persister.offers_store_and_commit();
+        let persist_failure = match self.persister.store_durably(PlatformWalletChangeSet {
             asset_locks: Some(cs.clone()),
             ..Default::default()
         }) {
-            Err(error) => Some((error, true)),
-            Ok(()) => self.persister.flush().err().map(|error| {
-                let may_rollback = !store_commits_inline;
-                (error, may_rollback)
-            }),
+            Err(not_durable) => {
+                let may_rollback = match &not_durable {
+                    NotDurable::Store(error) => refusal_stages_nothing || !error.is_transient(),
+                    NotDurable::Flush(error) => !error.is_transient(),
+                    NotDurable::Lost => true,
+                    NotDurable::OtherFlushUnsettled => false,
+                };
+                Some((not_durable.to_string(), may_rollback))
+            }
+            // The store was the commit, so the flush only notifies the host:
+            // its failure is reported and takes nothing back.
+            Ok(()) if self.persister.store_commits_inline() => self
+                .persister
+                .flush()
+                .err()
+                .map(|error| (error.to_string(), false)),
+            Ok(()) => None,
         };
         if let Some((error, may_rollback)) = persist_failure {
-            if error.is_transient() || !may_rollback {
-                return Err(PlatformWalletError::Persistence(error.to_string()));
+            if !may_rollback {
+                return Err(PlatformWalletError::Persistence(error));
             }
             let mut wm = self.wallet_manager.write().await;
             if let Some(current) = wm
@@ -552,7 +564,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     *current = previous;
                 }
             }
-            return Err(PlatformWalletError::Persistence(error.to_string()));
+            return Err(PlatformWalletError::Persistence(error));
         }
 
         Ok(cs)
@@ -892,13 +904,30 @@ fn check_identity_recipient_assignable(
     }
     match lock.identity_recipient {
         Some(recorded) if recorded != identity => {
-            Err(PlatformWalletError::AssetLockIdentityRecipientMismatch {
-                out_point: lock.out_point,
-                recorded,
-                requested: identity,
-            })
+            Err(assignment_recipient_mismatch(lock, recorded, identity))
         }
         _ => Ok(()),
+    }
+}
+
+/// An assignment refused because `lock` records another identity. The lock
+/// is named as held only while a resume can take it on, as on a resume: a
+/// lock recovered from the chain is `MaybeSent`, with no held outpoint, and
+/// the code and the recorded identity stay in the diagnostic.
+fn assignment_recipient_mismatch(
+    lock: &TrackedAssetLock,
+    recorded: Identifier,
+    requested: Identifier,
+) -> PlatformWalletError {
+    let error = PlatformWalletError::AssetLockIdentityRecipientMismatch {
+        out_point: lock.out_point,
+        recorded,
+        requested,
+    };
+    if lock.status.is_resumable() {
+        error
+    } else {
+        error.without_held_lock()
     }
 }
 
@@ -921,13 +950,40 @@ pub(crate) fn not_an_unbound_top_up(
 
 /// What an existing-lock resume reads off a tracked row (see
 /// [`AssetLockManager::tracked_resume_metadata`]).
-#[derive(Clone, Debug)]
+///
+/// Its `Debug` leaves out both recipients: next to the outpoint a log line
+/// carries, either one would tie the public Core transaction to the identity
+/// or shielded address it pays, which the transaction itself does not show.
+#[derive(Clone)]
 pub(crate) struct TrackedResumeMetadata {
     pub funding_type: AssetLockFundingType,
     pub identity_index: u32,
     pub status: AssetLockStatus,
     pub identity_recipient: Option<Identifier>,
     pub shielded_recipient: Option<ShieldedRecipientRaw>,
+    /// Whether the lock is one this wallet built itself for a funding that is
+    /// no wallet drain: its row carries the shielded recipient recorded when
+    /// it was built, and no drain operation id. Read with the rest of the
+    /// row: a row can be swept and reconstructed from the chain, which drops
+    /// both, so two reads could pair a drain's recipient with the
+    /// reconstructed row's missing operation id.
+    pub built_here_for_no_wallet_drain: bool,
+}
+
+impl std::fmt::Debug for TrackedResumeMetadata {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TrackedResumeMetadata")
+            .field("funding_type", &self.funding_type)
+            .field("identity_index", &self.identity_index)
+            .field("status", &self.status)
+            .field("has_identity_recipient", &self.identity_recipient.is_some())
+            .field("has_shielded_recipient", &self.shielded_recipient.is_some())
+            .field(
+                "built_here_for_no_wallet_drain",
+                &self.built_here_for_no_wallet_drain,
+            )
+            .finish()
+    }
 }
 
 impl TrackedResumeMetadata {
@@ -938,6 +994,8 @@ impl TrackedResumeMetadata {
             status: lock.status.clone(),
             identity_recipient: lock.identity_recipient,
             shielded_recipient: lock.shielded_recipient,
+            built_here_for_no_wallet_drain: lock.shielded_recipient.is_some()
+                && lock.operation_id.is_none(),
         }
     }
 
@@ -958,3 +1016,80 @@ impl TrackedResumeMetadata {
 /// ([`AssetLockManager::resume_authorized_asset_lock`]).
 pub(crate) type ResumeAuthorization<'a> =
     dyn Fn(&TrackedResumeMetadata) -> Result<(), PlatformWalletError> + Send + Sync + 'a;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::changeset::SHIELDED_RECIPIENT_SIZE;
+
+    /// An assignment that names another identity than the lock records names
+    /// the lock as held only while a resume can take it on: a lock recovered
+    /// from the chain is `MaybeSent`, with no held outpoint.
+    #[test]
+    fn should_name_a_lock_held_on_an_assignment_mismatch_only_while_it_is_resumable() {
+        let out_point = OutPoint::new(dashcore::Txid::from_byte_array([0x31; 32]), 0);
+        let recorded = Identifier::from([0x41; 32]);
+        let requested = Identifier::from([0x42; 32]);
+        for (status, expected) in [
+            (
+                AssetLockStatus::Broadcast,
+                crate::PaymentDelivery::LockHeld(out_point),
+            ),
+            (
+                AssetLockStatus::RecoveredFromChain,
+                crate::PaymentDelivery::MaybeSent,
+            ),
+        ] {
+            let lock = TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
+                identity_recipient: Some(recorded),
+                out_point,
+                transaction: dashcore::Transaction {
+                    version: 3,
+                    lock_time: 0,
+                    input: Vec::new(),
+                    output: Vec::new(),
+                    special_transaction_payload: None,
+                },
+                account_index: 0,
+                funding_type: AssetLockFundingType::IdentityTopUpNotBound,
+                identity_index: 0,
+                amount: 1_000_000,
+                status: status.clone(),
+                proof: None,
+            };
+            let error = check_identity_recipient_assignable(&lock, requested, true)
+                .expect_err("the lock records another identity");
+            assert!(
+                matches!(
+                    error.dispatched_source(),
+                    PlatformWalletError::AssetLockIdentityRecipientMismatch { recorded: r, .. }
+                        if *r == recorded
+                ),
+                "{status:?}: {error:?}"
+            );
+            assert_eq!(error.payment_delivery(), expected, "{status:?}");
+        }
+    }
+
+    /// A resume snapshot's `Debug`, which the deferred-resume logs can carry
+    /// next to the outpoint, never shows either recipient.
+    #[test]
+    fn should_leave_recipients_out_of_a_resume_snapshot_debug() {
+        let row = TrackedResumeMetadata {
+            funding_type: AssetLockFundingType::IdentityTopUpNotBound,
+            identity_index: 0,
+            status: AssetLockStatus::Built,
+            identity_recipient: Some(Identifier::from([0xab; 32])),
+            shielded_recipient: Some([0xcd; SHIELDED_RECIPIENT_SIZE]),
+            built_here_for_no_wallet_drain: true,
+        };
+        let shown = format!("{row:?}");
+        assert!(shown.contains("has_identity_recipient: true"), "{shown}");
+        assert!(shown.contains("has_shielded_recipient: true"), "{shown}");
+        for byte in ["171", "205", "ab", "cd", "AB", "CD"] {
+            assert!(!shown.contains(byte), "{byte} in {shown}");
+        }
+    }
+}

@@ -66,7 +66,11 @@ class MasternodeVotingKeySigningTest {
     fun setUp() {
         val context = InstrumentationRegistry.getInstrumentation().targetContext
         database = DashDatabase.createInMemory(context)
-        storage = WalletStorage(context)
+        // DEVICE_BOUND: these tests are about who may sign with the voting key,
+        // and signing decrypts it. An auth-gated entry decrypts only within
+        // KeystoreManager.AUTH_VALIDITY_SECONDS (30 s) of CI's single emulator
+        // unlock, which the instrumented suite outlasts.
+        storage = WalletStorage(context, KeySecurityPolicy.DEVICE_BOUND)
         // Deliberately no NativeLoader call: the store loads the library itself.
         keys = MasternodeVotingKeyStore(storage)
     }
@@ -91,7 +95,13 @@ class MasternodeVotingKeySigningTest {
         storage.storePrivateKey(walletPublicKeyHex, ByteArray(32) { 7 })
 
         sdk = Sdk.create(SdkConfig(network = Network.TESTNET))
-        val expected = SignerNative.signWithPrivateKey(keyOne, Network.TESTNET.ffiValue, payload)
+        val expected = SignerNative.signWithIdentityPrivateKey(
+            ecdsaHash160,
+            votingAddress,
+            keyOne,
+            Network.TESTNET.ffiValue,
+            payload,
+        )
         assertNotNull(expected)
         var escaped: MasternodeVotingSigner? = null
         PlatformWalletManager(sdk, Network.TESTNET, database, storage).use { manager ->

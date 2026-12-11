@@ -3,18 +3,26 @@ mod contract_corpus;
 
 use contract_corpus::{contracts, CorpusContract, Network};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dpp::data_contract::accessors::v1::DataContractV1Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
+use dpp::data_contract::document_type::definition::{DocumentTypeDefinition, SchemaDefinitions};
 use dpp::data_contract::document_type::schema::validation_schema::SchemaKeyword;
-use dpp::data_contract::document_type::DocumentType;
+use dpp::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use dpp::data_contract::document_type::{
+    ContestedPatterns, ContractSchemaDefinitions, DocumentType,
+};
 use dpp::data_contract::schema::DataContractSchemaMethodsV0;
-use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+use dpp::data_contract::serialized_version::{
+    DataContractInSerializationFormat, StoredContractAsDefinitions,
+};
 use dpp::data_contract::DataContract;
 use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
 use dpp::platform_value::Value;
 use dpp::serialization::{
+    PlatformDeserializableUntrusted,
     PlatformDeserializableWithPotentialValidationFromVersionedStructureTrusted,
     PlatformDeserializableWithPotentialValidationFromVersionedStructureUntrusted,
-    PlatformSerializableWithPlatformVersion,
+    PlatformSerializable, PlatformSerializableWithPlatformVersion,
 };
 use dpp::version::PlatformVersion;
 use std::collections::BTreeMap;
@@ -28,6 +36,41 @@ fn load(contract: &CorpusContract, platform_version: &PlatformVersion) -> DataCo
                 contract.network, contract.id, platform_version.protocol_version
             )
         })
+}
+
+/// [`load`], with each integer property naming the type it is stored as, as a contract of
+/// protocol version 16 declares it: the corpus holds contracts registered before, whose
+/// schemas say `"type": "integer"` and leave the type to their bounds, which no typed
+/// definition does.
+fn load_naming_integer_types(
+    contract: &CorpusContract,
+    platform_version: &PlatformVersion,
+) -> DataContract {
+    load(contract, platform_version)
+        .naming_integer_types(platform_version)
+        .unwrap_or_else(|error| {
+            panic!(
+                "{:?} contract {} does not name its integer types: {error}",
+                contract.network, contract.id
+            )
+        })
+}
+
+/// The format a corpus contract's bytes hold, its integer types named as
+/// [`load_naming_integer_types`] names them.
+fn format_naming_integer_types(
+    contract: &CorpusContract,
+    platform_version: &PlatformVersion,
+) -> DataContractInSerializationFormat {
+    let origin = format!("{:?} contract {}", contract.network, contract.id);
+    let (format, _) = dpp::bincode::decode_from_slice::<DataContractInSerializationFormat, _>(
+        &contract.bytes,
+        PLATFORM_BINCODE_CONFIG,
+    )
+    .unwrap_or_else(|error| panic!("{origin} does not decode: {error}"));
+    format
+        .naming_integer_types(platform_version)
+        .unwrap_or_else(|error| panic!("{origin} does not name its integer types: {error}"))
 }
 
 #[test]
@@ -148,6 +191,11 @@ fn should_reload_every_corpus_contract_reserialized_at_the_latest_protocol_versi
 
 #[test]
 fn should_read_back_every_corpus_contract_from_its_compiled_stored_form() {
+    // From protocol version 16 a contract is stored in the form it is held in. A contract of
+    // the corpus read from its schemas holds them, and is stored with them and its compiled
+    // document types (format version 2), as protocol version 15 stores every contract. One
+    // with no document type and no `$defs` holds no schema at all: it is held as definitions,
+    // none, and stored as them (format version 3)
     let platform_version = PlatformVersion::latest();
     let mut document_types = 0;
     for contract in contracts() {
@@ -156,7 +204,19 @@ fn should_read_back_every_corpus_contract_from_its_compiled_stored_form() {
         let stored = loaded
             .serialize_to_storage_bytes(platform_version)
             .unwrap_or_else(|error| panic!("{origin} failed to compile: {error}"));
-        assert_eq!(stored[0], 2, "{origin} is not stored in format version 2");
+        let format = if loaded.is_held_as_definitions() {
+            assert!(
+                loaded.document_types().is_empty() && loaded.schema_defs().is_none(),
+                "{origin} holds a schema and is held as definitions"
+            );
+            3
+        } else {
+            2
+        };
+        assert_eq!(
+            stored[0], format,
+            "{origin} is not stored in format version {format}"
+        );
 
         // Fully validated, the stored form reads as its format version 1 does: its schemas
         // parsed and checked by today's rules, which a contract registered earlier may break
@@ -401,5 +461,379 @@ fn should_build_a_validation_schema_holding_every_validation_keyword_of_every_co
     assert!(
         with_references > 0,
         "expected some corpus document type to use a $ref"
+    );
+}
+
+/// Every document type of the corpus, and every contract's `$defs`, reads as a typed definition
+/// that says what its schema says: the definition writes back the schema it was read from,
+/// keyword for keyword, the schema it writes parses to the same document type, compiled, and
+/// the definition's bytes read back as the definition. Together the definitions take less than
+/// half the bytes of their schemas.
+#[test]
+fn should_read_every_corpus_document_type_as_a_typed_definition_that_writes_its_schema_back() {
+    let platform_version = PlatformVersion::latest();
+    let mut document_types = 0;
+    let (mut schema_bytes, mut definition_bytes) = (0usize, 0usize);
+    let mut refusals: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for contract in contracts() {
+        let origin = format!("{:?} contract {}", contract.network, contract.id);
+        let loaded = load_naming_integer_types(&contract, platform_version);
+        let mut format = format_naming_integer_types(&contract, platform_version);
+
+        let mut written_schemas = BTreeMap::new();
+        for (name, schema) in format.document_schemas() {
+            document_types += 1;
+            let definition = match DocumentTypeDefinition::try_from_schema(schema, platform_version)
+            {
+                Ok(definition) => definition,
+                Err(error) => {
+                    refusals
+                        .entry(error.to_string())
+                        .or_default()
+                        .push(format!("{origin} {name}"));
+                    continue;
+                }
+            };
+
+            // The schema written back holds the keywords of the one read, shorthands expanded
+            let written = definition
+                .to_schema(platform_version)
+                .unwrap_or_else(|error| panic!("{origin} {name} does not write: {error}"));
+            let expanded =
+                DocumentType::expand_property_type_shorthands(schema, false, platform_version)
+                    .expect("expected the shorthands to expand");
+            assert_eq!(
+                validating_json(&written),
+                validating_json(expanded.as_ref().unwrap_or(schema)),
+                "{origin} {name} is written back as another schema"
+            );
+
+            // The bytes read back, and take less room than the schema's
+            let bytes = definition
+                .serialize_to_bytes()
+                .unwrap_or_else(|error| panic!("{origin} {name} does not serialize: {error}"));
+            assert_eq!(
+                DocumentTypeDefinition::deserialize_from_bytes_untrusted_exact(&bytes)
+                    .unwrap_or_else(|error| panic!("{origin} {name} does not read back: {error}")),
+                definition,
+                "{origin} {name} changed through its bytes"
+            );
+            definition_bytes += bytes.len();
+            schema_bytes += dpp::bincode::encode_to_vec(schema, PLATFORM_BINCODE_CONFIG)
+                .expect("expected the schema to encode")
+                .len();
+            written_schemas.insert(name.clone(), written);
+        }
+
+        let written_defs = match format.schema_defs() {
+            None => None,
+            Some(schema_defs) => {
+                match SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version) {
+                    Ok(definitions) => {
+                        let bytes = definitions.serialize_to_bytes().expect("serializes");
+                        assert_eq!(
+                            SchemaDefinitions::deserialize_from_bytes_untrusted_exact(&bytes)
+                                .expect("deserializes"),
+                            definitions,
+                            "{origin} `$defs` changed through their bytes"
+                        );
+                        Some(
+                            definitions
+                                .to_schema_defs(platform_version)
+                                .expect("writes"),
+                        )
+                    }
+                    Err(error) => {
+                        refusals
+                            .entry(error.to_string())
+                            .or_default()
+                            .push(format!("{origin} $defs"));
+                        continue;
+                    }
+                }
+            }
+        };
+        if written_schemas.len() != format.document_schemas().len() {
+            continue;
+        }
+
+        // The contract of the schemas written back parses to the same document types
+        *format
+            .document_schemas_mut()
+            .expect("expected a carried format") = written_schemas;
+        match &mut format {
+            DataContractInSerializationFormat::V0(v0) => v0.schema_defs = written_defs,
+            DataContractInSerializationFormat::V1(v1) => v1.schema_defs = written_defs,
+            DataContractInSerializationFormat::V2(_) => panic!("{origin} is in the stored format"),
+            DataContractInSerializationFormat::V3(_) => panic!("{origin} holds definitions"),
+        }
+        let rewritten =
+            DataContract::try_from_platform_versioned(format, false, &mut vec![], platform_version)
+                .unwrap_or_else(|error| panic!("{origin} written back does not parse: {error}"));
+        for (name, document_type) in loaded.document_types() {
+            let rewritten_type = rewritten
+                .document_types()
+                .get(name)
+                .unwrap_or_else(|| panic!("{origin} written back lost document type {name}"));
+            let compiled = |contract: &DataContract, document_type: &DocumentType| {
+                DocumentTypeInSerializationFormat::try_from_document_type(
+                    document_type.as_ref(),
+                    contract.contract_definitions(),
+                    platform_version,
+                )
+                .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))
+            };
+            assert_eq!(
+                compiled(&rewritten, rewritten_type),
+                compiled(&loaded, document_type),
+                "{origin} {name} written back is another document type"
+            );
+        }
+    }
+    assert_eq!(document_types, 106 + 1397);
+    assert!(
+        refusals.is_empty(),
+        "{} kinds of refusal:\n{}",
+        refusals.len(),
+        refusals
+            .iter()
+            .map(|(error, types)| format!("{} x {error}\n    first: {}", types.len(), types[0]))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert!(
+        definition_bytes * 2 < schema_bytes,
+        "the definitions take {definition_bytes} bytes, their schemas {schema_bytes}"
+    );
+}
+
+/// Every document type of the corpus is built from its typed definition to the document type
+/// its schema builds: loaded as a contract holds it, and under the rules of registration at
+/// the latest protocol version, where a schema that is refused is refused as a definition with
+/// the same error.
+#[test]
+fn should_build_every_corpus_document_type_from_its_definition_as_from_its_schema() {
+    let platform_version = PlatformVersion::latest();
+    let (mut built, mut registered, mut refused) = (0, 0, 0);
+    for contract in contracts() {
+        let origin = format!("{:?} contract {}", contract.network, contract.id);
+        let loaded = load_naming_integer_types(&contract, platform_version);
+        let format = format_naming_integer_types(&contract, platform_version);
+        let system_version = match &format {
+            DataContractInSerializationFormat::V0(_) => 0,
+            DataContractInSerializationFormat::V1(_) => 1,
+            DataContractInSerializationFormat::V2(_) => panic!("{origin} is in the stored format"),
+            DataContractInSerializationFormat::V3(_) => panic!("{origin} holds definitions"),
+        };
+        let definitions = format.schema_defs().map(|schema_defs| {
+            SchemaDefinitions::try_from_schema_defs(schema_defs, platform_version)
+                .unwrap_or_else(|error| panic!("{origin} `$defs` do not read: {error}"))
+        });
+        // The contract held as the definitions its schemas read as, built from its format
+        // version 3 as a node builds the contract a transition carries. A type built from its
+        // definition is compiled with the definitions this contract holds, and one built from
+        // its schema with the `$defs` of the loaded contract, so neither is compiled from the
+        // other's form
+        let held_as_definitions = DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &loaded,
+                platform_version,
+            )
+            .unwrap_or_else(|error| panic!("{origin} does not read as definitions: {error}")),
+            false,
+            &mut vec![],
+            platform_version,
+        )
+        .unwrap_or_else(|error| panic!("{origin} does not build from its definitions: {error}"));
+        assert!(held_as_definitions.is_held_as_definitions(), "{origin}");
+        assert_eq!(
+            held_as_definitions.definitions(),
+            definitions.as_ref(),
+            "{origin}"
+        );
+
+        for (name, schema) in format.document_schemas() {
+            let definition = DocumentTypeDefinition::try_from_schema(schema, platform_version)
+                .unwrap_or_else(|error| panic!("{origin} {name} does not read: {error}"));
+            for full_validation in [false, true] {
+                let from_schema = DocumentType::try_from_schema(
+                    loaded.id(),
+                    system_version,
+                    loaded.config().version(),
+                    name,
+                    schema.clone(),
+                    format.schema_defs(),
+                    loaded.tokens(),
+                    loaded.config(),
+                    full_validation,
+                    &mut vec![],
+                    platform_version,
+                );
+                let from_definition = DocumentType::try_from_definition(
+                    loaded.id(),
+                    system_version,
+                    loaded.config().version(),
+                    name,
+                    &definition,
+                    definitions.as_ref(),
+                    loaded.tokens(),
+                    loaded.config(),
+                    full_validation,
+                    ContestedPatterns::CompiledOnBuild,
+                    &mut vec![],
+                    platform_version,
+                );
+                let compiled =
+                    |document_type: &DocumentType,
+                     contract_definitions: ContractSchemaDefinitions| {
+                        DocumentTypeInSerializationFormat::try_from_document_type(
+                            document_type.as_ref(),
+                            contract_definitions,
+                            platform_version,
+                        )
+                        .unwrap_or_else(|error| panic!("{origin} {name} does not compile: {error}"))
+                    };
+                match (from_schema, from_definition) {
+                    (Ok(from_schema), Ok(from_definition)) => {
+                        assert_eq!(
+                            compiled(&from_definition, held_as_definitions.contract_definitions()),
+                            compiled(&from_schema, loaded.contract_definitions()),
+                            "{origin} {name} is another document type from its definition \
+                             (full validation: {full_validation})"
+                        );
+                        if full_validation {
+                            registered += 1;
+                        } else {
+                            built += 1;
+                        }
+                    }
+                    (Err(from_schema), Err(from_definition)) => {
+                        assert_eq!(
+                            from_definition.to_string(),
+                            from_schema.to_string(),
+                            "{origin} {name} is refused otherwise from its definition \
+                             (full validation: {full_validation})"
+                        );
+                        refused += 1;
+                    }
+                    (from_schema, from_definition) => {
+                        panic!(
+                        "{origin} {name} (full validation: {full_validation}): from its schema \
+                         {:?}, from its definition {:?}",
+                        from_schema.map(|_| "built").map_err(|error| error.to_string()),
+                        from_definition.map(|_| "built").map_err(|error| error.to_string()),
+                    )
+                    }
+                }
+            }
+        }
+    }
+    // Every type builds as a contract holds it; under the rules of registration today, some
+    // register and some are refused, and each kind is seen
+    assert_eq!(built, 106 + 1397);
+    assert_eq!(registered + refused, 106 + 1397);
+    assert!(
+        registered > 0 && refused > 0,
+        "{registered} register, {refused} are refused"
+    );
+}
+
+/// The first block of protocol version 16 rewrites every corpus contract to its typed
+/// definitions, from each form a node stores it in before that version: its schemas alone, as
+/// it was stored through protocol version 14, and its schemas with its compiled document
+/// types, as protocol version 15 stores it. Both give the same bytes, a node reads them back
+/// as a contract held as definitions, and rewriting them again changes nothing. The one
+/// contract that is not rewritten from one of its forms is named.
+#[test]
+fn should_rewrite_every_corpus_contract_stored_before_protocol_version_16_as_definitions() {
+    let platform_version = PlatformVersion::latest();
+    let compiled_version = PlatformVersion::get(15).expect("expected protocol version 15");
+    let mut kept = Vec::new();
+    let mut rewritten = 0;
+    for contract in contracts() {
+        let origin = format!("{:?} contract {}", contract.network, contract.id);
+        let stored_compiled = load(&contract, compiled_version)
+            .serialize_to_storage_bytes(compiled_version)
+            .unwrap_or_else(|error| panic!("{origin} is not stored at 15: {error}"));
+        assert_eq!(stored_compiled.first(), Some(&2), "{origin}");
+
+        let mut bytes_written = Vec::new();
+        for (form, stored) in [("schemas", &contract.bytes), ("compiled", &stored_compiled)] {
+            match DataContract::stored_bytes_as_definitions(stored, platform_version)
+                .expect("expected protocol version 16 to store definitions")
+            {
+                StoredContractAsDefinitions::Rewritten(bytes) => {
+                    assert_eq!(bytes.first(), Some(&3), "{origin} from {form}");
+                    let read_back = DataContract::versioned_deserialize_trusted(
+                        &bytes,
+                        false,
+                        platform_version,
+                    )
+                    .unwrap_or_else(|error| panic!("{origin} from {form}: {error}"));
+                    assert!(read_back.is_held_as_definitions(), "{origin} from {form}");
+                    assert_eq!(
+                        DataContract::stored_bytes_as_definitions(&bytes, platform_version)
+                            .expect("expected protocol version 16 to store definitions"),
+                        StoredContractAsDefinitions::AlreadyDefinitions,
+                        "{origin} from {form}"
+                    );
+                    bytes_written.push(bytes);
+                    rewritten += 1;
+                }
+                outcome => kept.push(format!("{origin} from {form}: {outcome:?}")),
+            }
+        }
+        if let [from_schemas, from_compiled] = bytes_written.as_slice() {
+            assert_eq!(from_schemas, from_compiled, "{origin}");
+        }
+    }
+    // Every contract of the corpus is rewritten from both of its stored forms. One, mainnet
+    // contract 41jfTtvL4jV5WW7CxLv2Ftn7zjkESL1mxmokQSKwG7bw, declares tokens alone and its
+    // `$defs` are empty: as definitions it takes one byte more than its schemas do, which
+    // the rewrite does not hold against it.
+    assert_eq!(kept, Vec::<String>::new());
+    assert_eq!(rewritten, 2 * (55 + 694));
+}
+
+/// Every corpus contract, held as the typed definitions its schemas read as, expands to far
+/// less than `max_expanded_definitions_size`: protocol version 16 refuses no contract like the
+/// ones registered on mainnet and testnet. The largest expands to less than a tenth of it.
+#[test]
+fn should_expand_every_corpus_contract_to_far_less_than_the_cap() {
+    use dpp::data_contract::document_type::definition::expanded_definitions_size;
+
+    let platform_version = PlatformVersion::latest();
+    let max_expanded_size = platform_version
+        .system_limits
+        .max_expanded_definitions_size
+        .expect("expected the latest version to cap expanded definitions");
+    let mut largest = (0, String::new());
+    let mut measured = 0;
+    for contract in contracts() {
+        let origin = format!("{:?} contract {}", contract.network, contract.id);
+        let loaded = load_naming_integer_types(&contract, platform_version);
+        let DataContractInSerializationFormat::V3(v3) =
+            DataContractInSerializationFormat::try_from_data_contract_with_definitions(
+                &loaded,
+                platform_version,
+            )
+            .unwrap_or_else(|error| panic!("{origin} does not read as definitions: {error}"))
+        else {
+            panic!("{origin} is not held as definitions");
+        };
+        let expanded =
+            expanded_definitions_size(&v3.document_definitions, v3.definitions.as_ref(), None)
+                .unwrap_or_else(|error| panic!("{origin} does not measure: {error}"));
+        measured += 1;
+        if expanded > largest.0 {
+            largest = (expanded, origin);
+        }
+    }
+    assert_eq!(measured, 749);
+    assert!(
+        largest.0 * 10 < u64::from(max_expanded_size),
+        "{} expands to {} bytes, against a cap of {max_expanded_size}",
+        largest.1,
+        largest.0
     );
 }
