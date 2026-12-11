@@ -24,7 +24,7 @@
 //!   encrypted properties, which declare no `encryptedFor`. Its unique index is its own.
 //!   DashPay v3 does not have the type.
 //! - `contactRequest` takes no new document (`creationRestrictionMode` 2): a create
-//!   of one is refused (10416), paid. The upgrade test of the first block of
+//!   of one is refused (10416), paid where a block holds it. The upgrade test of the first block of
 //!   protocol version 16 covers the requests stored before it.
 
 use super::dashpay_v3::dashpay_v3_tests::{paid_error, Fixture};
@@ -323,6 +323,31 @@ mod dashpay_v4_tests {
         }
     }
 
+    /// A first contact through consensus alone: the sender writes a key exchange to the
+    /// recipient's key bound to `keyExchange` in one state transition, and its
+    /// `contactRequestV2` names that exchange in the next.
+    #[tokio::test]
+    async fn should_create_a_contact_request_naming_an_exchange_its_sender_created_before() {
+        let fixture = Fixture::latest();
+        fixture.add_recipient_key_exchange_key(2);
+
+        let (result, exchange) = fixture.send_key_exchange(2, 2).await;
+        assert_matches!(
+            result,
+            StateTransitionExecutionResult::SuccessfulExecution { .. },
+            "the key exchange"
+        );
+
+        let (document, entropy) = contact_request_v2(&fixture, exchange, 3);
+        assert_matches!(
+            fixture
+                .create(CONTACT_REQUEST_V2, document, entropy, 3)
+                .await,
+            StateTransitionExecutionResult::SuccessfulExecution { .. },
+            "the contact request that names it"
+        );
+    }
+
     /// The exchange is required, and the type has no key indexes: the exchange names the
     /// key. A request without `keyExchangeId`, and one with a key index, is refused by the
     /// schema.
@@ -515,8 +540,10 @@ mod dashpay_v4_tests {
     }
 
     /// From protocol version 16 a contact request is a `contactRequestV2`: `contactRequest`
-    /// stays in the contract and takes no new document. The refusal is paid for and uses the
-    /// nonce, and the same sender then writes a `contactRequestV2` to the same contact.
+    /// stays in the contract and takes no new document. check_tx refuses such a create
+    /// before it reaches a block; a block that holds one anyway refuses it there, paid and
+    /// using the nonce, and the same sender then writes a `contactRequestV2` to the same
+    /// contact.
     #[tokio::test]
     async fn should_refuse_a_new_contact_request_of_the_earlier_type() {
         let fixture = Fixture::latest();

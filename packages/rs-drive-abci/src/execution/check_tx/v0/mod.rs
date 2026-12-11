@@ -1572,6 +1572,7 @@ mod tests {
             .drive
             .create_initial_state_structure(None, platform_version)
             .expect("expected to create state structure");
+        store_key_exchange_contract(&platform, platform_version);
         let identity: Identity = IdentityV0 {
             id: Identifier::new([
                 158, 113, 180, 126, 91, 83, 62, 44, 83, 54, 97, 88, 240, 215, 84, 139, 167, 156,
@@ -1588,16 +1589,21 @@ mod tests {
         }
         .into();
 
-        let dashpay = get_dashpay_contract_fixture(Some(identity.id()), 1, protocol_version);
-        let mut create_contract_state_transition: StateTransition = dashpay
-            .try_into_platform_versioned(platform_version)
-            .expect("expected a state transition");
-        create_contract_state_transition
-            .sign(&key, private_key.as_slice(), &NativeBlsModule)
-            .expect("expected to sign transition");
-        let serialized = create_contract_state_transition
-            .serialize_to_bytes()
-            .expect("serialized state transition");
+        let identity_id = identity.id();
+        let signed_dashpay_create = |identity_nonce| {
+            let dashpay =
+                get_dashpay_contract_fixture(Some(identity_id), identity_nonce, protocol_version);
+            let mut create_contract_state_transition: StateTransition = dashpay
+                .try_into_platform_versioned(platform_version)
+                .expect("expected a state transition");
+            create_contract_state_transition
+                .sign(&key, private_key.as_slice(), &NativeBlsModule)
+                .expect("expected to sign transition");
+            create_contract_state_transition
+                .serialize_to_bytes()
+                .expect("serialized state transition")
+        };
+        let serialized = signed_dashpay_create(1);
         platform
             .drive
             .add_new_identity(
@@ -1634,7 +1640,7 @@ mod tests {
 
         let transaction = platform.drive.grove.start_transaction();
 
-        platform
+        let processing_result = platform
             .platform
             .process_raw_state_transitions(
                 std::slice::from_ref(&serialized),
@@ -1646,6 +1652,13 @@ mod tests {
                 None,
             )
             .expect("expected to process state transition");
+
+        // The contract is registered: a refusal would use the nonce too, and the recheck
+        // below would then fail on the nonce instead of the balance
+        assert_matches!(
+            processing_result.execution_results().as_slice(),
+            [StateTransitionExecutionResult::SuccessfulExecution { .. }]
+        );
 
         let check_result = platform
             .check_tx(
@@ -1674,7 +1687,25 @@ mod tests {
             )
             .expect("expected to check tx");
 
-        assert!(!check_result.is_valid()); // the identity shouldn't have enough balance anymore
+        assert!(!check_result.is_valid()); // the nonce is used and the balance spent
+
+        // A second registration, with the next nonce, is refused for the balance alone
+        let second_create = signed_dashpay_create(2);
+        let check_result = platform
+            .check_tx(
+                second_create.as_slice(),
+                FirstTimeCheck,
+                &platform_ref,
+                platform_version,
+            )
+            .expect("expected to check tx");
+
+        assert_matches!(
+            check_result.errors.as_slice(),
+            [ConsensusError::StateError(
+                StateError::IdentityInsufficientBalanceError(_)
+            )]
+        );
     }
 
     #[test]

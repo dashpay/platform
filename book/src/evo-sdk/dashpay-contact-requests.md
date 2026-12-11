@@ -124,8 +124,10 @@ four indices of `contactRequest` and its documents are never changed or deleted.
 
 `contactRequest` stays in the contract, closed to new documents: its
 `creationRestrictionMode` is 2 in DashPay v4, so from protocol version 16 a
-create of one is refused (`DocumentCreationNotAllowedError`, 10416, and the fee
-charged). Nothing else of the type changes. Every request stored before protocol
+create of one is refused (`DocumentCreationNotAllowedError`, 10416). The node
+refuses it when it is submitted, so nothing is charged and the nonce is not
+used; only a block that holds one anyway refuses it there, for a fee. Nothing
+else of the type changes. Every request stored before protocol
 version 16 reads back as it was written and is found by the same queries, and it
 was already never changed or deleted. A wallet lists its contacts from both
 document types, and sends `contactRequestV2`. Below protocol version 16 only
@@ -144,7 +146,12 @@ What consensus checks for a `contactRequestV2`:
 
 The reference is what keeps a request from borrowing an exchange: a request to
 Bob cannot name an exchange Alice made with Carol, nor one two other identities
-made. Each refusal is paid for.
+made.
+
+The rules a node checks from the request alone (10101 and 10419) refuse it when
+it is submitted: nothing is charged and the nonce is not used. The references
+(40120 and 40127) are checked against stored state in a block, and that refusal
+is paid for and uses the nonce.
 
 The three encrypted properties declare no `encryptedFor` in this type. The
 keyword knows one scheme, `ecdh-secp256k1-aes256-cbc`, which is not how these
