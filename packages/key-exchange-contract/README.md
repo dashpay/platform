@@ -23,6 +23,14 @@ The exchange is two way. Both identities derive what they need from the one
 secret, so the recipient writes nothing back and the sender needs no key of its
 own in this contract.
 
+The wallet keeps the secret to itself and gives each use of the exchange only a
+key derived for that use, from the secret, the exchange document's id, the
+contract and document type that use it, and the identity that writes. The
+`senderRecovery` field holds the secret encrypted under a key from the sender's
+seed. Both are client conventions that consensus does not check: the Platform
+repository's protocol guide, `docs/protocol/key-exchange.md`, gives their exact
+bytes.
+
 ## `keyExchange`
 
 Written by the identity that starts the exchange. A document is never changed
