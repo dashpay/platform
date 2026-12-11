@@ -992,9 +992,12 @@ mod tests {
             key.key_value(domain.as_ref(), None, alice, Some(bob), &document),
             "the preimage as assembled keeps the actor it was handed"
         );
+        // Another writer's key is that writer's as its own actor: the actor's slot, which held
+        // Bob, is rewritten too
         assert_eq!(
-            Ok(preimage.key_value_for(bob)),
-            key.key_value(domain.as_ref(), None, bob, Some(bob), &document)
+            Ok(preimage.key_value_for(alice)),
+            key.key_value(domain.as_ref(), None, alice, Some(alice), &document),
+            "the actor's slot holds the other writer"
         );
     }
 
