@@ -37,12 +37,15 @@
 
 #![allow(clippy::missing_safety_doc)]
 
+use std::os::raw::c_void;
+
 use crate::destinations::{credit_destinations, decode_rows, parse_destination_credit_rows};
 use crate::support::{
     guard, read_jcstring, take_pwffi_error, throw_handback_failure, throw_sdk_exception,
     JCStringError, HANDBACK_MESSAGE, PWFFI_CODE_OFFSET,
 };
-use jni::objects::{JByteArray, JClass, JString, JValue};
+use crate::wallet_manager::asset_lock_built_trampoline;
+use jni::objects::{GlobalRef, JByteArray, JClass, JObject, JString, JValue};
 use jni::sys::{jboolean, jint, jlong, jobject};
 use jni::JNIEnv;
 use platform_wallet_ffi::core_wallet_types::OutPointFFI;
@@ -543,6 +546,12 @@ fn fee_ceiling_arg(max_fee_duffs: jlong) -> Option<u64> {
 /// `max_fee_duffs` is the miner fee ceiling (-1 for none); a lock that would
 /// pay more is refused with `ErrorAssetLockFeeAboveCeiling` (94) and a zeroed
 /// outpoint.
+///
+/// `on_asset_lock_built` is a Kotlin `AssetLockBuiltBridge` (or null). Rust
+/// calls its `onAssetLockBuilt(byte[36])` at most once, as soon as the lock
+/// is built, before its row is stored or it is broadcast, on the SDK's
+/// runtime worker thread (the trampoline attaches it as a daemon and clears
+/// any exception). It is held as a `GlobalRef` until the call returns.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpExternalIdentityFromCore(
     mut env: JNIEnv,
@@ -554,6 +563,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
     account_index: jint,
     core_signer_handle: jlong,
     out_outpoint: JByteArray,
+    on_asset_lock_built: JObject,
 ) -> jlong {
     guard(&mut env, 0i64, |env| {
         // Sign errors only: a negative value would bit-cast to a huge
@@ -588,6 +598,28 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
             throw_sdk_exception(env, 1, "outOutpoint must be a non-null byte[36]");
             return 0;
         }
+        // Boxed so the trampoline gets a stable `*const GlobalRef`, alive
+        // until the blocking call below has returned.
+        let built_global: Option<Box<GlobalRef>> = if on_asset_lock_built.is_null() {
+            None
+        } else {
+            match env.new_global_ref(&on_asset_lock_built) {
+                Ok(global) => Some(Box::new(global)),
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    throw_sdk_exception(env, 99, "NewGlobalRef(asset-lock-built bridge) failed");
+                    return 0;
+                }
+            }
+        };
+        let (built_fn, built_ctx): (platform_wallet_ffi::AssetLockBuiltFn, *mut c_void) =
+            match built_global.as_ref() {
+                Some(global) => (
+                    Some(asset_lock_built_trampoline),
+                    global.as_ref() as *const GlobalRef as *mut c_void,
+                ),
+                None => (None, std::ptr::null_mut()),
+            };
         let mut out_balance: u64 = 0;
         let mut built = OutPointFFI {
             txid: [0; 32],
@@ -603,8 +635,11 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_CreditsNative_topUpEx
                 core_signer_handle as *mut MnemonicResolverHandle,
                 &mut out_balance,
                 &mut built,
+                built_fn,
+                built_ctx,
             )
         };
+        drop(built_global);
         // Before the error is raised: no JNI call may run with an exception
         // pending.
         let mut raw = [0i8; OUTPOINT_LEN];

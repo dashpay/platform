@@ -2295,7 +2295,10 @@ fn decode_recipients(
 /// `context`, when non-null, must be a live `GlobalRef` pointer for the
 /// duration of the funding call; `out_point_36`, when non-null, must point
 /// to 36 readable bytes for the duration of this call.
-unsafe extern "C" fn asset_lock_built_trampoline(context: *mut c_void, out_point_36: *const u8) {
+pub(crate) unsafe extern "C" fn asset_lock_built_trampoline(
+    context: *mut c_void,
+    out_point_36: *const u8,
+) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if context.is_null() || out_point_36.is_null() {
             return;

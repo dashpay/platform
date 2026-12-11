@@ -1103,9 +1103,9 @@ sealed class DashSdkError(
          * `ErrorIdentityLookupFailed` (native code 80). Platform could not be
          * asked for an identity the operation names (the lookup failed, which
          * is not Platform's answer that it does not exist, code 7). On a
-         * resume the funding lock may already have been broadcast and is
-         * held: use [delivery], [heldAssetLock] and [isRetryable] to decide
-         * how to proceed.
+         * resume the funding lock may already have been broadcast. Use
+         * [delivery], [heldAssetLock] and [isRetryable] to decide how to
+         * proceed.
          * ← Swift `PlatformWalletError.identityLookupFailed`.
          */
         class IdentityLookupFailed(message: String, cause: Throwable? = null) :

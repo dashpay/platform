@@ -172,7 +172,8 @@ internal object CreditsNative {
     /**
      * Top up [identityId] (32 bytes), an identity this wallet does not
      * manage, from a new Core asset lock whose row records the identity.
-     * Returns its proved post-transition balance. Descriptor `(J[BJJIJ[B)J`.
+     * Returns its proved post-transition balance. Descriptor
+     * `(J[BJJIJ[BLorg/dashfoundation/dashsdk/ffi/AssetLockBuiltBridge;)J`.
      *
      * [maxFeeDuffs] is the Core miner fee ceiling, non-negative, or
      * [NO_FEE_CEILING] for none.
@@ -180,6 +181,11 @@ internal object CreditsNative {
      * [outOutpoint] (36 bytes) receives the built lock's outpoint
      * (`txid[32] ‖ vout_le[4]`) on every outcome, before any exception is
      * thrown; all zero means nothing was built.
+     *
+     * [onAssetLockBuilt] (or null) receives the same outpoint as soon as the
+     * lock is built, before its row is stored or it is broadcast, on the
+     * SDK's runtime worker thread, inside this call (see
+     * [AssetLockBuiltBridge]).
      *
      * Thinly marshals
      * `platform_wallet_top_up_external_identity_with_funding_signer`.
@@ -192,6 +198,7 @@ internal object CreditsNative {
         accountIndex: Int,
         coreSignerHandle: Long,
         outOutpoint: ByteArray,
+        onAssetLockBuilt: AssetLockBuiltBridge?,
     ): Long
 
     /**

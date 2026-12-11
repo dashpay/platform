@@ -1,5 +1,6 @@
 package org.dashfoundation.dashsdk.credits
 
+import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.CompletableDeferred
@@ -54,8 +55,13 @@ class RecipientTopUpTest {
         val failure: DashSDKException? = null,
         /** The 36-byte outpoint the external top-up reports, if it built a lock. */
         val built: ByteArray? = null,
+        /** Whether native reaches the build callback, as the JNI does. */
+        val reportsAtBuild: Boolean = false,
     ) : UnexpectedTopUpNative() {
         val calls = mutableListOf<List<Any>>()
+
+        /** What the external top-up did, in order, the build callback included. */
+        val events = mutableListOf<String>()
 
         override fun topUpExternalIdentityFromCore(
             walletHandle: Long,
@@ -65,8 +71,11 @@ class RecipientTopUpTest {
             accountIndex: Int,
             coreSignerHandle: Long,
             outOutpoint: ByteArray,
+            onAssetLockBuilt: AssetLockBuiltBridge?,
         ): Long {
             calls += listOf("external", walletHandle, identityId, amountDuffs, accountIndex, coreSignerHandle, maxFeeDuffs)
+            if (reportsAtBuild) built?.let { onAssetLockBuilt?.onAssetLockBuilt(it.copyOf()) }
+            events += "native returns"
             built?.copyInto(outOutpoint)
             failure?.let { throw it }
             return 9_000L
@@ -254,6 +263,81 @@ class RecipientTopUpTest {
         assertTrue(failure is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed)
         assertTrue(failure!!.message!!.startsWith("may have been sent"))
         assertTrue(failure.suppressed.contains(thrown))
+    }
+
+    /**
+     * Native reports the lock at build time, inside the call, so a host
+     * killed during the call has already recorded it; the callback is not
+     * called again once the call returns.
+     */
+    @Test
+    fun shouldReportTheBuiltOutpointAtBuildTimeOnlyOnce() = runTest {
+        val raw = ByteArray(36) { (it + 1).toByte() }
+        val native = FakeNative(built = raw, reportsAtBuild = true)
+
+        val balance = IdentityCredits(native = native)
+            .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) {
+                assertEquals(ManagedPlatformWallet.AssetLockBuiltOutPoint.fromRawBytes(raw), it)
+                native.events += "reported"
+            }
+
+        assertEquals(9_000L, balance)
+        assertEquals("reported inside the call, once", listOf("reported", "native returns"), native.events)
+    }
+
+    /**
+     * A build-time callback that throws does not stop the top-up, and a
+     * paid top-up is still reported with Rust's handback class; a native
+     * failure keeps its error with the callback's suppressed.
+     */
+    @Test
+    fun shouldHoldAPaidTopUpWhenTheBuildTimeCallbackThrows() = runTest {
+        val thrown = IllegalStateException("receipt")
+        val paid = FakeNative(built = ByteArray(36) { 1 }, reportsAtBuild = true)
+        val failure = runCatching {
+            IdentityCredits(native = paid, handback = handback)
+                .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) { throw thrown }
+        }.exceptionOrNull()
+        assertTrue("$failure", failure is DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed)
+        assertTrue(failure!!.message!!.startsWith("handback: the asset lock built callback"))
+        assertEquals(listOf("native returns"), paid.events)
+
+        val unconfirmed = FakeNative(
+            failure = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 20, "may have been sent"),
+            built = ByteArray(36) { 1 },
+            reportsAtBuild = true,
+        )
+        val kept = runCatching {
+            IdentityCredits(native = unconfirmed, handback = handback)
+                .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) { throw thrown }
+        }.exceptionOrNull()
+        assertTrue(kept!!.message!!.startsWith("may have been sent"))
+        assertTrue(kept.suppressed.contains(thrown))
+    }
+
+    /**
+     * A lock reported at build time and then removed before anything was
+     * sent fails with code 93, which tells the host to drop its record.
+     */
+    @Test
+    fun shouldFailWithAbandonedBeforeSendAfterReportingTheBuild() = runTest {
+        val native = FakeNative(
+            failure = DashSDKException(
+                DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 93,
+                "asset lock abandoned before it was sent",
+            ),
+            built = ByteArray(36) { 1 },
+            reportsAtBuild = true,
+        )
+        val reported = mutableListOf<ManagedPlatformWallet.AssetLockBuiltOutPoint>()
+
+        val failure = runCatching {
+            IdentityCredits(native = native)
+                .topUpExternalIdentityFromCore(1L, ByteArray(32) { 3 }, 60_000L, 0, 2L) { reported += it }
+        }.exceptionOrNull()
+
+        assertTrue(failure is DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend)
+        assertEquals(1, reported.size)
     }
 
     @Test
@@ -479,6 +563,7 @@ class RecipientTopUpTest {
             accountIndex: Int,
             coreSignerHandle: Long,
             outOutpoint: ByteArray,
+            onAssetLockBuilt: AssetLockBuiltBridge?,
         ): Long {
             block()
             return 9_000L

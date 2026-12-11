@@ -5,12 +5,15 @@ import org.dashfoundation.dashsdk.wallet.encodeDestinationCredits
 import org.dashfoundation.dashsdk.wallet.op
 import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.dashfoundation.dashsdk.errors.DashSdkError
 import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
 import org.dashfoundation.dashsdk.errors.readingPaidOutput
+import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.CreditsNative
 import org.dashfoundation.dashsdk.ffi.IdentityTopUpNativeResult
 import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
@@ -42,6 +45,7 @@ internal interface TopUpNative {
         accountIndex: Int,
         coreSignerHandle: Long,
         outOutpoint: ByteArray,
+        onAssetLockBuilt: AssetLockBuiltBridge?,
     ): Long
 
     fun resumeTopUpToRecordedRecipient(
@@ -85,6 +89,7 @@ internal interface TopUpNative {
             accountIndex: Int,
             coreSignerHandle: Long,
             outOutpoint: ByteArray,
+            onAssetLockBuilt: AssetLockBuiltBridge?,
         ): Long = CreditsNative.topUpExternalIdentityFromCore(
             walletHandle,
             identityId,
@@ -93,6 +98,7 @@ internal interface TopUpNative {
             accountIndex,
             coreSignerHandle,
             outOutpoint,
+            onAssetLockBuilt,
         )
 
         override fun resumeTopUpToRecordedRecipient(
@@ -568,17 +574,25 @@ class IdentityCredits internal constructor(
      * ([IdentityLookupFailed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityLookupFailed]),
      * and a store that does not keep identity recipients.
      *
-     * [onAssetLockBuilt] receives the outpoint of the lock this call built,
-     * once the native call returns and before its balance is returned or its
-     * error thrown, so the host can resume or reconcile that lock. It is a
-     * recovery aid, not proof of what was paid: whether a failure is safe to
+     * [onAssetLockBuilt] receives the outpoint of the lock this call built
+     * as soon as it is built, before the lock's row is stored or it is
+     * broadcast, so the host can record a top-up in flight that survives the
+     * process being killed during the call, and resume or reconcile that lock.
+     * It runs on the SDK's runtime worker thread, inside the native call:
+     * record the outpoint (durably, if it has to survive a restart) and
+     * return promptly, and do not call any wallet or SDK function from it.
+     * Only if native could not reach it at build time is it called once the
+     * native call returns, before its balance is returned or its error
+     * thrown; it is never called twice. It is a recovery aid, not proof of
+     * what was paid: whether a failure is safe to
      * retry is the error's to say ([DashSdkError.delivery] and
      * [DashSdkError.isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]),
-     * whether or not the callback ran. It is not called when native reports
-     * no lock (an all-zero outpoint): nothing was built, or the lock was
-     * built but its row could not be stored and it was removed, with its
-     * inputs released, before anything was sent
-     * ([AssetLockAbandonedBeforeSend][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend], code 93).
+     * whether or not the callback ran. A lock reported at build time can
+     * still be removed before anything was sent, when its row could not be
+     * stored: the call then fails with
+     * [AssetLockAbandonedBeforeSend][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend]
+     * (code 93), its inputs released, so drop the record; a new call is
+     * safe. When nothing was built, the callback is not called.
      * A failure carrying Rust's handback class (the outpoint or the result
      * could not be read, under heap pressure) may follow a completed payment:
      * reconcile it, never fund another, even though no callback ran.
@@ -595,10 +609,10 @@ class IdentityCredits internal constructor(
      * released, so a new call is safe. A resume refused with
      * [AssetLockNotTracked][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockNotTracked]
      * does not show that nothing was sent, so it is no reason to pay again.
-     * The callback runs off the main thread, inside the call. An exception it
-     * throws (a cancellation included) never hides the payment's outcome: a
-     * native failure is thrown with the callback's exception suppressed, and
-     * a completed top-up is reported as a failure carrying Rust's handback
+     * An exception the callback throws (a cancellation included) does not
+     * stop the top-up and never hides the payment's outcome: a native
+     * failure is thrown with the callback's exception suppressed, and a
+     * completed top-up is reported as a failure carrying Rust's handback
      * class, so the host holds the payment rather than funding another.
      *
      * [maxFeeDuffs] is the highest Core miner fee the lock may pay, the fee
@@ -636,6 +650,19 @@ class IdentityCredits internal constructor(
         // the callback nor a failed allocation may replace it.
         var balance = 0L
         var nativeFailure: Throwable? = null
+        // Set on the SDK's worker thread when native reports the build: the
+        // callback ran (`reportedAtBuild`), and what it threw, kept for after
+        // the call so it cannot stop the top-up.
+        val reportedAtBuild = AtomicBoolean(false)
+        val buildCallbackFailure = AtomicReference<Throwable?>(null)
+        val bridge = AssetLockBuiltBridge { raw ->
+            reportedAtBuild.set(true)
+            try {
+                onAssetLockBuilt(AssetLockBuiltOutPoint.fromRawBytes(raw))
+            } catch (e: Throwable) {
+                buildCallbackFailure.set(e)
+            }
+        }
         try {
             balance = mapNativeErrors {
                 native.topUpExternalIdentityFromCore(
@@ -646,15 +673,22 @@ class IdentityCredits internal constructor(
                     accountIndex,
                     coreSignerHandle,
                     outOutpoint,
+                    bridge,
                 )
             }
         } catch (e: Throwable) {
             nativeFailure = e
         }
-        if (outOutpoint.any { it != 0.toByte() }) {
-            // A lock was built, so its outpoint must reach the caller: a
-            // failure to read it (an OutOfMemoryError) carries Rust's
-            // handback class, never no class.
+        if (reportedAtBuild.get()) {
+            buildCallbackFailure.get()?.let { e ->
+                throw nativeFailure?.withBestEffortSuppressed(e)
+                    ?: handback("the asset lock built callback", e)
+            }
+        } else if (outOutpoint.any { it != 0.toByte() }) {
+            // Native could not reach the callback at build time, and a lock
+            // was built, so its outpoint must reach the caller now, before
+            // the outcome: a failure to read it (an OutOfMemoryError) carries
+            // Rust's handback class, never no class.
             val built = try {
                 readingPaidOutput("the built asset lock's outpoint", handback) {
                     AssetLockBuiltOutPoint.fromRawBytes(outOutpoint)
