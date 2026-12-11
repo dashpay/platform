@@ -135,17 +135,18 @@ fn document_and_owner_balance(
 }
 
 /// Whether the proof of a write to a document of `document_type` can prove that this write
-/// executed, not only the state it leaves; `replaces_or_reprices` for a replace or a price
-/// update. An indexOnly type keeps no row: its proof shows the entry a write leaves, which an
-/// earlier identical write leaves too. On a type with permissions another identity may replace
-/// or reprice a document in its owner's name, which leaves the same document whoever wrote it.
-/// No stronger proof exists for either, so their waits accept the state the write leaves
-/// rather than failing a write that landed.
+/// executed, not only the state it leaves; `grantable` for any write but a create. An indexOnly
+/// type keeps no row: its proof shows the entry a write leaves, which an earlier identical write
+/// leaves too. On a type with permissions another identity may replace, reprice, transfer or
+/// delete a document, and a transfer to an identity leaves what its purchase does, so the
+/// document such a write leaves, or its absence, is the same whoever signed it. No stronger
+/// proof exists for either, so their waits accept the state the write leaves rather than failing
+/// a write that landed.
 pub(crate) fn proof_binds_document_write(
     document_type: DocumentTypeRef<'_>,
-    replaces_or_reprices: bool,
+    grantable: bool,
 ) -> bool {
-    !document_type.index_only() && !(replaces_or_reprices && document_type.permissions().is_some())
+    !document_type.index_only() && !(grantable && document_type.permissions().is_some())
 }
 
 /// The id of the one document a batch transition modifies.
@@ -307,7 +308,7 @@ mod tests {
         .unwrap_or_else(|error| panic!("expected the contract to register: {error}"))
     }
 
-    /// A replace or a price update on a type with permissions, and any write of an indexOnly
+    /// Any write but a create on a type with permissions, and any write of an indexOnly
     /// document, proves only the state it leaves; every other document write proves that it
     /// executed.
     #[test]

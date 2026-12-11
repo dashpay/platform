@@ -1,5 +1,6 @@
 use crate::platform::transition::broadcast::BroadcastStateTransition;
 use crate::platform::transition::put_settings::PutSettings;
+use crate::platform::transition::waitable::proof_binds_document_write;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -294,13 +295,30 @@ impl Sdk {
 
         let put_settings = transfer_document_transition_builder.settings;
 
+        let data_contract = Arc::clone(&transfer_document_transition_builder.data_contract);
+        let document_type = data_contract
+            .document_type_for_name(&transfer_document_transition_builder.document_type_name)
+            .map_err(|e| Error::Protocol(e.into()))?;
+
         let state_transition = transfer_document_transition_builder
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
-        let proof_result = state_transition
-            .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
-            .await?;
+        // On a type with permissions another identity may transfer the document, leaving the
+        // same document, so the proof shows the state the transfer leaves, not that this
+        // transfer executed: no stronger proof exists for it
+        let proof_result = if proof_binds_document_write(document_type, true) {
+            state_transition
+                .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
+                .await?
+        } else {
+            state_transition
+                .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(
+                    self,
+                    put_settings,
+                )
+                .await?
+        };
 
         match proof_result {
             StateTransitionProofResult::VerifiedDocuments(documents) => {

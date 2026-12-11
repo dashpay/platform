@@ -1,6 +1,6 @@
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use super::validation::ensure_valid_state_transition_structure;
-use super::waitable::Waitable;
+use super::waitable::{proof_binds_document_write, wait_for_document_and_owner_balance, Waitable};
 use crate::platform::transition::put_settings::PutSettings;
 use crate::{Error, Sdk};
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
@@ -92,6 +92,7 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
+        let proves_execution = proof_binds_document_write(document_type.as_ref(), true);
         let state_transition = prepare_purchase_state_transition(
             self,
             price,
@@ -107,6 +108,14 @@ impl<S: Signer<IdentityPublicKey>> PurchaseDocument<S> for Document {
 
         let broadcast = state_transition.broadcast(sdk, settings).await;
         wait_after_broadcast(broadcast, async move {
+            // On a type with permissions another identity may transfer the document to the
+            // buyer, leaving what the purchase does, so the proof shows the state the purchase
+            // leaves, not that this purchase executed: no stronger proof exists for it
+            if !proves_execution {
+                return wait_for_document_and_owner_balance(sdk, state_transition, settings)
+                    .await
+                    .map(|(document, _owner_balance)| document);
+            }
             Self::wait_for_response(sdk, state_transition, settings).await
         })
         .await

@@ -1,5 +1,6 @@
 use crate::platform::transition::broadcast::BroadcastStateTransition;
 use crate::platform::transition::put_settings::PutSettings;
+use crate::platform::transition::waitable::proof_binds_document_write;
 use crate::platform::Identifier;
 use crate::{Error, Sdk};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -403,30 +404,33 @@ impl Sdk {
         let platform_version = self.version();
 
         let put_settings = delete_document_transition_builder.settings;
-        let index_only = delete_document_transition_builder
-            .data_contract
-            .document_type_for_name(&delete_document_transition_builder.document_type_name)
-            .map_err(|e| Error::Protocol(e.into()))?
-            .index_only();
+        let proves_execution = proof_binds_document_write(
+            delete_document_transition_builder
+                .data_contract
+                .document_type_for_name(&delete_document_transition_builder.document_type_name)
+                .map_err(|e| Error::Protocol(e.into()))?,
+            true,
+        );
 
         let state_transition = delete_document_transition_builder
             .sign(self, signing_key, signer, platform_version)
             .await?;
 
         // An indexOnly document keeps no row: its proof shows the entry is gone, which it would
-        // also be had it never existed, so it cannot prove that this delete executed. That is the
-        // strongest proof such a document has, so it is accepted rather than failing a delete
+        // also be had it never existed, so it cannot prove that this delete executed. On a type
+        // with permissions another identity may delete the document, leaving the same absence.
+        // That is the strongest proof either has, so it is accepted rather than failing a delete
         // that landed.
-        let proof_result = if index_only {
+        let proof_result = if proves_execution {
+            state_transition
+                .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
+                .await?
+        } else {
             state_transition
                 .broadcast_and_wait_for_affected_state::<StateTransitionProofResult>(
                     self,
                     put_settings,
                 )
-                .await?
-        } else {
-            state_transition
-                .broadcast_and_wait::<StateTransitionProofResult>(self, put_settings)
                 .await?
         };
 
