@@ -744,7 +744,7 @@ if (broken) {
 
 Rules come back in name order, the order consensus checks them in; `contract.documentPropertyConstraints` maps every document type that declares rules to its list. The `PropertyConstraintCondition`, `PropertyConstraintExpression` and `PropertyConstraintEqualityOperand` types spell out the rule grammar, and `violation` is one of `NotMet`, `Overflow`, `DivisionByZero`, `NegativeExponent` or `NotAnInteger`, the reason consensus would report.
 
-From protocol version 16 a rule may read `$actorId`, the identity signing the write. The check reads the identity passed as its third argument, and without one the document's owner, who signs a create and, unless another identity is named, every write the SDK builds:
+From protocol version 16 a rule may read `$actorId`, the identity signing the write. The check judges it as the identity the SDK will sign as, given the signer named as its third argument: with `null` (a create), the document's owner, whatever is named; with the stored document (a replace), the named identity, or the owner of the document passed. With `undefined` it judges such a rule only when no other identity is named, since a create and a replace would be signed by different identities, so `undefined` as a result does not mean that every rule passed:
 
 ```ts
 // An editor's replace of someone else's document
@@ -766,7 +766,7 @@ contract.config.roles;
 // { editor: { $formatVersion: '0', documentType: 'editor', findBy: { identityId: '$actorId' } } }
 ```
 
-Whether an identity holds a role, or a `when` reading a total holds, is read from state, so only the platform decides an action and refuses one with code 40156 (`DocumentPermissionErrorCode.DocumentActionNotPermitted`). An identity the rules grant an action on a document it does not own signs it with its own key, naming itself as `signerIdentityId`; the document keeps its owner, and the revision records the writer as `$editorId` (`document.editorId`):
+Whether an identity holds a role, or a `when` reading a total holds, is read from state, so only the platform decides an action and refuses one with code 40156 (`DocumentPermissionErrorCode.DocumentActionNotPermitted`). An identity the rules grant a replace of a document it does not own signs it with its own key, naming itself as `signerIdentityId`; the document keeps its owner, and the revision records the writer as `$editorId` (`document.editorId`). Delete, transfer and set price take the same option, and a transfer makes the recipient the owner; an erase names its signer as `identityId`. A successful write on such a type proves the state it leaves, not that this submission executed:
 
 ```ts
 await sdk.documents.replace({ document: edited, identityKey: editorKey, signer: editorSigner, signerIdentityId: editorIdentityId });

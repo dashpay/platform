@@ -659,9 +659,12 @@ pub struct DashSDKDocumentInfo {
     pub data_fields_count: usize,
     /// Array of data fields
     pub data_fields: *mut DashSDKDocumentField,
-    /// `$editorId` in Base58 (null-terminated): the identity that wrote this revision when it
-    /// is not the document's owner, on a document type with permissions (protocol version
-    /// 16). Null when the owner wrote it.
+    /// The revision's optional `$editorId` in Base58 (null-terminated), on a document type
+    /// with permissions (protocol version 16): set by a replace, price update or transfer
+    /// whose signer was not the owner before the write, cleared by one the owner then signed
+    /// and by a purchase, and left as it was by a moderator's field change. Null when the
+    /// revision holds none. It is the stored value only: a null editor after a transfer
+    /// means the previous owner signed it, not the owner this info names.
     pub editor_id: *mut c_char,
 }
 
