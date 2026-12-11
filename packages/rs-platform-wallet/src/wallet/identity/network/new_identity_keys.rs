@@ -24,7 +24,7 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::{Identifier, UserFeeIncrease};
 use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::version::PlatformVersion;
@@ -110,6 +110,25 @@ fn network_has_key_exchanges_at(network_version: u32) -> Result<bool, PlatformWa
         .before_dispatch()
     })?;
     Ok(platform_version.system_data_contracts.key_exchange != 0)
+}
+
+/// The key ids the wallet derives an identity key at: hardened child indices, below 2^31
+/// (`identity_key_derivation_path`).
+const DERIVABLE_KEY_IDS: KeyID = 1 << 31;
+
+/// The key id the key a key exchange is written to takes on `identity`: the one after its
+/// highest, where the wallet can derive a key there, and otherwise the lowest id below
+/// [`DERIVABLE_KEY_IDS`] it does not hold. `None` when it holds every one.
+fn key_exchange_key_id(identity: &Identity) -> Option<KeyID> {
+    let keys = identity.public_keys();
+    match keys
+        .keys()
+        .max()
+        .map_or(Some(0), |last| last.checked_add(1))
+    {
+        Some(next) if next < DERIVABLE_KEY_IDS => Some(next),
+        _ => (0..DERIVABLE_KEY_IDS).find(|key_id| !keys.contains_key(key_id)),
+    }
 }
 
 /// The seed the funding minimum of a new identity's keys is worked out with
@@ -531,62 +550,72 @@ impl IdentityWallet {
 
     /// Where the identity `identity_id` of this wallet adds the key a key exchange is written
     /// to ([`key_exchange_key`]), `None` when it does not: the network has no key exchanges
-    /// at the protocol version it proves now, or the identity, as the wallet holds it, already
-    /// holds an enabled key an exchange can be written to (the SDK's
+    /// at the protocol version it proves now, or the identity, as the network holds it now,
+    /// already holds an enabled key an exchange can be written to (the SDK's
     /// `key_exchange_recipient_keys`). Reads no seed.
     ///
-    /// The slot is the key id after the identity's highest, at its identity index: the key
-    /// is added with an identity update and must be registered under that id, since the
-    /// wallet opens an exchange with the key at the slot of the id the exchange names.
+    /// The identity is read from the network and folded into the wallet's cache
+    /// ([`Self::refresh_identity`]) before the slot is chosen, as an identity update does
+    /// before it is built: another device may have added a key, or an update that landed
+    /// without its confirmation may already have added this one. A slot planned from a stale
+    /// cache would be an update that adds a key at an id already taken, which the network
+    /// refuses after the fee is charged.
+    ///
+    /// The slot is the key id after the identity's highest, where the wallet can derive a key
+    /// there, at its identity index ([`key_exchange_key_id`]). The key is added with an
+    /// identity update and must be registered under that id, since the wallet opens an
+    /// exchange with the key at the slot of the id the exchange names.
     ///
     /// The network's version is proved (`Sdk::network_protocol_version_now`), not read from a
     /// contract the context provider serves at the SDK's own version, which a fresh or pinned
-    /// SDK may not share with the network. It is asked before the wallet manager is locked;
-    /// the wallet is then checked to be the one this handle was taken for and to hold the
-    /// identity, so the answer is about that identity of that wallet, on every network.
+    /// SDK may not share with the network. The wallet is checked to be the one this handle was
+    /// taken for and to hold the identity, so the answer is about that identity of that wallet,
+    /// on every network.
     ///
     /// Errors, each marked as made before anything was dispatched:
     /// [`PlatformWalletError::WalletNotFound`] for a wallet removed or re-created since the
     /// handle was taken, [`PlatformWalletError::IdentityNotFound`] for an identity the wallet
     /// does not hold, [`PlatformWalletError::IdentityIndexNotSet`] for one it holds without an
-    /// identity index (where the key is needed), and the SDK's error when the network's version
-    /// cannot be proved.
+    /// identity index (where the key is needed), the refresh's error when the identity cannot
+    /// be read from the network, and the SDK's error when the network's version cannot be
+    /// proved.
     pub async fn key_exchange_key_slot(
         &self,
         identity_id: &Identifier,
     ) -> Result<Option<KeyExchangeKeySlot>, PlatformWalletError> {
         let network_version = network_protocol_version_now(&self.sdk).await?;
         let has_key_exchanges = network_has_key_exchanges_at(network_version)?;
-        let wm = self.wallet_manager.read().await;
-        let managed = self
-            .current_wallet_info(&wm)
-            .map_err(PlatformWalletError::before_dispatch)?
-            .identity_manager
-            .managed_identity(identity_id)
-            .ok_or_else(|| PlatformWalletError::IdentityNotFound(*identity_id).before_dispatch())?;
-        if !has_key_exchanges
-            || key_exchange_recipient_keys(&managed.identity)
-                .next()
-                .is_some()
-        {
+        let identity_index = {
+            let wm = self.wallet_manager.read().await;
+            self.current_wallet_info(&wm)
+                .map_err(PlatformWalletError::before_dispatch)?
+                .identity_manager
+                .managed_identity(identity_id)
+                .ok_or_else(|| {
+                    PlatformWalletError::IdentityNotFound(*identity_id).before_dispatch()
+                })?
+                .identity_index
+        };
+        if !has_key_exchanges {
             return Ok(None);
         }
-        let identity_index = managed.identity_index.ok_or_else(|| {
+        let identity = self
+            .refresh_identity(identity_id)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        if key_exchange_recipient_keys(&identity).next().is_some() {
+            return Ok(None);
+        }
+        let identity_index = identity_index.ok_or_else(|| {
             PlatformWalletError::IdentityIndexNotSet(*identity_id).before_dispatch()
         })?;
-        let key_id = managed
-            .identity
-            .public_keys()
-            .keys()
-            .max()
-            .map_or(Some(0), |last| last.checked_add(1))
-            .ok_or_else(|| {
-                PlatformWalletError::KeyDerivation(format!(
-                    "identity {identity_id} has no key id left for the key a key exchange is \
-                     written to"
-                ))
-                .before_dispatch()
-            })?;
+        let key_id = key_exchange_key_id(&identity).ok_or_else(|| {
+            PlatformWalletError::KeyDerivation(format!(
+                "identity {identity_id} has no key id left the wallet can derive the key a key \
+                 exchange is written to at"
+            ))
+            .before_dispatch()
+        })?;
         Ok(Some(KeyExchangeKeySlot {
             identity_id: *identity_id,
             identity_index,
@@ -595,31 +624,76 @@ impl IdentityWallet {
         }))
     }
 
+    /// Refuses unless this SDK can build the identity update that adds the key a key exchange
+    /// is written to at `slot`: an SDK pinned below the protocol version that brought the key
+    /// type is refused ([`PlatformWalletError::IdentityKeysNeedNewerSdkVersion`]). Reads no
+    /// seed, so a host asks this before it unlocks the mnemonic: the pin is then what has to
+    /// change, not the unlock. The rule is the one every new key is held to
+    /// (`refuse_keys_the_sdk_cannot_build`), applied to a key of the type and bounds the slot
+    /// takes, derived from a fixed seed as the funding minimum derives its keys.
+    pub fn refuse_if_sdk_cannot_add_key_exchange_key(
+        &self,
+        slot: &KeyExchangeKeySlot,
+    ) -> Result<(), PlatformWalletError> {
+        let probe = key_exchange_key(
+            &FUNDING_MINIMUM_SEED,
+            self.sdk.network,
+            slot.identity_index,
+            slot.key_id,
+        )
+        .map_err(PlatformWalletError::before_dispatch)?;
+        refuse_keys_the_sdk_cannot_build(
+            self.sdk.version().protocol_version,
+            slot.network_version,
+            [&probe.key],
+        )
+    }
+
     /// The key a key exchange is written to, derived at `slot` ([`Self::key_exchange_key_slot`])
     /// from the wallet's BIP39 `seed`, for the host to add to the identity with an identity
     /// update.
     ///
-    /// `seed` must be this wallet's, as for [`Self::new_identity_keys_now`]. An SDK pinned below
-    /// the protocol version that brought the key type is refused
-    /// ([`PlatformWalletError::IdentityKeysNeedNewerSdkVersion`]): it could not build the
-    /// update the network takes. A wallet removed or re-created since the handle was taken is
-    /// refused as [`PlatformWalletError::WalletRemovedBeforeKeysStored`]. Every error is marked
-    /// as made before anything was dispatched.
+    /// The slot must be one this wallet gave: the wallet must hold `slot.identity_id` at
+    /// `slot.identity_index`, or the key would be derived where the identity's wallet does not
+    /// look for it ([`PlatformWalletError::IdentityNotFound`], or
+    /// [`PlatformWalletError::KeyDerivation`] for another index). `seed` must be this wallet's,
+    /// as for [`Self::new_identity_keys_now`]. An SDK pinned below the protocol version that
+    /// brought the key type is refused before the seed is read
+    /// ([`Self::refuse_if_sdk_cannot_add_key_exchange_key`]). A wallet removed or re-created
+    /// since the handle was taken is refused as
+    /// [`PlatformWalletError::WalletRemovedBeforeKeysStored`]. Every error is marked as made
+    /// before anything was dispatched.
     pub async fn key_exchange_key_at(
         &self,
         seed: &[u8; 64],
         slot: &KeyExchangeKeySlot,
     ) -> Result<NewIdentityKey, PlatformWalletError> {
+        {
+            let wm = self.wallet_manager.read().await;
+            let held_index = self
+                .current_wallet_info(&wm)
+                .map_err(PlatformWalletError::before_dispatch)?
+                .identity_manager
+                .managed_identity(&slot.identity_id)
+                .ok_or_else(|| {
+                    PlatformWalletError::IdentityNotFound(slot.identity_id).before_dispatch()
+                })?
+                .identity_index;
+            if held_index != Some(slot.identity_index) {
+                return Err(PlatformWalletError::KeyDerivation(format!(
+                    "the slot is for identity {} at identity index {}, which this wallet holds \
+                     at {held_index:?}: it was taken from another wallet",
+                    slot.identity_id, slot.identity_index
+                ))
+                .before_dispatch());
+            }
+        }
+        self.refuse_if_sdk_cannot_add_key_exchange_key(slot)?;
         self.refuse_a_seed_of_another_wallet(seed)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
         let key = key_exchange_key(seed, self.sdk.network, slot.identity_index, slot.key_id)
             .map_err(PlatformWalletError::before_dispatch)?;
-        refuse_keys_the_sdk_cannot_build(
-            self.sdk.version().protocol_version,
-            slot.network_version,
-            [&key.key],
-        )?;
         self.refuse_if_wallet_replaced()
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
@@ -828,6 +902,65 @@ impl IdentityWallet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The key exchange key takes the id after the identity's highest where the wallet can
+    /// derive a key there, and otherwise the lowest id below 2^31 the identity does not hold.
+    #[test]
+    fn should_take_a_key_exchange_key_id_the_wallet_can_derive() {
+        use dpp::identity::v0::IdentityV0;
+        let with_ids = |ids: &[KeyID]| {
+            Identity::V0(IdentityV0 {
+                id: Identifier::new([7; 32]),
+                public_keys: ids
+                    .iter()
+                    .map(|&id| {
+                        (
+                            id,
+                            IdentityPublicKeyV0 {
+                                id,
+                                purpose: Purpose::AUTHENTICATION,
+                                security_level: SecurityLevel::HIGH,
+                                contract_bounds: None,
+                                key_type: KeyType::ECDSA_SECP256K1,
+                                read_only: false,
+                                data: vec![2; 33].into(),
+                                disabled_at: None,
+                            }
+                            .into(),
+                        )
+                    })
+                    .collect(),
+                balance: 0,
+                revision: 0,
+            })
+        };
+        assert_eq!(key_exchange_key_id(&with_ids(&[])), Some(0));
+        assert_eq!(key_exchange_key_id(&with_ids(&[0, 1, 2, 3])), Some(4));
+        assert_eq!(key_exchange_key_id(&with_ids(&[0, 5])), Some(6));
+        // 2^31 is past the hardened range: the lowest free id below it
+        assert_eq!(
+            key_exchange_key_id(&with_ids(&[0, 1, DERIVABLE_KEY_IDS - 1])),
+            Some(2)
+        );
+        assert_eq!(key_exchange_key_id(&with_ids(&[0, KeyID::MAX])), Some(1));
+        assert!(
+            identity_key_derivation_path(
+                Network::Testnet,
+                KeyType::ML_KEM_768_ECDH_P384,
+                0,
+                DERIVABLE_KEY_IDS - 1
+            )
+            .is_ok()
+                && identity_key_derivation_path(
+                    Network::Testnet,
+                    KeyType::ML_KEM_768_ECDH_P384,
+                    0,
+                    DERIVABLE_KEY_IDS
+                )
+                .is_err(),
+            "the bound is the derivation's"
+        );
+    }
     use crate::PaymentDelivery;
     use dash_sdk::platform::identity_keys::{
         derive_identity_key, NEW_IDENTITY_KEYS, NEW_IDENTITY_KEY_TYPE,

@@ -728,6 +728,10 @@ pub unsafe extern "C" fn platform_wallet_key_exchange_key(
             Ok(None) => return PlatformWalletFFIResult::ok(),
             Err(error) => return error.into(),
         };
+    // An SDK that cannot build the update is refused before the host is asked to unlock
+    if let Err(error) = identity_wallet.refuse_if_sdk_cannot_add_key_exchange_key(&slot) {
+        return error.into();
+    }
     let seed = match resolve_seed_from_resolver(mnemonic_resolver_handle, &wallet_id) {
         Ok(seed) => seed,
         Err(result) => return result,
@@ -1529,6 +1533,13 @@ mod tests {
             .with_item(handle, |wallet| wallet.clone())
             .expect("the wallet");
         runtime().block_on(async {
+            // The network holds the identity as the wallet does: the slot is planned from
+            // the identity read from the network
+            let mut sdk = wallet.sdk().clone();
+            sdk.mock()
+                .expect_fetch(id, Some(identity.clone()))
+                .await
+                .expect("the identity read");
             let mut wm = wallet.wallet_manager().write().await;
             wm.get_wallet_info_mut(&wallet.wallet_id())
                 .expect("the wallet's info")
