@@ -53,7 +53,7 @@ use dash_sdk::platform::dashpay::{
 };
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::key_exchange::{
-    key_exchange_recipient_keys, KeyExchange, SenderRecovery, KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+    key_exchange_recipient_keys_in, KeyExchange, SenderRecovery, KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
 };
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::PrivateDocumentScan;
@@ -6299,6 +6299,22 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     {
         let (sender, recipient) = (sender_identity.id(), recipient_identity.id());
         // Nothing of the contact request is dispatched in here, whatever fails.
+        // The keyExchange type an exchange is written as: a key is reused, or chosen, under
+        // its declaration, the one the SDK builds the exchange against.
+        let contract = self
+            .sdk
+            .fetch_key_exchange_contract()
+            .await
+            .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
+        let document_type = contract
+            .document_type_for_name(KEY_EXCHANGE_DOCUMENT_TYPE_NAME)
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "the key exchange contract has no {KEY_EXCHANGE_DOCUMENT_TYPE_NAME} \
+                     document type: {e}"
+                ))
+                .before_dispatch()
+            })?;
         let stored = self
             .sdk
             .fetch_key_exchanges_between(sender, recipient)
@@ -6314,7 +6330,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             } else {
                 recipient_identity
             };
-            if !key_exchange.is_usable_for_new_documents(exchange_recipient) {
+            if !key_exchange.is_usable_for_new_documents_in(document_type, exchange_recipient) {
                 tracing::info!(
                     sender = %sender, recipient = %recipient, key_exchange = %key_exchange.id,
                     "A stored key exchange was written to a key its recipient no longer holds \
@@ -6342,7 +6358,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         // None this wallet can open: write one to a key of the recipient.
-        let recipient_key_id = key_exchange_recipient_keys(recipient_identity)
+        let recipient_key_id = key_exchange_recipient_keys_in(document_type, recipient_identity)
             .next()
             .map(|key| key.id())
             .ok_or_else(|| {
@@ -6352,20 +6368,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                      the {KEY_EXCHANGE_DOCUMENT_TYPE_NAME} document type, which a key exchange \
                      is written to (protocol version 16), and has written no key exchange to \
                      this identity; an identity adds the key with an identity update"
-                ))
-                .before_dispatch()
-            })?;
-        let contract = self
-            .sdk
-            .fetch_key_exchange_contract()
-            .await
-            .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
-        let document_type = contract
-            .document_type_for_name(KEY_EXCHANGE_DOCUMENT_TYPE_NAME)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "the key exchange contract has no {KEY_EXCHANGE_DOCUMENT_TYPE_NAME} \
-                     document type: {e}"
                 ))
                 .before_dispatch()
             })?;
