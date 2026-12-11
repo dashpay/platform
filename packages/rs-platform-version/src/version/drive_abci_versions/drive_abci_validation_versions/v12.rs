@@ -21,9 +21,10 @@ use super::{
 ///   is not passed, and a flip is not withdrawn during a pause). A vote of either other kind
 ///   transforms through version 1, unchanged.
 /// - the identity update `state`, 2 rather than 1: an added key of a type that is not unique
-///   (a hash key, an ML_KEM_768 or an ML_KEM_1024 key) whose data the identity already holds
-///   under another key id is refused with a fee (`DuplicatedIdentityPublicKeyStateError`,
-///   40206). Drive lists an identity once under such a key's hash and cannot write it twice.
+///   (a hash key, an ML_KEM_768, an ML_KEM_1024 or an ML_KEM_768_ECDH_P384 key) whose data
+///   the identity already holds under another key id is refused with a fee
+///   (`DuplicatedIdentityPublicKeyStateError`, 40206). Drive lists an identity once under such
+///   a key's hash and cannot write it twice.
 /// - `validate_address_witnesses`, 1 rather than 0: a witness of a `P2pqkh` address that leaves
 ///   the public key out is verified with the key stored for the address, which is read before
 ///   the witnesses are verified. One for an address with no stored key, or naming another key
