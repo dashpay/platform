@@ -376,6 +376,43 @@ mod stored_form {
         assert!(naming_roles > 0, "a type of the club names a role");
     }
 
+    /// Form 0 holds no permissions, so it is the stored form of no type declaring some: compared
+    /// with a parsed type declaring permissions, as a full validation of stored bytes compares
+    /// them, a form 0 is found different, as the type it reads back as has none.
+    #[test]
+    fn should_not_take_form_0_for_a_type_declaring_permissions() {
+        use crate::data_contract::document_type::serialized_version::v0::DocumentTypeInSerializationFormatV0;
+
+        let contract = registered(club());
+        let mut declaring = 0;
+        for (name, document_type) in contract.document_types() {
+            let document_type = document_type.as_ref();
+            if document_type.permissions().is_none() {
+                continue;
+            }
+            declaring += 1;
+            let form_0 = DocumentTypeInSerializationFormat::V0(
+                DocumentTypeInSerializationFormatV0::try_from_document_type(
+                    document_type,
+                    ContractSchemaDefinitions::None,
+                    PlatformVersion::latest(),
+                )
+                .expect("the type compiles in form 0, without its permissions"),
+            );
+            assert!(
+                !form_0
+                    .is_compiled_from(
+                        document_type,
+                        ContractSchemaDefinitions::None,
+                        PlatformVersion::latest()
+                    )
+                    .expect("the comparison runs"),
+                "{name}"
+            );
+        }
+        assert!(declaring > 0, "a type of the club declares permissions");
+    }
+
     /// A type without permissions is stored in generation 1 as in generation 0 with one byte
     /// more, the `None` of its permissions.
     #[test]
