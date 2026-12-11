@@ -16,7 +16,9 @@ use crate::asset_lock_persistence::outpoint_to_bytes;
 /// synchronously on the funding call's worker thread, at most once per
 /// call, and must return promptly. It runs on the SDK's runtime thread, so
 /// it must not call any wallet or SDK function: a blocking FFI call from
-/// there panics the runtime and aborts the process.
+/// there panics the runtime and aborts the process. It must also return
+/// normally: a panic or exception escaping it across the C boundary aborts
+/// the process, and no export's panic handler can catch it.
 /// Record the outpoint before returning (durably, if it has to survive a
 /// restart): the lock's row is persisted right after. The funding call's
 /// result then tells what happened to the lock:
