@@ -292,9 +292,9 @@ export type DocumentPropertyConstraint = {
   rule: PropertyConstraintCondition;
   /**
    * Every property of the document type the rule reads, in declared order,
-   * one of the stored version under its `$old.` path; `$ownerId` and
-   * `$old.$ownerId` are no properties and are not listed, and neither is a
-   * value of a referenced document (`readsReferenced`).
+   * one of the stored version under its `$old.` path; `$ownerId`,
+   * `$old.$ownerId` and `$actorId` are no properties and are not listed, and
+   * neither is a value of a referenced document (`readsReferenced`).
    */
   reads: Array<{ path: string; kind: PropertyConstraintReadKind }>;
   /**
@@ -303,6 +303,12 @@ export type DocumentPropertyConstraint = {
    * too.
    */
   readsOwner: boolean;
+  /**
+   * Whether the rule reads `$actorId`, the identity signing the write
+   * (protocol version 16). `checkDocumentPropertyConstraints` judges it only
+   * as far as it can tell who will sign.
+   */
+  readsActor: boolean;
   /**
    * The system values the rule reads, in declared order, of either version. A
    * price update is judged against a rule reading the update's, a transfer or
@@ -503,7 +509,7 @@ pub(crate) fn property_constraints_for_document_type(
         )?;
 
         let reads = Array::new();
-        for (path, read) in constraint.own_property_reads() {
+        for (path, read) in constraint.document_property_reads() {
             let entry = Object::new();
             set_field(&entry, "path", &JsValue::from_str(path), name)?;
             set_field(
@@ -519,6 +525,12 @@ pub(crate) fn property_constraints_for_document_type(
             &object,
             "readsOwner",
             &JsValue::from_bool(constraint.reads_owner()),
+            name,
+        )?;
+        set_field(
+            &object,
+            "readsActor",
+            &JsValue::from_bool(constraint.reads_actor()),
             name,
         )?;
         let reads_system = Array::new();
