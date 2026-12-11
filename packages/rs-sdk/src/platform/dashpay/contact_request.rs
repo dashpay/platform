@@ -10,10 +10,13 @@ use super::contact_request_v2::{
     ContactRequestKind, CONTACT_REQUEST, CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME, KEY_EXCHANGE_ID,
 };
 use super::dashpay_contract_id;
-use crate::platform::transition::broadcast::{wait_after_broadcast, BroadcastStateTransition};
+use crate::platform::transition::broadcast::{
+    wait_after_broadcast, BroadcastStateTransition, BROADCAST_STATE_TRANSITION_METHOD,
+};
 use crate::platform::transition::put_document::prepare_document_state_transition;
 use crate::platform::transition::waitable::Waitable;
 use crate::platform::Document;
+use crate::platform::ProtocolRequirement;
 use crate::{Error, Sdk};
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{Rng, RngCore, SeedableRng};
@@ -1003,8 +1006,10 @@ impl Sdk {
     /// therefore costs one read of DashPay; preparing is rare, so the answer is not kept. A
     /// failed read is an error.
     ///
-    /// An SDK that does not verify proofs cannot read a contract from the network (a contract
-    /// fetch needs proofs), so its provider's DashPay decides, as before the type existed.
+    /// The read asks for a proof whatever this SDK's ordinary proof setting
+    /// ([`Sdk::refetch_system_data_contract`]): an SDK built without proofs still reads the
+    /// network's DashPay, proved with its context provider's quorum keys, and fails when it
+    /// cannot. A stale copy from the provider never stands in for it.
     async fn dashpay_contract_for_contact_request(
         &self,
         with_shielded_address: bool,
@@ -1022,12 +1027,6 @@ impl Sdk {
         {
             return Ok(Arc::clone(held));
         }
-        if !self.prove() {
-            return match held {
-                Some(held) => Ok(held),
-                None => self.fetch_dashpay_contract().await,
-            };
-        }
         self.refetch_system_data_contract(dashpay_id)
             .await?
             .ok_or_else(|| Error::Generic("DashPay contract not found".to_string()))
@@ -1036,13 +1035,16 @@ impl Sdk {
     /// Refuses to build a `contactRequestV2` on an SDK that cannot build one the network
     /// takes: whether the type exists is the network's DashPay's answer, given at
     /// preparation, possibly by another SDK, but the transition is built at this SDK's
-    /// protocol version. An SDK pinned below 16 is refused; an unpinned one below it learns
-    /// the network's version first.
+    /// protocol version. The SDK's protocol gate decides ([`Sdk::ensure_protocol_requirement`]):
+    /// an SDK pinned below 16 is refused, and an unpinned one below it asks the network with a
+    /// proved query, whatever its ordinary proof setting, and is refused with the query's
+    /// failure as the cause when that does not show 16.
     async fn require_contact_request_v2_build_version(&self) -> Result<(), Error> {
-        self.require_protocol_version(
-            DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION,
-            "building a contact request that names a key exchange",
-        )
+        self.ensure_protocol_requirement(ProtocolRequirement {
+            protocol_version: DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION,
+            method: BROADCAST_STATE_TRANSITION_METHOD,
+            feature: Some("contact requests that name a key exchange"),
+        })
         .await
     }
 
@@ -2982,13 +2984,77 @@ mod tests {
         );
     }
 
-    /// An SDK that verifies no proofs cannot read DashPay from the network, so its provider's
-    /// DashPay decides a classical preparation, with no read: no answer is staged.
+    /// The request an SDK reads a system contract with: proved, whatever the SDK's ordinary
+    /// proof setting.
+    #[cfg(feature = "mocks")]
+    fn proved_contract_request(
+        contract_id: Identifier,
+    ) -> dapi_grpc::platform::v0::GetDataContractRequest {
+        use dapi_grpc::platform::v0::{get_data_contract_request, GetDataContractRequest};
+        GetDataContractRequest {
+            version: Some(get_data_contract_request::Version::V0(
+                get_data_contract_request::GetDataContractRequestV0 {
+                    id: contract_id.to_vec(),
+                    prove: true,
+                },
+            )),
+        }
+    }
+
+    /// An unpinned SDK built without proofs, whose provider holds the DashPay of protocol
+    /// version 15, on a network at protocol version 16: it reads the network's DashPay with a
+    /// proof anyway, which has `contactRequestV2` and a closed `contactRequest`. The classical
+    /// preparation is refused, the `v2` one succeeds, and the SDK builds the request. (A mock
+    /// decodes a staged contract at the SDK's own version, so the SDK starts at the latest;
+    /// an SDK below 16 asks the network with the gate's proved probe, the gate's own tests.)
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_prepare_a_classical_request_from_the_provider_without_proofs() {
-        use crate::platform::dashpay::ContactRequestKind;
+    async fn should_read_dashpay_proved_and_build_a_contact_request_v2_without_proofs() {
+        let latest = PlatformVersion::latest();
+        let mut sdk = crate::SdkBuilder::new_mock()
+            .with_initial_version(latest)
+            .with_proofs(false)
+            .with_context_provider(DashPayProvider {
+                contract: Some(Arc::new(dashpay(classical()))),
+                ..Default::default()
+            })
+            .build()
+            .expect("the mock SDK builds");
+        let deployed = dashpay(latest);
+        sdk.mock()
+            .expect_fetch::<DataContract, _>(
+                proved_contract_request(deployed.id()),
+                Some(deployed.clone()),
+            )
+            .await
+            .expect("the proved DashPay read is expected");
 
+        let refusal = sdk
+            .prepare_contact_request(None)
+            .await
+            .expect_err("the network's DashPay takes no new classical request");
+        assert!(matches!(&refusal, Error::InvalidRequest(_)), "{refusal}");
+
+        let prepared = sdk
+            .prepare_contact_request_v2(None)
+            .await
+            .expect("the network's DashPay has contactRequestV2");
+        let built = sdk
+            .build_contact_request(
+                &prepared,
+                contact_request_v2_input(None),
+                key_exchange_provider(),
+                |_| std::future::ready(Ok(vec![4u8; COMPACT_XPUB_LEN])),
+            )
+            .await;
+        assert!(built.is_ok(), "{:?}", built.err());
+    }
+
+    /// An SDK built without proofs whose DashPay read cannot be verified gets the failure, not
+    /// its provider's DashPay of protocol version 15: no answer is staged, so the read fails.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_fail_rather_than_prepare_from_a_stale_provider_without_proofs() {
         let sdk = crate::SdkBuilder::new_mock()
             .with_version(classical())
             .with_proofs(false)
@@ -2999,11 +3065,9 @@ mod tests {
             .build()
             .expect("the mock SDK builds");
 
-        let prepared = sdk
-            .prepare_contact_request(None)
+        sdk.prepare_contact_request(None)
             .await
-            .expect("the provider's DashPay answers");
-        assert_eq!(prepared.kind(), ContactRequestKind::Classical);
+            .expect_err("the deployed DashPay cannot be read, so nothing is prepared");
     }
 
     /// A `contactRequestV2` prepared where the network's DashPay has the type, built by an SDK
