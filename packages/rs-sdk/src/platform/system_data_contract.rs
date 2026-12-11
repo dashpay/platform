@@ -3,6 +3,7 @@
 
 use crate::platform::{DataContract, Fetch, Identifier};
 use crate::{Error, Sdk};
+use dapi_grpc::platform::v0::{get_data_contract_request, GetDataContractRequest};
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::version::ProtocolVersion;
@@ -117,12 +118,27 @@ impl Sdk {
     /// Fetches and proves the contract `contract_id` and registers it with `provider`, the
     /// provider the SDK held when the caller started, unless the SDK's provider was replaced
     /// meanwhile.
+    ///
+    /// The read asks for a proof whatever this SDK's ordinary proof setting: a system contract
+    /// decides what a helper builds, so it is only taken proved. An SDK built without proofs
+    /// still verifies this one answer with its context provider's quorum keys, and the call
+    /// fails when it cannot.
     async fn fetch_and_register_data_contract(
         &self,
         provider: Arc<dyn ContextProvider>,
         contract_id: Identifier,
     ) -> Result<Option<Arc<DataContract>>, Error> {
-        let contract = DataContract::fetch(self, contract_id).await?.map(Arc::new);
+        let proved_request = GetDataContractRequest {
+            version: Some(get_data_contract_request::Version::V0(
+                get_data_contract_request::GetDataContractRequestV0 {
+                    id: contract_id.to_vec(),
+                    prove: true,
+                },
+            )),
+        };
+        let contract = DataContract::fetch(self, proved_request)
+            .await?
+            .map(Arc::new);
         // Each `set_context_provider` installs a new `Arc`, so an unchanged pointer means the
         // fetch verified with `provider`.
         if let Some(contract) = &contract {
