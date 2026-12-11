@@ -4083,14 +4083,12 @@ mod commit_reveal_lookup_tests {
         });
     }
 
-    /// A signer who cannot pay the fee floor relies on the contract owner to pay the gas of
-    /// their reveal, so check tx validates its state, judged at the block it would join: the
-    /// next one. A reveal of a commitment made in the platform's last block is old enough
-    /// there, and it stays old enough on every recheck at the same committed state, so the
-    /// mempool keeps what the next block accepts.
-    #[tokio::test]
-    async fn should_keep_a_sponsored_reveal_valid_for_the_next_block_on_recheck() {
-        let mut fixture = CommitRevealFixture::new_with(domain_gas_sponsored_by_contract_owner);
+    /// Alice's reveal of a commitment made in the platform's last block, [`COMMIT_HEIGHT`],
+    /// whose gas the contract owner pays: Alice holds the token the reveal costs and no
+    /// credits, so she relies on the sponsor.
+    async fn sponsored_reveal_after_a_commit_in_the_last_block(
+        fixture: &mut CommitRevealFixture,
+    ) -> StateTransition {
         let platform_version = fixture.platform_version;
 
         // The contract owner, who pays the gas
@@ -4138,6 +4136,18 @@ mod commit_reveal_lookup_tests {
                 })),
             )
             .await;
+        reveal
+    }
+
+    /// A signer who cannot pay the fee floor relies on the contract owner to pay the gas of
+    /// their reveal, so check tx validates its state, judged at the block it would join: the
+    /// next one. A reveal of a commitment made in the platform's last block is old enough
+    /// there, and it stays old enough on every recheck at the same committed state, so the
+    /// mempool keeps what the next block accepts.
+    #[tokio::test]
+    async fn should_keep_a_sponsored_reveal_valid_for_the_next_block_on_recheck() {
+        let mut fixture = CommitRevealFixture::new_with(domain_gas_sponsored_by_contract_owner);
+        let reveal = sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture).await;
 
         assert_eq!(
             fixture.check_tx(&reveal),
@@ -4151,6 +4161,44 @@ mod commit_reveal_lookup_tests {
         );
 
         // The next block accepts it, its contract owner paying the gas
+        assert_matches!(
+            fixture.process(&reveal, REVEAL_HEIGHT),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+    }
+
+    /// Check tx builds a sponsored batch at the block it would join, as it judges it there:
+    /// the heights the batch's documents are stamped with are the next block's. A `domain`
+    /// whose rule needs a creation height of at least [`REVEAL_HEIGHT`], revealed while the
+    /// last block is [`COMMIT_HEIGHT`], is admitted on the first check and every recheck, as
+    /// the next block accepts it.
+    #[tokio::test]
+    async fn should_stamp_a_sponsored_batch_with_the_next_blocks_height_on_check_tx() {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            domain_gas_sponsored_by_contract_owner(contract);
+            let domain = &mut contract["documentSchemas"]["domain"];
+            domain["required"]
+                .as_array_mut()
+                .expect("expected the domain's required list")
+                .push(serde_json::json!("$createdAtBlockHeight"));
+            domain["propertyConstraints"] = serde_json::json!({
+                "createdFromTheRevealHeight": {
+                    "greaterThanOrEqual": ["$createdAtBlockHeight", REVEAL_HEIGHT]
+                }
+            });
+        });
+        let reveal = sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture).await;
+
+        assert_eq!(
+            fixture.check_tx(&reveal),
+            Vec::<u32>::new(),
+            "the first check stamps the next block's height"
+        );
+        assert_eq!(
+            fixture.check_tx_at(&reveal, Recheck).0,
+            Vec::<u32>::new(),
+            "a recheck at the same committed state stamps it too"
+        );
         assert_matches!(
             fixture.process(&reveal, REVEAL_HEIGHT),
             StateTransitionExecutionResult::SuccessfulExecution { .. }

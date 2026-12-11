@@ -70,10 +70,12 @@ fn transform_into_action_for_check_tx<C: CoreRPCLike>(
     proof_verifier: &CheckTxProofVerifier,
 ) -> Result<ConsensusValidationResult<StateTransitionAction>, Error> {
     match state_transition {
+        // Built at the block it would join, the one its state is judged at, so the heights
+        // its documents are stamped with are the ones that block stamps
         StateTransition::Batch(transition) if validate_batch_against_state => transition
             .transform_into_action_validating_against_state_for_check_tx(
                 platform,
-                platform.state.last_block_info(),
+                &next_block_info(platform.state.last_block_info()),
                 signer_identity,
                 validation_mode,
                 execution_context,
@@ -113,8 +115,10 @@ fn transform_into_action_for_check_tx<C: CoreRPCLike>(
 }
 
 /// The block a batch whose signer relies on a gas sponsor would join: the one after the last
-/// committed block, so an age counted in blocks (a `refersTo`'s `minimumAgeBlocks`) is the one
-/// that block sees. The first check and every recheck judge such a batch's state here.
+/// committed block, so an age counted in blocks (a `refersTo`'s `minimumAgeBlocks`) and the
+/// block heights its documents are stamped with are the ones that block sees. The first check
+/// and every recheck build such a batch and judge its state here. Only the height moves: the
+/// time, epoch and core height stay the last block's, as the next block's are not known yet.
 fn next_block_info(last_block_info: &BlockInfo) -> BlockInfo {
     BlockInfo {
         height: last_block_info.height.saturating_add(1),
