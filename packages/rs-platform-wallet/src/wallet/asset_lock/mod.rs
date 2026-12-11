@@ -10,6 +10,9 @@ use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identity::state_transition::asset_lock_proof::validate_asset_lock_transaction_inputs::validate_asset_lock_transaction_inputs;
 use dpp::shielded::{compute_minimum_shielded_fee, max_shielded_actions_per_transition};
+use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
+use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
+use dpp::state_transition::StateTransitionEstimatedFeeValidation;
 use dpp::version::PlatformVersion;
 
 use crate::error::PlatformWalletError;
@@ -158,81 +161,19 @@ pub(crate) fn drain_lock_floor(caller_minimum: Option<u64>, pool_fee_credits: u6
     caller_minimum.map_or(pool_floor, |minimum| minimum.max(pool_floor))
 }
 
-/// Minimum L1 asset-lock value (in duffs) that can pass DPP's versioned
-/// `IdentityTopUpTransition::calculate_min_required_fee` admission check.
+/// Minimum L1 asset-lock value (in duffs) that passes DPP's versioned
+/// [`IdentityTopUpTransition::calculate_min_required_fee`] admission check.
+/// Delegates directly to DPP so fee-version dispatch lives once.
 pub(crate) fn minimum_identity_top_up_asset_lock_duffs(
     platform_version: &PlatformVersion,
 ) -> Result<u64, PlatformWalletError> {
-    let asset_lock_base_cost = platform_version
-        .dpp
-        .state_transitions
-        .identities
-        .asset_locks
-        .required_asset_lock_duff_balance_for_processing_start_for_identity_top_up
-        .checked_mul(CREDITS_PER_DUFF)
-        .ok_or_else(|| {
-            PlatformWalletError::AssetLockTransaction(
-                "identity top-up asset lock base cost overflowed credits".to_string(),
-            )
+    let min_credits = IdentityTopUpTransition::V0(IdentityTopUpTransitionV0::default())
+        .calculate_min_required_fee(platform_version)
+        .map_err(|e| {
+            PlatformWalletError::AssetLockTransaction(format!(
+                "failed to calculate IdentityTopUpTransition minimum fee: {e}"
+            ))
         })?;
-    let min_credits = match platform_version
-        .dpp
-        .state_transitions
-        .identities
-        .calculate_min_required_fee_on_identity_top_up_transition
-    {
-        0 => asset_lock_base_cost,
-        1 => platform_version
-            .fee_version
-            .state_transition_min_fees
-            .identity_topup_base_cost
-            .saturating_add(asset_lock_base_cost),
-        v => {
-            return Err(PlatformWalletError::AssetLockTransaction(format!(
-                "unknown calculate_min_required_fee version for IdentityTopUpTransition: {v}"
-            )));
-        }
-    };
-    Ok(min_credits.div_ceil(CREDITS_PER_DUFF))
-}
-
-/// Minimum L1 asset-lock value (in duffs) that can pass DPP's versioned
-/// `IdentityCreateTransition::calculate_min_required_fee` admission check for
-/// a single-key identity.
-pub(crate) fn minimum_identity_create_asset_lock_duffs(
-    platform_version: &PlatformVersion,
-) -> Result<u64, PlatformWalletError> {
-    let asset_lock_base_cost = platform_version
-        .dpp
-        .state_transitions
-        .identities
-        .asset_locks
-        .required_asset_lock_duff_balance_for_processing_start_for_identity_create
-        .checked_mul(CREDITS_PER_DUFF)
-        .ok_or_else(|| {
-            PlatformWalletError::AssetLockTransaction(
-                "identity create asset lock base cost overflowed credits".to_string(),
-            )
-        })?;
-    let min_credits = match platform_version
-        .dpp
-        .state_transitions
-        .identities
-        .calculate_min_required_fee_on_identity_create_transition
-    {
-        0 => asset_lock_base_cost,
-        1 => {
-            let min_fees = &platform_version.fee_version.state_transition_min_fees;
-            min_fees.identity_create_base_cost.saturating_add(
-                asset_lock_base_cost.saturating_add(min_fees.identity_key_in_creation_cost),
-            )
-        }
-        v => {
-            return Err(PlatformWalletError::AssetLockTransaction(format!(
-                "unknown calculate_min_required_fee version for IdentityCreateTransition: {v}"
-            )));
-        }
-    };
     Ok(min_credits.div_ceil(CREDITS_PER_DUFF))
 }
 
@@ -266,14 +207,7 @@ mod tests {
     }
 
     #[test]
-    fn identity_drain_floors_match_dpp_estimated_min_required_fees() {
-        use dpp::state_transition::identity_create_transition::v0::IdentityCreateTransitionV0;
-        use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
-        use dpp::state_transition::identity_topup_transition::v0::IdentityTopUpTransitionV0;
-        use dpp::state_transition::identity_topup_transition::IdentityTopUpTransition;
-        use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
-        use dpp::state_transition::StateTransitionEstimatedFeeValidation;
-
+    fn identity_top_up_drain_floor_delegates_to_dpp_min_required_fee() {
         let version = PlatformVersion::latest();
         let top_up = IdentityTopUpTransition::V0(IdentityTopUpTransitionV0::default());
         let expected_top_up = top_up
@@ -283,21 +217,6 @@ mod tests {
         assert_eq!(
             minimum_identity_top_up_asset_lock_duffs(version).expect("wallet top-up floor"),
             expected_top_up
-        );
-
-        let create = IdentityCreateTransition::V0(IdentityCreateTransitionV0 {
-            public_keys: vec![
-                IdentityPublicKeyInCreation::default_versioned(version).expect("default key")
-            ],
-            ..IdentityCreateTransitionV0::default()
-        });
-        let expected_create = create
-            .calculate_min_required_fee(version)
-            .expect("create min fee")
-            .div_ceil(CREDITS_PER_DUFF);
-        assert_eq!(
-            minimum_identity_create_asset_lock_duffs(version).expect("wallet create floor"),
-            expected_create
         );
     }
 }

@@ -964,11 +964,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// [`AssetLockBuildAmount::DrainAll`] requires a positive
     /// `minimum_lock_duffs` floor (`Some(floor)` with `floor > 0`); `None` or
     /// `Some(0)` is refused with [`PlatformWalletError::InvalidParameter`]
-    /// before touching wallet state. For every [`AssetLockFundingType`], the
-    /// pre-broadcast floor is raised to at least the versioned minimum needed
-    /// to redeem that transition (single-recipient shielded, single-output
-    /// Platform address, identity top-up, or single-key identity creation) so
-    /// small drains cannot burn Core coins into an unredeemable lock.
+    /// before touching wallet state. `DrainAll` is also refused with
+    /// [`PlatformWalletError::InvalidParameter`] for
+    /// [`AssetLockFundingType::IdentityRegistration`] and
+    /// [`AssetLockFundingType::IdentityInvitation`] because their required
+    /// balance depends on the registration's key count. For shielded,
+    /// Platform-address, and identity top-up drains, the pre-broadcast floor
+    /// is raised to at least the versioned DPP minimum needed to redeem that
+    /// transition so small drains cannot burn Core coins into an unredeemable
+    /// lock.
     pub async fn create_funded_asset_lock_proof_with_funding<S: ExtendedPubKeySigner>(
         &self,
         amount: AssetLockBuildAmount,
@@ -1003,11 +1007,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// * [`AssetLockBuildAmount::DrainAll`] requires a positive
     ///   `minimum_lock_duffs` floor (`Some(floor)` with `floor > 0`); `None` or
     ///   `Some(0)` is refused with [`PlatformWalletError::InvalidParameter`]
-    ///   before touching wallet state. For every [`AssetLockFundingType`], the
-    ///   pre-broadcast floor is raised to at least the versioned minimum
-    ///   needed to redeem that transition (single-recipient shielded,
-    ///   single-output Platform address, identity top-up, or single-key
-    ///   identity creation) so small drains cannot burn Core coins into an
+    ///   before touching wallet state. `DrainAll` is also refused with
+    ///   [`PlatformWalletError::InvalidParameter`] for
+    ///   [`AssetLockFundingType::IdentityRegistration`] and
+    ///   [`AssetLockFundingType::IdentityInvitation`] because their required
+    ///   balance depends on the registration's key count. For shielded,
+    ///   Platform-address, and identity top-up drains, the pre-broadcast floor
+    ///   is raised to at least the versioned DPP minimum needed to redeem that
+    ///   transition so small drains cannot burn Core coins into an
     ///   unredeemable lock.
     /// * An empty `funding_sources` slice does **not** select zero sources:
     ///   key-wallet substitutes [`AccountTypePreference::DEFAULT`] (BIP44 and
@@ -1989,8 +1996,12 @@ fn resolve_public_drain_amount(
             caller_floor.max(required)
         }
         AssetLockFundingType::IdentityRegistration | AssetLockFundingType::IdentityInvitation => {
-            let required = super::minimum_identity_create_asset_lock_duffs(platform_version)?;
-            caller_floor.max(required)
+            return Err(PlatformWalletError::InvalidParameter(
+                "DrainAll is not supported for identity registration or invitation locks because \
+                 the required balance depends on the registration's key count; use key-aware \
+                 identity funding or pass an Exact amount"
+                    .to_string(),
+            ));
         }
     };
     Ok(AssetLockBuildAmount::DrainAll {
@@ -7483,10 +7494,6 @@ mod tests {
             manager.sdk.version(),
         )
         .expect("identity top-up floor");
-        let create_floor = crate::wallet::asset_lock::minimum_identity_create_asset_lock_duffs(
-            manager.sdk.version(),
-        )
-        .expect("identity create floor");
 
         let shielded_pooled = manager
             .create_funded_asset_lock_proof_with_sources(
@@ -7587,14 +7594,25 @@ mod tests {
                 )
                 .await;
             assert!(
-                matches!(
-                    create_pooled,
-                    Err(PlatformWalletError::AssetLockInsufficientFunds {
-                        available,
-                        required,
-                    }) if available > 0 && available < required && required == create_floor
-                ),
-                "expected pre-broadcast refusal at create floor {create_floor} for {create_type:?}, got {create_pooled:?}"
+                matches!(create_pooled, Err(PlatformWalletError::InvalidParameter(_))),
+                "expected InvalidParameter for DrainAll {create_type:?}, got {create_pooled:?}"
+            );
+            let create_single = create_manager
+                .create_funded_asset_lock_proof_with_funding(
+                    super::AssetLockBuildAmount::DrainAll {
+                        minimum_lock_duffs: Some(1),
+                    },
+                    AssetLockFundingAccount::Bip44 {
+                        account_index: ChildIndex::ZERO,
+                    },
+                    create_type,
+                    0,
+                    &create_signer,
+                )
+                .await;
+            assert!(
+                matches!(create_single, Err(PlatformWalletError::InvalidParameter(_))),
+                "expected InvalidParameter for single-account DrainAll {create_type:?}, got {create_single:?}"
             );
         }
 
