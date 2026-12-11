@@ -895,6 +895,8 @@ mod topup_existing_lock_guard_tests {
                         dangling_core_signer(),
                         &mut new_balance,
                         &mut built,
+                        None,
+                        std::ptr::null_mut(),
                     )
                 };
                 (

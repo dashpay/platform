@@ -36,9 +36,14 @@ use crate::asset_lock_persistence::outpoint_to_bytes;
 /// funding and platform-address funding from the wallet balance or an
 /// account drain. The pooled wallet-drain export passes no callback; its
 /// lock is recovered by operation id instead, and it would need its own
-/// contract here before taking one. Exports without this callback (identity
-/// registration and top-up, the generic funded proof, the wallet drain)
-/// create rows nobody reported.
+/// contract here before taking one. The external identity top-up
+/// (`platform_wallet_top_up_external_identity_with_funding_signer`) takes it
+/// too, with its own result contract: its row records the identity durably
+/// before the broadcast, and a lock removed before anything was sent fails
+/// with `ErrorAssetLockAbandonedBeforeSend` (93). Exports without this
+/// callback (identity registration and the top-up of the wallet's own
+/// identities, the generic funded proof, the wallet drain) create rows
+/// nobody reported.
 /// `NULL` means no callback.
 pub type AssetLockBuiltFn =
     Option<unsafe extern "C" fn(context: *mut c_void, out_point_36: *const u8)>;
