@@ -365,7 +365,7 @@ pub fn key_exchange_recipient_key_in<'a>(
     key_id: KeyID,
 ) -> Result<&'a IdentityPublicKey, Error> {
     recipient_key_under(
-        key_requirements_of(key_exchange_document_type).as_deref(),
+        key_rule_of(key_exchange_document_type).as_ref(),
         recipient,
         key_id,
     )
@@ -379,7 +379,7 @@ pub fn key_exchange_recipient_key(
     recipient: &Identity,
     key_id: KeyID,
 ) -> Result<&IdentityPublicKey, Error> {
-    recipient_key_under(bundled_key_exchange_key_requirements(), recipient, key_id)
+    recipient_key_under(bundled_key_exchange_key_rule(), recipient, key_id)
 }
 
 /// The keys of `identity` an exchange of `key_exchange_document_type` can be written to
@@ -389,11 +389,11 @@ pub fn key_exchange_recipient_keys_in<'a>(
     key_exchange_document_type: DocumentTypeRef,
     identity: &'a Identity,
 ) -> impl Iterator<Item = &'a IdentityPublicKey> + 'a {
-    let requirements = key_requirements_of(key_exchange_document_type);
+    let rule = key_rule_of(key_exchange_document_type);
     identity
         .public_keys()
         .values()
-        .filter(move |key| why_not_key_exchange_key(key, requirements.as_deref()).is_none())
+        .filter(move |key| why_not_key_exchange_key(key, rule.as_ref()).is_none())
 }
 
 /// [`key_exchange_recipient_keys_in`] against the `keyExchange` type of the key exchange
@@ -402,15 +402,16 @@ pub fn key_exchange_recipient_keys_in<'a>(
 pub fn key_exchange_recipient_keys(
     identity: &Identity,
 ) -> impl Iterator<Item = &IdentityPublicKey> + '_ {
-    identity.public_keys().values().filter(|key| {
-        why_not_key_exchange_key(key, bundled_key_exchange_key_requirements()).is_none()
-    })
+    identity
+        .public_keys()
+        .values()
+        .filter(|key| why_not_key_exchange_key(key, bundled_key_exchange_key_rule()).is_none())
 }
 
-/// The key `key_id` of `recipient` if an exchange can be written to it under `requirements`,
-/// the refusal otherwise.
+/// The key `key_id` of `recipient` if an exchange can be written to it under `rule`, the
+/// refusal otherwise.
 fn recipient_key_under<'a>(
-    requirements: Option<&[IdentityKeyReferenceRequirements]>,
+    rule: Option<&KeyExchangeKeyRule>,
     recipient: &'a Identity,
     key_id: KeyID,
 ) -> Result<&'a IdentityPublicKey, Error> {
@@ -420,7 +421,7 @@ fn recipient_key_under<'a>(
             recipient.id()
         ))
     })?;
-    match why_not_key_exchange_key(key, requirements) {
+    match why_not_key_exchange_key(key, rule) {
         None => Ok(key),
         Some(refusal) => Err(Error::Generic(format!(
             "a key exchange is written to an enabled ML_KEM_768_ECDH_P384 decryption key bound \
@@ -431,22 +432,30 @@ fn recipient_key_under<'a>(
     }
 }
 
-/// Why `key` cannot be the key a key exchange is written to under `requirements`, the
-/// `keyRequirements` the exchange's document type declares on `recipientKeyIndex`; `None`
-/// when it can.
+/// What a key exchange document type declares of the key its `recipientKeyIndex` names: the
+/// `keyRequirements` of that reference, and the contract and document type that declare them,
+/// which a `boundTo` requirement is read against.
+struct KeyExchangeKeyRule {
+    requirements: Vec<IdentityKeyReferenceRequirements>,
+    contract_id: Identifier,
+    document_type_name: String,
+}
+
+/// Why `key` cannot be the key a key exchange is written to under `rule`, `None` when it can.
 ///
 /// Its type is the SDK's own requirement: consensus does not hold the key to one, and the
 /// SDK encapsulates to this one. The rest is what consensus checks, with the same predicate
-/// over the declaration ([`IdentityKeyReferenceRequirements`]): not disabled, and meeting the
-/// requirements. No requirements (`None`) take no key, rather than any.
+/// over the declaration ([`IdentityKeyReferenceRequirements`]), read against the contract that
+/// declares it: not disabled, and meeting the requirements. No rule (`None`) takes no key,
+/// rather than any.
 fn why_not_key_exchange_key(
     key: &IdentityPublicKey,
-    requirements: Option<&[IdentityKeyReferenceRequirements]>,
+    rule: Option<&KeyExchangeKeyRule>,
 ) -> Option<String> {
     if key.key_type() != KeyType::ML_KEM_768_ECDH_P384 {
         return Some(format!("is an {} key", key.key_type()));
     }
-    let Some(requirements) = requirements else {
+    let Some(rule) = rule else {
         return Some(
             "cannot be checked: the key exchange document type declares no keyRequirements on \
              recipientKeyIndex"
@@ -455,42 +464,41 @@ fn why_not_key_exchange_key(
     };
     why_unfit(
         key,
-        requirements,
+        &rule.requirements,
         &[],
-        key_exchange_contract::ID,
-        KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+        rule.contract_id,
+        &rule.document_type_name,
     )
 }
 
-/// The `keyRequirements` `key_exchange_document_type` declares on the key `recipientKeyIndex`
-/// names, `None` when it declares none.
-fn key_requirements_of(
-    key_exchange_document_type: DocumentTypeRef,
-) -> Option<Vec<IdentityKeyReferenceRequirements>> {
+/// The [`KeyExchangeKeyRule`] `key_exchange_document_type` declares, with its own contract
+/// and name, `None` when it declares no requirements on `recipientKeyIndex`.
+fn key_rule_of(key_exchange_document_type: DocumentTypeRef) -> Option<KeyExchangeKeyRule> {
     let requirements =
         key_requirements_naming(key_exchange_document_type, properties::RECIPIENT_KEY_INDEX);
-    (!requirements.is_empty()).then_some(requirements)
+    (!requirements.is_empty()).then(|| KeyExchangeKeyRule {
+        requirements,
+        contract_id: key_exchange_document_type.data_contract_id(),
+        document_type_name: key_exchange_document_type.name().to_string(),
+    })
 }
 
-/// [`key_requirements_of`] the `keyExchange` type of the key exchange contract this SDK
-/// bundles at the newest protocol version it knows, read once. `None` when it declares none or
-/// cannot be read.
-fn bundled_key_exchange_key_requirements() -> Option<&'static [IdentityKeyReferenceRequirements]> {
-    static REQUIREMENTS: OnceLock<Option<Vec<IdentityKeyReferenceRequirements>>> = OnceLock::new();
-    REQUIREMENTS
-        .get_or_init(|| {
-            let contract = load_system_data_contract(
-                SystemDataContract::KeyExchange,
-                PlatformVersion::latest(),
-            )
-            .ok()?;
-            key_requirements_of(
-                contract
-                    .document_type_for_name(KEY_EXCHANGE_DOCUMENT_TYPE_NAME)
-                    .ok()?,
-            )
-        })
-        .as_deref()
+/// [`key_rule_of`] the `keyExchange` type of the key exchange contract this SDK bundles at the
+/// newest protocol version it knows, read once. `None` when it declares none or cannot be
+/// read.
+fn bundled_key_exchange_key_rule() -> Option<&'static KeyExchangeKeyRule> {
+    static RULE: OnceLock<Option<KeyExchangeKeyRule>> = OnceLock::new();
+    RULE.get_or_init(|| {
+        let contract =
+            load_system_data_contract(SystemDataContract::KeyExchange, PlatformVersion::latest())
+                .ok()?;
+        key_rule_of(
+            contract
+                .document_type_for_name(KEY_EXCHANGE_DOCUMENT_TYPE_NAME)
+                .ok()?,
+        )
+    })
+    .as_ref()
 }
 
 /// A key exchange document that is not stored yet, and its secret.
@@ -1411,6 +1419,54 @@ mod tests {
 
         assert_eq!(provider.asked.load(Ordering::SeqCst), 1);
         assert_eq!(signer.0.load(Ordering::SeqCst), 0, "nothing was signed");
+    }
+
+    /// A key exchange type of another contract is read against that contract: a key bound to
+    /// its own `keyExchange` type is taken for it, and one bound to the system contract's is
+    /// refused for it, as consensus reads the `boundTo` of a reference against the contract
+    /// that declares it.
+    #[test]
+    fn should_check_a_key_against_the_contract_that_declares_the_exchange_type() {
+        use dpp::data_contract::accessors::v0::DataContractV0Setters;
+
+        let other_contract_id = Identifier::new([9; 32]);
+        let mut other = contract();
+        other.set_id(other_contract_id);
+        let other_type = other
+            .document_type_for_name(KEY_EXCHANGE_DOCUMENT_TYPE_NAME)
+            .expect("keyExchange");
+        let bound_to_other = Some(ContractBounds::SingleContractDocumentType {
+            id: other_contract_id,
+            document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+        });
+        let kem_key = |contract_bounds| {
+            key(
+                RECIPIENT_KEY_ID,
+                KeyType::ML_KEM_768_ECDH_P384,
+                Purpose::DECRYPTION,
+                contract_bounds,
+                encapsulation_key(),
+            )
+        };
+
+        let of_other = identity([2; 32], vec![kem_key(bound_to_other)]);
+        assert!(key_exchange_recipient_key_in(other_type, &of_other, RECIPIENT_KEY_ID).is_ok());
+        assert_eq!(
+            key_exchange_recipient_keys_in(other_type, &of_other).count(),
+            1
+        );
+        assert!(
+            key_exchange_recipient_key(&of_other, RECIPIENT_KEY_ID).is_err(),
+            "the system contract's type does not take a key bound to another contract"
+        );
+
+        let of_system = identity([2; 32], vec![kem_key(bound_to_key_exchange())]);
+        assert!(
+            key_exchange_recipient_key_in(other_type, &of_system, RECIPIENT_KEY_ID)
+                .expect_err("bound to the system contract, not the declaring one")
+                .to_string()
+                .contains("keyRequirements boundTo keyExchange")
+        );
     }
 
     /// A document that is not a key exchange the contract stores does not read as one.

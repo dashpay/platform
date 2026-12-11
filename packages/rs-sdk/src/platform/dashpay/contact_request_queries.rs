@@ -29,10 +29,11 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::platform_value::platform_value;
 use dpp::prelude::Identifier;
-use dpp::version::feature_initial_protocol_versions::DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION;
 use drive::query::{OrderClause, WhereClause, WhereOperator};
 use drive_proof_verifier::types::Documents;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
+use web_time::Instant;
 
 /// Result of a contact request query containing the parsed documents
 pub type ContactRequestDocuments = Documents;
@@ -86,24 +87,65 @@ pub struct ResumableContactRequests {
     pub complete: bool,
 }
 
+/// How long a `contactRequestV2` poll keeps the network's answer that its DashPay has no
+/// such type ([`DashpayContactRequestV2Absence`]) before it reads the network's DashPay again.
+///
+/// Every mainnet and testnet wallet runs on a network below protocol version 16 until it
+/// activates. Without the answer kept, every poll of every wallet would read the DashPay
+/// contract again, a few kilobytes each time, to learn that nothing changed. With it, a poll
+/// reads it at most once per TTL, and across activation it reads the first `contactRequestV2`
+/// documents at most one TTL late, as a contact request is not a payment and a few minutes'
+/// delay is acceptable. Preparing a request does not keep the answer: it reads the network's
+/// DashPay each time, as it is rare and must not build the wrong type.
+pub const DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL: Duration = Duration::from_secs(5 * 60);
+
+/// When this SDK last read the network's DashPay and found no `contactRequestV2`: the fact the
+/// network gave, kept for [`DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL`]. Shared between clones.
+#[derive(Debug, Default)]
+pub(crate) struct DashpayContactRequestV2Absence(Mutex<Option<Instant>>);
+
+impl DashpayContactRequestV2Absence {
+    /// Whether the network's DashPay was read without the type less than the TTL ago.
+    fn is_fresh(&self) -> bool {
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some_and(|read_at| read_at.elapsed() < DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL)
+    }
+
+    /// Keeps the answer that the network's DashPay, read just now, has no such type.
+    fn record(&self) {
+        self.record_at(Instant::now());
+    }
+
+    fn record_at(&self, read_at: Instant) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some(read_at);
+    }
+
+    /// Drops the answer: the network's DashPay has the type.
+    fn forget(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
 impl Sdk {
     /// The DashPay contract the contact requests of `kind` are read with, or `None` when it
     /// has no requests of that kind.
     ///
-    /// For the requests that name a key exchange that is a contract with the document type
-    /// `contactRequestV2`, which DashPay has from protocol version 16:
+    /// Whether the network's DashPay has `contactRequestV2` is read from the network's DashPay
+    /// itself, not inferred from a protocol version:
     ///
     /// 1. the DashPay the context provider holds, when it has the type;
-    /// 2. none, when a verified answer shows the network below 16
-    ///    ([`Sdk::network_proven_below`]: one proved probe when nothing shows it yet, then held
-    ///    for the epoch, so a poller left running across the upgrade asks again once the
-    ///    epoch ends);
-    /// 3. otherwise the network's DashPay, read again, when it has the type, and none when it
-    ///    does not. A provider keeps serving the DashPay it was given before the upgrade, and
-    ///    an SDK pinned below 16, or one that verifies no proofs, shows nothing of the
-    ///    network: only a verified answer lets an empty, complete read stand.
+    /// 2. none, when this SDK read the network's DashPay less than
+    ///    [`DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL`] ago and it had no such type;
+    /// 3. otherwise the network's DashPay, read again (and given to the provider), when it has
+    ///    the type; none when it does not, and that answer is kept for the TTL.
     ///
-    /// A failed probe or read is an error, never an inbox without requests.
+    /// The provider's DashPay alone cannot answer: a provider keeps serving the DashPay it was
+    /// given before an upgrade that replaced it (#6871). A failed read is an error, never an
+    /// inbox without requests. An answer of none reads no document, so it carries no
+    /// `$createdAt` and a caller's v2 cursor does not move: the requests stored meanwhile are
+    /// read by the first sweep after the network's DashPay has the type.
     async fn dashpay_contract_for_contact_requests_of(
         &self,
         kind: ContactRequestKind,
@@ -114,16 +156,23 @@ impl Sdk {
         {
             return Ok(Some(contract));
         }
-        if self
-            .network_proven_below(DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION)
-            .await?
-        {
+        if self.dashpay_contact_request_v2_absence.is_fresh() {
             return Ok(None);
         }
-        Ok(self
+        match self
             .refetch_system_data_contract(contract.id())
             .await?
-            .filter(|contract| dashpay_contact_requests_name_a_key_exchange(contract)))
+            .filter(|contract| dashpay_contact_requests_name_a_key_exchange(contract))
+        {
+            Some(deployed) => {
+                self.dashpay_contact_request_v2_absence.forget();
+                Ok(Some(deployed))
+            }
+            None => {
+                self.dashpay_contact_request_v2_absence.record();
+                Ok(None)
+            }
+        }
     }
 
     /// Drain the contact requests of `kind`, the documents of its type, matching `filter_field ==
@@ -593,6 +642,7 @@ mod tests {
     #[cfg(feature = "mocks")]
     mod with_mock_sdk {
         use super::*;
+        use crate::platform::dashpay::contact_request_queries::DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL;
         use crate::platform::documents::document_query::DocumentQuery;
         use crate::{Sdk, SdkBuilder};
         use dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start;
@@ -603,6 +653,8 @@ mod tests {
         use dpp::version::PlatformVersion;
         use drive::query::{OrderClause, WhereClause, WhereOperator};
         use std::sync::Arc;
+        use std::time::Duration;
+        use web_time::Instant;
 
         /// Serves the DashPay contract (nothing else), so the sweep's contract lookup never
         /// reaches the network or a dump directory
@@ -766,33 +818,49 @@ mod tests {
                 .expect_err("the classical requests are another query, which is not staged");
         }
 
-        /// Before protocol version 16 DashPay has no `contactRequestV2`. Where a verified answer
-        /// shows the network there, nothing is read for that type and no request made: the
-        /// mock has no answer staged, so any request would fail.
+        /// Before protocol version 16 DashPay has no `contactRequestV2`. A poll reads the
+        /// network's DashPay, finds no such type and answers no requests, empty and complete.
+        /// For [`DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL`] the next polls answer the same without
+        /// a request, the answer withdrawn from the mock notwithstanding. Once the TTL has
+        /// passed a poll reads the network's DashPay again: a network that has upgraded meanwhile
+        /// gives the type, and the poll reads the `contactRequestV2` documents.
         #[tokio::test]
-        async fn should_read_no_contact_requests_v2_before_protocol_version_16() {
-            let version = PlatformVersion::get(15).expect("expected protocol version 15");
-            let contract = Arc::new(
-                load_system_data_contract(SystemDataContract::Dashpay, version)
+        async fn should_keep_the_networks_answer_of_no_contact_requests_v2_for_the_ttl() {
+            let before = PlatformVersion::get(15).expect("expected protocol version 15");
+            let held = Arc::new(
+                load_system_data_contract(SystemDataContract::Dashpay, before)
                     .expect("expected the dashpay contract"),
             );
-            let sdk: Sdk = SdkBuilder::new_mock()
-                .with_version(version)
-                .with_context_provider(DashpayOnlyContextProvider(Arc::clone(&contract)))
+            let mut sdk: Sdk = SdkBuilder::new_mock()
+                .with_version(before)
+                .with_context_provider(DashpayOnlyContextProvider(Arc::clone(&held)))
                 .build()
                 .expect("expected a mock sdk");
-            // A verified answer shows the network at 15: the pin alone would not
-            sdk.mock_verified_protocol_version(version.protocol_version)
-                .expect("a network at protocol version 15");
+            sdk.mock()
+                .expect_fetch(held.id(), Some(held.as_ref().clone()))
+                .await
+                .expect("expected to register the DashPay fetch");
             let identity_id = Identifier::new([7; 32]);
 
+            let first = sdk
+                .fetch_received_contact_requests_v2_resumable(identity_id, None)
+                .await
+                .expect("expected an empty answer");
+            assert!(first.documents.is_empty() && first.complete);
+
+            assert!(
+                sdk.mock()
+                    .remove_fetch_expectation::<DataContract, _>(held.id())
+                    .await,
+                "the network's answer is withdrawn"
+            );
             for resumable in [
                 sdk.fetch_received_contact_requests_v2_resumable(identity_id, None)
                     .await,
                 sdk.fetch_sent_contact_requests_v2_resumable(identity_id, Some(5))
                     .await,
             ] {
-                let resumable = resumable.expect("expected an empty answer without a request");
+                let resumable = resumable.expect("the kept answer, without a request");
                 assert!(resumable.documents.is_empty());
                 assert!(resumable.complete);
             }
@@ -803,17 +871,26 @@ mod tests {
                     .await,
             ] {
                 assert!(documents
-                    .expect("expected an empty answer without a request")
+                    .expect("the kept answer, without a request")
                     .is_empty());
             }
+
+            // The TTL has passed: the network's DashPay is read again, and none is staged
+            sdk.dashpay_contact_request_v2_absence.record_at(
+                Instant::now()
+                    .checked_sub(DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL + Duration::from_secs(1))
+                    .expect("an instant before the TTL"),
+            );
+            sdk.fetch_received_contact_requests_v2_resumable(identity_id, None)
+                .await
+                .expect_err("the answer expired, so the network's DashPay is read again");
         }
 
         /// An SDK whose context provider still serves the DashPay from before protocol version
-        /// 16, with nothing verified that shows the network below 16, as a poller left running
-        /// across the upgrade: it reads the network's DashPay, and then the `contactRequestV2`
-        /// documents. An empty, complete answer would hide them.
+        /// 16, as a poller left running across the upgrade: it reads the network's DashPay, and
+        /// then the `contactRequestV2` documents. An empty, complete answer would hide them.
         #[tokio::test]
-        async fn should_read_the_networks_dashpay_unless_a_verified_answer_shows_it_below_16() {
+        async fn should_read_the_networks_dashpay_when_the_provider_holds_one_from_before_16() {
             let latest = PlatformVersion::latest();
             let held = Arc::new(
                 load_system_data_contract(
@@ -856,9 +933,8 @@ mod tests {
             assert!(v2.complete);
         }
 
-        /// A fresh SDK whose read of the network's DashPay fails reports the failure, not an
-        /// inbox without requests: nothing shows the network below 16, no answer is staged, so
-        /// the read fails.
+        /// An SDK whose read of the network's DashPay fails reports the failure, not an inbox
+        /// without requests: no answer is staged, so the read fails.
         #[tokio::test]
         async fn should_fail_rather_than_read_no_contact_requests_v2_unverified() {
             let before = PlatformVersion::get(14).expect("expected protocol version 14");
