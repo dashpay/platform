@@ -49,7 +49,7 @@ public struct DocumentPropertyConstraint: Equatable, Sendable {
     /// takes. A property of the stored version, read through `$old.`, is
     /// listed under that path (`$old.status`): see `readsStored`. `$ownerId`
     /// and `$old.$ownerId` are no properties and are not listed: see
-    /// `readsOwner`; nor are the system times, heights and revisions: see
+    /// `readsOwner`; nor is `$actorId`: see `readsActor`; nor are the system times, heights and revisions: see
     /// `readsSystem`. A property a total's filter takes a value from is listed
     /// (`category` in
     /// `{ "sumOf": ["listing", "price", { "category": "category" }] }`), the
@@ -63,6 +63,15 @@ public struct DocumentPropertyConstraint: Equatable, Sendable {
     /// `sumOf` filtered by `$ownerId`, see `readsTotals`). Then a transfer or
     /// a purchase, which changes the owner, is judged against it too.
     public let readsOwner: Bool
+
+    /// Whether the rule reads `$actorId`, the identity signing the write
+    /// (protocol version 16). The create pre-check
+    /// (`SDK.checkDocumentPropertyConstraints`) judges it as the document's
+    /// owner, who signs the create.
+    ///
+    /// `false` for a rule reading none, and for every rule reported by a
+    /// library built before the field existed.
+    public let readsActor: Bool
 
     /// The system values the rule reads, by name, in declared order, one read
     /// twice listed twice, every branch included as in `reads`: `$createdAt`,
@@ -135,7 +144,8 @@ public struct DocumentPropertyConstraint: Equatable, Sendable {
         readsSystem: [String] = [],
         readsTotals: [PropertyConstraintTotalRead] = [],
         readsReferenced: [PropertyConstraintReferencedRead] = [],
-        readsStored: Bool = false
+        readsStored: Bool = false,
+        readsActor: Bool = false
     ) {
         self.name = name
         self.ruleJSON = ruleJSON
@@ -143,6 +153,7 @@ public struct DocumentPropertyConstraint: Equatable, Sendable {
         self.readsOwner = readsOwner
         self.readsSystem = readsSystem
         self.readsStored = readsStored
+        self.readsActor = readsActor
         self.readsTotals = readsTotals
         self.readsReferenced = readsReferenced
     }
@@ -179,7 +190,8 @@ public struct DocumentPropertyConstraint: Equatable, Sendable {
                   let readsSystem = systemReads(rule["readsSystem"]),
                   let readsTotals = totalReads(rule["readsTotals"]),
                   let readsReferenced = referencedReads(rule["readsReferenced"]),
-                  let readsStored = storedRead(rule["readsStored"])
+                  let readsStored = storedRead(rule["readsStored"]),
+                  let readsActor = storedRead(rule["readsActor"])
             else {
                 throw SDKError.serializationError("Malformed propertyConstraints rule: \(entry)")
             }
@@ -191,13 +203,14 @@ public struct DocumentPropertyConstraint: Equatable, Sendable {
                 readsSystem: readsSystem,
                 readsTotals: readsTotals,
                 readsReferenced: readsReferenced,
-                readsStored: readsStored
+                readsStored: readsStored,
+                readsActor: readsActor
             )
         }
     }
 
-    /// A rule's `readsStored`, `false` when the key is missing (a library
-    /// built before it), or `nil` for anything but a JSON boolean.
+    /// A rule's `readsStored` or `readsActor`, `false` when the key is missing
+    /// (a library built before it), or `nil` for anything but a JSON boolean.
     private static func storedRead(_ value: Any?) -> Bool? {
         guard let value else {
             return false
