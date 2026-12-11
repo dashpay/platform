@@ -8,6 +8,7 @@ use dpp::identity::accessors::IdentitySettersV0;
 use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
+use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
 use dpp::identity::Identity;
 use dpp::identity::{IdentityPublicKey, KeyID, Purpose};
 use dpp::platform_value::BinaryData;
@@ -158,8 +159,10 @@ impl IdentityWallet {
         // The added keys are checked against the identity as the network holds it now,
         // refreshed above: a plan made from an older view (another device added a key since,
         // or an earlier update that landed without its confirmation already added this one)
-        // is refused before anything is signed. The network refuses it too, but in a block,
-        // after the fee: check_tx does not read the identity's keys.
+        // is refused before anything is signed. check_tx does not read the identity's keys,
+        // so the network finds it only in a block: from protocol version 16 a refusal there is
+        // paid for; at 15 an update that re-adds a held non-unique key is kept out of the
+        // block by a write error, and one that re-adds a unique key is refused paid.
         refuse_keys_the_identity_already_holds(&identity, &add_public_keys)?;
 
         // Increment revision for the update transition.
@@ -524,16 +527,20 @@ impl IdentityWallet {
     }
 }
 
-/// The revision an update of an identity cached at `cached` carries: one
-/// above it, refused at the last revision rather than wrapped.
 /// Refuses an update that adds a key `identity` cannot take: a key id it already holds, or a
-/// key it already holds under another id (the same type and data), as
+/// key it already holds under another id: the same type and data, or the same hash in
+/// another representation (Drive indexes an identity's keys by that hash, so an
+/// `ECDSA_HASH160` key carrying the hash of a held `ECDSA_SECP256K1` key is the same key), as
 /// [`PlatformWalletError::IdentityUpdateKeysAlreadyHeld`], made before anything was sent.
 fn refuse_keys_the_identity_already_holds(
     identity: &Identity,
     add_public_keys: &[IdentityPublicKey],
 ) -> Result<(), PlatformWalletError> {
     let held = identity.public_keys();
+    let held_hashes: Vec<[u8; 20]> = held
+        .values()
+        .filter_map(|key| key.public_key_hash().ok())
+        .collect();
     let key_ids: Vec<KeyID> = add_public_keys
         .iter()
         .filter(|added| {
@@ -541,6 +548,9 @@ fn refuse_keys_the_identity_already_holds(
                 || held
                     .values()
                     .any(|key| key.key_type() == added.key_type() && key.data() == added.data())
+                || added
+                    .public_key_hash()
+                    .is_ok_and(|hash| held_hashes.contains(&hash))
         })
         .map(|added| added.id())
         .collect();
@@ -553,6 +563,8 @@ fn refuse_keys_the_identity_already_holds(
     })
 }
 
+/// The revision an update of an identity cached at `cached` carries: one
+/// above it, refused at the last revision rather than wrapped.
 fn update_revision(identity_id: &Identifier, cached: u64) -> Result<u64, PlatformWalletError> {
     cached.checked_add(1).ok_or_else(|| {
         PlatformWalletError::InvalidIdentityData(format!(
@@ -695,8 +707,15 @@ mod update_identity_tests {
         let identity_id = Identifier::default();
         let wallet = wallet_at_revision(4).await;
         let mut on_the_network = cached_identity(wallet.identity(), &identity_id).await;
+        // The secp256k1 generator, a point a hash can be taken of
+        let point =
+            hex::decode("0279be667ef9dcbbac55a06295ce870b07029bfcdb2dce28d959f2815b16f81798")
+                .expect("hex");
         let mut added_elsewhere = key_3();
-        added_elsewhere.set_data(vec![9; KeyType::ECDSA_SECP256K1.default_size()].into());
+        added_elsewhere.set_data(point.clone().into());
+        let held_hash = added_elsewhere
+            .public_key_hash()
+            .expect("a secp256k1 key has a hash");
         on_the_network.add_public_key(added_elsewhere);
         on_the_network.set_revision(5);
         let mut sdk = dash_sdk::Sdk::clone(&wallet.identity().sdk);
@@ -728,7 +747,7 @@ mod update_identity_tests {
         // The key it holds at 3, added again under another id
         let mut same_key_elsewhere = key_3();
         same_key_elsewhere.set_id(7);
-        same_key_elsewhere.set_data(vec![9; KeyType::ECDSA_SECP256K1.default_size()].into());
+        same_key_elsewhere.set_data(point.into());
         let refused = wallet
             .identity()
             .update_identity_with_external_signer(
@@ -746,6 +765,36 @@ mod update_identity_tests {
                     if key_ids == &vec![7]
             ),
             "{refused:?}"
+        );
+
+        // The same key as an ECDSA_HASH160 key carrying its hash, at a free id: Drive
+        // indexes keys by that hash
+        let as_its_hash: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 8,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            key_type: KeyType::ECDSA_HASH160,
+            data: held_hash.to_vec().into(),
+            ..Default::default()
+        }
+        .into();
+        let refused_hash = wallet
+            .identity()
+            .update_identity_with_external_signer(
+                &identity_id,
+                vec![as_its_hash],
+                vec![],
+                &NeverSigns,
+                None,
+            )
+            .await;
+        assert!(
+            matches!(
+                &refused_hash,
+                Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld { key_ids, .. })
+                    if key_ids == &vec![8]
+            ),
+            "{refused_hash:?}"
         );
         assert_eq!(
             refused.expect_err("refused").payment_delivery(),
