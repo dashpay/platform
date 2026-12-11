@@ -54,6 +54,5 @@ pub(crate) mod validation;
 pub mod vote;
 pub mod waitable;
 pub mod withdraw_from_identity;
-mod withdrawal_core_fee;
 pub use txid::TxId;
-pub use withdrawal_core_fee::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+pub use withdraw_from_identity::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
