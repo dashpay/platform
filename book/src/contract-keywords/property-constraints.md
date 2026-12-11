@@ -131,10 +131,10 @@ Two more forms appear only in string and identifier comparisons, never inside ar
 
 | Form | Meaning |
 |---|---|
-| `{ "const": "closed" }` | A string constant, or, compared with an identifier property or `$ownerId`, a base58 identifier, or, tested against a byte array property, hex digits |
+| `{ "const": "closed" }` | A string constant, or, compared with an identifier property, `$ownerId` or `$actorId`, a base58 identifier, or, tested against a byte array property, hex digits |
 | `{ "ifAbsent": ["status", "open"] }` | A string property, read as the given string when the document leaves it out |
 
-A bare JSON string is always a path and a bare JSON number always a value, so a constant string needs `{ "const": ... }`. The values an `in` lists are literals and need no wrapper. A path is a property name, or names joined by dots for a nested property (`"rewardSplit.leader"`); the only `$` names a rule accepts are `$ownerId`, the times and heights below, `$revision`, a path or any of those after `$old.`, which reads the stored version (see [The stored version](#the-stored-version-old)), and, as the value a [total's filter](#totals-of-other-documents) matches by, `$id`. A `{ "referenced": [reference, field] }` stands wherever a path does.
+A bare JSON string is always a path and a bare JSON number always a value, so a constant string needs `{ "const": ... }`. The values an `in` lists are literals and need no wrapper. A path is a property name, or names joined by dots for a nested property (`"rewardSplit.leader"`); the only `$` names a rule accepts are `$ownerId`, from protocol version 16 `$actorId` (compared as an identifier, never after `$old.`; see [Identifiers](#identifiers-and-ownerid)), the times and heights below, `$revision`, a path or any of those after `$old.`, which reads the stored version (see [The stored version](#the-stored-version-old)), and, as the value a [total's filter](#totals-of-other-documents) matches by, `$id`. A `{ "referenced": [reference, field] }` stands wherever a path does.
 
 A `number` property (a float) cannot be read by a rule, which keeps every result exact.
 
@@ -160,6 +160,13 @@ An identifier property compares in the same three ways: `{ "equal": ["paymentTok
 - `{ "in": ["$ownerId", ["<base58>", "<base58>"]] }` lets only the listed identities own a document of the type.
 
 It is not a property: `present`, `absent` and integer expressions refuse it, and comparing it with itself is refused. On create and replace it is the writer. A transfer or purchase is judged with the new owner, as described in [How it works](#how-it-works). An [index-only](index-only.md) type may not declare a rule that reads it.
+
+From protocol version 16, `$actorId`, the identity that signs the write, is an identifier operand of the same comparisons, and the needle of `contains` over an identifier array:
+
+- `{ "equal": ["$actorId", "reviewerId"] }` lets only the named reviewer write the document.
+- `{ "contains": ["members", "$actorId"] }` lets only an identity the document lists as a member write it.
+
+On a create it is the owner. On a replace, a delete or a price update it is the identity signing it. On a transfer it is the sender, while `$ownerId` is the recipient the document goes to, and on a purchase it is the buyer. It is not a property either, is never read through `$old.` (no stored version holds who signs a later write), and an index-only type reads it nowhere, nor does a `retractedWhen` condition. A moderator's change of fields and a moderator's restore are decided by moderation's own authority: no rule reading `$actorId` is judged on them, its totals included. A cap that must hold on a restore therefore belongs in a rule of its own that reads no `$actorId`, not beside an actor comparison in one `allOf`.
 
 ## Byte arrays
 
@@ -250,10 +257,10 @@ What `$old.` reads on each write, and which rules the write is judged against:
 |---|---|---|---|
 | Create | Nothing: it reads as a property the document leaves out does (0 or its `ifAbsent` value in an integer expression, absent to `present`, equal to no string or identifier) | No owner, which equals no identifier; 0 | Every rule |
 | Replace | The stored document's | The stored document's: its owner (the writer), the previous update's time and heights, the previous revision | Every rule |
-| Transfer, purchase | The stored document's, which are the document's | The previous owner, the previous transfer's time and heights, the previous revision | Those reading the owner, a transfer time or height, `$revision`, or a total depending on the owner, of either version |
-| Price update | The stored document's, which are the document's | The previous update's time and heights, the previous revision | Those reading an update time or height or `$revision`, of either version |
-| Moderator field change | The stored document's | The stored document's | Those reading a field it changes, of either version, `$revision`, or a total |
-| Moderator restore | The restored document's own | The restored document's own | Those reading a total |
+| Transfer, purchase | The stored document's, which are the document's | The previous owner, the previous transfer's time and heights, the previous revision | Those reading the owner, a transfer time or height, `$revision`, or a total depending on the owner, of either version, or `$actorId` |
+| Price update | The stored document's, which are the document's | The previous update's time and heights, the previous revision | Those reading an update time or height or `$revision`, of either version, or `$actorId` |
+| Moderator field change | The stored document's | The stored document's | Those reading a field it changes, of either version, `$revision`, or a total, and not `$actorId` |
+| Moderator restore | The restored document's own | The restored document's own | Those reading a total and not `$actorId` |
 
 A write that changes no property is not judged against a rule that compares properties alone: it would compare each with itself, and a rule demanding a change, such as `{ "greaterThan": ["counter", "$old.counter"] }`, would refuse every transfer.
 
