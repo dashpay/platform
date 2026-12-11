@@ -400,17 +400,20 @@ impl DocumentGeneratedFromErrorCodeWasm {
 ///
 /// The code is there when the node refuses the transition as it is broadcast: no rule could
 /// permit it whatever the roles and totals, the transition never enters the mempool, and
-/// nothing is paid and no nonce spent. A refusal that needs the roles or totals a block
-/// reads is made in the block, paid with the nonce spent, and comes back while the SDK waits
-/// for the result, as an unconfirmed result whose `code` is -1 and whose message carries the
-/// node's error: that message is what the node reported, not a proved refusal.
+/// nothing is paid and no nonce spent. A batch whose signer can pay only through a gas
+/// sponsor is judged in full when it is broadcast, so any refusal of it comes back that way.
+/// Any other refusal that needs the roles or totals a block reads is made in the block, paid
+/// with the nonce spent, and comes back while the SDK waits for the result, as an
+/// unconfirmed result whose `code` is -1 and whose message carries the node's error: that
+/// message is what the node reported, not a proved refusal.
 #[wasm_bindgen(js_name = "DocumentPermissionErrorCode")]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum DocumentPermissionErrorCodeWasm {
     /// The document type's `permissions` refuse the action: no rule granting
     /// it covers every top-level property the create sets or the replace
     /// changes, or none names the signer as a subject it holds with a `when`
-    /// that holds. A state error, so the transition is paid for.
+    /// that holds. A refusal at mempool admission is unpaid and spends no
+    /// nonce; a refusal processed in a block is paid and spends the nonce.
     DocumentActionNotPermitted = 40156,
 }
 
