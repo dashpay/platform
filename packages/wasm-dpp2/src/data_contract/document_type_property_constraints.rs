@@ -21,6 +21,7 @@
 //! so an app can find a broken rule before paying for a refused transition.
 
 use crate::error::{WasmDppError, WasmDppResult};
+use crate::utils::define_own_property;
 use dpp::consensus::ConsensusError;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::basic::document::PropertyConstraintViolation;
@@ -452,7 +453,9 @@ pub(crate) fn rule_to_js(value: &Value, keyword: &str, rule: &str) -> WasmDppRes
                         "the {keyword} rule '{rule}' has a key that is not a string"
                     ))
                 })?;
-                set_field(&object, key, &rule_to_js(entry, keyword, rule)?, rule)?;
+                // A key may be any property name, `__proto__` included, which only an own
+                // property keeps
+                define_own_property(&object, key, rule_to_js(entry, keyword, rule)?)?;
             }
             object.into()
         }
