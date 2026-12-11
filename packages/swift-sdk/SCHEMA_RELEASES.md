@@ -27,9 +27,12 @@ closed. Check internal devices still carrying that label before the next
 shape change and migrate or deliberately reset them then, rather than
 discovering them afterwards as failed opens.
 
-V6 adds the `PersistentTransactionAccounting` entity and the
-`PersistentWallet.transactionAccountingBackfilled` attribute (default `false`)
-through its lightweight V5 → V6 migration. Each accounting row, one per
+V6 adds the `PersistentTransactionAccounting` and `PersistentCoreInstantLock`
+entities and the `PersistentWallet.transactionAccountingBackfilled` attribute
+(default `false`) through its lightweight V5 → V6 migration.
+`PersistentCoreInstantLock` stores raw consensus bytes per
+`(networkRaw, walletId, txid)` for Rust's load-time SPV verification after
+restore. Each accounting row, one per
 `(walletId, txid)`, holds the net amount, direction and fee `rs-platform-wallet`
 emitted for that wallet. Migrated stores start with no rows; at the first load
 of each wallet Rust reads back the wallet's transactions that lack a row

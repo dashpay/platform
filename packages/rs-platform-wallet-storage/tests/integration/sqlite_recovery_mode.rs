@@ -1352,6 +1352,94 @@ fn one_wallets_undecodable_unspent_script_does_not_take_its_sibling_down() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn manager_load_isolates_sick_wallet_under_recovery_and_fails_under_strict() {
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::wallet::Wallet;
+    use platform_wallet::changeset::recorded_history::ReplayEvidence;
+    use platform_wallet::events::{EventHandler, PlatformEventHandler};
+    use platform_wallet::PlatformWalletManager;
+    use std::sync::Arc;
+
+    struct NoopHandler;
+    impl EventHandler for NoopHandler {}
+    impl PlatformEventHandler for NoopHandler {}
+
+    let healthy = Wallet::from_seed_bytes(
+        [0x51; 64],
+        key_wallet::Network::Testnet,
+        WalletAccountCreationOptions::Default,
+    )
+    .expect("healthy wallet")
+    .compute_wallet_id();
+    let sick = Wallet::from_seed_bytes(
+        [0x52; 64],
+        key_wallet::Network::Testnet,
+        WalletAccountCreationOptions::Default,
+    )
+    .expect("sick wallet")
+    .compute_wallet_id();
+
+    let (recovery, _tmp, path) =
+        fresh_recovery_persister(|strict| seed_healthy_and_sick_wallets(strict, healthy, sick));
+    let recovery = Arc::new(recovery);
+
+    let sdk = Arc::new(
+        dash_sdk::SdkBuilder::new_mock()
+            .with_network(key_wallet::Network::Testnet)
+            .build()
+            .expect("mock sdk"),
+    );
+    let recovery_manager = PlatformWalletManager::new(
+        Arc::clone(&sdk),
+        Arc::clone(&recovery),
+        Arc::new(NoopHandler),
+    );
+    recovery_manager
+        .load_from_persistor()
+        .await
+        .expect("manager load must isolate a sick wallet under Recovery");
+    assert!(
+        recovery_manager.get_wallet(&healthy).await.is_some(),
+        "healthy wallet must load under Recovery"
+    );
+    assert!(
+        recovery_manager.get_wallet(&sick).await.is_none(),
+        "sick wallet must be skipped under Recovery"
+    );
+    let degradation = recovery.last_load_degradation();
+    assert_eq!(
+        degradation.wallets_degraded.get(&sick).copied(),
+        Some("address_decode"),
+        "sick wallet degradation must remain visible after manager load: {:?}",
+        degradation.wallets_degraded
+    );
+
+    let isolated = recovery
+        .load_wallet_with_replay(sick, &ReplayEvidence::default())
+        .expect("per-wallet replay load must isolate a sick wallet under Recovery");
+    assert!(isolated.state.wallets.is_empty());
+
+    assert!(recovery_manager.shutdown().await.all_clean());
+    drop(recovery_manager);
+    drop(recovery);
+
+    let strict = Arc::new(
+        SqlitePersister::open(platform_wallet_storage::SqlitePersisterConfig::new(&path))
+            .expect("reopen strict"),
+    );
+    let strict_manager =
+        PlatformWalletManager::new(sdk, Arc::clone(&strict), Arc::new(NoopHandler));
+    strict_manager
+        .load_from_persistor()
+        .await
+        .expect_err("manager load must still fail under Strict");
+    assert!(strict_manager.list_wallet_ids_blocking().is_empty());
+    strict
+        .load_wallet_with_replay(sick, &ReplayEvidence::default())
+        .expect_err("per-wallet replay load must still fail under Strict");
+}
+
 /// The boundary changes WHERE a failure stops, never WHAT it is. Under
 /// `Strict` the same fixture still aborts, and with the original typed cause
 /// rather than the boundary's own wrapper, so a caller matching on the cause

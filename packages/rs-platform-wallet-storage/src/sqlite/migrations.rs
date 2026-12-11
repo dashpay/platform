@@ -13,6 +13,7 @@ use refinery_core::error::WrapMigrationError;
 mod legacy_v008;
 mod v022;
 mod v024;
+mod v026;
 
 #[cfg(any(test, feature = "__test-helpers"))]
 pub use v024::encode_legacy_contact_request;
@@ -58,6 +59,7 @@ fn run_with_runner(
         pool_sql: hook_sql(11),
         accounting_sql: hook_sql(22),
         contact_requests_sql: hook_sql(24),
+        rescan_sql: hook_sql(26),
         policy,
     };
     // Grouped reports never claim that rolled-back migrations were applied.
@@ -75,6 +77,7 @@ struct MigrationTransaction<'conn> {
     pool_sql: String,
     accounting_sql: String,
     contact_requests_sql: String,
+    rescan_sql: String,
     policy: LoadPolicy,
 }
 
@@ -96,6 +99,8 @@ impl refinery_core::traits::sync::Transaction for MigrationTransaction<'_> {
                 v022::backfill_accounting(&self.tx, self.policy)?;
             } else if query == self.contact_requests_sql {
                 v024::convert_requests(&self.tx, self.policy)?;
+            } else if query == self.rescan_sql {
+                v026::rescan(&self.tx, self.policy)?;
             }
             count += 1;
         }
@@ -460,6 +465,7 @@ pub(crate) fn rewind_v022(conn: &rusqlite::Connection) {
         "DROP TABLE core_transaction_inputs; DROP TABLE core_transaction_record_originals; \
          DROP TABLE core_locked_outpoints; \
          DROP TABLE platform_p2pqkh_addresses; \
+         DROP INDEX IF EXISTS idx_core_utxos_funding; DROP INDEX IF EXISTS idx_core_utxos_claimant; \
          {request_columns}\
          DELETE FROM refinery_schema_history WHERE version >= 22;",
     ))

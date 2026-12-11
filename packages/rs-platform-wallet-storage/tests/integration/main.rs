@@ -95,3 +95,17 @@ mod sqlite_wallet_db_identity;
 mod tracked_masternodes_roundtrip;
 
 mod sqlite_wallet_restore;
+
+mod sqlite_spent_rehydration;
+
+mod sqlite_clean_restart;
+
+mod sqlite_core_rescan;
+
+mod sqlite_replay_migration;
+mod sqlite_shared_history_replay;
+
+// TODO(rust-dashcore#1640): re-enable with dash_spv::test_utils::masternode_list_engine(&client)?.write().await.install_test_instant_lock_cycle(cyclehash, quorums); enable dash-spv/test-utils only under [dev-dependencies]
+// The fixture's cyclehash must be a header-chain block at a DKG cycle start (genesis works).
+#[cfg(any())] // needs quorum-signed InstantLocks the live SPV verifier accepts
+mod sqlite_unverified_lock_producer;
