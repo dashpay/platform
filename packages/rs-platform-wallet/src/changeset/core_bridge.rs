@@ -2289,19 +2289,29 @@ fn utxo_credit_verdicts_from_wallet(
 ) -> BTreeMap<OutPoint, UtxoCreditVerdict> {
     let mut verdicts = BTreeMap::new();
     let observed = core_wallet.observed_spent_outpoints();
+    // Whether the record last asked about is doomed. The outputs of one
+    // record are visited together, so its inputs are scanned at most once,
+    // and only when an output needs the answer.
+    let mut doomed: Option<(&TransactionRecord, bool)> = None;
     for_each_owned_output(core_wallet, records, |record, outpoint, held| {
         if held {
             return;
         }
         let verdict = if let Some(height) = observed.get(&outpoint) {
             UtxoCreditVerdict::ObservedSpent { height: *height }
-        } else if matches!(record.context, TransactionContext::Mempool)
-            && record
-                .transaction
-                .input
-                .iter()
-                .any(|input| observed.contains_key(&input.previous_output))
-        {
+        } else if match doomed {
+            Some((asked, answer)) if std::ptr::eq(asked, record) => answer,
+            _ => {
+                let answer = matches!(record.context, TransactionContext::Mempool)
+                    && record
+                        .transaction
+                        .input
+                        .iter()
+                        .any(|input| observed.contains_key(&input.previous_output));
+                doomed = Some((record, answer));
+                answer
+            }
+        } {
             UtxoCreditVerdict::Doomed
         } else {
             UtxoCreditVerdict::Uncredited
