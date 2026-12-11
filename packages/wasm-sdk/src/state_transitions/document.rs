@@ -787,16 +787,16 @@ export interface DocumentEraseOptions {
   /**
    * The identity submitting and paying for this erase. It is the identity the
    * key and signer below belong to, and its contract nonce is consumed.
-   * Defaults to the document's owner, which is who the first erase must come
-   * from; the erases after it may come from any identity, which then names
-   * itself here.
+   * Defaults to the document's owner. The first erase must come from the
+   * owner, or on a document type with `permissions` (protocol version 16)
+   * from an identity a rule grants `erase`, which then names itself here; the
+   * erases after it may come from any identity, which names itself here too.
    */
   identityId?: IdentifierLike;
 
   /**
-   * The identity public key to use for signing the transition.
-   * The first erase must be signed by the document's owner; any identity may
-   * sign the ones after it.
+   * The identity public key to use for signing the transition: a key of
+   * `identityId`, the document's owner by default.
    */
   identityKey: IdentityPublicKey;
 
@@ -949,9 +949,9 @@ export interface DocumentTransferOptions {
   /**
    * The identity signing this action when it is not the document's owner: one
    * the document type's `permissions` grant the action (protocol version 16).
-   * `identityKey` and `signer` are then that identity's, its identity contract
-   * nonce is consumed, and the document keeps its owner. Defaults to the
-   * document's owner.
+   * `identityKey` and `signer` are then that identity's and its identity
+   * contract nonce is consumed. The recipient becomes the owner, whoever
+   * signs. Defaults to the document's owner.
    */
   signerIdentityId?: IdentifierLike;
 
