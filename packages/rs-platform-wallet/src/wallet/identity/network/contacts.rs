@@ -744,6 +744,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             None => None,
         };
 
+        // A rebuild from the xpub a torn-down account was built from takes that account
+        // back, address pool and records included: a fresh pool would hand out an address
+        // already paid or handed out again. Read here and forgotten once the round is stored.
+        let managed = info
+            .identity_manager
+            .managed_identity(our_identity_id)
+            .and_then(|identity| {
+                identity.retired_external_account(&contact_identity_id, &contact_xpub)
+            })
+            .cloned()
+            .unwrap_or(managed);
+
         // Persist the registration BEFORE the in-memory inserts (same
         // rationale as `register_contact_account`): without this round
         // the account vanishes on relaunch and `send_payment` loses its
@@ -789,6 +801,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 )))
             })?;
 
+        if let Some(identity) = info.identity_manager.managed_identity_mut(our_identity_id) {
+            identity.forget_retired_external_account(&contact_identity_id);
+        }
         if let Some(bound) = bound_contact {
             if let Some(contact) = info
                 .identity_manager

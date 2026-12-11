@@ -6681,6 +6681,129 @@ mod tests {
         assert_eq!(established.external_account_reference, Some(8));
     }
 
+    /// A rebuild of an outbound account from the xpub the torn-down account was
+    /// built from takes that account back, pool included: an address already paid
+    /// is not the next one handed out. A contact's first `contactRequestV2`
+    /// carries the xpub its classical request carried, encrypted under another
+    /// key and under a new reference, and the rotation tears the account down.
+    #[tokio::test]
+    async fn should_keep_the_outbound_pool_when_a_rebuild_finds_the_same_xpub() {
+        use crate::wallet::identity::network::contacts::ExternalAccountRegistration;
+        use crate::wallet::identity::{ContactRequest, EstablishedContact};
+        use key_wallet::account::account_collection::DashpayAccountKey;
+
+        let (manager, persister, wallet_id) = make_wallet().await;
+        let owner = Identifier::from([0xAA; 32]);
+        let contact = Identifier::from([0x01; 32]);
+        let classical_key = [0x55u8; 32];
+        let v2_key = [0x66u8; 32];
+        // One xpub, under the two keys: two ciphertexts.
+        let classical = encrypted_contact_xpub(&owner, &contact, &classical_key);
+        let v2 = encrypted_contact_xpub(&owner, &contact, &v2_key);
+        assert_ne!(classical, v2);
+        let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
+        let iw = wallet.identity();
+        let established = |account_reference: u32, payload: Vec<u8>| {
+            let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 100, 0);
+            let incoming =
+                ContactRequest::new(contact, owner, 0, 0, account_reference, payload, 100, 0);
+            EstablishedContact::new(contact, outgoing, incoming)
+        };
+        {
+            let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
+            let mut wm = iw.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
+            info.identity_manager
+                .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
+                .expect("add owner");
+            info.identity_manager
+                .managed_identity_mut(&owner)
+                .expect("managed")
+                .apply_established_contact(established(7, classical.clone()));
+        }
+        let register = |payload: Vec<u8>, shared_key: [u8; 32]| {
+            let iw = iw.clone();
+            async move {
+                iw.dashpay()
+                    .register_external_contact_account(
+                        &owner,
+                        &bare_identity(contact.to_buffer()),
+                        &payload,
+                        zeroize::Zeroizing::new(shared_key),
+                    )
+                    .await
+                    .expect("register")
+            }
+        };
+        let key = DashpayAccountKey {
+            index: ChildIndex::ZERO,
+            user_identity_id: owner.to_buffer(),
+            friend_identity_id: contact.to_buffer(),
+        };
+        // The address the next payment is sent to.
+        let next_address = || {
+            let iw = iw.clone();
+            async move {
+                let mut wm = iw.wallet_manager.write().await;
+                let (wallet, info) = wm
+                    .get_wallet_mut_and_info_mut(&wallet_id)
+                    .expect("wallet and info");
+                let xpub = wallet.accounts.dashpay_external_accounts[&key].account_xpub;
+                info.core_wallet
+                    .accounts
+                    .dashpay_external_accounts
+                    .get_mut(&key)
+                    .expect("the outbound account")
+                    .next_address(Some(&xpub))
+                    .expect("an address")
+            }
+        };
+
+        assert_eq!(
+            register(classical, classical_key).await,
+            ExternalAccountRegistration::Built
+        );
+        let paid = next_address().await;
+        {
+            let mut wm = iw.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
+            assert!(info
+                .core_wallet
+                .accounts
+                .dashpay_external_accounts
+                .get_mut(&key)
+                .expect("the outbound account")
+                .mark_address_used(&paid));
+        }
+
+        // The contact's first contactRequestV2: a new reference, the same xpub.
+        {
+            let mut wm = iw.wallet_manager.write().await;
+            let (wallet, info) = wm
+                .get_wallet_mut_and_info_mut(&wallet_id)
+                .expect("wallet and info");
+            info.identity_manager
+                .managed_identity_mut(&owner)
+                .expect("managed")
+                .apply_established_contact(established(8, v2.clone()));
+            tear_down_stale_external_accounts(wallet, info, &owner, vec![contact]);
+            assert!(!info
+                .core_wallet
+                .accounts
+                .dashpay_external_accounts
+                .contains_key(&key));
+        }
+        assert_eq!(
+            register(v2, v2_key).await,
+            ExternalAccountRegistration::Built
+        );
+        assert_ne!(
+            next_address().await,
+            paid,
+            "the paid address is not handed out again"
+        );
+    }
+
     /// The round that registers an outbound account resets the account's
     /// stored pool before the pool snapshot it carries: a host keeps pool rows
     /// by address, so the rebuild after a rotation would otherwise leave the

@@ -28,8 +28,8 @@ use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::crypto::validation::{
     validate_key_exchange_key, ContactRequestValidation,
 };
-pub(super) use crate::wallet::identity::state::managed_identity::predates;
 use crate::wallet::identity::state::managed_identity::{freshness, SentContactRequestOutcome};
+pub(super) use crate::wallet::identity::state::managed_identity::{is_same_request, predates};
 use crate::wallet::identity::types::dashpay::contact_request::{
     ContactRequest, KEY_EXCHANGE_REQUEST_KEY_INDEX,
 };
@@ -920,6 +920,34 @@ fn key_exchange_write_failure(
     }
 }
 
+/// The key exchange a `contactRequestV2` names
+/// ([`IdentityWallet::find_or_write_key_exchange`]).
+pub(super) struct RequestKeyExchange {
+    /// The exchange's document id.
+    pub(super) id: Identifier,
+    /// Its secret.
+    pub(super) shared_secret: zeroize::Zeroizing<[u8; 32]>,
+    /// Whether the call that gave it wrote it: a state transition stored and paid for.
+    pub(super) written: bool,
+}
+
+/// How a contact request that failed after its key exchange was found or written is
+/// reported. An exchange this send wrote (`exchange_written`) is stored and paid for, so the
+/// request failing after it, unsent, ends a send that already dispatched something, as a DPNS
+/// domain after its preorder does ([`PlatformWalletError::after_dispatch`]): never `NotSent`,
+/// with the diagnostic and the FFI code of the failure kept. A send that reused a stored
+/// exchange dispatched nothing before the request, and its failure is reported as it is.
+fn request_failure_after_exchange(
+    error: PlatformWalletError,
+    exchange_written: bool,
+) -> PlatformWalletError {
+    if exchange_written {
+        error.after_dispatch()
+    } else {
+        error
+    }
+}
+
 /// Why a key exchange gave this wallet no secret.
 pub(super) enum KeyExchangeUnopened {
     /// The key the exchange names on this wallet's identity cannot open it, or is not on
@@ -1590,6 +1618,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //    this wallet can open, or one it writes now and waits for, since a
         //    request is refused until the exchange it names is stored. The
         //    signer opens the exchange; no private key crosses.
+        let mut exchange_written = false;
         let keying = match recipient_enc_pubkey {
             Some(expected_recipient_pubkey) => ContactRequestKeying::Ecdh {
                 shared_secret: crypto
@@ -1598,7 +1627,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 expected_recipient_pubkey,
             },
             None => {
-                let (key_exchange_id, shared_secret) = self
+                let exchange = self
                     .find_or_write_key_exchange(
                         &sender_identity,
                         identity_index,
@@ -1607,12 +1636,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         crypto,
                     )
                     .await?;
+                exchange_written = exchange.written;
                 ContactRequestKeying::KeyExchange {
-                    key_exchange_id,
-                    shared_secret,
+                    key_exchange_id: exchange.id,
+                    shared_secret: exchange.shared_secret,
                 }
             }
         };
+        let after_exchange =
+            |error: PlatformWalletError| request_failure_after_exchange(error, exchange_written);
 
         // 7. Sign through the write helper. All inputs are resolved above; the
         //    helper assembles the SDK `EcdhProvider` + xpub closure and calls
@@ -1661,7 +1693,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     }
                 },
             )
-            .await?;
+            .await
+            .map_err(after_exchange)?;
 
         // 8. Broadcast the signed bytes, keeping what every dispatch proved,
         //    by the rule shielded spends use (`broadcast_tracking_delivery`):
@@ -1686,7 +1719,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // broadcast itself.
         if let Some(shielded_address) = &shielded_address {
             self.check_contact_shielded_address(shielded_address)
-                .await?;
+                .await
+                .map_err(after_exchange)?;
         }
         let delivery = Box::pin(broadcast_tracking_delivery(
             &self.sdk,
@@ -1696,7 +1730,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         .await;
         let confirmed = match delivery {
             BroadcastDelivery::NeverDelivered(error) => {
-                return Err(PlatformWalletError::Sdk(error).before_dispatch())
+                return Err(after_exchange(
+                    PlatformWalletError::Sdk(error).before_dispatch(),
+                ))
             }
             BroadcastDelivery::MaybeDelivered(error) if carries_consensus_rejection(&error) => {
                 Err(error)
@@ -1894,7 +1930,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             {
                 let tracked = dashpay
                     .outgoing_request(recipient)
-                    .is_some_and(|tracked| tracked.account_reference == request.account_reference);
+                    .is_some_and(|tracked| is_same_request(&request, tracked));
                 return Ok(tracked.then_some(request));
             }
             let outcome = track_sent_contact_request(managed, &request, &self.persister)?;
@@ -2882,13 +2918,13 @@ pub(super) fn ingest_received_requests(
         }
         // Do NOT skip just because the sender is in `sent_contact_requests` —
         // that is the reciprocal we need to let through to auto-establish.
-        // True dedup is (sender, accountReference): the SAME reference as the
-        // tracked incoming/established state is a re-ingest of a known doc; a
-        // DIFFERENT reference from a known sender is a rotation request
-        // (receive side) and must get through.
+        // True dedup is (sender, kind, accountReference): the SAME request as
+        // the tracked incoming/established state is a re-ingest of a known
+        // doc; a DIFFERENT reference from a known sender, or a
+        // `contactRequestV2` that carries a classical request's number, is a
+        // rotation request (receive side) and must get through.
         let tracked = managed.dashpay().incoming_request(&sender_id);
-        let tracked_reference = tracked.map(|r| r.account_reference);
-        if tracked_reference == Some(contact_request.account_reference) {
+        if tracked.is_some_and(|tracked| is_same_request(&contact_request, tracked)) {
             // A re-ingest of the tracked request. A row restored from a store that does
             // not keep the key exchange id gets it from the proved document here, with
             // nothing else changed: otherwise its external account could never be built.
@@ -2912,7 +2948,7 @@ pub(super) fn ingest_received_requests(
             continue;
         }
 
-        if tracked_reference.is_some() {
+        if tracked.is_some() {
             // Rotation: supersede the tracked request. When an established
             // contact was re-keyed, queue the stale external account for
             // teardown so the build sweep re-registers from the new xpub.
@@ -3097,11 +3133,23 @@ pub(super) fn tear_down_stale_external_accounts(
     }
     for contact_id in &rotated {
         let key = key_for(contact_id);
-        wallet.accounts.dashpay_external_accounts.remove(&key);
-        info.core_wallet
+        let account = wallet.accounts.dashpay_external_accounts.remove(&key);
+        let managed_account = info
+            .core_wallet
             .accounts
             .dashpay_external_accounts
             .remove(&key);
+        // Kept with the xpub it was built from: a rebuild from the same xpub (the first
+        // contactRequestV2 of a contact that sent classical requests carries it again
+        // under a new reference) takes the pool back, so a paid or handed-out address is not
+        // handed out again. A rebuild from another xpub starts a pool of its own.
+        if let (Some(account), Some(managed_account), Some(managed)) = (
+            account,
+            managed_account,
+            info.identity_manager.managed_identity_mut(identity_id),
+        ) {
+            managed.retire_external_account(*contact_id, account.account_xpub, managed_account);
+        }
     }
 }
 
@@ -6363,6 +6411,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// A retry after a write whose outcome is unknown finds the exchange stored and names
     /// it, so no signed exchange is kept. At worst a second exchange is written, which
     /// costs its fee and harms nothing: each request names the one it was keyed with.
+    ///
+    /// The result says whether this call wrote the exchange
+    /// ([`RequestKeyExchange::written`]): the request's send then reports a failure after it
+    /// as one that followed a dispatch, never as one that sent nothing.
     pub(super) async fn find_or_write_key_exchange<S, C>(
         &self,
         sender_identity: &Identity,
@@ -6370,7 +6422,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         recipient_identity: &Identity,
         signer: &S,
         crypto: &C,
-    ) -> Result<(Identifier, zeroize::Zeroizing<[u8; 32]>), PlatformWalletError>
+    ) -> Result<RequestKeyExchange, PlatformWalletError>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -6420,7 +6472,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .key_exchange_secret(key_exchange, sender_identity, identity_index, crypto)
                 .await
             {
-                Ok(shared_secret) => return Ok((key_exchange.id, shared_secret)),
+                Ok(shared_secret) => {
+                    return Ok(RequestKeyExchange {
+                        id: key_exchange.id,
+                        shared_secret,
+                        written: false,
+                    })
+                }
                 Err(KeyExchangeUnopened::KeyInvalid(validation)) => tracing::warn!(
                     sender = %sender, recipient = %recipient, key_exchange = %key_exchange.id,
                     errors = ?validation.errors,
@@ -6529,7 +6587,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             sender = %sender, recipient = %recipient, key_exchange = %sent.key_exchange.id,
             "Wrote a key exchange for the contact request to name"
         );
-        Ok((sent.key_exchange.id, sent.shared_secret))
+        Ok(RequestKeyExchange {
+            id: sent.key_exchange.id,
+            shared_secret: sent.shared_secret,
+            written: true,
+        })
     }
 
     /// Validate the contact request's key indices (purpose
@@ -6984,8 +7046,41 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 // ---------------------------------------------------------------------------
 #[cfg(test)]
 mod key_exchange_write_failure_tests {
-    use super::key_exchange_write_failure;
+    use super::{key_exchange_write_failure, request_failure_after_exchange};
     use crate::{PaymentDelivery, PlatformWalletError};
+
+    /// A request that fails unsent after its send wrote the key exchange, the wallet
+    /// removed while the host signed it for one, is reported as following a dispatch: the
+    /// exchange is stored and paid for. Its diagnostic is kept. After a reused exchange the
+    /// same failure sent nothing, and a failure that may have sent the request keeps its
+    /// class either way.
+    #[test]
+    fn should_not_report_a_request_failed_after_its_written_exchange_as_not_sent() {
+        let removed = || PlatformWalletError::WalletRemovedBeforeSend(hex::encode([7u8; 32]));
+
+        let after_written = request_failure_after_exchange(removed(), true);
+        assert_eq!(after_written.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(matches!(
+            &after_written,
+            PlatformWalletError::PaymentAlreadyDispatched { held_lock: None, source }
+                if matches!(**source, PlatformWalletError::WalletRemovedBeforeSend(_))
+        ));
+        assert_eq!(after_written.to_string(), removed().to_string());
+
+        assert_eq!(
+            request_failure_after_exchange(removed(), false).payment_delivery(),
+            PaymentDelivery::NotSent
+        );
+
+        let unconfirmed =
+            PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                dash_sdk::Error::Generic("no result before the timeout".to_string()),
+            )));
+        assert_eq!(
+            request_failure_after_exchange(unconfirmed, true).payment_delivery(),
+            PaymentDelivery::MaybeSent
+        );
+    }
 
     /// A key exchange whose broadcast may have been taken is reported as possibly sent: it
     /// may be stored and paid for, though the contact request was not sent. A failure before
@@ -7628,6 +7723,46 @@ mod sweep_tests {
             Some(sent.account_reference),
             "a replay of an older sent request does not supersede the tracked one"
         );
+    }
+
+    /// A received `contactRequestV2` that carries the number of the classical
+    /// request tracked for its sender is a new request and replaces it, as any
+    /// rotation does: it is not taken for a re-read of the classical one.
+    #[test]
+    fn a_received_contact_request_v2_with_a_classical_reference_replaces_it() {
+        use crate::wallet::identity::types::dashpay::contact_request::KEY_EXCHANGE_REQUEST_KEY_INDEX;
+
+        let our = 1u8;
+        let contact = 2u8;
+        let our_id = Identifier::from([our; 32]);
+        let contact_id = Identifier::from([contact; 32]);
+        let mut info = info_with_bare_identity(our);
+        let managed = info
+            .identity_manager
+            .managed_identity_mut(&our_id)
+            .expect("managed identity");
+        let classical = test_request(contact, our, 5);
+        let mut v2 = test_request(contact, our, 5);
+        v2.sender_key_index = KEY_EXCHANGE_REQUEST_KEY_INDEX;
+        v2.recipient_key_index = KEY_EXCHANGE_REQUEST_KEY_INDEX;
+        v2.key_exchange_id = Some(Identifier::from([9u8; 32]));
+        v2.encrypted_public_key = vec![3u8; 96];
+
+        for request in [classical, v2] {
+            assert!(ingest_received_requests(
+                managed,
+                &noop_persister(),
+                our_id,
+                newest_received_per_sender([request]),
+                &mut Vec::new(),
+                &mut Vec::new(),
+            ));
+        }
+        assert!(managed
+            .dashpay()
+            .incoming_request(&contact_id)
+            .is_some_and(|tracked| tracked.names_key_exchange()
+                && tracked.encrypted_public_key == vec![3u8; 96]));
     }
 
     /// Collapsing a sweep's requests orders them by version first, as ingest

@@ -49,6 +49,17 @@ pub(crate) enum SentContactRequestOutcome {
     Superseded,
 }
 
+/// Whether `candidate` and `tracked`, requests between one pair, are the same
+/// request: the same account reference, of the same kind. The two kinds live
+/// under separate unique indexes and the reference is the sender's to choose,
+/// so a `contactRequestV2` may carry the number a classical request carried:
+/// it is then a new request, which supersedes the classical one
+/// ([`freshness`]), and never a re-read of it.
+pub(crate) fn is_same_request(candidate: &ContactRequest, tracked: &ContactRequest) -> bool {
+    candidate.account_reference == tracked.account_reference
+        && candidate.names_key_exchange() == tracked.names_key_exchange()
+}
+
 /// Whether `candidate` is older than `tracked`, a request between the same
 /// pair, as [`freshness`] orders them.
 pub(crate) fn predates(candidate: &ContactRequest, tracked: &ContactRequest) -> bool {
@@ -228,8 +239,7 @@ impl ManagedIdentity {
             .dashpay
             .outgoing_request(&recipient_id)
             .is_some_and(|tracked| {
-                tracked.account_reference != request.account_reference
-                    && predates(&request, tracked)
+                !is_same_request(&request, tracked) && predates(&request, tracked)
             })
         {
             return Ok(SentContactRequestOutcome::Superseded);
@@ -240,7 +250,7 @@ impl ManagedIdentity {
             // Same outgoing reference → a re-ingest of a doc we already
             // track carries no new information; re-establishing would wipe
             // user metadata, so it's a no-op.
-            if existing.outgoing_request.account_reference == request.account_reference {
+            if is_same_request(&request, &existing.outgoing_request) {
                 return Ok(SentContactRequestOutcome::AlreadyTracked);
             }
             // Different outgoing reference → a rotation re-send. Advance
@@ -285,7 +295,7 @@ impl ManagedIdentity {
         // unique index. Persist BEFORE committing to memory, same as
         // the established branch and for the same retry reason.
         if let Some(existing) = self.dashpay.sent_contact_requests.get(&recipient_id) {
-            if existing.account_reference == request.account_reference {
+            if is_same_request(&request, existing) {
                 return Ok(SentContactRequestOutcome::AlreadyTracked);
             }
             let mut cs = ContactChangeSet::default();
@@ -2554,6 +2564,71 @@ mod tests {
             managed.dashpay.rescan_triggered.contains(&contact_id),
             "duplicate ingestion must preserve the completed-rescan guard"
         );
+    }
+
+    /// A `contactRequestV2` that carries the number a classical request to the
+    /// same contact carried is a new request, not the classical one again: it is
+    /// recorded over it, pending and established alike, and only the same request
+    /// of the same kind answers as already tracked.
+    #[test]
+    fn should_record_a_contact_request_v2_with_a_classical_requests_reference() {
+        use crate::wallet::identity::types::dashpay::contact_request::KEY_EXCHANGE_REQUEST_KEY_INDEX;
+
+        let our_id = Identifier::from([1u8; 32]);
+        let contact_id = Identifier::from([2u8; 32]);
+        let p = noop_persister();
+        let classical = || {
+            let mut request = create_contact_request(our_id, contact_id, 5);
+            request.account_reference = 101;
+            request
+        };
+        let v2 = || {
+            let mut request = classical();
+            request.sender_key_index = KEY_EXCHANGE_REQUEST_KEY_INDEX;
+            request.recipient_key_index = KEY_EXCHANGE_REQUEST_KEY_INDEX;
+            request.key_exchange_id = Some(Identifier::from([9u8; 32]));
+            request.encrypted_public_key = vec![3u8; 96];
+            request
+        };
+        assert!(!is_same_request(&v2(), &classical()));
+        assert!(is_same_request(&v2(), &v2()));
+
+        for established in [false, true] {
+            let mut managed = create_test_identity([1u8; 32]);
+            if established {
+                managed
+                    .add_incoming_contact_request(create_contact_request(contact_id, our_id, 1), &p)
+                    .expect("setup persists");
+            }
+            assert_eq!(
+                managed
+                    .track_sent_contact_request(classical(), &p)
+                    .expect("no store fails"),
+                SentContactRequestOutcome::Recorded,
+                "established: {established}"
+            );
+            assert_eq!(
+                managed
+                    .track_sent_contact_request(v2(), &p)
+                    .expect("no store fails"),
+                SentContactRequestOutcome::Recorded,
+                "the V2 is recorded over the classical one, established: {established}"
+            );
+            assert!(
+                managed
+                    .dashpay()
+                    .outgoing_request(&contact_id)
+                    .is_some_and(|tracked| tracked.names_key_exchange()),
+                "established: {established}"
+            );
+            assert_eq!(
+                managed
+                    .track_sent_contact_request(v2(), &p)
+                    .expect("no store fails"),
+                SentContactRequestOutcome::AlreadyTracked,
+                "established: {established}"
+            );
+        }
     }
 
     /// The identity keeps the order of a pair's sent requests itself: a
