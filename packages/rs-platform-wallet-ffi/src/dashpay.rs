@@ -1197,11 +1197,24 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
         &self,
         identity_index: u32,
         key_index: u32,
+        expected_public_key: &[u8],
         kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
     ) -> Result<zeroize::Zeroizing<[u8; 32]>, platform_wallet::PlatformWalletError> {
         self.signer
-            .key_exchange_shared_secret(identity_index, key_index, kem_ciphertext)
-            .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
+            .key_exchange_shared_secret(
+                identity_index,
+                key_index,
+                expected_public_key,
+                kem_ciphertext,
+            )
+            .map_err(|e| match e {
+                // A key the seed does not derive at the slot is a key this wallet does not
+                // hold, not a fault of the exchange
+                MnemonicResolverSignerError::KeyNotHeld(_) => {
+                    platform_wallet::PlatformWalletError::KeyDerivation(e.to_string())
+                }
+                e => platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()),
+            })
     }
 
     async fn key_exchange_sender_recovery_key(
@@ -2018,9 +2031,10 @@ mod tests {
         .expect("the ML-KEM key derives");
         let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
             private_key.as_slice().try_into().expect("112 bytes");
+        let registered = ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
+            .expect("the encapsulation key");
         let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
-            &ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
-                .expect("the encapsulation key"),
+            &registered,
             &[0x33; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
         )
         .expect("the writer encapsulates");
@@ -2030,9 +2044,21 @@ mod tests {
                 .try_into()
                 .expect("a ciphertext of 1137 bytes");
         let opened = crate::runtime::runtime()
-            .block_on(provider.key_exchange_shared_secret(1, 4, &kem_ciphertext))
+            .block_on(provider.key_exchange_shared_secret(1, 4, &registered, &kem_ciphertext))
             .expect("the provider decapsulates");
         assert_eq!(*opened, *shared_secret);
+        // A registered key the seed does not derive at the slot is a key this wallet does
+        // not hold, not a fault of the exchange: nothing is decapsulated.
+        let not_held = crate::runtime::runtime()
+            .block_on(provider.key_exchange_shared_secret(1, 5, &registered, &kem_ciphertext))
+            .expect_err("the seed derives another key at slot 5");
+        assert!(
+            matches!(
+                not_held,
+                platform_wallet::PlatformWalletError::KeyDerivation(_)
+            ),
+            "{not_held}"
+        );
 
         unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
     }

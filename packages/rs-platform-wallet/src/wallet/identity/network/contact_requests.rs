@@ -300,8 +300,13 @@ pub trait ContactCryptoProvider {
     /// follows ([`platform_encryption::key_exchange_use_key`]), a contact request's among
     /// them.
     ///
-    /// A ciphertext made for another key decapsulates too, to a secret that is nobody's: the
-    /// caller learns it from a request's fields not decrypting.
+    /// `expected_public_key` is the data of the key the identity registered under
+    /// `key_index`. The private key derived at the slot must be that key's, as dpp's
+    /// ownership check decides (`KeyType::private_key_matches_public_key_data`), before
+    /// anything is decapsulated: a ciphertext opened with another key gives a secret that is
+    /// nobody's and no error. A key the seed does not derive there (an identity whose key
+    /// came from another source) is a key this wallet does not hold,
+    /// [`PlatformWalletError::KeyDerivation`], not a fault of what names the exchange.
     ///
     /// Defaulted to an "unsupported" error so adding this method is not a source-breaking
     /// change: a provider that cannot open a key exchange leaves what names it undecrypted,
@@ -310,6 +315,7 @@ pub trait ContactCryptoProvider {
         &self,
         _identity_index: u32,
         _key_index: u32,
+        _expected_public_key: &[u8],
         _kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
     ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
         Err(key_exchanges_unsupported())
@@ -660,6 +666,7 @@ impl ContactCryptoProvider for SeedCryptoProvider {
         &self,
         identity_index: u32,
         key_index: u32,
+        expected_public_key: &[u8],
         kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
     ) -> Result<zeroize::Zeroizing<[u8; 32]>, PlatformWalletError> {
         use dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
@@ -673,6 +680,19 @@ impl ContactCryptoProvider for SeedCryptoProvider {
             key_index,
         )
         .map_err(|e| PlatformWalletError::KeyDerivation(e.to_string()))?;
+        if !KeyType::ML_KEM_768_ECDH_P384
+            .private_key_matches_public_key_data(
+                expected_public_key,
+                private_key.as_slice(),
+                self.network,
+            )
+            .unwrap_or(false)
+        {
+            return Err(PlatformWalletError::KeyDerivation(format!(
+                "the seed derives another ML_KEM_768_ECDH_P384 key at identity {identity_index} \
+                 key {key_index} than the one the identity registered there"
+            )));
+        }
         let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] = private_key
             .as_slice()
             .try_into()
@@ -871,6 +891,27 @@ fn public_request_kind(transition: &StateTransition) -> ContactRequestKind {
         ContactRequestKind::KeyExchange
     } else {
         ContactRequestKind::Classical
+    }
+}
+
+/// How a key exchange write that failed is reported to the contact request send it was
+/// for. The contact request was not sent. A signature the wallet refused because it was
+/// removed while the host signed sent nothing ([`PlatformWalletError::WalletRemovedBeforeSend`]).
+/// An exchange whose outcome is unknown after its broadcast may be stored and paid for: the
+/// SDK reports it as unconfirmed, which keeps its maybe-sent class, so the caller reconciles
+/// before paying again; a retry finds the exchange once it is visible. Every other failure
+/// came before anything was dispatched, or is a broadcast the network refused.
+fn key_exchange_write_failure(
+    error: PlatformWalletError,
+    removed_while_signing: bool,
+    wallet_id: WalletId,
+) -> PlatformWalletError {
+    match &error {
+        _ if removed_while_signing => {
+            PlatformWalletError::WalletRemovedBeforeSend(hex::encode(wallet_id))
+        }
+        PlatformWalletError::Sdk(e) if e.is_state_transition_result_unconfirmed() => error,
+        _ => error.before_dispatch(),
     }
 }
 
@@ -2455,6 +2496,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 ),
             ),
         };
+        // The SDK's own check of the proof, run here rather than when the request is
+        // built: a first contact that names a key exchange writes and pays for the
+        // exchange before the request, and a proof the request would refuse must not
+        // cost that write.
+        dash_sdk::platform::dashpay::check_auto_accept_proof(auto_accept_proof.as_deref())
+            .map_err(|e| PlatformWalletError::InvalidParameter(e.to_string()))?;
 
         let recipient_enc_pubkey = if names_key_exchange {
             None
@@ -2547,28 +2594,49 @@ const SYNC_OVERLAP_MS: u64 = 10 * 60_000;
 
 /// Lower bound for the incremental `$createdAt >` query: the high-water minus
 /// the overlap window. `None` (no cursor yet) ⇒ full fetch.
+/// What a sweep's read of one contact request document type returned, for
+/// [`shared_high_water`]: the newest `$createdAt` among its documents, and whether the read
+/// went to the end (a resumable read cut at its page budget did not).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct TypeRead {
+    newest: Option<u64>,
+    complete: bool,
+}
+
+/// The read of a type that was not made, as when the sweep's earlier read of the same
+/// direction failed: nothing, and its cursor is not advanced by the caller anyway.
+fn unread_contact_requests() -> dash_sdk::platform::dashpay::ResumableContactRequests {
+    dash_sdk::platform::dashpay::ResumableContactRequests {
+        documents: Default::default(),
+        complete: true,
+    }
+}
+
 /// How far a direction's `$createdAt` cursor may advance after a sweep that read the two
 /// contact request document types, `contactRequest` and `contactRequestV2`, from the one
-/// cursor `current`: `classical_max` and `v2_max` are the newest `$createdAt` each read
-/// returned.
+/// cursor `current`; `None` when it stays.
 ///
 /// Each read is oldest first and may stop at its page budget, so a type is known to be read
-/// through only up to its own newest document. A type that returned nothing newer than the
-/// cursor has nothing newer to skip (its read starts a little before the cursor, so it may
-/// return documents already seen). The cursor therefore advances to the lower of the newest
-/// documents of the types that did return something newer, and stays where it is when
-/// neither did. The type that got further is read again from there by the next sweep, which
-/// takes it the rest of the way.
-fn shared_high_water(
-    current: Option<u64>,
-    classical_max: Option<u64>,
-    v2_max: Option<u64>,
-) -> Option<u64> {
+/// through only up to its own newest document. A type read to the end that returned
+/// nothing newer than the cursor has nothing newer to skip (its read starts a little before
+/// the cursor, so it may return documents already seen). A type whose read was cut has more
+/// to read after its newest document, newer than the cursor or not: the cursor may not pass
+/// it, and stays where it is when that document is not newer. The cursor therefore advances
+/// to the lower of the newest documents of the types that returned something newer, unless
+/// a cut read holds it back. The type that got further is read again from there by the next
+/// sweep, which takes it the rest of the way.
+fn shared_high_water(current: Option<u64>, classical: TypeRead, v2: TypeRead) -> Option<u64> {
     let newer = |max: Option<u64>| max.filter(|max| current.is_none_or(|current| *max > current));
-    match (newer(classical_max), newer(v2_max)) {
-        (Some(classical), Some(v2)) => Some(classical.min(v2)),
-        (classical, v2) => classical.or(v2),
+    let mut bound: Option<u64> = None;
+    for read in [classical, v2] {
+        match (newer(read.newest), read.complete) {
+            (Some(newest), _) => bound = Some(bound.map_or(newest, |bound| bound.min(newest))),
+            // Cut, and nothing newer than the cursor read yet: the rest is ahead of it.
+            (None, false) => return None,
+            (None, true) => {}
+        }
     }
+    bound
 }
 
 fn query_lower_bound(high_water: Option<u64>) -> Option<u64> {
@@ -2777,6 +2845,19 @@ pub(super) fn ingest_received_requests(
         let tracked = managed.dashpay().incoming_request(&sender_id);
         let tracked_reference = tracked.map(|r| r.account_reference);
         if tracked_reference == Some(contact_request.account_reference) {
+            // A re-ingest of the tracked request. A row restored from a store that does
+            // not keep the key exchange id gets it from the proved document here, with
+            // nothing else changed: otherwise its external account could never be built.
+            if let Err(e) =
+                managed.fill_incoming_request_key_exchange_id(&contact_request, persister)
+            {
+                tracing::error!(
+                    recipient = %identity_id, error = %e,
+                    "received-request key exchange id repair persist failed; leaving received \
+                     cursor for retry"
+                );
+                return false;
+            }
             continue;
         }
         // An older request than the tracked one is no rotation: one channel's
@@ -3339,7 +3420,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // sync for every other identity on the wallet.
             let received_docs = match self
                 .sdk
-                .fetch_received_contact_requests(identity_id, query_lower_bound(hw_received))
+                .fetch_received_contact_requests_resumable(
+                    identity_id,
+                    query_lower_bound(hw_received),
+                )
                 .await
             {
                 Ok(docs) => docs,
@@ -3364,7 +3448,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // of the classical read does, for the same reason.
             let received_v2_docs = match self
                 .sdk
-                .fetch_received_contact_requests_v2(identity_id, query_lower_bound(hw_received))
+                .fetch_received_contact_requests_v2_resumable(
+                    identity_id,
+                    query_lower_bound(hw_received),
+                )
                 .await
             {
                 Ok(docs) => docs,
@@ -3386,7 +3473,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let mut sent_ok = true;
             let sent_docs = match self
                 .sdk
-                .fetch_sent_contact_requests(identity_id, query_lower_bound(hw_sent))
+                .fetch_sent_contact_requests_resumable(identity_id, query_lower_bound(hw_sent))
                 .await
             {
                 Ok(docs) => docs,
@@ -3398,7 +3485,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     );
                     sent_ok = false;
                     report.degraded_identities.push(identity_id);
-                    Default::default()
+                    unread_contact_requests()
                 }
             };
             // And our own sent `contactRequestV2` documents, unless the classical read already failed:
@@ -3406,7 +3493,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let sent_v2_docs = if sent_ok {
                 match self
                     .sdk
-                    .fetch_sent_contact_requests_v2(identity_id, query_lower_bound(hw_sent))
+                    .fetch_sent_contact_requests_v2_resumable(
+                        identity_id,
+                        query_lower_bound(hw_sent),
+                    )
                     .await
                 {
                     Ok(docs) => docs,
@@ -3418,11 +3508,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         );
                         sent_ok = false;
                         report.degraded_identities.push(identity_id);
-                        Default::default()
+                        unread_contact_requests()
                     }
                 }
             } else {
-                Default::default()
+                unread_contact_requests()
             };
 
             // Max `$createdAt` over docs FETCHED this sweep (not over docs that
@@ -3435,22 +3525,26 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             //
             // Each direction reads two document types from one cursor
             // (`shared_high_water`).
-            let max_created_at = |docs: &dash_sdk::platform::dashpay::ContactRequestDocuments| {
-                docs.values()
+            //
+            // Each read is the SDK's resumable sweep: cut back, when it stopped at its page
+            // budget, to a prefix the next sweep resumes after without skipping a request,
+            // and saying whether it was cut. A read that was cut holds the cursor at its
+            // prefix (`TypeRead`), however far the other type got.
+            let read_of = |docs: &dash_sdk::platform::dashpay::ResumableContactRequests| TypeRead {
+                newest: docs
+                    .documents
+                    .values()
                     .filter_map(|d| d.as_ref())
                     .filter_map(|d| d.created_at())
-                    .max()
+                    .max(),
+                complete: docs.complete,
             };
             let max_received = shared_high_water(
                 hw_received,
-                max_created_at(&received_docs),
-                max_created_at(&received_v2_docs),
+                read_of(&received_docs),
+                read_of(&received_v2_docs),
             );
-            let max_sent = shared_high_water(
-                hw_sent,
-                max_created_at(&sent_docs),
-                max_created_at(&sent_v2_docs),
-            );
+            let max_sent = shared_high_water(hw_sent, read_of(&sent_docs), read_of(&sent_v2_docs));
 
             // --- Ingest under the write guard; collect account-building
             //     candidates; then DROP the guard before registering. ---
@@ -3501,8 +3595,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 // a sender is a later request of theirs like any other, and supersedes the
                 // classical one it follows.
                 let parsed_received = received_docs
+                    .documents
                     .iter()
-                    .chain(received_v2_docs.iter())
+                    .chain(received_v2_docs.documents.iter())
                     .filter_map(|(_doc_id, maybe_doc)| {
                         let doc = maybe_doc.as_ref()?;
                         Self::parse_contact_request_doc(doc, doc.owner_id(), identity_id)
@@ -3528,8 +3623,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 //     and collide on the next rotation. The oldest doc's core
                 //     height is recorded before the collapse: it bounds the
                 //     receiving account's rescan.
-                let parsed_sent = sent_docs.iter().chain(sent_v2_docs.iter()).filter_map(
-                    |(_doc_id, maybe_doc)| {
+                let parsed_sent = sent_docs
+                    .documents
+                    .iter()
+                    .chain(sent_v2_docs.documents.iter())
+                    .filter_map(|(_doc_id, maybe_doc)| {
                         let doc = maybe_doc.as_ref()?;
                         // For a sent request the recipient is `toUserId`.
                         let recipient_id = doc
@@ -3537,8 +3635,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             .get("toUserId")
                             .and_then(|v: &Value| v.to_identifier().ok())?;
                         Self::parse_sent_contact_request_doc(doc, identity_id, recipient_id)
-                    },
-                );
+                    });
                 let sent_persist_ok =
                     ingest_sent_sweep(managed, &self.persister, identity_id, parsed_sent, sent_ok);
 
@@ -6094,10 +6191,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if !validation.is_valid {
                 return Err(KeyExchangeUnopened::KeyInvalid(validation));
             }
+            let registered = our_identity
+                .public_keys()
+                .get(&key_exchange.recipient_key_index)
+                .ok_or_else(|| {
+                    KeyExchangeUnopened::Failed(PlatformWalletError::InvalidIdentityData(format!(
+                        "identity {our_id} has no key {}",
+                        key_exchange.recipient_key_index
+                    )))
+                })?;
+            // The signer checks that the key it derives is this registered one before it
+            // decapsulates; one it does not hold leaves the exchange unopened, a local
+            // fault, and not the request's.
             crypto
                 .key_exchange_shared_secret(
                     identity_index,
                     key_exchange.recipient_key_index,
+                    registered.data().as_slice(),
                     &key_exchange.kem_ciphertext,
                 )
                 .await
@@ -6195,6 +6305,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await
             .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?;
         for key_exchange in &stored {
+            // A new request names only an exchange whose recipient still holds the key it
+            // was written to, enabled: whoever holds a disabled key's private half opens
+            // every exchange written to it. Asked of the exchange's recipient whichever of
+            // the two wrote it; consensus does not check it.
+            let exchange_recipient = if key_exchange.to_user_id == sender {
+                sender_identity
+            } else {
+                recipient_identity
+            };
+            if !key_exchange.is_usable_for_new_documents(exchange_recipient) {
+                tracing::info!(
+                    sender = %sender, recipient = %recipient, key_exchange = %key_exchange.id,
+                    "A stored key exchange was written to a key its recipient no longer holds \
+                     enabled; passing it over for a new request"
+                );
+                continue;
+            }
             match self
                 .key_exchange_secret(key_exchange, sender_identity, identity_index, crypto)
                 .await
@@ -6242,27 +6369,40 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 ))
                 .before_dispatch()
             })?;
-        let signing_public_key = document_signing_key(
-            sender_identity,
-            signer,
-            document_type.security_level_requirement(),
-            SigningScope::DocumentCreate { document_type },
-            &self.sdk.stopped_key_types(),
-        )
-        .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
-        .cloned()
-        .ok_or_else(|| {
-            PlatformWalletError::NoUsableSigningKey {
-                identity_id: sender,
-                purposes: vec![Purpose::AUTHENTICATION],
-                security_levels: document_type
-                    .security_level_requirement()
-                    .document_signing_levels(),
-                key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
-                transition: "a keyExchange document transition".to_string(),
-            }
-            .before_dispatch()
-        })?;
+        // The exchange is signed as the request is: a key the signer reports unavailable
+        // when asked to sign is passed over for the next eligible one (`SigningAttempts`),
+        // chosen from the identity as the wallet holds it then, and the host signs through
+        // `GatedSigner`, which takes the wallet generation's lifecycle gate once the
+        // signature returns. The SDK broadcasts right after signing, so a wallet removed
+        // or replaced while the host signed publishes nothing, and one removed later waits
+        // for the exchange to be dispatched. The gate is let go when this returns, before
+        // the request's own signing prompt.
+        let attempts = SigningAttempts::new(signer);
+        let select_signing_key = || async {
+            let identity = self.sender_identity_now(&sender).await?;
+            document_signing_key(
+                &identity,
+                &attempts,
+                document_type.security_level_requirement(),
+                SigningScope::DocumentCreate { document_type },
+                &self.sdk.stopped_key_types(),
+            )
+            .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
+            .cloned()
+            .ok_or_else(|| {
+                PlatformWalletError::NoUsableSigningKey {
+                    identity_id: sender,
+                    purposes: vec![Purpose::AUTHENTICATION],
+                    security_levels: document_type
+                        .security_level_requirement()
+                        .document_signing_levels(),
+                    key_types: WALLET_SIGNING_KEY_TYPES.to_vec(),
+                    transition: "a keyExchange document transition".to_string(),
+                }
+                .before_dispatch()
+            })
+        };
+        let first_signing_key = select_signing_key().await?;
         let recovery_key = crypto
             .key_exchange_sender_recovery_key(
                 &sender_recovery_derivation_path(self.sdk.network, identity_index)?,
@@ -6271,19 +6411,32 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        let sent = self
-            .sdk_writer
-            .send_key_exchange(SendKeyExchangeParams {
-                owner_id: sender,
-                recipient: recipient_identity.clone(),
-                recipient_key_id,
-                recovery_key,
-                signing_public_key,
-                signer: signer as &(dyn Signer<IdentityPublicKey> + Send + Sync),
-            })
-            .await
-            // The exchange may or may not be stored. The contact request was not sent.
-            .map_err(PlatformWalletError::before_dispatch)?;
+        let gated = GatedSigner::new(&attempts, self);
+        let sent = attempts
+            .sign_with_a_usable_key_after(
+                first_signing_key,
+                select_signing_key,
+                |signing_public_key| {
+                    let params = SendKeyExchangeParams {
+                        owner_id: sender,
+                        recipient: recipient_identity.clone(),
+                        recipient_key_id,
+                        recovery_key: recovery_key.clone(),
+                        signing_public_key,
+                        signer: &gated as &(dyn Signer<IdentityPublicKey> + Send + Sync),
+                    };
+                    let gated = &gated;
+                    async move {
+                        self.sdk_writer
+                            .send_key_exchange(params)
+                            .await
+                            .map_err(|error| {
+                                key_exchange_write_failure(error, gated.removed(), self.wallet_id)
+                            })
+                    }
+                },
+            )
+            .await?;
         tracing::info!(
             sender = %sender, recipient = %recipient, key_exchange = %sent.key_exchange.id,
             "Wrote a key exchange for the contact request to name"
@@ -6549,8 +6702,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Fetch sent contact requests for a specific identity from Platform.
     ///
-    /// Queries the DashPay contract for `contactRequest` documents where
-    /// `$ownerId == identity_id`, ordered by `$createdAt`.
+    /// Queries the DashPay contract for the documents of both contact request
+    /// types where `$ownerId == identity_id`: `contactRequest`, and
+    /// `contactRequestV2`, the requests that name a key exchange (protocol
+    /// version 16; on a network below it there are none). Either read failing
+    /// fails the call, rather than return part of the history.
     ///
     /// # Arguments
     ///
@@ -6558,25 +6714,33 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// # Returns
     ///
-    /// A list of [`ContactRequest`] structs representing the sent requests.
+    /// A list of [`ContactRequest`] structs representing the sent requests, of
+    /// both types, oldest first.
     pub async fn sent_contact_requests(
         &self,
         identity_id: &Identifier,
     ) -> Result<Vec<ContactRequest>, PlatformWalletError> {
+        let failed = |e: dash_sdk::Error| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Failed to fetch sent contact requests: {e}"
+            ))
+        };
         let sent_docs = self
             .sdk
             .fetch_sent_contact_requests(*identity_id, None)
             .await
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to fetch sent contact requests: {e}"
-                ))
-            })?;
+            .map_err(failed)?;
+        let sent_v2_docs = self
+            .sdk
+            .fetch_sent_contact_requests_v2(*identity_id, None)
+            .await
+            .map_err(failed)?;
 
         let mut requests = Vec::new();
 
         for doc in sent_docs
             .iter()
+            .chain(sent_v2_docs.iter())
             .filter_map(|(_doc_id, maybe_doc)| maybe_doc.as_ref())
         {
             if let Some(request) = Self::parse_own_sent_contact_request_doc(doc) {
@@ -6737,39 +6901,215 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 // pinned in `state/managed_identity/contact_requests.rs`.
 // ---------------------------------------------------------------------------
 #[cfg(test)]
+mod key_exchange_write_failure_tests {
+    use super::key_exchange_write_failure;
+    use crate::{PaymentDelivery, PlatformWalletError};
+
+    /// A key exchange whose broadcast may have been taken is reported as possibly sent: it
+    /// may be stored and paid for, though the contact request was not sent. A failure before
+    /// the broadcast, or a broadcast the network refused, sent nothing, and a signature the
+    /// wallet refused because it was removed meanwhile is that removal.
+    #[test]
+    fn should_report_an_unconfirmed_key_exchange_as_possibly_sent() {
+        let unconfirmed =
+            PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
+                dash_sdk::Error::Generic("no result before the timeout".to_string()),
+            )));
+        assert_eq!(
+            key_exchange_write_failure(unconfirmed, false, [0; 32]).payment_delivery(),
+            PaymentDelivery::MaybeSent
+        );
+
+        let refused = PlatformWalletError::Sdk(dash_sdk::Error::Generic(
+            "the nonce could not be read".to_string(),
+        ));
+        assert_eq!(
+            key_exchange_write_failure(refused, false, [0; 32]).payment_delivery(),
+            PaymentDelivery::NotSent
+        );
+
+        let removed = key_exchange_write_failure(
+            PlatformWalletError::Sdk(dash_sdk::Error::Generic("refused".to_string())),
+            true,
+            [7; 32],
+        );
+        assert!(
+            matches!(removed, PlatformWalletError::WalletRemovedBeforeSend(_)),
+            "{removed}"
+        );
+        assert_eq!(removed.payment_delivery(), PaymentDelivery::NotSent);
+    }
+}
+
+#[cfg(test)]
+mod ordering_tests {
+    use super::{
+        newest_received_per_sender, newest_sent_per_recipient, predates, ContactRequest,
+        Identifier, KEY_EXCHANGE_REQUEST_KEY_INDEX,
+    };
+
+    /// A request from Alice to Bob of `version`, created at `created_at`: a classical one,
+    /// or one that names a key exchange.
+    fn request(names_key_exchange: bool, version: u32, created_at: u64) -> ContactRequest {
+        let (key_index, key_exchange_id) = if names_key_exchange {
+            (
+                KEY_EXCHANGE_REQUEST_KEY_INDEX,
+                Some(Identifier::new([9; 32])),
+            )
+        } else {
+            (1, None)
+        };
+        ContactRequest {
+            sender_id: Identifier::new([1; 32]),
+            recipient_id: Identifier::new([2; 32]),
+            sender_key_index: key_index,
+            recipient_key_index: key_index,
+            account_reference: (version << 28) | 5,
+            encrypted_account_label: None,
+            encrypted_public_key: vec![version as u8; 96],
+            auto_accept_proof: None,
+            core_height_created_at: 1,
+            created_at,
+            encrypted_shielded_address: None,
+            key_exchange_id,
+        }
+    }
+
+    /// A classical request rotated once (version 1) and then the pair's first request that
+    /// names a key exchange (version 0, the first of its own sequence): the latter is the
+    /// newer, for the sender and for the recipient, in either order, and the classical one
+    /// predates it whatever their versions.
+    #[test]
+    fn should_take_a_request_naming_a_key_exchange_over_a_rotated_classical_one() {
+        let classical = request(false, 1, 1_000);
+        let v2 = request(true, 0, 2_000);
+        assert!(predates(&classical, &v2));
+        assert!(!predates(&v2, &classical));
+        for requests in [
+            vec![classical.clone(), v2.clone()],
+            vec![v2.clone(), classical.clone()],
+        ] {
+            let received = newest_received_per_sender(requests.clone());
+            assert_eq!(received.values().next(), Some(&v2));
+            let sent = newest_sent_per_recipient(requests);
+            assert_eq!(sent.values().next(), Some(&v2));
+        }
+        // Within one kind the rotation version still decides.
+        assert!(predates(&request(true, 0, 3_000), &request(true, 1, 2_500)));
+        assert!(predates(
+            &request(false, 0, 3_000),
+            &request(false, 1, 2_500)
+        ));
+    }
+}
+
+#[cfg(test)]
 mod cursor_tests {
-    use super::{query_lower_bound, shared_high_water, SYNC_OVERLAP_MS};
+    use super::{query_lower_bound, shared_high_water, TypeRead, SYNC_OVERLAP_MS};
+
+    /// A read that went to the end and returned documents up to `newest`.
+    fn read(newest: Option<u64>) -> TypeRead {
+        TypeRead {
+            newest,
+            complete: true,
+        }
+    }
+
+    /// A read cut at its page budget after documents up to `newest`.
+    fn cut(newest: Option<u64>) -> TypeRead {
+        TypeRead {
+            newest,
+            complete: false,
+        }
+    }
 
     /// One cursor serves the two contact request document types. It advances to the lower
     /// of the newest documents the two reads returned, since each read is oldest first and
     /// may have stopped at its page budget; a type that returned nothing has nothing to skip.
     #[test]
     fn should_advance_the_shared_cursor_no_further_than_both_types_were_read() {
-        assert_eq!(shared_high_water(None, None, None), None);
-        assert_eq!(shared_high_water(None, Some(40), None), Some(40));
-        assert_eq!(shared_high_water(None, None, Some(70)), Some(70));
-        assert_eq!(shared_high_water(None, Some(40), Some(70)), Some(40));
-        assert_eq!(shared_high_water(Some(10), Some(90), Some(70)), Some(70));
+        assert_eq!(shared_high_water(None, read(None), read(None)), None);
+        assert_eq!(
+            shared_high_water(None, read(Some(40)), read(None)),
+            Some(40)
+        );
+        assert_eq!(
+            shared_high_water(None, read(None), read(Some(70))),
+            Some(70)
+        );
+        assert_eq!(
+            shared_high_water(None, read(Some(40)), read(Some(70))),
+            Some(40)
+        );
+        assert_eq!(
+            shared_high_water(Some(10), read(Some(90)), read(Some(70))),
+            Some(70)
+        );
     }
 
     /// A read starts a little before the cursor, so it returns documents already seen. A
-    /// type whose newest document is not newer than the cursor does not hold the cursor back:
-    /// from protocol version 16 no `contactRequest` is written any more, and its last
-    /// document would otherwise pin the cursor for good while `contactRequestV2` documents keep coming.
+    /// type read to the end whose newest document is not newer than the cursor does not hold
+    /// the cursor back: from protocol version 16 no `contactRequest` is written any more, and
+    /// its last document would otherwise pin the cursor for good while `contactRequestV2`
+    /// documents keep coming.
     #[test]
     fn should_not_hold_the_shared_cursor_at_a_type_with_nothing_newer() {
         // The classical read returned only the document the cursor already stands at.
-        assert_eq!(shared_high_water(Some(40), Some(40), Some(70)), Some(70));
-        assert_eq!(shared_high_water(Some(40), Some(30), Some(70)), Some(70));
+        assert_eq!(
+            shared_high_water(Some(40), read(Some(40)), read(Some(70))),
+            Some(70)
+        );
+        assert_eq!(
+            shared_high_water(Some(40), read(Some(30)), read(Some(70))),
+            Some(70)
+        );
         // And the other way around.
-        assert_eq!(shared_high_water(Some(40), Some(90), Some(40)), Some(90));
+        assert_eq!(
+            shared_high_water(Some(40), read(Some(90)), read(Some(40))),
+            Some(90)
+        );
         // Neither read returned anything newer: the cursor stays.
-        assert_eq!(shared_high_water(Some(40), Some(40), Some(35)), None);
-        assert_eq!(shared_high_water(Some(40), None, None), None);
+        assert_eq!(
+            shared_high_water(Some(40), read(Some(40)), read(Some(35))),
+            None
+        );
+        assert_eq!(shared_high_water(Some(40), read(None), read(None)), None);
         // The sweep after the first of these, which stopped at the classical read: that
         // read has nothing newer now, and the other one takes the cursor the rest of the way.
-        assert_eq!(shared_high_water(Some(10), Some(40), Some(70)), Some(40));
-        assert_eq!(shared_high_water(Some(40), Some(40), Some(70)), Some(70));
+        assert_eq!(
+            shared_high_water(Some(10), read(Some(40)), read(Some(70))),
+            Some(40)
+        );
+        assert_eq!(
+            shared_high_water(Some(40), read(Some(40)), read(Some(70))),
+            Some(70)
+        );
+    }
+
+    /// A read cut at its page budget inside the overlap returns nothing newer than the
+    /// cursor and still has unread documents after it. It holds the cursor where it is,
+    /// however far the other type got: advancing to the other type's newest would put the
+    /// next read's overlap past the documents the cut read did not reach.
+    #[test]
+    fn should_hold_the_shared_cursor_at_a_read_cut_at_its_budget() {
+        assert_eq!(
+            shared_high_water(Some(40), cut(Some(40)), read(Some(9_000))),
+            None
+        );
+        assert_eq!(
+            shared_high_water(Some(40), cut(None), read(Some(9_000))),
+            None
+        );
+        assert_eq!(
+            shared_high_water(Some(40), read(Some(9_000)), cut(Some(35))),
+            None
+        );
+        // A cut read that got past the cursor bounds it at its prefix, as any read does.
+        assert_eq!(
+            shared_high_water(Some(40), cut(Some(60)), read(Some(9_000))),
+            Some(60)
+        );
+        assert_eq!(shared_high_water(None, cut(Some(60)), read(None)), Some(60));
     }
 
     /// No cursor ⇒ full fetch (no lower bound).
@@ -9536,6 +9876,124 @@ mod receiving_restore_tests {
 
         fn get_platform_activation_height(&self) -> Result<u32, ContextProviderError> {
             Ok(1)
+        }
+    }
+
+    /// The sent-request query reads both contact request document types: a classical
+    /// request and a later `contactRequestV2` come back together, oldest first. A failed
+    /// read of either type fails the call, rather than return part of the history: with no
+    /// answer staged for the `contactRequestV2` read, the call is an error.
+    #[tokio::test]
+    async fn should_return_the_sent_requests_of_both_types() {
+        let owner = Identifier::from([0xAA; 32]);
+        let contact = Identifier::from([0xBB; 32]);
+        let contract = Arc::new(
+            dpp::system_data_contracts::load_system_data_contract(
+                dpp::data_contracts::SystemDataContract::Dashpay,
+                PlatformVersion::latest(),
+            )
+            .expect("bundled DashPay contract"),
+        );
+        let document = |id: u8, v2: bool, created_at: u64| {
+            let mut properties = BTreeMap::from([
+                ("toUserId".into(), Value::Identifier(contact.to_buffer())),
+                ("accountReference".into(), Value::U32(u32::from(id))),
+                ("encryptedPublicKey".into(), Value::Bytes(vec![id; 96])),
+            ]);
+            if v2 {
+                properties.insert("keyExchangeId".into(), Value::Identifier([0x33; 32]));
+            } else {
+                properties.insert("senderKeyIndex".into(), Value::U32(0));
+                properties.insert("recipientKeyIndex".into(), Value::U32(0));
+            }
+            Document::V0(DocumentV0 {
+                id: Identifier::from([id; 32]),
+                owner_id: owner,
+                properties,
+                created_at: Some(created_at),
+                created_at_core_block_height: Some(200),
+                ..Default::default()
+            })
+        };
+        let sent_query = |document_type: &str| {
+            let mut query =
+                DocumentQuery::new(Arc::clone(&contract), document_type).expect("contact query");
+            query.where_clauses = vec![WhereClause {
+                field: "$ownerId".into(),
+                operator: WhereOperator::Equal,
+                value: Value::Identifier(owner.to_buffer()),
+            }];
+            query.order_by_clauses = vec![OrderClause {
+                field: "$createdAt".into(),
+                ascending: true,
+            }];
+            query.limit = 100;
+            query
+        };
+
+        for v2_staged in [true, false] {
+            let mut sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(Network::Testnet)
+                .with_version(PlatformVersion::latest())
+                .with_context_provider(DashpayContractProvider(Arc::clone(&contract)))
+                .build()
+                .expect("mock sdk");
+            let classical = document(1, false, 100);
+            sdk.mock()
+                .expect_fetch_many::<Identifier, Document, _, Documents>(
+                    sent_query("contactRequest"),
+                    Some(Documents::from_iter([(classical.id(), Some(classical))])),
+                )
+                .await
+                .expect("the contactRequest read");
+            if v2_staged {
+                let v2 = document(2, true, 200);
+                sdk.mock()
+                    .expect_fetch_many::<Identifier, Document, _, Documents>(
+                        sent_query("contactRequestV2"),
+                        Some(Documents::from_iter([(v2.id(), Some(v2))])),
+                    )
+                    .await
+                    .expect("the contactRequestV2 read");
+            }
+            let manager = PlatformWalletManager::new(
+                Arc::new(sdk),
+                Arc::new(RecordingPersistence::default()),
+                Arc::new(NoopEventHandler),
+            );
+            let seed = Mnemonic::from_phrase(
+                "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+            )
+            .expect("test mnemonic")
+            .to_seed("");
+            let wallet = manager
+                .create_wallet_from_seed_bytes(
+                    Network::Testnet,
+                    &seed,
+                    WalletAccountCreationOptions::Default,
+                    Some(0),
+                )
+                .await
+                .expect("wallet");
+
+            let sent = wallet
+                .identity()
+                .dashpay()
+                .sent_contact_requests(&owner)
+                .await;
+
+            if v2_staged {
+                let sent = sent.expect("both reads answer");
+                assert_eq!(
+                    sent.iter().map(|r| r.account_reference).collect::<Vec<_>>(),
+                    vec![1, 2],
+                    "the classical request, then the contactRequestV2"
+                );
+                assert!(!sent[0].names_key_exchange());
+                assert_eq!(sent[1].key_exchange_id, Some(Identifier::from([0x33; 32])));
+            } else {
+                sent.expect_err("the contactRequestV2 read fails, and so does the call");
+            }
         }
     }
 

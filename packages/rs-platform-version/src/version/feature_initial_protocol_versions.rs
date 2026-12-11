@@ -108,9 +108,9 @@ pub const ML_DSA_44_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// such a key earlier.
 pub const ML_KEM_768_ECDH_P384_KEY_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// DashPay has hybrid contact requests from protocol version 16: DashPay v4, which replaces
-/// DashPay at that version, adds their document type, `contactRequestV2`, with the
-/// `kemCiphertext` and `senderRecovery` properties such a request carries. Below it the
-/// network's DashPay has no such type.
+/// DashPay at that version, adds their document type, `contactRequestV2`. Its `keyExchangeId`
+/// names a `keyExchange` document of the key exchange contract, which carries the
+/// `kemCiphertext` and `senderRecovery`. Below it the network's DashPay has no such type.
 pub const DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION: ProtocolVersion = 16;
 /// Contract create and update transitions carry a contract's document types as typed
 /// definitions (format version 3 of a contract) from protocol version 16, and their JSON

@@ -124,8 +124,10 @@ four indices of `contactRequest` and its documents are never changed or deleted.
 
 `contactRequest` stays in the contract, closed to new documents: its
 `creationRestrictionMode` is 2 in DashPay v4, so from protocol version 16 a
-create of one is refused (`DocumentCreationNotAllowedError`, 10416, and the fee
-charged). Nothing else of the type changes. Every request stored before protocol
+create of one is refused (`DocumentCreationNotAllowedError`, 10416). The node
+refuses it when it is submitted, so nothing is charged and the nonce is not
+used; only a block that holds one anyway refuses it there, for a fee. Nothing
+else of the type changes. Every request stored before protocol
 version 16 reads back as it was written and is found by the same queries, and it
 was already never changed or deleted. A wallet lists its contacts from both
 document types, and sends `contactRequestV2`. Below protocol version 16 only
@@ -144,7 +146,12 @@ What consensus checks for a `contactRequestV2`:
 
 The reference is what keeps a request from borrowing an exchange: a request to
 Bob cannot name an exchange Alice made with Carol, nor one two other identities
-made. Each refusal is paid for.
+made.
+
+The rules a node checks from the request alone (10101 and 10419) refuse it when
+it is submitted: nothing is charged and the nonce is not used. The references
+(40120 and 40127) are checked against stored state in a block, and that refusal
+is paid for and uses the nonce.
 
 The three encrypted properties declare no `encryptedFor` in this type. The
 keyword knows one scheme, `ecdh-secp256k1-aes256-cbc`, which is not how these
@@ -228,9 +235,15 @@ use dash_sdk::platform::key_exchange::{
 
 let recovery = SenderRecovery::Secret(recovery_secret);
 
-// Newest first, written by either of the two
+// Newest first, written by either of the two. Only one whose recipient still holds
+// the key it was written to, enabled, keys a new request: whoever holds a disabled
+// key's private half opens every exchange written to it.
 let stored = sdk.fetch_key_exchanges_between(me, them).await?;
-let (key_exchange_id, shared_secret) = match stored.first() {
+let usable = stored.iter().find(|exchange| {
+    let recipient = if exchange.to_user_id == me { &my_identity } else { &their_identity };
+    exchange.is_usable_for_new_documents(recipient)
+});
+let (key_exchange_id, shared_secret) = match usable {
     // I wrote it: the secret is in its senderRecovery
     Some(exchange) if exchange.owner_id == me => {
         (exchange.id, exchange.shared_secret_for_writer(&recovery)?)
@@ -240,7 +253,8 @@ let (key_exchange_id, shared_secret) = match stored.first() {
         exchange.id,
         exchange.shared_secret_for_recipient(&my_private_key)?,
     ),
-    // None yet: write one to a key of theirs, and wait until it is stored
+    // None yet, or none usable: write one to a key of theirs, and wait until it is
+    // stored
     None => {
         let key = key_exchange_recipient_keys(&their_identity)
             .next()
@@ -291,18 +305,28 @@ private key stays in a signer has the signer decapsulate
 `EcdhProvider::key_exchange` does not read the exchange. Consensus refuses a
 request that names an exchange between other identities, or none, after the fee
 is charged, so name one that `fetch_key_exchanges_between` returned for the two
-or that was just stored. A provider that does not match the kind the request was
-prepared as is refused before anything is built.
+or that was just stored. Consensus does not check that the key the exchange was
+written to is still enabled, so a sender checks it
+(`KeyExchange::is_usable_for_new_documents`) before it names an exchange in a
+new request, whichever of the two wrote it. A provider that does not match the
+kind the request was prepared as is refused before anything is built.
+
+`send_key_exchange` and `submit_contact_request` refuse before anything is
+signed if the SDK's context provider cannot resolve the document type the
+write creates: the proof that confirms it is verified with the provider's
+contract, and a stored write the SDK cannot confirm would be paid for with
+nothing returned to resume from.
 
 A classical request is built with `prepare_contact_request` and
 `EcdhProvider::ClientSide` or `SdkSide`, on a network below protocol version 16.
 From 16 the network's DashPay takes no new `contactRequest`, and
 `prepare_contact_request` (with `create_contact_request` and
 `send_contact_request`, which prepare one) returns `Error::InvalidRequest`
-before the host is asked for a key, in place of a create that consensus would
-refuse after the fee is charged. The SDK reads this from the contract's
-`creationRestrictionMode`. An SDK that was running through the upgrade and still
-holds the DashPay from before it reads the network's again first.
+before the host is asked for a key, in place of a create the network refuses.
+The SDK reads this from the contract's `creationRestrictionMode`. An SDK that
+has had no verified answer yet first learns the network's protocol version, as
+its own says nothing of the network's; one that was running through the upgrade
+and still holds the DashPay from before it reads the network's again first.
 
 The prepared request names its document type
 (`PreparedContactRequest::contact_request_document_type`), which the key that

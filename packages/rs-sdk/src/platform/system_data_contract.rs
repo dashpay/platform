@@ -3,7 +3,8 @@
 
 use crate::platform::{DataContract, Fetch, Identifier};
 use crate::{Error, Sdk};
-use dash_context_provider::ContextProvider;
+use dash_context_provider::{ContextProvider, ContextProviderError};
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::version::ProtocolVersion;
 use std::sync::Arc;
 
@@ -29,6 +30,63 @@ impl Sdk {
             }
         }
         Ok(())
+    }
+
+    /// The protocol version the network runs, as far as this SDK can tell before it decides
+    /// from a contract its context provider serves.
+    ///
+    /// An unpinned SDK starts at a version of its own and raises it only from verified
+    /// answers, so until it has had one its version says nothing of the network's, and a
+    /// provider serves a contract at that starting version, which may be one the network has
+    /// replaced. Such an SDK learns the network's version first, with a proved read; a read
+    /// that fails is an error, not the starting version. An SDK that has had a verified
+    /// answer, or is pinned, or does not verify proofs, makes no request.
+    pub(crate) async fn learned_protocol_version(&self) -> Result<ProtocolVersion, Error> {
+        if self.protocol_version_info().verified_version.is_some() {
+            return Ok(self.protocol_version_number());
+        }
+        let (version, failure) = self.refresh_protocol_version_or_failure(None).await;
+        match failure {
+            Some(error) if self.protocol_version_info().verified_version.is_none() => Err(error),
+            _ => Ok(version),
+        }
+    }
+
+    /// Refuses unless this SDK's context provider resolves the document type
+    /// `document_type_name` of the contract `contract_id` at the SDK's version.
+    ///
+    /// The proof that confirms a stored document is verified with the provider's contract.
+    /// A write whose confirmation the provider cannot verify is still stored and paid for, and
+    /// the caller is told nothing it can resume from, so it is refused before it is signed. A
+    /// provider that holds no such contract, or one from before the upgrade that added the
+    /// type, is given the network's first; one that does not keep a contract it is given (the
+    /// default of [`ContextProvider::register_data_contract`]) is refused.
+    pub(crate) async fn require_confirmable_document_type(
+        &self,
+        contract_id: Identifier,
+        document_type_name: &str,
+    ) -> Result<(), Error> {
+        let resolves = |sdk: &Sdk| -> Result<bool, Error> {
+            Ok(sdk
+                .context_provider_arc()
+                .get_data_contract(&contract_id, sdk.version())?
+                .is_some_and(|contract| {
+                    contract.document_type_for_name(document_type_name).is_ok()
+                }))
+        };
+        if resolves(self)? {
+            return Ok(());
+        }
+        self.refetch_system_data_contract(contract_id).await?;
+        if resolves(self)? {
+            return Ok(());
+        }
+        Err(ContextProviderError::DataContractFailure(format!(
+            "this SDK's context provider cannot resolve the {document_type_name} document type \
+             of contract {contract_id}, which the proof confirming the write is verified with; \
+             configure a provider that keeps the contracts it is given before writing"
+        ))
+        .into())
     }
 
     /// The system data contract `contract_id`, from the context provider when it holds it at
