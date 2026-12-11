@@ -8,9 +8,7 @@ use crate::data_contract::document_type::definition::{DocumentTypeDefinition, Sc
 use crate::data_contract::document_type::serialized_version::{
     CompiledSizeFloorBudget, DocumentTypeInSerializationFormat,
 };
-use crate::data_contract::document_type::{
-    ensure_private_document_stores_within_limit, validate_required_since_within_contract_version,
-};
+use crate::data_contract::document_type::validate_required_since_within_contract_version;
 use crate::data_contract::document_type::{
     ContractSchemaDefinitions, DocumentType, HeldSchemaDefs,
 };
@@ -196,14 +194,6 @@ impl DataContractV1 {
                 platform_version,
             )?
         };
-        // Full validation holds each private type to its entry size and buckets as it builds
-        // it, and the private types together to the stores a contract's private types may hold
-        // here, so a client's build refuses the contract registration would. Only a typed
-        // definition declares buckets, so no other build has more stores than types.
-        if full_validation {
-            ensure_private_document_stores_within_limit(document_types.values(), platform_version)?;
-        }
-
         Self::with_document_types(
             DataContractInSerializationFormatV1 {
                 id,

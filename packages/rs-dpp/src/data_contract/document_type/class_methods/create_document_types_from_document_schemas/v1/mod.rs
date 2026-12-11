@@ -16,8 +16,8 @@ use crate::data_contract::document_type::class_methods::validate_permissions::{
 };
 use crate::data_contract::document_type::serialized_version::CompiledSizeFloorBudget;
 use crate::data_contract::document_type::{
-    DocumentPropertyReferenceTarget, DocumentPropertyType, DocumentReferenceDeclaration,
-    DocumentType, ReferenceHolder,
+    ensure_private_document_stores_within_limit, DocumentPropertyReferenceTarget,
+    DocumentPropertyType, DocumentReferenceDeclaration, DocumentType, ReferenceHolder,
 };
 use crate::data_contract::errors::DataContractError;
 use crate::data_contract::{DocumentName, TokenConfiguration, TokenContractPosition};
@@ -189,6 +189,17 @@ impl DocumentType {
         if !full_validation {
             return Ok(contract_document_types);
         }
+
+        // Every bucket of a private type is a store the contract's registration creates, so
+        // the private types together are held to the stores a contract's private types may
+        // hold, whether built from schemas or from definitions. Inert before protocol version
+        // 16, which also selects this generation: no earlier version sets the limit. A parse
+        // without full validation, as check tx's, leaves it to the contract's
+        // `ensure_private_document_limits`.
+        ensure_private_document_stores_within_limit(
+            contract_document_types.values(),
+            platform_version,
+        )?;
 
         // Protocol version 14 and later: a preallocated index bound only through a
         // moderatedDocument reference needs every key of its path kept by the removal record

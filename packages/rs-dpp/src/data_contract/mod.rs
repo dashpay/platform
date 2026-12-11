@@ -252,7 +252,8 @@ impl DataContract {
     /// buckets a private type may declare, and the private types together to the most stores a
     /// contract's private types may hold (`max_private_document_stores_per_contract`), refusing
     /// a contract over any of them with the error registration refuses it with. A parse with
-    /// full validation holds the types to all three as it builds them. A parse that does not
+    /// full validation, from schemas or from definitions, holds the types to all three as it
+    /// builds them. A parse that does not
     /// validate, as check tx's, skips them, and a fee estimate would then price stores for
     /// entries GroveDB refuses, or a store for a bucket no store key names: an internal error
     /// where a block gives a consensus one. Nothing for a contract without a private type,

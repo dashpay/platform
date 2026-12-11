@@ -870,11 +870,11 @@ fn note() -> Value {
     })
 }
 
-/// A private type of `entrySize` 585 spread over `buckets` buckets.
-fn private_of_buckets(buckets: u16) -> Value {
+/// A private type of `entrySize` 585 whose `private` declaration is `declaration`.
+fn private_declaring(declaration: Value) -> Value {
     platform_value!({
         "type": "object",
-        "private": { "entrySize": 585, "buckets": buckets },
+        "private": declaration,
         "documentsMutable": false,
         "canBeDeleted": false,
         "properties": { "text": { "type": "string", "maxLength": 63, "position": 0 } },
@@ -882,10 +882,21 @@ fn private_of_buckets(buckets: u16) -> Value {
     })
 }
 
-/// A build with full validation holds a contract's private types to the stores they may hold
-/// together (`max_private_document_stores_per_contract`), as registration does, so a client
-/// building the contract is refused there and not first at submission. A build without it, as
-/// check tx's parse, builds the contract, and `ensure_private_document_limits` refuses it.
+/// A private type of `entrySize` 585 spread over `buckets` buckets.
+fn private_of_buckets(buckets: u16) -> Value {
+    private_declaring(platform_value!({ "entrySize": 585, "buckets": buckets }))
+}
+
+/// A private type of `entrySize` 585 declaring no buckets, as a schema may: one store.
+fn private_of_one_store() -> Value {
+    private_declaring(platform_value!({ "entrySize": 585 }))
+}
+
+/// A build from definitions with full validation holds a contract's private types to the
+/// stores they may hold together (`max_private_document_stores_per_contract`), as registration
+/// does, so a client building the contract is refused there and not first at submission. A
+/// build without it, as check tx's parse, builds the contract, and
+/// `ensure_private_document_limits` refuses it.
 #[test]
 fn should_refuse_private_types_of_more_stores_than_a_contract_may_hold_in_a_validated_build() {
     let platform_version = PlatformVersion::latest();
@@ -927,6 +938,58 @@ fn should_refuse_private_types_of_more_stores_than_a_contract_may_hold_in_a_vali
         refusal.to_string().contains("hold 1280 stores together"),
         "{refusal}"
     );
+}
+
+/// A contract built from schemas with full validation is held to the same total: each private
+/// type of one bucket is one store, so 1,024 of them build and 1,025 are refused, as they are
+/// from definitions. The 1,025 types fit every size limit: their definitions encode to about
+/// 31 kB, under the 65,000 bytes of `max_serialized_size`.
+#[test]
+fn should_refuse_more_single_store_private_types_than_a_contract_may_hold_from_schemas_too() {
+    let platform_version = PlatformVersion::latest();
+    let max_stores = platform_version
+        .system_limits
+        .max_private_document_stores_per_contract
+        .map(usize::from)
+        .expect("expected a store limit at the latest protocol version");
+    let names: Vec<String> = (0..=max_stores).map(|index| format!("t{index}")).collect();
+    let of_types = |count: usize| {
+        contract_of(
+            names[..count]
+                .iter()
+                .map(|name| (name.as_str(), private_of_one_store()))
+                .collect(),
+            None,
+        )
+    };
+
+    let (at_the_limit, _) = built(of_types(max_stores).into(), true);
+    at_the_limit.expect("expected 1024 private types of one bucket to build from schemas");
+
+    let over = of_types(max_stores + 1);
+    let carried_bytes = bincode::encode_to_vec(definitions_of(&over), PLATFORM_BINCODE_CONFIG)
+        .expect("expected the definitions to encode")
+        .len();
+    assert!(
+        carried_bytes < platform_version.dpp.contract_versions.max_serialized_size as usize,
+        "{carried_bytes} bytes"
+    );
+    for (form, format) in [
+        (
+            "schemas",
+            DataContractInSerializationFormat::from(over.clone()),
+        ),
+        ("definitions", definitions_of(&over)),
+    ] {
+        let (refused, _) = built(format, true);
+        let refusal = refused.expect_err("expected 1025 stores to be refused");
+        assert!(
+            refusal
+                .to_string()
+                .contains("hold 1025 stores together, above the most a contract's private types may hold, 1024"),
+            "from {form}: {refusal}"
+        );
+    }
 }
 
 /// Registration refuses from definitions what it refuses from schemas, with the same refusal,
