@@ -15,7 +15,7 @@ use dpp::data_contract::document_type::reference_lookup::owner_can_change;
 use dpp::data_contract::document_type::{
     is_path_listed, names_the_writer, DocumentPropertyReferenceTarget,
     DocumentReferenceDeclaration, DocumentReferenceKind,
-    DocumentReferenceLookup, DocumentTypeRef,
+    DocumentReferenceLookup, DocumentTypeRef, LookupKeySource,
     IdentityKeyReferenceRequirements, KeyReferenceIdentityProperty, ListElementReference,
     ChooseFirstOrder, LookupChooseFirst, PropertyReference,
     ReferenceCombinator, ReferenceHolder, ReferringWrite,
@@ -2731,16 +2731,22 @@ fn validate_referenced_identity_key_v2(
 }
 
 /// Whether a replace may have changed the key of a lookup: a property the key
-/// reads changed. The reference's own value is covered by the changed-field
-/// check of the property itself, and a `$ownerId` part is fixed, since
-/// registration admits it only on a type that cannot be transferred or traded.
+/// reads changed, or the key reads `$actorId`, the identity signing, which on a
+/// type with permissions may sign one replace and not the last. The reference's
+/// own value is covered by the changed-field check of the property itself, and a
+/// `$ownerId` part is fixed, since registration admits it only on a type that
+/// cannot be transferred or traded.
 fn lookup_key_may_have_changed(
     lookup: &DocumentReferenceLookup,
     changed_fields: &BTreeSet<String>,
 ) -> bool {
     lookup
-        .referring_properties()
-        .any(|path| is_changed_field(changed_fields, path))
+        .keys
+        .values()
+        .any(|source| matches!(source, LookupKeySource::ActorId))
+        || lookup
+            .referring_properties()
+            .any(|path| is_changed_field(changed_fields, path))
 }
 
 /// A flattened property path counts as changed when the replace transition changed
