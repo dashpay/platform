@@ -4956,6 +4956,33 @@ fn should_count_a_rule_reading_the_actor_as_read_by_every_system_and_moderator_c
     assert!(!reads_buyer.reads_changed_fields(&note));
 }
 
+/// `contains` finds the identity signing the write among an identifier array, as it finds an
+/// identifier property: only the members a document lists may sign it.
+#[test]
+fn should_find_the_actor_among_an_identifier_array() {
+    let (member, _) = identifier(3);
+    let (stranger, _) = identifier(4);
+    let signed_by_a_member =
+        parse_rule_value(platform_value!({ "contains": ["members", "$actorId"] }));
+    assert!(signed_by_a_member.reads_actor());
+    let members = data(&[(
+        "members",
+        Value::Array(vec![Value::Identifier(member.to_buffer())]),
+    )]);
+    let signed_by = |actor: Identifier| DocumentSystemValues {
+        actor_id: Some(actor),
+        ..DocumentSystemValues::owned_by(member)
+    };
+    assert_eq!(
+        signed_by_a_member.violation(&members, &signed_by(member)),
+        None
+    );
+    assert_eq!(
+        signed_by_a_member.violation(&members, &signed_by(stranger)),
+        Some(PropertyConstraintViolation::NotMet)
+    );
+}
+
 /// A create's signer is the document's owner, which a client knows before the block: the
 /// values of a create name it as the actor too, so a rule reading `$actorId` is judged, while
 /// `owned_by`, which names no actor, still skips it.
