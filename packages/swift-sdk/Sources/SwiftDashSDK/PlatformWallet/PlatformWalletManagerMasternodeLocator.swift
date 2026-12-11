@@ -249,8 +249,11 @@ extension PlatformWalletManager {
     /// `.unverifiable` means the reference for that role isn't known — it is
     /// NOT a pass. Throws `.invalidParameter` when `key` isn't a key of the
     /// role's curve (or is a WIF for the other network) and `.notFound` when
-    /// neither the list nor any wallet knows the masternode. Local; no
-    /// network.
+    /// neither the list nor any wallet knows the masternode. While the list
+    /// does not follow the chain (sync catching up), voting / operator /
+    /// platform node are `.unverifiable` for every masternode, and a
+    /// masternode no wallet knows throws `.masternodeListUnavailable`; retry
+    /// once sync catches up. Local; no network.
     public func verifyMasternodeKey(
         proTxHash: Data,
         role: MasternodeKeyRole,

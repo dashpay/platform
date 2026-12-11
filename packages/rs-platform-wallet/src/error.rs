@@ -1044,7 +1044,8 @@ pub enum PlatformWalletError {
     InvalidParameter(String),
 
     /// The SPV masternode list is not available or does not follow the chain
-    /// yet (still syncing, or a list behind the header tip), so a
+    /// yet (still syncing, or a list more than two blocks behind the header
+    /// tip), so a
     /// masternode-list-dependent action (locating an entry, re-asserting its
     /// service values) cannot proceed. It clears once sync catches up. FFI
     /// maps it to the same masternode-list-unavailable code the locator

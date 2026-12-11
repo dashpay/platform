@@ -677,9 +677,11 @@ fn candidate_to_ffi(candidate: ProviderKeyCandidate) -> ProviderKeyCandidateFFI 
 /// same account-type tags every provider-key FFI uses), each joined against the
 /// live masternode list so a rotation picker can default to (and enforce)
 /// unused keys. Fails with `ErrorMasternodeListUnavailable` while the list
-/// does not follow the chain (still syncing, or a list behind the header
-/// tip) — "unused" cannot be asserted without it. The error clears once sync
-/// catches up.
+/// does not follow the chain (still syncing, or a list more than two blocks
+/// behind the header tip) — "unused" cannot be asserted without it. The
+/// error clears once sync catches up. A successful answer reflects the
+/// accepted list, which may itself be up to two blocks behind the header
+/// tip.
 ///
 /// Free with [`platform_wallet_manager_free_provider_key_candidates`].
 ///

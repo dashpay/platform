@@ -49,6 +49,7 @@ use zeroize::Zeroizing;
 
 use super::list::{find_in_summaries, MasternodeListQuery, MasternodeListSummary};
 use super::record::MasternodeRecord;
+use crate::error::PlatformWalletError;
 use crate::spv::SpvRuntime;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -858,6 +859,41 @@ impl MasternodeKeyReference {
             .operator_payout_key_hash
             .or(other.operator_payout_key_hash);
         self
+    }
+
+    /// The reference without the roles only the masternode list vouches for
+    /// (voting, operator, platform node), keeping owner and payout. A wallet
+    /// record or a tracked snapshot holds those three as of registration or
+    /// of an earlier list, so without a list that follows the chain they may
+    /// name keys the masternode has since replaced.
+    pub fn without_list_roles(mut self) -> Self {
+        self.voting_key_id = None;
+        self.operator_public_key = None;
+        self.platform_node_id = None;
+        self
+    }
+
+    /// Put together the reference for one masternode from the current list
+    /// read (`from_list`: the node's entry, `None` when the list does not
+    /// hold it, or the reason the list was refused) and what the wallet
+    /// records and the tracked registry know (`local`).
+    ///
+    /// While the list is refused, the list-backed roles stay unknown
+    /// ([`Self::without_list_roles`]) so they verify as `Unverifiable`, and
+    /// a node nobody else knows is reported with the list's error, not as
+    /// absent: the lookup did not happen.
+    pub fn resolve(
+        from_list: Result<Option<Self>, PlatformWalletError>,
+        local: Option<Self>,
+    ) -> Result<Option<Self>, PlatformWalletError> {
+        match (from_list, local) {
+            (Ok(from_list), local) => Ok([from_list, local]
+                .into_iter()
+                .flatten()
+                .reduce(|merged, next| merged.merged_with(&next))),
+            (Err(_), Some(local)) => Ok(Some(local.without_list_roles())),
+            (Err(unavailable), None) => Err(unavailable),
+        }
     }
 }
 
@@ -1753,6 +1789,82 @@ mod tests {
                 );
             }
         }
+    }
+
+    fn full_reference(byte: u8) -> MasternodeKeyReference {
+        MasternodeKeyReference {
+            owner_key_hash: Some([byte; 20]),
+            voting_key_id: Some([byte; 20]),
+            operator_public_key: Some([byte; 48]),
+            platform_node_id: Some([byte; 20]),
+            payout_key_hash: Some([byte; 20]),
+            operator_payout_key_hash: Some([byte; 20]),
+        }
+    }
+
+    /// A wallet record or tracked snapshot may hold keys the masternode has
+    /// replaced since; without a list that follows the chain they must not
+    /// verify a key, while owner and payout stay usable.
+    #[test]
+    fn should_leave_list_backed_roles_unverifiable_while_the_list_is_refused() {
+        let reference = MasternodeKeyReference::resolve(
+            Err(PlatformWalletError::MasternodeListUnavailable),
+            Some(full_reference(7)),
+        )
+        .unwrap()
+        .unwrap();
+
+        assert_eq!(reference.voting_key_id, None);
+        assert_eq!(reference.operator_public_key, None);
+        assert_eq!(reference.platform_node_id, None);
+        assert_eq!(reference.owner_key_hash, Some([7; 20]));
+        assert_eq!(reference.payout_key_hash, Some([7; 20]));
+        assert_eq!(reference.operator_payout_key_hash, Some([7; 20]));
+        assert_eq!(
+            verify_masternode_key_id(&reference, MasternodeKeyRole::Voting, &[7; 20]),
+            KeyVerification::Unverifiable
+        );
+        assert_eq!(
+            verify_masternode_key_id(&reference, MasternodeKeyRole::Owner, &[7; 20]),
+            KeyVerification::Matches
+        );
+    }
+
+    #[test]
+    fn should_report_the_list_as_unavailable_for_a_masternode_nobody_else_knows() {
+        assert!(matches!(
+            MasternodeKeyReference::resolve(
+                Err(PlatformWalletError::MasternodeListUnavailable),
+                None
+            ),
+            Err(PlatformWalletError::MasternodeListUnavailable)
+        ));
+    }
+
+    #[test]
+    fn should_prefer_the_current_list_over_local_copies_of_list_backed_roles() {
+        let from_list = MasternodeKeyReference {
+            voting_key_id: Some([1; 20]),
+            operator_public_key: Some([1; 48]),
+            ..Default::default()
+        };
+
+        let reference =
+            MasternodeKeyReference::resolve(Ok(Some(from_list)), Some(full_reference(7)))
+                .unwrap()
+                .unwrap();
+
+        assert_eq!(reference.voting_key_id, Some([1; 20]));
+        assert_eq!(reference.operator_public_key, Some([1; 48]));
+        assert_eq!(reference.owner_key_hash, Some([7; 20]));
+    }
+
+    #[test]
+    fn should_have_no_reference_when_a_current_list_and_everyone_else_lack_the_masternode() {
+        assert_eq!(
+            MasternodeKeyReference::resolve(Ok(None), None).unwrap(),
+            None
+        );
     }
 
     #[test]

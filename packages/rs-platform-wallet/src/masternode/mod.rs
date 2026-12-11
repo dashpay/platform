@@ -50,6 +50,7 @@ pub use update_service::{
 };
 
 use crate::changeset::PlatformWalletPersistence;
+use crate::error::PlatformWalletError;
 use crate::manager::PlatformWalletManager;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -153,20 +154,25 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// The key references known for `pro_tx_hash` (wire order): the DML
-    /// summary (voting / operator / platform node), while the list follows
-    /// the chain, merged with the owning wallet's record (owner / payout)
-    /// when it is one of a loaded wallet's masternodes, and with the
-    /// tracked-registry snapshot (owner / payout from Platform, registration
-    /// keys) when it is tracked. `None` when nobody knows it. Blocking.
+    /// summary (voting / operator / platform node) merged with the owning
+    /// wallet's record (owner / payout) when it is one of a loaded wallet's
+    /// masternodes, and with the tracked-registry snapshot (owner / payout
+    /// from Platform, registration keys) when it is tracked. `Ok(None)` when
+    /// nobody knows it.
+    ///
+    /// While the list does not follow the chain, voting / operator /
+    /// platform node are left unknown even for a wallet's or a tracked
+    /// masternode (those copies may predate a key replacement), and a
+    /// masternode neither a wallet nor the registry knows fails with
+    /// [`PlatformWalletError::MasternodeListUnavailable`]. Blocking.
     pub fn masternode_key_reference_blocking(
         &self,
         pro_tx_hash: &[u8; 32],
-    ) -> Option<MasternodeKeyReference> {
+    ) -> Result<Option<MasternodeKeyReference>, PlatformWalletError> {
         let from_list = self
             .spv()
             .current_masternode_list_summaries_blocking()
-            .ok()
-            .and_then(|summaries| {
+            .map(|summaries| {
                 summaries
                     .iter()
                     .find(|s| &s.pro_tx_hash == pro_tx_hash)
@@ -183,9 +189,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let from_tracked = self
             .tracked_masternode(pro_tx_hash)
             .map(|tracked| tracked.key_reference());
-        [from_list, from_wallet, from_tracked]
+        let local = [from_wallet, from_tracked]
             .into_iter()
             .flatten()
-            .reduce(|merged, next| merged.merged_with(&next))
+            .reduce(|merged, next| merged.merged_with(&next));
+        MasternodeKeyReference::resolve(from_list, local)
     }
 }

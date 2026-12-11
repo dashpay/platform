@@ -239,14 +239,18 @@ pub unsafe extern "C" fn platform_wallet_manager_free_masternode_matches(
 /// haven't been fetched). Unverifiable is NOT a pass.
 ///
 /// The reference comes from the DML entry (voting / operator / platform
-/// node), while the list follows the chain, merged with the owning wallet's
-/// record (owner / payout) when the node is one of a loaded wallet's
-/// masternodes.
+/// node) merged with the owning wallet's record (owner / payout) when the
+/// node is one of a loaded wallet's masternodes. While the list does not
+/// follow the chain (still syncing, or more than two blocks behind the
+/// header tip), voting / operator / platform node are unverifiable for
+/// every masternode, a wallet's own included.
 ///
 /// Errors: `ErrorInvalidParameter` when `key_text` isn't a key of the
 /// role's curve (or is a WIF for the other network), or `role` is out of
 /// range; `NotFound` when neither the list nor any wallet knows
-/// `pro_tx_hash`.
+/// `pro_tx_hash`; `ErrorMasternodeListUnavailable` when no wallet knows it
+/// and the list does not follow the chain, so its absence cannot be told.
+/// That error clears once sync catches up.
 ///
 /// # Safety
 /// `pro_tx_hash` must point at 32 readable bytes; `key_text` must be a valid
@@ -285,7 +289,7 @@ pub unsafe extern "C" fn platform_wallet_manager_masternode_verify_key(
             "invalid platform wallet manager handle",
         );
     };
-    let Some(reference) = reference else {
+    let Some(reference) = unwrap_result_or_return!(reference) else {
         return PlatformWalletFFIResult::err(
             PlatformWalletFFIResultCode::NotFound,
             "no masternode with this proTxHash on the list or in a loaded wallet",

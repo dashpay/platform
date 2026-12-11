@@ -2625,7 +2625,8 @@ mod tests {
 
     /// Key verification must not take a node's keys from a list restored
     /// from disk while sync catches up: the node may have replaced them
-    /// since. A node only that list knows has no key reference.
+    /// since. A node only that list knows is reported as "list unavailable",
+    /// not as absent, so the host retries.
     #[test]
     fn should_not_take_key_references_from_a_list_restored_from_disk() {
         let rt = blocking_test_runtime();
@@ -2637,7 +2638,10 @@ mod tests {
         rt.block_on(run_offline(&runtime));
         let listed = rt.block_on(hold_restored_list(&runtime));
 
-        assert!(manager.masternode_key_reference_blocking(&listed).is_none());
+        assert!(matches!(
+            manager.masternode_key_reference_blocking(&listed),
+            Err(PlatformWalletError::MasternodeListUnavailable)
+        ));
 
         rt.block_on(runtime.stop()).unwrap();
     }
