@@ -396,7 +396,7 @@ The meta-schema checks the shape (`JsonSchemaError`, 10101):
 - every condition and every operator object has exactly one key;
 - a comparison, `subtract`, `divide`, `modulo` and `power` take exactly two operands; `add` and `multiply` two or more; `anyOf` and `allOf` two or more conditions, no two alike; an `in` two or more distinct values, all integers or all strings; a `countPresent` two or more distinct paths;
 - no `anyOf` or `allOf` holds its own kind directly, and no `not` holds a `not` or a `notIn`;
-- a path matches `$ownerId`, from protocol version 16 `$actorId`, `$revision`, one of the nine [times and heights](#times-and-heights), or dotted names of 1 to 64 letters, digits or underscores, any of them optionally after `$old.`, so `$id` and other system properties are refused; a `referenced` lists a property name, then a dotted path, `$id`, `$ownerId`, `$creatorId` or a time or height;
+- a path matches `$ownerId`, `$revision`, one of the nine [times and heights](#times-and-heights), or dotted names of 1 to 64 letters, digits or underscores, any of them optionally after `$old.`, or, from protocol version 16, `$actorId`, which never follows `$old.`; so `$id`, `$old.$actorId` and other system properties are refused; a `referenced` lists a property name, then a dotted path, `$id`, `$ownerId`, `$creatorId` or a time or height;
 - a `byteAt` lists a path and an integer index from 0 to 65535;
 - a `countOf` lists a type name and optionally a filter, and a `sumOf` a type name, a property and optionally a filter; a filter has one or more keys, each `$ownerId` or a dotted path, and each value is a path, `$ownerId`, `$id`, an integer, a `{ "const": ... }` string or, from protocol version 15, `{ "in": path }`, at most one of them in a filter.
 
@@ -410,7 +410,7 @@ The parser then checks the rules against the document type (`InvalidContractStru
 - no literal divisor is 0 and no literal exponent is negative;
 - every time or height a rule reads, of either version, is one the type lists in `required`, and takes no `ifAbsent` default, nor does `$revision`;
 - `present`, `absent` and `countPresent` do not name `$ownerId`, `$actorId`, a time, a height or `$revision`, of either version, and an index-only type has no rule reading any of them or anything under `$old.`;
-- from protocol version 16, `$actorId` is compared only as an identifier (with `equal`, `notEqual`, `in` or as the needle of `contains`), never under `$old.`, never in `retractedWhen`, and on no index-only type; before 16 no rule reads it;
+- from protocol version 16, `$actorId` is compared only as an identifier (with `equal`, `notEqual`, `in`, `notIn` or as the needle of `contains`), never under `$old.`, never in `retractedWhen`, and on no index-only type; before 16 no rule reads it;
 - a rule reads `$revision`, or anything under `$old.`, only on a type that keeps a revision: its documents are mutable, transferable, sold at a price their owner sets, or keep fields for their moderators. On any other a create is the only write a rule judges, with no stored version and the first revision;
 - no `countOf` or `sumOf` filter takes a value under `$old.`;
 - no `anyOf` or `allOf` lists two conditions that parse alike, such as `1` and `1.0`, or two `in` conditions listing the same values in another order, and no `ifThen` or `ifThenElse` holds two alike conditions;
