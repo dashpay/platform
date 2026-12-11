@@ -395,7 +395,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     })
 }
 
-/// Search documents of a type; returns a JSON array of documents.
+/// Search documents of a type; returns the JSON object
+/// `{"documents":[…],"total_count":n}`.
 /// `whereJson`/`orderByJson`/`startAfter` may be null. `startAfter` is the
 /// base58 id of the last document of the previous page.
 #[no_mangle]

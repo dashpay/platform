@@ -1053,6 +1053,15 @@ class Documents internal constructor(private val sdk: Sdk) {
      * [limit] (100 when [limit] is 0) is the last one. [startAfter] null is
      * the first page.
      *
+     * Drive places the cursor at the [startAfter] document's current stored
+     * values. If that document changes on an ordered field between pages
+     * (another device updates it, moving its `${'$'}updatedAt`), the next page
+     * starts from its new position and the documents in between are skipped
+     * without an error; if it is deleted, the search fails with "startAfter
+     * document not found". Order by a field that never changes, such as
+     * `${'$'}createdAt`, or restart from the first page when the cursor is
+     * gone.
+     *
      * Not with `containsAny` in [whereJson]: Drive refuses [startAfter] there,
      * and a document holding several of the elements is counted against
      * [limit] once per element but returned once, so a short page does not

@@ -38,6 +38,13 @@ pub struct DashSDKDocumentSearchParams {
     /// page starts after that document in the query's index order, so a
     /// page can resume inside a run of documents that share the ordered
     /// field's value. Null for the first page.
+    ///
+    /// Drive places the cursor at that document's current stored values. If
+    /// the document changes on an ordered field between pages, the next page
+    /// starts from its new position and the documents in between are skipped;
+    /// if it is deleted, the search fails with "startAfter document not
+    /// found". Order by a field that never changes, such as `$createdAt`, or
+    /// restart from the first page when the cursor is gone.
     pub start_after: *const c_char,
 }
 
@@ -212,7 +219,7 @@ pub unsafe extern "C" fn dash_sdk_document_search(
         }
 
         if params.start_at > 0 {
-            return Err(FFIError::InternalError(
+            return Err(FFIError::InvalidParameter(
                 "start_at pagination is not yet implemented. Use start_after with the last \
                  document id of the previous page instead."
                     .to_string(),
@@ -350,15 +357,16 @@ mod tests {
     }
 
     /// The message of a failed call, freeing the error.
-    fn error_message(result: DashSDKResult) -> String {
+    fn error_of(result: DashSDKResult) -> (DashSDKErrorCode, String) {
         assert!(result.data.is_null(), "the call must fail");
         assert!(!result.error.is_null(), "a failed call carries an error");
         unsafe {
+            let code = (*result.error).code;
             let message = CStr::from_ptr((*result.error).message)
                 .to_string_lossy()
                 .into_owned();
             dash_sdk_error_free(result.error);
-            message
+            (code, message)
         }
     }
 
@@ -399,8 +407,9 @@ mod tests {
     fn should_refuse_a_start_after_that_is_not_a_base58_id() {
         let sdk = mock_sdk_expecting(query_with_start(None));
 
-        let message = error_message(search(sdk, 0, Some("not-an-id")));
+        let (code, message) = error_of(search(sdk, 0, Some("not-an-id")));
 
+        assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{message}");
         assert!(message.contains("Invalid start_after id"), "{message}");
     }
 
@@ -409,8 +418,9 @@ mod tests {
         let sdk = mock_sdk_expecting(query_with_start(None));
         let last_id = bs58::encode(LAST_ID).into_string();
 
-        let message = error_message(search(sdk, 1, Some(&last_id)));
+        let (code, message) = error_of(search(sdk, 1, Some(&last_id)));
 
+        assert_eq!(code, DashSDKErrorCode::InvalidParameter, "{message}");
         assert!(message.contains("Use start_after"), "{message}");
     }
 }

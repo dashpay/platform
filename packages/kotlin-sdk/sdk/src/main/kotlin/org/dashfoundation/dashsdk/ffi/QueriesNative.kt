@@ -140,7 +140,8 @@ internal object QueriesNative {
     external fun dataContractJsonExpandPropertyTypeShorthands(contractJson: String): String?
 
     /**
-     * JSON array of documents. whereJson/orderByJson/startAfter may be null.
+     * JSON object `{"documents":[…],"total_count":n}`.
+     * whereJson/orderByJson/startAfter may be null.
      * [startAfter] is the base58 id of the last document of the previous
      * page; [startAt] above 0 is refused by the FFI.
      */
