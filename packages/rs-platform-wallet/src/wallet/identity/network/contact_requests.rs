@@ -3257,6 +3257,24 @@ fn contact_request_signing_key<'a>(
     )
 }
 
+/// The incoming request a payment-channel fault was found on: its
+/// `encryptedPublicKey` and, for a request that names a key exchange, the
+/// exchange's id. [`IdentityWallet::mark_contact_channel_broken`] marks the
+/// channel broken only while this is still the contact's incoming request.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ChannelFaultRequest<'a> {
+    pub(crate) encrypted_public_key: &'a [u8],
+    pub(crate) key_exchange_id: Option<Identifier>,
+}
+
+impl ChannelFaultRequest<'_> {
+    /// Whether `request` is the request the fault was found on.
+    fn is(&self, request: &ContactRequest) -> bool {
+        request.encrypted_public_key == self.encrypted_public_key
+            && request.key_exchange_id == self.key_exchange_id
+    }
+}
+
 /// Select our OWN ECDH root key: the first **enabled** `ECDSA_SECP256K1`
 /// ENCRYPTION key on the identity (`BTreeMap` order → lowest key id).
 ///
@@ -4542,6 +4560,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             encrypted_public_key,
                         )
                         .await;
+                    // The request every fault this entry finds was found on
+                    let raised_for = ChannelFaultRequest {
+                        encrypted_public_key,
+                        key_exchange_id: key_exchange.flatten(),
+                    };
                     let recipient_widened = key_exchange.is_none()
                         && our_identity
                             .get_public_key_by_id(*our_decryption_key_index)
@@ -4565,6 +4588,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             .apply_drain_validation_failure(
                                 entry,
                                 recipient_validation,
+                                raised_for,
                                 &mut policy_blocked,
                             )
                             .await
@@ -4666,6 +4690,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                                     .apply_drain_validation_failure(
                                         entry,
                                         validation,
+                                        raised_for,
                                         &mut policy_blocked,
                                     )
                                     .await
@@ -4685,6 +4710,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                                 self.mark_contact_channel_broken(
                                     &entry.owner_identity_id,
                                     &entry.contact_id,
+                                    raised_for,
                                 )
                                 .await;
                                 cleared.push(entry.key());
@@ -4726,6 +4752,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                                 .apply_drain_validation_failure(
                                     entry,
                                     validation,
+                                    raised_for,
                                     &mut policy_blocked,
                                 )
                                 .await
@@ -4753,6 +4780,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                                         self.mark_contact_channel_broken(
                                             &entry.owner_identity_id,
                                             &entry.contact_id,
+                                            raised_for,
                                         )
                                         .await;
                                         cleared.push(entry.key());
@@ -4912,6 +4940,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             self.mark_contact_channel_broken(
                                 &entry.owner_identity_id,
                                 &entry.contact_id,
+                                raised_for,
                             )
                             .await;
                             cleared.push(entry.key());
@@ -5028,6 +5057,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         entry: &crate::changeset::PendingContactCrypto,
         validation: crate::wallet::identity::crypto::validation::ContactRequestValidation,
+        raised_for: ChannelFaultRequest<'_>,
         policy_blocked: &mut std::collections::BTreeMap<String, usize>,
     ) -> bool {
         if !validation.is_permanent() {
@@ -5046,7 +5076,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             errors = ?validation.errors,
             "drain: contact request failed key-index validation; marking channel broken"
         );
-        self.mark_contact_channel_broken(&entry.owner_identity_id, &entry.contact_id)
+        self.mark_contact_channel_broken(&entry.owner_identity_id, &entry.contact_id, raised_for)
             .await;
         true
     }
@@ -5473,10 +5503,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Mark an established contact's payment channel as permanently broken
     /// and persist the transition through the changeset pipeline so
     /// it survives restarts and is FFI/UI-visible. Idempotent.
+    ///
+    /// `raised_for` is the incoming request the fault was found on. The
+    /// fault was found without the lock, so the contact may have replaced
+    /// that request since (a rotation, or the classical request it upgraded
+    /// to a `contactRequestV2`), and a newer request may already have built
+    /// its account. The flag is set only while `raised_for` is still the
+    /// contact's incoming request, checked under the write guard that
+    /// persists it; a fault of a request that was replaced is dropped. #6875
+    /// tracks keying all of a contact's derived state by its request.
     pub(super) async fn mark_contact_channel_broken(
         &self,
         identity_id: &Identifier,
         contact_id: &Identifier,
+        raised_for: ChannelFaultRequest<'_>,
     ) {
         let mut wm = self.wallet_manager.write().await;
         // On this handle's wallet generation only, as the two completions
@@ -5492,6 +5532,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let Some(contact) = managed.established_contact_mut(contact_id) else {
             return;
         };
+        if !raised_for.is(&contact.incoming_request) {
+            tracing::info!(
+                owner = %identity_id, contact = %contact_id,
+                "a payment-channel fault of a request the contact has since replaced; \
+                 the current request's channel is not marked broken"
+            );
+            return;
+        }
         if contact.payment_channel_broken {
             return;
         }
@@ -6301,11 +6349,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     ))
                 })
         } else if key_exchange.to_user_id == our_id {
-            let validation = validate_key_exchange_key(
-                our_identity,
-                key_exchange.recipient_key_index,
-                key_exchange.created_at,
-            );
+            let validation =
+                validate_key_exchange_key(our_identity, key_exchange.recipient_key_index);
             if !validation.is_valid {
                 return Err(KeyExchangeUnopened::KeyInvalid(validation));
             }

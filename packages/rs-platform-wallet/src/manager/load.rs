@@ -1903,6 +1903,20 @@ pub fn restore_account_address_pools(
     stats
 }
 
+/// Whether every address pool of `managed` holds only addresses `account` derives
+/// ([`pool_derives_from`]): what a retired outbound account's pool must be for a rebuild
+/// from `account`'s xpub to take it back.
+pub(crate) fn managed_account_derives_from(
+    managed: &key_wallet::managed_account::ManagedCoreFundsAccount,
+    account: &key_wallet::Account,
+) -> bool {
+    managed
+        .managed_account_type()
+        .address_pools()
+        .into_iter()
+        .all(|pool| pool_derives_from(pool, account))
+}
+
 /// Whether every address in `pool` is the one `account` derives at its index.
 ///
 /// Each restored index is derived on its own through key-wallet's

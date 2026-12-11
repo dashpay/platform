@@ -61,8 +61,10 @@ impl ManagedIdentity {
     }
 
     /// The external account of `contact_id` a rebuild tore down, when it was built from
-    /// `xpub`: the account a rebuild from that xpub takes back, address pool and records
-    /// included. `None` when none was kept or it was built from another xpub.
+    /// `xpub`: the account a rebuild from that xpub may take back, address pool and records
+    /// included. `None` when none was kept or it was built from another xpub. The tag is
+    /// only a filter: the rebuild takes the account back only after deriving every address
+    /// of its pool from `xpub` (`managed_account_derives_from`).
     pub(crate) fn retired_external_account(
         &self,
         contact_id: &Identifier,
