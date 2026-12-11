@@ -149,8 +149,9 @@ class ManagedCoreWallet internal constructor(handle: Long) : AutoCloseable {
      * more bytes than it prices:
      * - A MAYAChain deposit carries an OP_RETURN memo. Build it with
      *   [ManagedPlatformWallet.buildSignedPayment], passing
-     *   `selectionStrategy = SelectionStrategy.ALL`, `opReturnData = memo`,
-     *   `preserveOutputOrder = true` and `changeToFirstInput = true`.
+     *   `selectionStrategy = SelectionStrategy.ALL`, `opReturnData = memo`
+     *   and `preserveOutputOrder = true`. An `ALL` build spends every input
+     *   and has no change output, so `changeToFirstInput` has no effect.
      *   Without `preserveOutputOrder` the builder sorts outputs by amount
      *   and puts the zero-value memo first. Before broadcasting, check that
      *   the signed transaction has the vault payment at VOUT0 and the memo
