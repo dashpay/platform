@@ -41,10 +41,12 @@ pub struct DashSDKDocumentSearchParams {
     ///
     /// Drive places the cursor at that document's current stored values. If
     /// the document changes on an ordered field between pages, the next page
-    /// starts from its new position and the documents in between are skipped;
-    /// if it is deleted, the search fails with "startAfter document not
-    /// found". Order by a field that never changes, such as `$createdAt`, or
-    /// restart from the first page when the cursor is gone.
+    /// starts from its new position, without an error: moved forward, it
+    /// skips the documents in between; moved back, it repeats documents
+    /// already returned. If it is deleted, the search fails with "startAfter
+    /// document not found". Order by a field that never changes and that the
+    /// index supports, such as `$createdAt`, or restart from the first page
+    /// when the cursor is gone.
     pub start_after: *const c_char,
 }
 
