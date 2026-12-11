@@ -14,7 +14,6 @@ use crate::platform::transition::put_document::prepare_document_state_transition
 use crate::platform::transition::waitable::Waitable;
 use crate::platform::Document;
 use crate::{Error, Sdk};
-use dash_context_provider::ContextProviderError;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{Rng, RngCore, SeedableRng};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -981,10 +980,15 @@ impl Sdk {
     /// classical request without an address resolves the contract as before, with no extra
     /// read.
     ///
-    /// Where the SDK knows the network runs protocol version 16 or later, which it always
-    /// does for a `v2` request, the contract the context provider holds is also checked for
-    /// the `contactRequestV2` type, and read from the network again when it lacks it: an SDK
-    /// that was running when the network upgraded may hold the DashPay of the version before,
+    /// An SDK that has had no verified answer yet learns the network's protocol version
+    /// first ([`Sdk::learned_protocol_version`]), for a classical request too: its own version
+    /// says nothing of the network's, and the provider's DashPay at that version still takes
+    /// a classical request a network at protocol version 16 refuses.
+    ///
+    /// Where the network runs protocol version 16 or later, which it always does for a `v2`
+    /// request, the contract the context provider holds is also checked for the
+    /// `contactRequestV2` type, and read from the network again when it lacks it: an SDK that
+    /// was running when the network upgraded may hold the DashPay of the version before,
     /// which has no such type and still takes a classical request the network now refuses.
     async fn dashpay_contract_for_contact_request(
         &self,
@@ -997,8 +1001,9 @@ impl Sdk {
         if v2 {
             self.require_contact_request_v2_protocol_version().await?;
         }
+        let network_version = self.learned_protocol_version().await?;
         let contract = self.fetch_dashpay_contract().await?;
-        if self.protocol_version_number() >= DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION
+        if network_version >= DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION
             && !dashpay_contact_requests_name_a_key_exchange(&contract)
         {
             // The network runs a version whose DashPay has contactRequestV2, so this is
@@ -1094,16 +1099,14 @@ impl Sdk {
         if ecdh_provider.is_key_exchange() {
             self.require_contact_request_v2_protocol_version().await?;
         }
-        let contract_id = prepared.dashpay_contract_id();
-        self.context_provider_arc()
-            .get_data_contract(&contract_id, self.version())?
-            .ok_or_else(|| {
-                ContextProviderError::DataContractFailure(format!(
-                    "the submitting SDK's context provider cannot resolve DashPay contract \
-                     {contract_id} for confirmation; configure the provider before submitting \
-                     the contact request"
-                ))
-            })?;
+        // The confirmation proof is verified with this SDK's provider, which another SDK's
+        // preparation did not update: it must resolve the prepared type, contactRequestV2
+        // included, before anything is signed.
+        self.require_confirmable_document_type(
+            prepared.dashpay_contract_id(),
+            prepared.contact_request_document_type().name(),
+        )
+        .await?;
 
         let SignedContactRequest {
             state_transition,
@@ -1259,6 +1262,7 @@ mod tests {
     use super::*;
     #[cfg(feature = "mocks")]
     use crate::sdk::put_test_support::CountingSigner;
+    use dash_context_provider::ContextProviderError;
     use dpp::dashcore::key::rand::{self, RngCore};
     use dpp::data_contract::DataContract;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
@@ -1728,12 +1732,22 @@ mod tests {
             .expect("the preparing SDK builds");
         let prepared = preparing_sdk.prepare_contact_request(None).await.unwrap();
         let contract_id = prepared.dashpay_contract_id();
-        // No fetch or broadcast expectations: submission must fail locally.
-        let submitting_sdk = crate::SdkBuilder::new_mock()
+        // A provider that resolves nothing, even a contract it is given: the network's
+        // DashPay is fetched for it, and submission still fails before signing. No broadcast
+        // is staged.
+        let mut submitting_sdk = crate::SdkBuilder::new_mock()
             .with_version(version)
-            .with_context_provider(DashPayProvider::default())
+            .with_context_provider(DashPayProvider {
+                resolves_from: u32::MAX,
+                ..Default::default()
+            })
             .build()
             .expect("the submitting SDK builds");
+        submitting_sdk
+            .mock()
+            .expect_fetch(contract_id, Some(dashpay(version)))
+            .await
+            .expect("the DashPay fetch is expected");
         let signer = Arc::new(CountingSigner::default());
         let refusal = submitting_sdk
             .submit_contact_request(
@@ -1769,6 +1783,34 @@ mod tests {
         );
         assert!(refusal.to_string().contains(&format!("{contract_id}")));
         assert_eq!(signer.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+    }
+
+    /// A request prepared as a `contactRequestV2` and submitted through an SDK whose provider
+    /// still holds the DashPay from before protocol version 16: the submitting SDK gives its
+    /// provider the network's DashPay before signing, so the proof that confirms the request
+    /// can be verified.
+    #[cfg(feature = "mocks")]
+    #[tokio::test]
+    async fn should_give_a_submitting_provider_the_dashpay_with_the_prepared_type() {
+        let latest = PlatformVersion::latest();
+        let held = Arc::new(dashpay(classical()));
+        let mut sdk = crate::SdkBuilder::new_mock()
+            .with_version(latest)
+            .with_context_provider(DashPayProvider {
+                registered: std::sync::Mutex::new(Some(Arc::clone(&held))),
+                ..Default::default()
+            })
+            .build()
+            .expect("the mock SDK builds");
+        let current = dashpay(latest);
+        sdk.mock()
+            .expect_fetch(current.id(), Some(current.clone()))
+            .await
+            .expect("the DashPay fetch is expected");
+
+        sdk.require_confirmable_document_type(current.id(), CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME)
+            .await
+            .expect("the provider resolves contactRequestV2 once given the network's DashPay");
     }
 
     /// A malformed auto-accept proof is refused from the input alone, before the DashPay
@@ -2055,11 +2097,15 @@ mod tests {
         );
     }
 
-    /// A request without an address resolves the contract as before. No answer to a
-    /// version lookup is staged here, so the call succeeds only if it makes none.
+    /// A request without an address, a classical one, also learns the network's version
+    /// first on an SDK that has had no verified answer: the DashPay its provider serves at
+    /// the seeded version may take a classical request the network no longer does. On a
+    /// network at 15 it then resolves the DashPay it is given. Without the staged version
+    /// lookup the call fails, rather than resolve at the seeded version.
     #[cfg(feature = "mocks")]
     #[tokio::test]
-    async fn should_resolve_the_schema_of_a_request_without_an_address_at_the_seeded_version() {
+    async fn should_learn_the_network_version_before_resolving_the_schema_of_a_request_without_an_address(
+    ) {
         let seeded = PlatformVersion::get(14).expect("protocol version 14");
         let directory = tempfile::tempdir().expect("a mock dump directory");
         let mut sdk: Sdk = crate::SdkBuilder::new_mock()
@@ -2072,8 +2118,15 @@ mod tests {
             .expect_fetch(held.id(), Some(held.clone()))
             .await
             .expect("the DashPay fetch is expected");
+        sdk.dashpay_contract_for_contact_request(false, false)
+            .await
+            .expect_err("the version lookup is not staged, and fails");
 
-        let (_, carries_address) = resolved_schema(&sdk, false).await;
+        sdk.mock()
+            .set_response_protocol_version(classical().protocol_version);
+        crate::sdk::test::expect_epoch_refresh(&mut sdk).await;
+        let (version, carries_address) = resolved_schema(&sdk, false).await;
+        assert_eq!(version, classical().protocol_version);
         assert!(!carries_address, "the contract resolved is the one held");
     }
 
@@ -2200,6 +2253,9 @@ mod tests {
             .expect_fetch(contract.id(), Some(contract.clone()))
             .await
             .expect("the DashPay fetch is expected");
+        // An unpinned SDK learns the network's version before it resolves DashPay; the
+        // network runs the version its responses report (the latest unless set)
+        crate::sdk::test::expect_epoch_refresh(&mut sdk).await;
         (sdk, directory)
     }
 
@@ -2209,10 +2265,9 @@ mod tests {
     #[cfg(feature = "mocks")]
     #[tokio::test]
     async fn should_put_the_encrypted_shielded_address_on_a_created_contact_request() {
-        let (mut sdk, _directory) =
+        let (sdk, _directory) =
             sdk_on_the_classical_network(PlatformVersion::get(14).expect("protocol version 14"))
                 .await;
-        crate::sdk::test::expect_epoch_refresh(&mut sdk).await;
         let address = [3u8; SHIELDED_ADDRESS_LEN];
 
         let (created, asked_secret, asked_xpub) =
@@ -2784,8 +2839,7 @@ mod tests {
 
         let latest = dashpay(PlatformVersion::latest());
         assert!(dashpay_contact_requests_name_a_key_exchange(&latest));
-        let (mut sdk, _directory) = sdk_at_14_resolving(&latest).await;
-        crate::sdk::test::expect_epoch_refresh(&mut sdk).await;
+        let (sdk, _directory) = sdk_at_14_resolving(&latest).await;
 
         let prepared = sdk
             .prepare_contact_request_v2(None)

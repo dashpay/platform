@@ -91,26 +91,28 @@ impl Sdk {
     /// has no requests of that kind.
     ///
     /// For the requests that name a key exchange that is a contract with the document type
-    /// `contactRequestV2`, which DashPay has from protocol version 16. An SDK that runs an
-    /// earlier version has none to read. An SDK that runs 16 or later and holds a DashPay
-    /// without the type holds the one from before the upgrade, which a context provider keeps
-    /// serving, so the network's is read again, as it is to prepare such a request.
+    /// `contactRequestV2`, which DashPay has from protocol version 16. A network that runs an
+    /// earlier version has none to read. An SDK that knows the network runs 16 or later and
+    /// holds a DashPay without the type holds the one from before the upgrade, which a context
+    /// provider keeps serving, so the network's is read again, as it is to prepare such a
+    /// request.
     ///
-    /// The network's protocol version is not looked up here: an SDK learns it from any proved
-    /// response. One that has not yet reads no `contactRequestV2`, and reads them on the next
-    /// sweep, which starts from the same cursor.
+    /// An SDK that has had no verified answer yet first learns the network's protocol version
+    /// ([`Sdk::learned_protocol_version`]): its own says nothing of the network's, and an
+    /// empty answer from it would read as no requests. A failed read is an error.
     async fn dashpay_contract_for_contact_requests_of(
         &self,
         kind: ContactRequestKind,
     ) -> Result<Option<Arc<DataContract>>, Error> {
+        if kind == ContactRequestKind::Classical {
+            return Ok(Some(self.fetch_dashpay_contract().await?));
+        }
+        let network_version = self.learned_protocol_version().await?;
         let contract = self.fetch_dashpay_contract().await?;
-        if kind == ContactRequestKind::Classical
-            || dashpay_contact_requests_name_a_key_exchange(&contract)
-        {
+        if dashpay_contact_requests_name_a_key_exchange(&contract) {
             return Ok(Some(contract));
         }
-        if self.protocol_version_number() < DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION
-        {
+        if network_version < DASHPAY_HYBRID_CONTACT_REQUEST_INITIAL_PROTOCOL_VERSION {
             return Ok(None);
         }
         Ok(self
@@ -738,6 +740,72 @@ mod tests {
                 assert!(resumable.documents.is_empty());
                 assert!(resumable.complete);
             }
+        }
+
+        /// A fresh SDK, unpinned and seeded at 14, whose context provider serves the DashPay
+        /// of that version, on a network that runs protocol version 16: it learns the
+        /// network's version, reads the network's DashPay and then the `contactRequestV2`
+        /// documents. Without that it would answer with no requests, as complete.
+        #[tokio::test]
+        async fn should_learn_the_network_version_before_reading_no_contact_requests_v2() {
+            let before = PlatformVersion::get(14).expect("expected protocol version 14");
+            let held = Arc::new(
+                load_system_data_contract(SystemDataContract::Dashpay, before)
+                    .expect("expected the dashpay contract"),
+            );
+            let current = Arc::new(
+                load_system_data_contract(SystemDataContract::Dashpay, PlatformVersion::latest())
+                    .expect("expected the dashpay contract"),
+            );
+            let recipient = Identifier::new([7; 32]);
+            let mut sdk: Sdk = SdkBuilder::new_mock()
+                .with_initial_version(before)
+                .with_context_provider(DashpayOnlyContextProvider(Arc::clone(&held)))
+                .build()
+                .expect("expected a mock sdk");
+            crate::sdk::test::expect_epoch_refresh(&mut sdk).await;
+            sdk.mock()
+                .expect_fetch(current.id(), Some(current.as_ref().clone()))
+                .await
+                .expect("expected to register the DashPay fetch");
+            sdk.mock()
+                .expect_fetch_many::<Identifier, Document, _, ContactRequestDocuments>(
+                    DocumentQuery {
+                        document_type_name: "contactRequestV2".to_string(),
+                        ..received_page_query(&current, recipient, None)
+                    },
+                    Some(sweep(0..3)),
+                )
+                .await
+                .expect("expected to register the contactRequestV2 page");
+
+            let v2 = sdk
+                .fetch_received_contact_requests_v2_resumable(recipient, None)
+                .await
+                .expect("expected the contactRequestV2 documents");
+
+            assert_eq!(v2.documents.len(), 3);
+            assert!(v2.complete);
+        }
+
+        /// A fresh SDK whose read of the network's version fails reports the failure, not
+        /// an inbox without requests: no answer is staged, so the read fails.
+        #[tokio::test]
+        async fn should_fail_rather_than_read_no_contact_requests_v2_unverified() {
+            let before = PlatformVersion::get(14).expect("expected protocol version 14");
+            let held = Arc::new(
+                load_system_data_contract(SystemDataContract::Dashpay, before)
+                    .expect("expected the dashpay contract"),
+            );
+            let sdk: Sdk = SdkBuilder::new_mock()
+                .with_initial_version(before)
+                .with_context_provider(DashpayOnlyContextProvider(held))
+                .build()
+                .expect("expected a mock sdk");
+
+            sdk.fetch_received_contact_requests_v2_resumable(Identifier::new([7; 32]), None)
+                .await
+                .expect_err("the version read fails, and so does the sweep");
         }
     }
 }
