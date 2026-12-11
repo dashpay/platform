@@ -28,7 +28,7 @@ use crate::asset_lock_persistence::outpoint_to_bytes;
 /// whose recipient cannot be made durable is abandoned before it is tracked
 /// or sent, so a resume in this session finds no lock
 /// (`ErrorAssetLockNotTracked`, 23). With its row removed again the call
-/// fails with a persistence error. Where that removal is not known to be on
+/// fails with `ErrorAssetLockAbandonedBeforeSend` (93). Where that removal is not known to be on
 /// disk it fails with `ErrorTransactionBroadcastUnconfirmed` (20): the
 /// inputs stay reserved, and a restart may still find the row and resume
 /// the lock. All of this holds for this session; the row store

@@ -1284,6 +1284,9 @@ fn map_asset_lock_funding_result(
         | PlatformWalletError::AssetLockFeeAboveCeiling { .. } => e.into(),
         PlatformWalletError::TransactionBroadcast(_)
         | PlatformWalletError::TransactionBroadcastUnconfirmed(_) => e.into(),
+        // A lock whose recipient row could not be made durable was removed
+        // before anything was sent: code 93, as the CoinJoin drain reports.
+        PlatformWalletError::AssetLockAbandonedBeforeSend { .. } => e.into(),
         // The fold keeps the error's own payment-delivery class: a
         // `FinalityTimeout` here holds its asset lock (`LockHeld`), a
         // pre-dispatch failure never sent anything (`NotSent`).
@@ -6502,6 +6505,25 @@ mod tests {
         assert_eq!(
             detail,
             serde_json::json!({"feeDuffs": 37_400, "maxFeeDuffs": 22_600})
+        );
+
+        // A lock removed before send keeps its own code, not the generic
+        // wallet-operation fold, as the CoinJoin drain export reports it.
+        let abandoned = map_asset_lock_funding_result(
+            Err(PlatformWalletError::AssetLockAbandonedBeforeSend {
+                out_point,
+                reason: "recipient row not durable".to_string(),
+                retryable: false,
+            }),
+            "shielded fund-from-asset-lock",
+        );
+        assert_eq!(
+            abandoned.code,
+            PlatformWalletFFIResultCode::ErrorAssetLockAbandonedBeforeSend
+        );
+        assert_eq!(
+            abandoned.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
         );
 
         // The resume endpoint is where the double-spend screen fires, and
