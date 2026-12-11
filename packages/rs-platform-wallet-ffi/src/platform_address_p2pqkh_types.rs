@@ -38,7 +38,10 @@ pub struct P2pqkhAddressEntryFFI {
     /// what is stored of its funds as it is; the three fields are then zero.
     /// `false` on a loaded row says no proof has spoken for the address.
     pub has_funds: bool,
-    /// Address nonce of the proven state.
+    /// Address nonce of the proven state. `as_of_height` speaks for the
+    /// balance, not for the nonce: a sync pass that moves the balance on may
+    /// keep the nonce it started with, so a spend asks Platform for the
+    /// nonce instead of using this one.
     pub nonce: u32,
     /// Credits of the proven state.
     pub balance: u64,
