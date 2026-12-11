@@ -1348,6 +1348,14 @@ fn should_fail_on_a_request_its_action_does_not_match() {
         change_set: Some(&forged),
         ..request
     };
+    let author_as_actor = DocumentSystemValues {
+        actor_id: Some(AUTHOR),
+        ..system.clone()
+    };
+    let two_actors = AuthorizationRequest {
+        system: &author_as_actor,
+        ..request
+    };
     for (inconsistent, described) in [
         (without_change_set, "a replace without what it writes"),
         (without_stored, "a replace without the document it replaces"),
@@ -1355,6 +1363,7 @@ fn should_fail_on_a_request_its_action_does_not_match() {
             forged_moderator_change,
             "a moderator-only change by someone other than the owner",
         ),
+        (two_actors, "a `$actorId` other than the actor"),
     ] {
         assert!(
             matches!(
@@ -1374,6 +1383,7 @@ fn should_fail_on_a_request_its_action_does_not_match() {
             forged_moderator_change,
             "a moderator-only change by someone other than the owner",
         ),
+        (two_actors, "a `$actorId` other than the actor"),
     ] {
         assert!(
             matches!(
