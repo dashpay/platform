@@ -1056,7 +1056,10 @@ class Documents internal constructor(private val sdk: Sdk) {
      * Not with `containsAny` in [whereJson]: Drive refuses [startAfter] there,
      * and a document holding several of the elements is counted against
      * [limit] once per element but returned once, so a short page does not
-     * mean the matches ran out. Page each element with `contains` instead.
+     * mean the matches ran out. Page each element with `contains` instead,
+     * and take the array out of [orderByJson]: Drive orders by a typed array
+     * only under `containsAny`. Order by a field the index has after the
+     * array, such as `${'$'}createdAt`.
      *
      * [startAt] is not implemented: any value above 0 is refused. Use
      * [startAfter].
