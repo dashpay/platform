@@ -458,7 +458,7 @@ final class DashModelMigrationTests: XCTestCase {
         XCTAssertEqual(
             Set(Schema(versionedSchema: DashSchemaV6.self).entities.map(\.name))
                 .subtracting(Schema(versionedSchema: DashSchemaV5.self).entities.map(\.name)),
-            ["PersistentTransactionAccounting"])
+            ["PersistentTransactionAccounting", "PersistentCoreInstantLock"])
     }
 
     @MainActor

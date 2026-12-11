@@ -7,9 +7,16 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use rusqlite::{Connection, OptionalExtension};
 
 use dpp::prelude::Identifier;
+use platform_wallet::changeset::recorded_history::ReplayEvidence;
 use platform_wallet::changeset::{
     ClientStartState, ClientWalletStartState, IdentityChangeSet, PersistenceCapabilities,
-    PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence, StoreAndCommitError,
+    PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence, RecordedHistory,
+    StoreAndCommitError,
+};
+use platform_wallet::manager::history_replay::{
+    repair_wallet_history, HistoryRepairError, HistoryRepairStore, HistoryReplay,
+    HistoryReplayEffects, HistoryReplayError, HistoryReplayLoad, HistoryReplayOperationEffects,
+    StoredReplayClaim,
 };
 use platform_wallet::wallet::identity::ManagedIdentity;
 use platform_wallet::wallet::platform_wallet::WalletId;
@@ -22,12 +29,12 @@ use crate::sqlite::error::{AutoBackupOperation, WalletStorageError};
 use crate::sqlite::load_ctx::{LoadCtx, LoadDegradation, LoadSite};
 use crate::sqlite::rehydrate::{apply_persisted_core_state_with_stale_contacts, build_wallet};
 use crate::sqlite::reports::{CommitReport, DeleteWalletReport};
-use crate::sqlite::schema;
 use crate::sqlite::schema::core_pool::StaleContactAddresses;
 use crate::sqlite::util::permissions::{
     apply_secure_permissions, create_owner_only_dirs, precreate_secure,
 };
 use crate::sqlite::util::safe_cast;
+use crate::sqlite::{history_replay, schema};
 
 /// Persisted-but-not-rehydrated areas, surfaced in the structured
 /// `tracing::info!` summary on every `load()`.
@@ -1420,6 +1427,8 @@ impl PlatformWalletPersistence for SqlitePersister {
         // Conflict cleanup can remove asset-lock operation evidence. Until it
         // preserves that evidence, do not attest ASSET_LOCK_OPERATION_IDS:
         // absence cannot safely mean NotSent, so wallet draining stays disabled.
+        // TODO(operation-tombstones): replay cleanup can erase operation UUIDs;
+        // ASSET_LOCK_OPERATION_IDS requires durable evidence distinguishing that from never sent.
         let capabilities = PersistenceCapabilities::ATOMIC_CHANGESETS
             .union(PersistenceCapabilities::WALLET_RESTORE)
             .union(PersistenceCapabilities::INVITATIONS)
@@ -1435,7 +1444,9 @@ impl PlatformWalletPersistence for SqlitePersister {
             .union(PersistenceCapabilities::OUTPOINT_LOCKS)
             // `platform_addrs::apply` writes the `P2pqkh` entries and
             // `platform_addrs::load_entry` hands every row back.
-            .union(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES);
+            .union(PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES)
+            // `load` replays every stored record itself, inside its transaction.
+            .union(PersistenceCapabilities::CORE_HISTORY_RESTORE);
         #[cfg(feature = "shielded")]
         {
             capabilities.union(PersistenceCapabilities::SHIELDED_VIEWING_KEYS)
@@ -1727,46 +1738,19 @@ impl PlatformWalletPersistence for SqlitePersister {
     /// # }
     /// ```
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        self.load_with_replay(&ReplayEvidence::default())
+            .map(|loaded| loaded.state)
+    }
+
+    fn replay_lock_candidates(&self) -> Result<Vec<dashcore::InstantLock>, PersistenceError> {
+        let conn = self.conn().map_err(PersistenceError::from)?;
         let ctx = LoadCtx::new(self.config.load_policy);
-        // Cleared up front so a failed load never leaves the previous load's
-        // snapshot behind, masquerading as this one's verdict.
-        self.replace_load_degradation(LoadDegradation::default());
-        let mut state = ClientStartState::default();
-
-        #[cfg(feature = "shielded")]
-        {
-            state.shielded.viewing_keys = schema::shielded_viewing_keys::load_all(&conn, &ctx)
-                .map_err(PersistenceError::from)?;
-        }
-
-        schema::platform_addrs::validate_wallet_ids(&conn).map_err(PersistenceError::from)?;
-        let mut addresses_loaded: usize = 0;
-
-        // Per-wallet keyless rehydration payload; the manager rebuilds each
-        // wallet watch-only and derives signing keys later on demand.
-        let wallet_ids = schema::wallets::list_ids(&conn).map_err(PersistenceError::from)?;
-        let wallets_seen = wallet_ids.len();
-        for wallet_id in wallet_ids {
-            match load_one_wallet(&mut conn, wallet_id, &ctx) {
-                Ok((wallet_state, (addrs, count))) => {
-                    // Publish both halves only after the wallet's transaction succeeds.
-                    if count > 0
-                        || !addrs.per_account.is_empty()
-                        || addrs.sync_height > 0
-                        || addrs.sync_timestamp > 0
-                        || addrs.last_known_recent_block > 0
-                    {
-                        addresses_loaded += count;
-                        state.platform_addresses.insert(wallet_id, addrs);
-                    }
-                    state.wallets.insert(wallet_id, wallet_state);
-                }
-                // The isolation boundary. One wallet's failure is recorded
-                // against that wallet and the walk continues; under Strict
-                // `tolerate_at` returns, and the ORIGINAL error propagates
-                // rather than the boundary's own wrapper, so a caller
-                // matching on a specific cause still sees it.
+        let mut candidates = Vec::new();
+        for wallet_id in schema::wallets::list_ids(&conn).map_err(PersistenceError::from)? {
+            match load_wallet_snapshot(&conn, wallet_id, &ctx) {
+                Ok(state) => candidates.extend(
+                    platform_wallet::changeset::recorded_history::replay_lock_candidates(&state),
+                ),
                 Err(original) => {
                     let cause = wallet_storage_kind(&original);
                     record_wallet_degradation(&ctx, wallet_id, cause, &original)
@@ -1774,31 +1758,60 @@ impl PlatformWalletPersistence for SqlitePersister {
                 }
             }
         }
-        let wallets_rehydrated = state.wallets.len();
-        #[cfg(feature = "shielded")]
-        let shielded_viewing_keys_loaded = state.shielded.viewing_keys.len();
-        #[cfg(not(feature = "shielded"))]
-        let shielded_viewing_keys_loaded = 0usize;
+        Ok(candidates)
+    }
 
-        ctx.add_unimplemented_rows(
-            count_unimplemented_rows(&conn).map_err(PersistenceError::from)?,
-        );
-        let degradation = ctx.degradation();
-        tracing::info!(
-            wallets_seen,
-            addresses_loaded,
-            wallets_rehydrated,
-            shielded_viewing_keys_loaded,
-            wallets_pending_rehydration = 0usize,
-            degraded = degradation.degraded,
-            degraded_total = degradation.total,
-            degraded_by_site = ?degradation.by_site,
-            unimplemented = ?LOAD_UNIMPLEMENTED,
-            unimplemented_rows = degradation.unimplemented_rows,
-            "load() summary"
-        );
-        self.replace_load_degradation(degradation);
-        Ok(state)
+    fn load_wallet_with_replay(
+        &self,
+        wallet_id: WalletId,
+        evidence: &ReplayEvidence,
+    ) -> Result<HistoryReplayLoad, PersistenceError> {
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        let ctx = LoadCtx::new(self.config.load_policy);
+        if schema::wallets::fetch(&conn, &wallet_id)
+            .map_err(PersistenceError::from)?
+            .is_none()
+        {
+            return Ok(HistoryReplayLoad::default());
+        }
+        let (wallet, (addrs, count), outcome) = match load_one_wallet(
+            &mut conn,
+            wallet_id,
+            &ctx,
+            self.config.load_policy,
+            evidence,
+        ) {
+            Ok(loaded) => loaded,
+            Err(original) => {
+                if is_missing_finality_evidence(&original) {
+                    return Err(original);
+                }
+                let cause = wallet_storage_kind(&original);
+                record_wallet_degradation(&ctx, wallet_id, cause, &original)
+                    .map_err(|_| original)?;
+                self.merge_load_degradation(ctx.degradation());
+                return Ok(HistoryReplayLoad::default());
+            }
+        };
+        let mut loaded = HistoryReplayLoad::default();
+        if has_platform_address_state(&addrs, count) {
+            loaded.state.platform_addresses.insert(wallet_id, addrs);
+        }
+        loaded.state.wallets.insert(wallet_id, wallet);
+        loaded.outcomes.insert(wallet_id, outcome);
+        self.merge_load_degradation(ctx.degradation());
+        Ok(loaded)
+    }
+
+    fn load_with_replay(
+        &self,
+        evidence: &ReplayEvidence,
+    ) -> Result<HistoryReplayLoad, PersistenceError> {
+        self.load_client_snapshot(Some(evidence))
+    }
+
+    fn load_read_snapshot(&self) -> Result<ClientStartState, PersistenceError> {
+        self.load_client_snapshot(None).map(|loaded| loaded.state)
     }
 
     fn get_core_tx_record(
@@ -1875,22 +1888,247 @@ fn populated_field_count(cs: &PendingWrites) -> usize {
 ///
 /// Extracted from `load()`'s loop so the loop has somewhere to put a
 /// boundary: every `?` in here ends this wallet, not the file.
+impl SqlitePersister {
+    fn load_client_snapshot(
+        &self,
+        evidence: Option<&ReplayEvidence>,
+    ) -> Result<HistoryReplayLoad, PersistenceError> {
+        let mut conn = self.conn().map_err(PersistenceError::from)?;
+        let ctx = LoadCtx::new(self.config.load_policy);
+        // Cleared up front so a failed load never leaves the previous load's
+        // snapshot behind, masquerading as this one's verdict.
+        self.replace_load_degradation(LoadDegradation::default());
+        let mut state = ClientStartState::default();
+        let mut outcomes = BTreeMap::new();
+
+        #[cfg(feature = "shielded")]
+        {
+            state.shielded.viewing_keys = schema::shielded_viewing_keys::load_all(&conn, &ctx)
+                .map_err(PersistenceError::from)?;
+        }
+
+        schema::platform_addrs::validate_wallet_ids(&conn).map_err(PersistenceError::from)?;
+        let mut addresses_loaded: usize = 0;
+
+        // Per-wallet keyless rehydration payload; the manager rebuilds each
+        // wallet watch-only and derives signing keys later on demand.
+        let wallet_ids = schema::wallets::list_ids(&conn).map_err(PersistenceError::from)?;
+        let wallets_seen = wallet_ids.len();
+        for wallet_id in wallet_ids {
+            let restored = match evidence {
+                Some(evidence) => load_one_wallet(
+                    &mut conn,
+                    wallet_id,
+                    &ctx,
+                    self.config.load_policy,
+                    evidence,
+                ),
+                None => {
+                    let tx = conn
+                        .transaction()
+                        .map_err(WalletStorageError::from)
+                        .map_err(PersistenceError::from)?;
+                    let result = (|| -> Result<_, PersistenceError> {
+                        let platform_state = schema::platform_addrs::load_entry(&tx, &wallet_id)
+                            .map_err(PersistenceError::from)?;
+                        let wallet_state = load_wallet_snapshot(&tx, wallet_id, &ctx)?;
+                        Ok((wallet_state, platform_state, HistoryReplay::default()))
+                    })();
+                    tx.rollback()
+                        .map_err(WalletStorageError::from)
+                        .map_err(PersistenceError::from)?;
+                    result
+                }
+            };
+            match restored {
+                Ok((wallet_state, (addrs, count), outcome)) => {
+                    // Publish both halves only after the wallet's transaction succeeds.
+                    if has_platform_address_state(&addrs, count) {
+                        addresses_loaded += count;
+                        state.platform_addresses.insert(wallet_id, addrs);
+                    }
+                    state.wallets.insert(wallet_id, wallet_state);
+                    outcomes.insert(wallet_id, outcome);
+                }
+                // The isolation boundary. One wallet's failure is recorded
+                // against that wallet and the walk continues; under Strict
+                // `tolerate_at` returns, and the ORIGINAL error propagates
+                // rather than the boundary's own wrapper, so a caller
+                // matching on a specific cause still sees it.
+                Err(original) => {
+                    if is_missing_finality_evidence(&original) {
+                        return Err(original);
+                    }
+                    let cause = wallet_storage_kind(&original);
+                    record_wallet_degradation(&ctx, wallet_id, cause, &original)
+                        .map_err(|_| original)?;
+                }
+            }
+        }
+        let wallets_rehydrated = state.wallets.len();
+        #[cfg(feature = "shielded")]
+        let shielded_viewing_keys_loaded = state.shielded.viewing_keys.len();
+        #[cfg(not(feature = "shielded"))]
+        let shielded_viewing_keys_loaded = 0usize;
+
+        ctx.add_unimplemented_rows(
+            count_unimplemented_rows(&conn).map_err(PersistenceError::from)?,
+        );
+        let degradation = ctx.degradation();
+        tracing::info!(
+            wallets_seen,
+            addresses_loaded,
+            wallets_rehydrated,
+            shielded_viewing_keys_loaded,
+            wallets_pending_rehydration = 0usize,
+            degraded = degradation.degraded,
+            degraded_total = degradation.total,
+            degraded_by_site = ?degradation.by_site,
+            unimplemented = ?LOAD_UNIMPLEMENTED,
+            unimplemented_rows = degradation.unimplemented_rows,
+            "load() summary"
+        );
+        self.replace_load_degradation(degradation);
+        Ok(HistoryReplayLoad { state, outcomes })
+    }
+}
+
+fn repair_failure(error: HistoryRepairError) -> PersistenceError {
+    match error {
+        HistoryRepairError::Replay(error) => PersistenceError::backend(error),
+        error => error.into(),
+    }
+}
+
+/// Marshals the wallet-owned repair onto one wallet's rows in an open transaction.
+struct SqliteRepairStore<'a, 'conn> {
+    tx: &'a rusqlite::Transaction<'conn>,
+    wallet_id: WalletId,
+    ctx: &'a LoadCtx,
+    /// `false` in a read transaction: a write is refused and recorded in
+    /// `needs_write` instead of upgrading the read lock.
+    writable: bool,
+    needs_write: bool,
+}
+
+impl HistoryRepairStore for SqliteRepairStore<'_, '_> {
+    fn read_wallet(&mut self) -> Result<Option<ClientWalletStartState>, PersistenceError> {
+        load_wallet_snapshot(self.tx, self.wallet_id, self.ctx).map(Some)
+    }
+
+    fn read_claims(
+        &mut self,
+        _history: &mut RecordedHistory,
+    ) -> Result<Vec<StoredReplayClaim>, PersistenceError> {
+        history_replay::load_spent_claims(self.tx, &self.wallet_id).map_err(PersistenceError::from)
+    }
+
+    fn write_effects(
+        &mut self,
+        effects: &HistoryReplayEffects,
+        operations: &HistoryReplayOperationEffects,
+    ) -> Result<(), PersistenceError> {
+        if !self.writable {
+            self.needs_write = true;
+            return Err(PersistenceError::backend(
+                "history repair needs a write transaction",
+            ));
+        }
+        history_replay::apply_effects(self.tx, &self.wallet_id, effects)
+            .map_err(PersistenceError::from)?;
+        schema::asset_locks::apply(self.tx, &self.wallet_id, &operations.asset_locks)
+            .map_err(PersistenceError::from)?;
+        schema::dashpay::apply(self.tx, &self.wallet_id, None, Some(&operations.payments))
+            .map_err(PersistenceError::from)
+    }
+}
+
 fn load_one_wallet(
     conn: &mut Connection,
     wallet_id: WalletId,
     ctx: &LoadCtx,
-) -> Result<(ClientWalletStartState, schema::platform_addrs::LoadAllEntry), PersistenceError> {
+    policy: LoadPolicy,
+    evidence: &ReplayEvidence,
+) -> Result<
+    (
+        ClientWalletStartState,
+        schema::platform_addrs::LoadAllEntry,
+        HistoryReplay,
+    ),
+    PersistenceError,
+> {
+    // A wallet whose history needs no repair loads from one read snapshot,
+    // so other connections may keep writing. One that needs a repair loads
+    // again from scratch under a write lock taken up front: upgrading the
+    // read lock could fail with SQLITE_BUSY halfway through the repair. The
+    // read pass tallies into its own context, kept only when its read is.
+    let read_ctx = ctx.for_recheck();
+    let read = load_one_wallet_pass(conn, wallet_id, &read_ctx, policy, evidence, false);
+    if !matches!(read, Ok(None)) {
+        ctx.absorb(read_ctx);
+        if let Some(loaded) = read? {
+            return Ok(loaded);
+        }
+    }
+    load_one_wallet_pass(conn, wallet_id, ctx, policy, evidence, true)?.ok_or_else(|| {
+        PersistenceError::backend("history repair asked for a write inside its write transaction")
+    })
+}
+
+/// One attempt at [`load_one_wallet`]; `None` when a read-only attempt
+/// found a repair to write.
+fn load_one_wallet_pass(
+    conn: &mut Connection,
+    wallet_id: WalletId,
+    ctx: &LoadCtx,
+    policy: LoadPolicy,
+    evidence: &ReplayEvidence,
+    writable: bool,
+) -> Result<
+    Option<(
+        ClientWalletStartState,
+        schema::platform_addrs::LoadAllEntry,
+        HistoryReplay,
+    )>,
+    PersistenceError,
+> {
+    let behavior = if writable {
+        rusqlite::TransactionBehavior::Immediate
+    } else {
+        rusqlite::TransactionBehavior::Deferred
+    };
     let tx = conn
-        .transaction()
+        .transaction_with_behavior(behavior)
         .map_err(WalletStorageError::from)
         .map_err(PersistenceError::from)?;
     let platform_state =
         schema::platform_addrs::load_entry(&tx, &wallet_id).map_err(PersistenceError::from)?;
-    let state = load_wallet_snapshot(&tx, wallet_id, ctx)?;
-    tx.commit()
-        .map_err(WalletStorageError::from)
-        .map_err(PersistenceError::from)?;
-    Ok((state, platform_state))
+    let mut store = SqliteRepairStore {
+        tx: &tx,
+        wallet_id,
+        ctx,
+        writable,
+        needs_write: false,
+    };
+    let repaired = repair_wallet_history(&mut store, evidence);
+    if store.needs_write {
+        tx.rollback()
+            .map_err(WalletStorageError::from)
+            .map_err(PersistenceError::from)?;
+        return Ok(None);
+    }
+    let (state, mut outcome) = repaired
+        .map_err(repair_failure)?
+        .ok_or_else(|| repair_failure(HistoryRepairError::WalletVanished))?;
+    outcome.read_only = policy == LoadPolicy::Recovery;
+    if outcome.read_only {
+        tx.rollback()
+    } else {
+        tx.commit()
+    }
+    .map_err(WalletStorageError::from)
+    .map_err(PersistenceError::from)?;
+    Ok(Some((state, platform_state, outcome)))
 }
 
 fn load_wallet_snapshot(
@@ -1916,9 +2154,24 @@ fn load_wallet_snapshot(
 
     let account_manifest =
         schema::accounts::load_state(conn, &wallet_id, ctx).map_err(PersistenceError::from)?;
-    let (mut core_state, mut utxo_accounts) =
-        schema::core_state::load_state(conn, &wallet_id, network, ctx)
-            .map_err(PersistenceError::from)?;
+    let schema::core_state::CoreStateSnapshot {
+        changes: mut core_state,
+        mut utxo_accounts,
+        record_keys,
+    } = schema::core_state::load_snapshot(conn, &wallet_id, network, ctx)
+        .map_err(PersistenceError::from)?;
+    // Replay effects address physical rows; history projection may deduplicate aliases.
+    let recorded_transactions = core_state
+        .records
+        .iter()
+        .cloned()
+        .zip(record_keys)
+        .map(|(record, key)| {
+            let mut stored = platform_wallet::changeset::StoredTransaction::from(record);
+            stored.txid = key;
+            stored
+        })
+        .collect();
     schema::core_history_aliases::project_records(conn, &wallet_id, &mut core_state.records, ctx)
         .map_err(PersistenceError::from)?;
     // Pre-keyed rehydration: each `ManagedIdentity` leaves the loader
@@ -2060,6 +2313,18 @@ fn load_wallet_snapshot(
         ctx,
     )
     .map_err(PersistenceError::from)?;
+    for mut account in wallet_info.accounts.all_accounts_mut() {
+        let owner = account.managed_account_type().to_account_type();
+        for record in core_state
+            .records
+            .iter()
+            .filter(|record| record.account_type == owner)
+        {
+            account
+                .transactions_mut()
+                .insert(record.txid, record.clone());
+        }
+    }
     Ok(platform_wallet::changeset::ClientWalletStartState {
         wallet,
         wallet_info,
@@ -2070,6 +2335,13 @@ fn load_wallet_snapshot(
         // replay inert here, which is the behaviour this path had before the
         // field existed.
         unconfirmed_outgoing_txs: Vec::new(),
+        recorded_history: platform_wallet::changeset::RecordedHistory {
+            required_instant_locks: Default::default(),
+            owned_prevouts: history_replay::load_prevouts(conn, &wallet_id)
+                .map_err(PersistenceError::from)?,
+            transactions: recorded_transactions,
+            instant_locks: core_state.instant_locks_for_non_final_records,
+        },
         // Not persisted by this backend yet: the backfill record rides the
         // FFI hosts' wallet row only. Empty keeps the rescan sweep on its
         // pre-record behaviour here (a rewind per launch, never lossy).
@@ -2118,6 +2390,28 @@ fn record_wallet_degradation(
     })?;
     ctx.note_wallet_degraded(wallet_id, cause);
     Ok(())
+}
+
+fn has_platform_address_state(
+    addrs: &platform_wallet::changeset::PlatformAddressSyncStartState,
+    count: usize,
+) -> bool {
+    count > 0
+        || !addrs.per_account.is_empty()
+        || addrs.sync_height > 0
+        || addrs.sync_timestamp > 0
+        || addrs.last_known_recent_block > 0
+}
+
+fn is_missing_finality_evidence(err: &PersistenceError) -> bool {
+    matches!(
+        err,
+        PersistenceError::Backend { source, .. }
+            if matches!(
+                source.downcast_ref::<HistoryReplayError>(),
+                Some(HistoryReplayError::MissingFinalityEvidence { .. })
+            )
+    )
 }
 
 /// The kind tag of the typed storage error inside a persistence error.

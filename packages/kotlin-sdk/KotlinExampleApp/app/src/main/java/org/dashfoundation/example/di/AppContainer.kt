@@ -204,6 +204,10 @@ class AppContainer(private val context: Context) {
                 // binds' own calls on the same path are no-ops. A failure is
                 // recorded and retried; the wallets stay held meanwhile.
                 configureShieldedStore(activatedManager)
+                // TODO(dashpay/platform#6878): with no SPV client running, a wallet
+                // holding a stored InstantLock that needs finality evidence fails to
+                // load (MissingFinalityEvidence). Start SPV when persisted wallets
+                // exist, then retry this call, as SwiftExampleAppApp does.
                 activatedManager.loadPersistedWallets()
                 org.dashfoundation.example.ui.dashpay.DashPayWalletLoad(
                     value = activatedManager,

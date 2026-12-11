@@ -1857,10 +1857,12 @@ fn tc_p4_012_load_query_count_bounded() {
         "per-wallet statement count must be constant \
          (N=1 → {count_one}, N=10 → {count_ten}, delta → {delta})"
     );
+    // Four Platform readers share the wallet transaction with the Core readers;
+    // atomic replay also reads durable claims and spent prevout material, and
+    // the load reads the wallet's locked outpoints.
     let per_wallet = delta / 9;
-    // Four Platform readers share the wallet transaction with the Core readers.
     assert!(
-        (1..=24).contains(&per_wallet),
+        (1..=26).contains(&per_wallet),
         "per-wallet statement count must be small + bounded, got {per_wallet}"
     );
     // Shared (wallet-count-independent) overhead: the `list_ids` +
