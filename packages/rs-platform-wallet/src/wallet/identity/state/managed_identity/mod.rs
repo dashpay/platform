@@ -155,6 +155,27 @@ impl ManagedIdentity {
         &mut self.dashpay.contact_profiles
     }
 
+    /// Mutable access to the contact-profile sweep's in-memory state: the
+    /// cached profiles, the proof height of each, and whether a change still
+    /// awaits a durable store.
+    pub(crate) fn dashpay_contact_profile_sync_mut(
+        &mut self,
+    ) -> (
+        &mut std::collections::BTreeMap<
+            dpp::prelude::Identifier,
+            crate::wallet::identity::ContactProfileEntry,
+        >,
+        &mut std::collections::BTreeMap<dpp::prelude::Identifier, u64>,
+        &mut bool,
+    ) {
+        let dashpay = &mut self.dashpay;
+        (
+            &mut dashpay.contact_profiles,
+            &mut dashpay.contact_profile_heights,
+            &mut dashpay.contact_profiles_unsettled,
+        )
+    }
+
     /// Mutable access to the per-session contact-rescan guard set.
     ///
     /// In-memory only — never persisted; see the field docs on

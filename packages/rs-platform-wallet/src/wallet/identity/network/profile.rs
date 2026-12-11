@@ -440,6 +440,10 @@ fn profile_from_properties(props: &std::collections::BTreeMap<String, Value>) ->
 
 /// Max length of a DashPay `avatarUrl` (DIP-15). Longer is rejected.
 const MAX_AVATAR_URL_LEN: usize = 2048;
+/// Re-fetch / re-check window for a cached contact profile: a present
+/// profile is refreshed and a confirmed-absent one re-checked at most once
+/// per window, so a contact's rename shows within about a minute.
+const CONTACT_PROFILE_REFRESH_MS: u64 = 60_000;
 
 /// An `avatarUrl` is cached only if it is a bounded `https://` URL. An
 /// attacker-controlled `http:` / `file:` / `javascript:` / oversized URL is
@@ -447,6 +451,40 @@ const MAX_AVATAR_URL_LEN: usize = 2048;
 /// (SSRF / tracking-pixel vector).
 fn is_valid_avatar_url(url: &str) -> bool {
     !url.is_empty() && url.len() <= MAX_AVATAR_URL_LEN && url.starts_with("https://")
+}
+
+/// Whether a contact id should be (re)fetched this sweep: never-checked ids
+/// always, otherwise only past the refresh window, for present and
+/// confirmed-absent entries alike.
+fn should_fetch_profile(entry: Option<&ContactProfileEntry>, now_ms: u64) -> bool {
+    match entry {
+        None => true,
+        Some(e) => now_ms.saturating_sub(e.checked_at_ms) >= CONTACT_PROFILE_REFRESH_MS,
+    }
+}
+
+/// Take a fetched profile proved at `height` into the cache through
+/// [`apply_fetched_profile`], unless the cached entry came from a higher
+/// proof: a node one block behind must not revert a newer profile. Returns
+/// whether the cached profile changed.
+fn take_fetched_profile(
+    cache: &mut std::collections::BTreeMap<Identifier, ContactProfileEntry>,
+    heights: &mut std::collections::BTreeMap<Identifier, u64>,
+    contact_id: Identifier,
+    fetched: Option<DashPayProfile>,
+    height: u64,
+    now_ms: u64,
+) -> bool {
+    if heights.get(&contact_id).is_some_and(|held| height < *held) {
+        tracing::debug!(
+            contact = %contact_id,
+            height,
+            "Ignoring a contact profile proved below the cached one"
+        );
+        return false;
+    }
+    heights.insert(contact_id, height);
+    apply_fetched_profile(cache, contact_id, fetched, now_ms)
 }
 
 /// Apply a freshly-fetched profile (`Some`) or confirmed-absent result
@@ -475,34 +513,43 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Fetch and cache **contact** profiles — established contacts + pending
     /// incoming-request senders — so the UI can show their name/avatar.
     ///
-    /// Mirrors Android's
-    /// `updateContactProfiles`: fetch the profile of every contact on every
-    /// sweep (so a rename shows within one sweep, a contact established before
-    /// this shipped is backfilled, and a dropped fetch self-heals next sweep),
-    /// fetch per owner with failure isolation, and write the
-    /// per-owner cache with full-replace + persist-on-change. Contacts that
+    /// Like Android's `updateContactProfiles`, it iterates the full contact
+    /// set every sweep (so a contact established before this shipped is
+    /// backfilled, and a dropped fetch self-heals next sweep), but fetches a
+    /// contact only once per `CONTACT_PROFILE_REFRESH_MS` where Android
+    /// fetches every 15 s pass. It fetches per owner with failure isolation
+    /// and writes the per-owner cache with full-replace + persist-on-change. Contacts that
     /// are themselves managed identities are skipped (their own
     /// `dashpay_profile` is authoritative). Display-only: a failure never
     /// aborts the sweep. Returns the number of cache entries changed.
     ///
-    /// Fetching pending senders' profiles is an accepted privacy cost: an
-    /// observer could link the `$ownerId In [...]` query to our inbound set,
-    /// but the DAPI node that serves our `toUserId == me` query already sees
-    /// that whole set, so the profile fetch adds little.
+    /// Fetching contacts' profiles is an accepted privacy cost: the
+    /// `$ownerId In [...]` query shows a DAPI node the contact set it names,
+    /// once per refresh window. For public contact requests the node serving
+    /// our `toUserId == me` query sees that set already; contacts made through
+    /// private requests are not visible there and are exposed by this query
+    /// alone.
     ///
-    /// Every sweep refetches every profile rather than querying by
-    /// `$updatedAt`: `$ownerId In [...] AND $updatedAt > marker` cannot be
-    /// proven in one query (an `In` on the first index field plus a range on
-    /// the second is not a contiguous index range). A per-owner `$updatedAt`
-    /// query would lose the batching. The cost is one batched query per owner
-    /// (≤100 ids each) per sweep, as on Android.
+    /// Each contact is refetched once per `CONTACT_PROFILE_REFRESH_MS`: one
+    /// `$ownerId In [...]` query per owner and batch of up to 100 contacts. An
+    /// `$updatedAt` filter on the `[$ownerId, $updatedAt]` index could be
+    /// proven in one query too, but a profile missing from a filtered answer
+    /// may be unchanged or deleted, so the full lookup, which proves absence,
+    /// is used.
+    ///
+    /// A changed cache is stored as a full snapshot and must be confirmed
+    /// durable: until it is, every sweep stores a fresh snapshot again,
+    /// changed or not, since a refused store may still have been written in
+    /// part, and an accepted one may still be lost by its flush.
     pub async fn sync_contact_profiles(&self) -> Result<u32, PlatformWalletError> {
         let now_ms = crate::util::now_ms();
         let dashpay_contract = super::dashpay_contract()?;
 
-        // 1. Under a read guard: per owner, the contact ids to fetch this
-        //    sweep (established ∪ pending senders, minus own identities).
-        let plan: Vec<(Identifier, Vec<Identifier>)> = {
+        // 1. Under a read guard: per owner, the contact ids due this sweep
+        //    (established ∪ pending senders, minus own identities, minus those
+        //    checked within the window), and whether any owner still owes a
+        //    durable store.
+        let (plan, unsettled): (Vec<(Identifier, Vec<Identifier>)>, bool) = {
             let wm = self.wallet_manager.read().await;
             let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
                 return Ok(0);
@@ -514,7 +561,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .map(|i| i.id())
                 .collect();
 
-            own.iter()
+            let plan = own
+                .iter()
                 .filter_map(|owner_id| {
                     let managed = info.identity_manager.managed_identity(owner_id)?;
                     let mut targets: std::collections::BTreeSet<Identifier> = managed
@@ -530,34 +578,39 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                             .keys()
                             .copied(),
                     );
-                    let to_fetch: Vec<Identifier> =
-                        targets.into_iter().filter(|id| !own.contains(id)).collect();
+                    let to_fetch: Vec<Identifier> = targets
+                        .into_iter()
+                        .filter(|id| !own.contains(id))
+                        .filter(|id| {
+                            should_fetch_profile(managed.dashpay().contact_profiles.get(id), now_ms)
+                        })
+                        .collect();
                     (!to_fetch.is_empty()).then_some((*owner_id, to_fetch))
                 })
-                .collect()
+                .collect();
+            let unsettled = own.iter().any(|owner_id| {
+                info.identity_manager
+                    .managed_identity(owner_id)
+                    .is_some_and(|managed| managed.dashpay().contact_profiles_unsettled)
+            });
+            (plan, unsettled)
         };
 
-        if plan.is_empty() {
+        if plan.is_empty() && !unsettled {
             return Ok(0);
         }
 
-        // 2. Fetch (no guard held). Per owner: one `get_profiles` call; a
-        //    failure logs and continues so the other owners still land. An id
-        //    requested but absent from the result is confirmed-absent (cached
-        //    as `None` — the negative cache).
-        // One owner's fetched contacts: each contact id paired with its profile, or
-        // `None` when confirmed-absent (the negative cache).
-        type OwnerContactProfiles = Vec<(Identifier, Option<DashPayProfile>)>;
-        let mut results: Vec<(Identifier, OwnerContactProfiles)> = Vec::new();
+        // 2. Fetch (no guard held). Per owner: one call; a failure logs and
+        //    continues so the other owners still land. Every requested id is
+        //    answered, `None` when confirmed-absent (the negative cache), with
+        //    the height of its proof.
+        let mut results: Vec<(Identifier, Vec<FetchedContactProfile>)> = Vec::new();
         for (owner_id, to_fetch) in plan {
-            match self.fetch_profiles(&dashpay_contract, &to_fetch).await {
-                Ok(found) => {
-                    let owner_results: OwnerContactProfiles = to_fetch
-                        .iter()
-                        .map(|id| (*id, found.get(id).cloned().flatten()))
-                        .collect();
-                    results.push((owner_id, owner_results));
-                }
+            match self
+                .fetch_profiles_with_heights(&dashpay_contract, &to_fetch)
+                .await
+            {
+                Ok(fetched) => results.push((owner_id, fetched)),
                 Err(e) => {
                     tracing::warn!(
                         owner = %owner_id,
@@ -568,49 +621,50 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        // 3. Under the write guard: full-replace, persist-on-change.
+        // 3. Under the write guard: full-replace, refusing older proofs; then
+        //    a durable store for every owner whose cache is not yet settled.
         let mut written = 0u32;
         {
             let mut wm = self.wallet_manager.write().await;
             let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
                 return Ok(0);
             };
-            for (owner_id, owner_results) in results {
+            for (owner_id, fetched) in results {
                 let Some(managed) = info.identity_manager.managed_identity_mut(&owner_id) else {
                     continue;
                 };
-                let before = managed.dashpay().contact_profiles.clone();
-                let mut owner_changed = 0u32;
-                for (contact_id, profile) in owner_results {
-                    if apply_fetched_profile(
-                        managed.dashpay_contact_profiles_mut(),
-                        contact_id,
-                        profile,
-                        now_ms,
-                    ) {
-                        owner_changed += 1;
+                let (cache, heights, unsettled) = managed.dashpay_contact_profile_sync_mut();
+                for (contact_id, profile, height) in fetched {
+                    if take_fetched_profile(cache, heights, contact_id, profile, height, now_ms) {
+                        *unsettled = true;
+                        written += 1;
                     }
                 }
-                // Persist one changeset per owner, only when a profile changed:
-                // every profile is refetched every sweep, so a store per fetch
-                // would rewrite the unchanged cache every sweep. A
-                // timestamp-only bump stays in memory; nothing reads a durable
-                // `checked_at_ms` to skip a fetch.
-                if owner_changed == 0 {
+            }
+            let owners: Vec<Identifier> = info
+                .identity_manager
+                .all_identities()
+                .into_iter()
+                .map(|i| i.id())
+                .collect();
+            for owner_id in owners {
+                let Some(managed) = info.identity_manager.managed_identity_mut(&owner_id) else {
+                    continue;
+                };
+                if !managed.dashpay().contact_profiles_unsettled {
                     continue;
                 }
-                // A failed store rolls the cache back to what is persisted, so
-                // the next sweep sees the change again and retries the store.
-                if let Err(e) = self.persister.store(managed.snapshot_changeset().into()) {
-                    *managed.dashpay_contact_profiles_mut() = before;
-                    tracing::warn!(
+                match self
+                    .persister
+                    .store_durably(managed.snapshot_changeset().into())
+                {
+                    Ok(()) => *managed.dashpay_contact_profile_sync_mut().2 = false,
+                    Err(e) => tracing::warn!(
                         owner = %owner_id,
                         error = %e,
-                        "Failed to persist contact profiles; will retry next sweep"
-                    );
-                    continue;
+                        "Contact profiles not stored durably; will store them again next sweep"
+                    ),
                 }
-                written += owner_changed;
             }
         }
 
@@ -658,7 +712,34 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map(|(owner, doc)| (owner, cacheable_profile(doc.properties())))
             .collect())
     }
+
+    /// Fetch the profiles of `owner_ids` through
+    /// [`Sdk::get_profiles_with_heights`](dash_sdk::Sdk::get_profiles_with_heights):
+    /// every id answered, `None` when it has no (cacheable) profile, with the
+    /// height of the proof that answered for it.
+    async fn fetch_profiles_with_heights(
+        &self,
+        dashpay_contract: &Arc<dpp::data_contract::DataContract>,
+        owner_ids: &[Identifier],
+    ) -> Result<Vec<FetchedContactProfile>, PlatformWalletError> {
+        let answers = self
+            .sdk
+            .get_profiles_with_heights(dashpay_contract, owner_ids)
+            .await
+            .map_err(PlatformWalletError::Sdk)?;
+        Ok(answers
+            .into_iter()
+            .map(|(owner, (doc, height))| {
+                let profile = doc.and_then(|doc| cacheable_profile(doc.properties()));
+                (owner, profile, height)
+            })
+            .collect())
+    }
 }
+
+/// A contact's fetched profile (`None` when confirmed-absent) and the height
+/// of the proof that answered for it.
+type FetchedContactProfile = (Identifier, Option<DashPayProfile>, u64);
 
 /// Parse a profile document into the form the cache stores, for every path
 /// that caches one. An untrusted avatar URL is dropped rather than cached. A
@@ -1035,156 +1116,340 @@ mod tests {
         assert!(!is_valid_avatar_url(&too_long));
     }
 
-    /// Every sweep refetches every contact's profile, so a rename shows on
-    /// the next sweep even when the contact was checked a moment ago; a
-    /// refused store leaves the cache as persisted, so the next sweep stores
-    /// the rename again; and a sweep that changes no profile stores nothing.
-    #[tokio::test]
-    async fn should_refetch_a_just_checked_contact_and_store_only_a_change() {
-        use crate::changeset::PersistenceErrorKind;
-        use crate::test_support::RecordingPersister;
-        use crate::wallet::identity::{ContactRequest, EstablishedContact};
-        use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
-        use dash_sdk::{platform::DocumentQuery, query_types::Documents};
-        use dpp::document::DocumentV0;
-        use dpp::identity::IdentityV0;
+    /// A never-checked id is fetched; one checked within the window is
+    /// skipped; one checked a full window ago is re-fetched. Holds for both a
+    /// present and a confirmed-absent (negative-cache) entry.
+    #[test]
+    fn should_fetch_a_contact_profile_once_per_window() {
+        let now = 10 * CONTACT_PROFILE_REFRESH_MS;
+        assert_eq!(CONTACT_PROFILE_REFRESH_MS, 60_000);
+        assert!(should_fetch_profile(None, now), "never-checked => fetch");
 
-        let owner = Identifier::from([0x71; 32]);
-        let contact = Identifier::from([0x72; 32]);
-        let named = |name: &str| DashPayProfile {
-            display_name: Some(name.into()),
-            ..Default::default()
-        };
-        let query = DocumentQuery::new(super::super::dashpay_contract().unwrap(), "profile")
-            .unwrap()
-            .with_where(WhereClause {
-                field: "$ownerId".into(),
-                operator: WhereOperator::In,
-                value: Value::Array(vec![contact.into()]),
-            })
-            .with_order_by(OrderClause {
-                field: "$ownerId".into(),
-                ascending: true,
-            })
-            .with_limit(100);
-        let renamed = Document::V0(DocumentV0 {
-            id: Identifier::from([0x73; 32]),
-            owner_id: contact,
-            revision: Some(2),
-            properties: [("displayName".into(), Value::Text("Bobby".into()))].into(),
-            ..Default::default()
-        });
-        let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_network(key_wallet::Network::Testnet)
-            .with_version(PlatformVersion::latest())
-            .build()
-            .unwrap();
-        sdk.mock()
-            .expect_fetch_many::<Identifier, Document, _, Documents>(
-                query,
-                Some([(renamed.id(), Some(renamed))].into()),
-            )
-            .await
-            .unwrap();
-
-        let (wm, wallet_id, generation, _) = crate::test_support::funded_wallet_manager(
-            key_wallet::account::StandardAccountType::BIP44Account,
-        )
-        .await;
-        let recording = Arc::new(RecordingPersister::new());
-        let persister: Arc<dyn crate::changeset::PlatformWalletPersistence> = recording.clone();
-        {
-            let mut guard = wm.write().await;
-            let manager = &mut guard
-                .get_wallet_info_mut(&wallet_id)
-                .unwrap()
-                .identity_manager;
-            manager
-                .add_identity(
-                    Identity::V0(IdentityV0 {
-                        id: owner,
-                        public_keys: Default::default(),
-                        balance: 0,
-                        revision: 0,
-                    }),
-                    0,
-                    wallet_id,
-                    &crate::wallet::persister::WalletPersister::new(wallet_id, persister.clone()),
-                )
-                .unwrap();
-            let managed = manager.managed_identity_mut(&owner).unwrap();
-            let request = |sender, recipient| {
-                ContactRequest::new(sender, recipient, 0, 0, 0, vec![7u8; 96], 100, 1)
+        for profile in [Some(DashPayProfile::default()), None] {
+            let recent = ContactProfileEntry {
+                profile: profile.clone(),
+                checked_at_ms: now - CONTACT_PROFILE_REFRESH_MS + 1,
             };
-            managed.add_established_contact(EstablishedContact::new(
-                contact,
-                request(owner, contact),
-                request(contact, owner),
-            ));
-            managed.dashpay_contact_profiles_mut().insert(
-                contact,
-                ContactProfileEntry {
-                    profile: Some(named("Bob")),
-                    checked_at_ms: crate::util::now_ms(),
-                },
+            assert!(
+                !should_fetch_profile(Some(&recent), now),
+                "within the window => skip"
+            );
+            let stale = ContactProfileEntry {
+                profile,
+                checked_at_ms: now - CONTACT_PROFILE_REFRESH_MS,
+            };
+            assert!(
+                should_fetch_profile(Some(&stale), now),
+                "a window ago => re-fetch"
             );
         }
-        let spv = Arc::new(crate::spv::SpvRuntime::new(
-            wm.clone(),
-            Arc::new(crate::events::PlatformEventManager::new(vec![])),
+    }
+
+    /// A profile proved below the cached one is refused, a confirmed absence
+    /// included; one proved at the same or a higher height is taken.
+    #[test]
+    fn should_refuse_a_contact_profile_proved_below_the_cached_one() {
+        let id = Identifier::from([0xC2; 32]);
+        let named = |name: &str| {
+            Some(DashPayProfile {
+                display_name: Some(name.into()),
+                ..Default::default()
+            })
+        };
+        let mut cache = BTreeMap::new();
+        let mut heights = BTreeMap::new();
+
+        assert!(take_fetched_profile(
+            &mut cache,
+            &mut heights,
+            id,
+            named("Bobby"),
+            10,
+            1
         ));
-        let wallet = crate::PlatformWallet::new(
-            Arc::new(sdk),
-            wallet_id,
-            wm.clone(),
-            generation,
-            Arc::new(tokio::sync::Notify::new()),
-            persister,
-            Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
-            Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            crate::changeset::DurableCursors::default(),
-        );
-        let cached = || async {
-            wm.read()
+        assert!(!take_fetched_profile(
+            &mut cache,
+            &mut heights,
+            id,
+            named("Bob"),
+            9,
+            2
+        ));
+        assert!(!take_fetched_profile(
+            &mut cache,
+            &mut heights,
+            id,
+            None,
+            9,
+            3
+        ));
+        assert_eq!(cache[&id].profile, named("Bobby"));
+        assert_eq!(heights[&id], 10);
+
+        assert!(take_fetched_profile(
+            &mut cache,
+            &mut heights,
+            id,
+            named("Rob"),
+            10,
+            4
+        ));
+        assert!(take_fetched_profile(
+            &mut cache,
+            &mut heights,
+            id,
+            None,
+            11,
+            5
+        ));
+        assert_eq!(cache[&id].profile, None);
+        assert_eq!(heights[&id], 11);
+    }
+
+    /// A wallet owning one identity with one established contact whose
+    /// cached profile is `cached` (proved at `cached_height`, when known),
+    /// on a mock SDK whose profile query for the contact answers "Bobby" at
+    /// height `answer_height`, over a recording persister.
+    struct ContactSweep {
+        wallet: crate::PlatformWallet,
+        wm: Arc<
+            tokio::sync::RwLock<
+                key_wallet_manager::WalletManager<
+                    crate::wallet::platform_wallet::PlatformWalletInfo,
+                >,
+            >,
+        >,
+        wallet_id: crate::wallet::platform_wallet::WalletId,
+        owner: Identifier,
+        contact: Identifier,
+        recording: Arc<crate::test_support::RecordingPersister>,
+    }
+
+    fn named(name: &str) -> DashPayProfile {
+        DashPayProfile {
+            display_name: Some(name.into()),
+            ..Default::default()
+        }
+    }
+
+    impl ContactSweep {
+        async fn new(
+            cached: ContactProfileEntry,
+            cached_height: Option<u64>,
+            answer_height: u64,
+        ) -> Self {
+            use crate::test_support::RecordingPersister;
+            use crate::wallet::identity::{ContactRequest, EstablishedContact};
+            use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
+            use dash_sdk::{platform::DocumentQuery, query_types::Documents};
+            use dpp::document::DocumentV0;
+            use dpp::identity::IdentityV0;
+
+            let owner = Identifier::from([0x71; 32]);
+            let contact = Identifier::from([0x72; 32]);
+            let query = DocumentQuery::new(super::super::dashpay_contract().unwrap(), "profile")
+                .unwrap()
+                .with_where(WhereClause {
+                    field: "$ownerId".into(),
+                    operator: WhereOperator::In,
+                    value: Value::Array(vec![contact.into()]),
+                })
+                .with_order_by(OrderClause {
+                    field: "$ownerId".into(),
+                    ascending: true,
+                })
+                .with_limit(100);
+            let renamed = Document::V0(DocumentV0 {
+                id: Identifier::from([0x73; 32]),
+                owner_id: contact,
+                revision: Some(2),
+                properties: [("displayName".into(), Value::Text("Bobby".into()))].into(),
+                ..Default::default()
+            });
+            let mut sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_network(key_wallet::Network::Testnet)
+                .with_version(PlatformVersion::latest())
+                .build()
+                .unwrap();
+            sdk.mock()
+                .expect_fetch_many::<Identifier, Document, _, Documents>(
+                    query,
+                    Some([(renamed.id(), Some(renamed))].into()),
+                )
                 .await
-                .get_wallet_info(&wallet_id)
+                .unwrap()
+                .set_response_height(answer_height);
+
+            let (wm, wallet_id, generation, _) = crate::test_support::funded_wallet_manager(
+                key_wallet::account::StandardAccountType::BIP44Account,
+            )
+            .await;
+            let recording = Arc::new(RecordingPersister::new());
+            let persister: Arc<dyn crate::changeset::PlatformWalletPersistence> = recording.clone();
+            {
+                let mut guard = wm.write().await;
+                let manager = &mut guard
+                    .get_wallet_info_mut(&wallet_id)
+                    .unwrap()
+                    .identity_manager;
+                manager
+                    .add_identity(
+                        Identity::V0(IdentityV0 {
+                            id: owner,
+                            public_keys: Default::default(),
+                            balance: 0,
+                            revision: 0,
+                        }),
+                        0,
+                        wallet_id,
+                        &crate::wallet::persister::WalletPersister::new(
+                            wallet_id,
+                            persister.clone(),
+                        ),
+                    )
+                    .unwrap();
+                let managed = manager.managed_identity_mut(&owner).unwrap();
+                let request = |sender, recipient| {
+                    ContactRequest::new(sender, recipient, 0, 0, 0, vec![7u8; 96], 100, 1)
+                };
+                managed.add_established_contact(EstablishedContact::new(
+                    contact,
+                    request(owner, contact),
+                    request(contact, owner),
+                ));
+                let (cache, heights, _) = managed.dashpay_contact_profile_sync_mut();
+                cache.insert(contact, cached);
+                if let Some(height) = cached_height {
+                    heights.insert(contact, height);
+                }
+            }
+            let spv = Arc::new(crate::spv::SpvRuntime::new(
+                wm.clone(),
+                Arc::new(crate::events::PlatformEventManager::new(vec![])),
+            ));
+            let wallet = crate::PlatformWallet::new(
+                Arc::new(sdk),
+                wallet_id,
+                wm.clone(),
+                generation,
+                Arc::new(tokio::sync::Notify::new()),
+                persister,
+                Arc::new(crate::broadcaster::SpvBroadcaster::new(spv)),
+                Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                crate::changeset::DurableCursors::default(),
+            );
+            Self {
+                wallet,
+                wm,
+                wallet_id,
+                owner,
+                contact,
+                recording,
+            }
+        }
+
+        async fn sweep(&self) -> u32 {
+            self.wallet
+                .identity()
+                .dashpay()
+                .sync_contact_profiles()
+                .await
+                .unwrap()
+        }
+
+        /// The cached profile and whether a durable store is still owed.
+        async fn cached(&self) -> (Option<DashPayProfile>, bool) {
+            let manager = self.wm.read().await;
+            let dashpay = manager
+                .get_wallet_info(&self.wallet_id)
                 .unwrap()
                 .identity_manager
-                .managed_identity(&owner)
+                .managed_identity(&self.owner)
                 .unwrap()
-                .dashpay()
-                .contact_profiles[&contact]
-                .profile
-                .clone()
+                .dashpay();
+            (
+                dashpay.contact_profiles[&self.contact].profile.clone(),
+                dashpay.contact_profiles_unsettled,
+            )
+        }
+
+        fn stores(&self) -> usize {
+            self.recording.stored().len()
+        }
+    }
+
+    fn stale(name: &str) -> ContactProfileEntry {
+        ContactProfileEntry {
+            profile: Some(named(name)),
+            checked_at_ms: crate::util::now_ms() - CONTACT_PROFILE_REFRESH_MS,
+        }
+    }
+
+    /// A contact checked within the window is not refetched; one checked a
+    /// window ago is, and its rename is stored once; a sweep with nothing
+    /// changed and nothing owed stores nothing.
+    #[tokio::test]
+    async fn should_refetch_a_contact_once_per_window_and_store_only_a_change() {
+        let fresh = ContactProfileEntry {
+            profile: Some(named("Bob")),
+            checked_at_ms: crate::util::now_ms(),
         };
+        let within = ContactSweep::new(fresh, None, 0).await;
+        assert_eq!(within.sweep().await, 0, "checked within the window");
+        assert_eq!(within.cached().await, (Some(named("Bob")), false));
 
-        let stores_before = recording.stored().len();
-        recording.fail_next_store(PersistenceErrorKind::Transient);
-        let refused = wallet.identity().dashpay().sync_contact_profiles().await;
-        assert_eq!(refused.unwrap(), 0, "a refused store changes nothing");
-        assert_eq!(
-            cached().await,
-            Some(named("Bob")),
-            "the cache stays as persisted"
-        );
-        assert_eq!(recording.stored().len(), stores_before + 1);
+        let due = ContactSweep::new(stale("Bob"), None, 0).await;
+        let before = due.stores();
+        assert_eq!(due.sweep().await, 1, "a window ago => refetched");
+        assert_eq!(due.cached().await, (Some(named("Bobby")), false));
+        assert_eq!(due.stores(), before + 1, "the rename is stored");
+        assert_eq!(due.sweep().await, 0);
+        assert_eq!(due.stores(), before + 1, "nothing changed, nothing owed");
+    }
 
-        let changed = wallet.identity().dashpay().sync_contact_profiles().await;
-        assert_eq!(changed.unwrap(), 1, "the just-checked contact is refetched");
-        assert_eq!(cached().await, Some(named("Bobby")));
-        assert_eq!(
-            recording.stored().len(),
-            stores_before + 2,
-            "the rename is stored again"
-        );
+    /// A refused store, and a store whose flush fails, leave the change in
+    /// memory and owed: the next sweep stores a fresh snapshot again though
+    /// nothing is refetched or changed, until one is confirmed durable.
+    #[tokio::test]
+    async fn should_store_contact_profiles_again_until_a_store_is_durable() {
+        use crate::changeset::PersistenceErrorKind;
 
-        let unchanged = wallet.identity().dashpay().sync_contact_profiles().await;
-        assert_eq!(unchanged.unwrap(), 0);
-        assert_eq!(
-            recording.stored().len(),
-            stores_before + 2,
-            "a sweep that changes no profile stores nothing"
-        );
+        for fail in [
+            crate::test_support::RecordingPersister::fail_next_store,
+            crate::test_support::RecordingPersister::fail_next_write,
+        ] {
+            let sweep = ContactSweep::new(stale("Bob"), None, 0).await;
+            let before = sweep.stores();
+            fail(&sweep.recording, PersistenceErrorKind::Transient);
+            assert_eq!(sweep.sweep().await, 1);
+            assert_eq!(sweep.cached().await, (Some(named("Bobby")), true), "owed");
+            assert_eq!(sweep.stores(), before + 1);
+
+            assert_eq!(
+                sweep.sweep().await,
+                0,
+                "nothing refetched within the window"
+            );
+            assert_eq!(
+                sweep.cached().await,
+                (Some(named("Bobby")), false),
+                "settled"
+            );
+            assert_eq!(sweep.stores(), before + 2, "stored again");
+
+            assert_eq!(sweep.sweep().await, 0);
+            assert_eq!(sweep.stores(), before + 2, "nothing owed");
+        }
+    }
+
+    /// An answer proved below the cached profile's proof does not revert it.
+    #[tokio::test]
+    async fn should_keep_a_contact_profile_over_an_older_proof() {
+        let sweep = ContactSweep::new(stale("Bob"), Some(10), 9).await;
+        let before = sweep.stores();
+        assert_eq!(sweep.sweep().await, 0);
+        assert_eq!(sweep.cached().await, (Some(named("Bob")), false));
+        assert_eq!(sweep.stores(), before);
     }
 
     /// Full-replace + persist-on-change: a new id changes; the same profile

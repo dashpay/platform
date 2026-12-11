@@ -67,9 +67,14 @@ impl IdentityManager {
             existing
                 .dashpay_payments_mut()
                 .extend(entry.dashpay_payments);
-            existing
-                .dashpay_contact_profiles_mut()
-                .extend(entry.contact_profiles);
+            // A persisted entry replaces a cached profile together with its
+            // proof-height watermark: the height of what it carries is not
+            // known, so a later sweep takes the next answer for that contact.
+            let (cache, heights, _) = existing.dashpay_contact_profile_sync_mut();
+            for contact_id in entry.contact_profiles.keys() {
+                heights.remove(contact_id);
+            }
+            cache.extend(entry.contact_profiles);
             // Ignored senders: union (un-ignore is carried by an explicit
             // `ContactChangeSet::unignored` removal, applied separately).
             for sender in entry.ignored_senders {
@@ -251,5 +256,42 @@ mod tests {
             .expect("identity must exist")
             .contested_dpns_names
             .is_empty());
+    }
+
+    /// A persisted entry that replaces a cached contact profile drops that
+    /// contact's proof-height watermark and keeps the others'.
+    #[test]
+    fn should_drop_the_proof_height_of_a_contact_profile_replaced_from_persistence() {
+        use crate::wallet::identity::{ContactProfileEntry, DashPayProfile};
+
+        let id = Identifier::from([0x53; 32]);
+        let replaced = Identifier::from([0x54; 32]);
+        let kept = Identifier::from([0x55; 32]);
+        let mut manager = IdentityManager::default();
+        manager.apply_identity_entry(entry(id, &[]));
+        let (_, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        heights.insert(replaced, 10);
+        heights.insert(kept, 11);
+
+        let mut persisted = entry(id, &[]);
+        persisted.contact_profiles.insert(
+            replaced,
+            ContactProfileEntry {
+                profile: Some(DashPayProfile::default()),
+                checked_at_ms: 1,
+            },
+        );
+        manager.apply_identity_entry(persisted);
+
+        let (cache, heights, _) = manager
+            .locate_mut(&id)
+            .expect("identity must exist")
+            .dashpay_contact_profile_sync_mut();
+        assert!(cache.contains_key(&replaced));
+        assert_eq!(heights.get(&replaced), None);
+        assert_eq!(heights.get(&kept), Some(&11));
     }
 }

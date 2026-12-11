@@ -161,6 +161,39 @@ impl Sdk {
         Ok(profiles)
     }
 
+    /// [`Self::get_profiles`] with an answer for every owner in `owner_ids`:
+    /// the owner's `profile` document, or `None` when the proof shows it has
+    /// none, together with the block height of the proof that answered for
+    /// it. A caller that refreshes a cache can refuse a proof older than the
+    /// one it holds, since successive requests may reach nodes at different
+    /// heights.
+    pub async fn get_profiles_with_heights(
+        &self,
+        dashpay_contract: &Arc<DataContract>,
+        owner_ids: &[Identifier],
+    ) -> Result<BTreeMap<Identifier, (Option<Document>, u64)>, Error> {
+        self.ensure_dashpay_contract(dashpay_contract)?;
+        ensure_unique_owners(owner_ids)?;
+        let mut profiles = BTreeMap::new();
+        for chunk in owner_ids.chunks(MAX_PROFILE_OWNERS_PER_QUERY) {
+            let (documents, metadata) = Document::fetch_many_with_metadata(
+                self,
+                profiles_query(dashpay_contract, chunk)?,
+                None,
+            )
+            .await?;
+            let mut found: BTreeMap<Identifier, Document> = documents
+                .into_values()
+                .flatten()
+                .map(|document| (document.owner_id(), document))
+                .collect();
+            for owner_id in chunk {
+                profiles.insert(*owner_id, (found.remove(owner_id), metadata.height));
+            }
+        }
+        Ok(profiles)
+    }
+
     /// Create the profile document of `owner_id` from `fields`.
     ///
     /// `signing_key` must be a HIGH or CRITICAL authentication key of the
@@ -1197,6 +1230,50 @@ mod tests {
                 profiles.keys().copied().collect::<Vec<_>>(),
                 vec![owner(0), owner(100), owner(200)]
             );
+        }
+
+        /// Every requested owner gets an answer with the height of the proof of
+        /// its chunk: a found profile, or `None` for an owner without one.
+        #[tokio::test]
+        async fn should_answer_every_owner_with_the_height_of_its_chunk() {
+            let contract = Arc::new(dashpay_contract());
+            let owners: Vec<Identifier> = (0..150).map(owner).collect();
+            let mut sdk = Sdk::new_mock();
+
+            for (chunk, height) in owners.chunks(MAX_PROFILE_OWNERS_PER_QUERY).zip([7u64, 9]) {
+                let first = chunk[0];
+                let document = profile_document(
+                    Identifier::new([first.to_buffer()[7]; 32]),
+                    first,
+                    existing_full(),
+                    Some(1),
+                );
+                let answer = Documents::from([(document.id(), Some(document))]);
+                let query = profiles_query(&contract, chunk).unwrap();
+                sdk.mock()
+                    .expect_fetch_many::<Identifier, Document, _, Documents>(
+                        query.clone(),
+                        Some(answer),
+                    )
+                    .await
+                    .expect("chunk expectation")
+                    .set_response_height_for_many::<Identifier, Document, _, Documents>(
+                        query, height,
+                    );
+            }
+
+            let profiles = sdk
+                .get_profiles_with_heights(&contract, &owners)
+                .await
+                .unwrap();
+
+            assert_eq!(profiles.len(), 150);
+            assert!(profiles[&owner(0)].0.is_some());
+            assert_eq!(profiles[&owner(0)].1, 7);
+            assert_eq!(profiles[&owner(1)], (None, 7));
+            assert!(profiles[&owner(100)].0.is_some());
+            assert_eq!(profiles[&owner(100)].1, 9);
+            assert_eq!(profiles[&owner(149)], (None, 9));
         }
 
         /// A contract that is not the DashPay system contract is refused before
