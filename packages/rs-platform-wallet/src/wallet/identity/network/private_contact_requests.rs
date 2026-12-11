@@ -2799,6 +2799,7 @@ mod tests {
 
     use super::super::contact_info::contact_info_docs_query;
     use super::super::contact_requests::sent_contact_request_query;
+    use super::super::contact_requests::ChannelFaultRequest;
     use super::super::contact_shielded_address::test_hooks::give_every_contact;
     use super::*;
     use crate::changeset::{
@@ -8046,6 +8047,11 @@ mod tests {
                 .add_incoming_contact_request(public_request(&bob, &alice, 0), &iw.persister)
                 .expect("incoming request");
         }
+        let incoming = public_request(&bob, &alice, 0);
+        let raised_for = ChannelFaultRequest {
+            encrypted_public_key: &incoming.encrypted_public_key,
+            key_exchange_id: incoming.key_exchange_id,
+        };
         let broken = |wallet: Arc<PlatformWallet>| async move {
             managed(&wallet, ALICE, |managed| {
                 managed
@@ -8059,7 +8065,7 @@ mod tests {
         };
 
         stale
-            .mark_contact_channel_broken(&alice.id(), &bob.id())
+            .mark_contact_channel_broken(&alice.id(), &bob.id(), raised_for)
             .await;
         assert!(
             !broken(Arc::clone(&again)).await,
@@ -8069,9 +8075,97 @@ mod tests {
         again
             .identity()
             .dashpay()
-            .mark_contact_channel_broken(&alice.id(), &bob.id())
+            .mark_contact_channel_broken(&alice.id(), &bob.id(), raised_for)
             .await;
         assert!(broken(again).await, "broken by its own handle");
+    }
+
+    /// A fault found on a request the contact has since replaced (a late
+    /// failure opening an old key exchange, after a newer request was
+    /// installed and built) does not mark the newer request's channel broken.
+    /// A fault found on the current request does.
+    #[tokio::test]
+    async fn should_break_no_channel_for_a_fault_of_a_replaced_request() {
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let manager = manager_on(RecordingPersistence::attesting(
+            PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
+        ))
+        .await;
+        let wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
+        let wallet_id = wallet.wallet_id();
+        let old = {
+            let mut request = public_request(&bob, &alice, 0);
+            request.key_exchange_id = Some(Identifier::from([0x41; 32]));
+            request
+        };
+        let newer = {
+            let mut request = public_request(&bob, &alice, 1);
+            request.encrypted_public_key = vec![8; 96];
+            request.key_exchange_id = Some(Identifier::from([0x42; 32]));
+            request
+        };
+        {
+            let iw = wallet.identity();
+            let mut wm = iw.wallet_manager.write().await;
+            let managed = wm
+                .get_wallet_info_mut(&wallet_id)
+                .expect("wallet info")
+                .identity_manager
+                .managed_identity_mut(&alice.id())
+                .expect("Alice");
+            managed
+                .add_sent_contact_request(public_request(&alice, &bob, 0), &iw.persister)
+                .expect("sent request");
+            managed
+                .add_incoming_contact_request(old.clone(), &iw.persister)
+                .expect("incoming request");
+            // The contact replaced its request while a drain of the old one
+            // was still opening the old exchange
+            managed
+                .established_contact_mut(&bob.id())
+                .expect("established")
+                .incoming_request = newer.clone();
+        }
+        let broken = || async {
+            managed(&wallet, ALICE, |managed| {
+                managed
+                    .dashpay()
+                    .established_contacts()
+                    .get(&Identifier::from(BOB))
+                    .expect("established")
+                    .payment_channel_broken
+            })
+            .await
+        };
+        let dashpay = wallet.identity().dashpay();
+
+        dashpay
+            .mark_contact_channel_broken(
+                &alice.id(),
+                &bob.id(),
+                ChannelFaultRequest {
+                    encrypted_public_key: &old.encrypted_public_key,
+                    key_exchange_id: old.key_exchange_id,
+                },
+            )
+            .await;
+        assert!(!broken().await, "the old request's fault is dropped");
+
+        dashpay
+            .mark_contact_channel_broken(
+                &alice.id(),
+                &bob.id(),
+                ChannelFaultRequest {
+                    encrypted_public_key: &newer.encrypted_public_key,
+                    key_exchange_id: newer.key_exchange_id,
+                },
+            )
+            .await;
+        assert!(
+            broken().await,
+            "the current request's fault marks it broken"
+        );
     }
 
     /// A handle taken before its wallet was removed and created again under

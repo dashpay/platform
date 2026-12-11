@@ -11,6 +11,7 @@ use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{AccountRegistrationEntry, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::manager::managed_account_derives_from;
 use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
 use crate::wallet::identity::types::dashpay::payment::DashpayAddressMatch;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
@@ -747,14 +748,38 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // A rebuild from the xpub a torn-down account was built from takes that account
         // back, address pool and records included: a fresh pool would hand out an address
         // already paid or handed out again. Read here and forgotten once the round is stored.
-        let managed = info
+        //
+        // Only a pool whose every address `contact_xpub` derives is taken back, checked by
+        // deriving each one: the tag the retired account carries is the xpub of the account
+        // it was torn down from, and a pool restored from a store that kept rows of an
+        // earlier xpub beside it (a host without the pool reset) holds addresses the contact
+        // no longer watches. Such a pool is dropped and a fresh one built.
+        let derives =
+            key_wallet::Account::from_xpub(None, account_type, contact_xpub, wallet.network).ok();
+        let managed = match info
             .identity_manager
             .managed_identity(our_identity_id)
             .and_then(|identity| {
                 identity.retired_external_account(&contact_identity_id, &contact_xpub)
-            })
-            .cloned()
-            .unwrap_or(managed);
+            }) {
+            Some(retired)
+                if derives
+                    .as_ref()
+                    .is_some_and(|account| managed_account_derives_from(retired, account)) =>
+            {
+                retired.clone()
+            }
+            Some(_) => {
+                tracing::warn!(
+                    our_identity = %our_identity_id,
+                    contact = %contact_identity_id,
+                    "the retired outbound pool holds addresses the contact's xpub does not \
+                     derive; building a fresh pool"
+                );
+                managed
+            }
+            None => managed,
+        };
 
         // Persist the registration BEFORE the in-memory inserts (same
         // rationale as `register_contact_account`): without this round
