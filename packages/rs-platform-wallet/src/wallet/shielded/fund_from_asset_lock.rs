@@ -47,10 +47,7 @@ use dpp::balances::credits::CREDITS_PER_DUFF;
 use dpp::fee::Credits;
 use dpp::prelude::AssetLockProof;
 use dpp::shielded::builder::{OrchardProver, ProvedShieldFromAssetLockBundle};
-use dpp::shielded::{
-    compute_minimum_shielded_fee, max_shield_from_asset_lock_actions,
-    max_shielded_actions_per_transition,
-};
+use dpp::shielded::max_shield_from_asset_lock_actions;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
 use dpp::state_transition::StateTransitionType;
 use dpp::version::PlatformVersion;
@@ -75,44 +72,10 @@ use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::PlatformWallet;
 use crate::PlatformWalletError;
 
-/// On-wire Orchard action count for a `ShieldFromAssetLock` bundle with
-/// `dummy_outputs` anonymity-set fillers appended after the single real
-/// output.
-///
-/// `build_output_only_bundle` configures Orchard's
-/// `BundleType::Transactional { flags: SPENDS_DISABLED, bundle_required: false }`.
-/// For `1 + dummy_outputs` outputs and zero spends, Orchard's `num_actions`
-/// is `max(1 + dummy_outputs, MIN_ACTIONS)` where `MIN_ACTIONS == 2`. Consensus
-/// prices the flat shielded fee from the on-wire `actions.len()`
-/// (`transform_into_action` Step 3b), so the wallet's fee reservation MUST be
-/// computed from this exact count or the transition is rejected — see the
-/// `validate_structure` / `transform_into_action` checks in rs-dpp / rs-drive-abci.
-///
-/// With `dummy_outputs == 0` this returns `2`, the historical single-output count.
-pub(crate) fn shield_from_asset_lock_num_actions(dummy_outputs: usize) -> usize {
-    dummy_outputs.saturating_add(1).max(2)
-}
-
-/// Refuse a `ShieldFromAssetLock` batch of `num_actions` that no proof can carry: above
-/// [`max_shielded_actions_per_transition`] even the ChainLock proof's transition exceeds
-/// `max_state_transition_size`, or, from protocol version 16, the bundle exceeds
-/// `max_shielded_transition_actions`. The batch is never shrunk to fit (that would change the
-/// fee and the payout); it is refused before any Core funds are committed or any proof is
-/// awaited.
-pub(crate) fn ensure_shield_batch_fits(
-    num_actions: usize,
-    platform_version: &dpp::version::PlatformVersion,
-) -> Result<(), PlatformWalletError> {
-    let max_actions = max_shielded_actions_per_transition(platform_version);
-    if num_actions > usize::from(max_actions) {
-        return Err(PlatformWalletError::ShieldedBuildError(format!(
-            "a ShieldFromAssetLock of {num_actions} actions does not fit one transition at \
-             protocol version {} (at most {max_actions}); request fewer anonymity fillers",
-            platform_version.protocol_version
-        )));
-    }
-    Ok(())
-}
+use crate::wallet::asset_lock::drain_lock_floor;
+pub(crate) use crate::wallet::asset_lock::{
+    ensure_shield_batch_fits, shield_from_asset_lock_num_actions,
+};
 
 /// What the funded phase of [`PlatformWallet::shielded_fund_from_asset_lock`]
 /// hands to the bookkeeping that follows Platform's acceptance.
@@ -1029,32 +992,7 @@ impl PlatformWallet {
         num_actions: usize,
         platform_version: &PlatformVersion,
     ) -> Result<Credits, PlatformWalletError> {
-        // No fee is quoted for a batch consensus would reject (the wallet-drain preview).
-        ensure_shield_batch_fits(num_actions, platform_version)?;
-        let albc_duffs = platform_version
-            .dpp
-            .state_transitions
-            .identities
-            .asset_locks
-            .required_asset_lock_duff_balance_for_processing_start_for_address_funding;
-        let albc = albc_duffs.checked_mul(CREDITS_PER_DUFF).ok_or_else(|| {
-            PlatformWalletError::ShieldedBuildError(format!(
-                "asset_lock_base_cost constant overflowed credits conversion \
-                 ({albc_duffs} duffs * {CREDITS_PER_DUFF} credits/duff > u64::MAX)"
-            ))
-        })?;
-        let shielded_fee =
-            compute_minimum_shielded_fee(num_actions, platform_version).map_err(|e| {
-                PlatformWalletError::ShieldedBuildError(format!(
-                    "failed to compute minimum shielded fee for ShieldFromAssetLock: {e}"
-                ))
-            })?;
-        shielded_fee.checked_add(albc).ok_or_else(|| {
-            PlatformWalletError::ShieldedBuildError(format!(
-                "ShieldFromAssetLock pool fee overflowed credits conversion \
-                 (shielded_fee {shielded_fee} + asset_lock_base_cost {albc} > u64::MAX)"
-            ))
-        })
+        crate::wallet::asset_lock::shield_from_asset_lock_pool_fee(num_actions, platform_version)
     }
 
     /// Record a confirmed `ShieldFromAssetLock` (Type 18) activity entry
@@ -1425,15 +1363,6 @@ fn instant_proof_cannot_carry_batch(
     matches!(proof, AssetLockProof::Instant(_))
         && usize::from(max_shield_from_asset_lock_actions(platform_version, proof))
             < shield_from_asset_lock_num_actions(dummy_outputs)
-}
-
-/// Returns the lock-value floor of a drain: the smallest whole-duff value above
-/// the pool fee, or the caller's minimum when that is higher. A caller passes
-/// the lock value it showed the user, so a drain that would deliver less is
-/// refused before broadcast.
-fn drain_lock_floor(caller_minimum: Option<u64>, pool_fee_credits: u64) -> u64 {
-    let pool_floor = pool_fee_credits / CREDITS_PER_DUFF + 1;
-    caller_minimum.map_or(pool_floor, |minimum| minimum.max(pool_floor))
 }
 
 /// `lock_value − pool_fee`, the amount a single-recipient
