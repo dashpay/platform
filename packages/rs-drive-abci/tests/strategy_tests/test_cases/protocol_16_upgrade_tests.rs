@@ -952,7 +952,7 @@ mod tests {
 
             // Every contract is rewritten to its definitions, the contract it was, and the
             // documents under it are untouched. One contract is added: the key exchange
-            // contract (v16 note 24), stored as its definitions like the others; the token
+            // contract (v16 note 25), stored as its definitions like the others; the token
             // market contract comes with protocol version 17. One contract is replaced:
             // DashPay is its v4 from this version (v16 note 22), so the version it is stored
             // with (key 2) changes with it, and its documents do not

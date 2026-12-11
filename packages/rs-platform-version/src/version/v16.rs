@@ -279,7 +279,8 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///      is held to the 65,000 bytes of `max_serialized_size`, refused with
 ///      `DataContractMaxSerializedSizeExceededError` (10285) where the transition's size
 ///      refused it before. A private document create appends 13 entries of 4,096 bytes where
-///      2 fit, its 16 only when they are smaller.
+///      2 fit, its 16 only when they are smaller; from this version an entry may take 16,384
+///      bytes (note 24), and three of those fit.
 ///      A document, a token price schedule and the other containers a transition carries
 ///      whole have no count of their own and grow with the transition.
 ///    - There is no per-byte fee for a transition itself: what is stored is paid per byte
@@ -760,7 +761,25 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       one happens in clients, outside consensus.
 ///     - It is not a key type of platform addresses (note 12): it signs nothing.
 ///
-/// 24. **The key exchange contract**: a system contract in which two identities establish one
+/// 24. **Private document entries of up to 16,384 bytes**: a private document type may declare
+///     entries of up to 16,384 bytes (`max_private_document_entry_size`, `SYSTEM_LIMITS_V6`),
+///     four times the 4,096 of protocol version 15, so that one entry can hold an
+///     ML_KEM_768_ECDH_P384 ciphertext (1,137 bytes, note 23) and a post-quantum signature (an
+///     ML_DSA_65 signature is 3,309 bytes) beside its payload and its envelope.
+///     - Registration refuses a type declaring a larger `entrySize` as it refused one above
+///       4,096 (`InvalidContractStructure`), and the basic structure of a
+///       `PrivateDocumentCreateFromShieldedPool` refuses a larger entry
+///       (`InvalidPrivateDocumentEntrySizeError`, 10427). Protocol version 15 keeps 4,096.
+///     - A type keeps the `entrySize` it was registered with: an update cannot change it.
+///     - A store of 16,384-byte entries keeps 32 of them to a chunk (chunk power 5), within the
+///       store limits protocol version 15 set. Drive stores each entry after a 16-byte header,
+///       and GroveDB takes a stored entry of up to 65,535 bytes.
+///     - No fee number changes. Each entry pays its bytes at the storage rate and the flat
+///       entry fee of `fee_version.private_document`, and the fixed fee of a create covers
+///       what its operations meter at every entry size up to 16,384.
+///     - A transition of 65,535 bytes (note 9) carries three entries of 16,384 bytes.
+///
+/// 25. **The key exchange contract**: a system contract in which two identities establish one
 ///     secret, for any application to use from its own documents
 ///     (`SystemDataContract::KeyExchange`, `KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION`).
 ///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5`'s `key_exchange: 1` selects its schema: it is
@@ -805,7 +824,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transitions: STATE_TRANSITION_VERSIONS_V6, // changed: deprecated_output_address_types Some(0) refuses a P2pkh or a P2sh address a transition credits (note 13)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22); the key exchange contract (note 24)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22); the key exchange contract (note 25)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24)
     ..PLATFORM_V15
 };
