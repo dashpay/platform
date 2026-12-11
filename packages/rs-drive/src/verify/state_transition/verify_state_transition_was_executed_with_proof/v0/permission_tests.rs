@@ -181,6 +181,16 @@ impl Fixture {
         transition: &StateTransition,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
+        self.verify_made_at(transition, platform_version, platform_version)
+    }
+
+    /// The prover's proof of `transition`, taken as made at `producer` and verified at `caller`.
+    fn verify_made_at(
+        &self,
+        transition: &StateTransition,
+        producer: &PlatformVersion,
+        caller: &PlatformVersion,
+    ) -> Result<(RootHash, StateTransitionProofOutcome), Error> {
         let proof = self
             .drive
             .prove_state_transition(transition, None, PlatformVersion::latest())
@@ -189,26 +199,28 @@ impl Fixture {
             .expect("expected proof bytes");
         let contract = Arc::new(self.contract.clone());
         let known_contracts: &ContractLookupFn = &|_| Ok(Some(contract.clone()));
-        Drive::verify_state_transition_was_executed_with_proof(
+        Drive::verify_state_transition_was_executed_with_proof_for_query_version(
             transition,
             &BlockInfo::default(),
             &proof,
             known_contracts,
-            platform_version,
+            producer,
+            caller,
         )
     }
-}
 
-/// `PlatformVersion::latest()` with verifier generation `generation`.
-fn with_verifier(generation: u16) -> PlatformVersion {
-    let mut version = PlatformVersion::latest().clone();
-    version
-        .drive
-        .methods
-        .verify
-        .state_transition
-        .verify_state_transition_was_executed_with_proof = generation;
-    version
+    fn reprice_by(&self, signer: Identifier, price: Credits) -> StateTransition {
+        self.batch(
+            signer,
+            DocumentTransition::UpdatePrice(DocumentUpdatePriceTransition::V0(
+                DocumentUpdatePriceTransitionV0 {
+                    base: self.base(),
+                    revision: 2,
+                    price,
+                },
+            )),
+        )
+    }
 }
 
 /// A grantee's replace of a document it does not own, which kept the listing, verifies: the
@@ -245,8 +257,6 @@ fn should_verify_a_grantees_replace_by_the_proved_owner_and_price() {
             PlatformVersion::latest()
         )
         .is_ok());
-    // Generation 1 expects the signer to own the document, and no listing
-    assert!(fixture.verify(&replace, &with_verifier(1)).is_err());
 }
 
 /// The owner and the price are all a replace on a type with permissions takes from the proof:
@@ -326,4 +336,32 @@ fn should_keep_checking_transfers_price_updates_and_purchases() {
         .verify(&reprice, PlatformVersion::latest())
         .expect("the price update verifies");
     assert!(!outcome.is_execution_proved());
+}
+
+/// A proof is read by the write rules of the protocol version that made it, which the caller's
+/// own verifier generation cannot strengthen: a caller at protocol version 15 learns from a
+/// proof made at 16 only the state a replace or a price update leaves on a type with
+/// permissions, as the generation of 16 reports it. Where neither version writes in the
+/// owner's name, the signer is still expected to own what it replaces.
+#[test]
+fn should_verify_a_proof_by_the_write_rules_of_the_version_that_made_it() {
+    let fixture = fixture();
+    let caller = PlatformVersion::get(15).expect("expected protocol version 15");
+    let replace = fixture.replace_by(fixture.grantee.id());
+    for (name, transition) in [
+        ("replace", replace.clone()),
+        (
+            "price update",
+            fixture.reprice_by(fixture.owner.id(), LISTED_PRICE),
+        ),
+    ] {
+        let (_, outcome) = fixture
+            .verify_made_at(&transition, PlatformVersion::latest(), caller)
+            .unwrap_or_else(|error| panic!("{name}: expected the proof to verify, got {error:?}"));
+        assert!(
+            !outcome.is_execution_proved(),
+            "{name}: a proof made at protocol version 16 proves the affected state: {outcome:?}"
+        );
+    }
+    assert!(fixture.verify_made_at(&replace, caller, caller).is_err());
 }
