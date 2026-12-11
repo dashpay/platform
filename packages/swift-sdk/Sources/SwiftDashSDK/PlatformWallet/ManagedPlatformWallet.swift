@@ -6668,10 +6668,10 @@ extension ManagedPlatformWallet {
     ///   finds it only after the rescan), so it is no reason to build a new
     ///   lock. Only `transactionBroadcastRejected` licenses a new call.
     ///
-    /// The outpoint reaches `onAssetLockBuilt` only when the native call returns, after the broadcast and the
-    /// Platform submit: a process that dies during the call never gets it, although the lock may be on the network
-    /// or already used. So on every launch, before offering a new top-up, list the tracked locks and resume one
-    /// that records an `identityRecipient`.
+    /// The outpoint reaches `onAssetLockBuilt` only when the native call returns, whatever the outcome: a process
+    /// that dies during the call never gets it, although the lock may already be on the network or used. So on
+    /// every launch, before offering a new top-up, list the tracked locks and resume every one that records an
+    /// `identityRecipient` and is not consumed.
     ///
     /// The native call runs to completion even if the calling task is
     /// cancelled, and its outcome is still delivered.

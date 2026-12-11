@@ -165,7 +165,9 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
                     if recorded == assigned {
                         XCTAssertNoThrow(try handler.persistAssetLockIdentityRecipient(
                             walletId: walletId, outPoint: rawOutPoint, identityId: assigned))
-                        _ = handler.endChangeset(walletId: walletId, success: true)
+                        XCTAssertTrue(handler.endChangeset(walletId: walletId, success: true))
+                        XCTAssertEqual(try handler.loadCachedAssetLocks(walletId: walletId).first?.statusRaw, terminal,
+                                       "the row stays terminal")
                     } else {
                         XCTAssertThrowsError(try handler.persistAssetLockIdentityRecipient(
                             walletId: walletId, outPoint: rawOutPoint, identityId: assigned))

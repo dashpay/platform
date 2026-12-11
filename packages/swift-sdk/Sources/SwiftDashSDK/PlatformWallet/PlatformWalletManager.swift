@@ -140,7 +140,8 @@ public struct PlatformWalletPersistenceCapabilities: Equatable, Sendable {
     /// a lock a recipient (`assignTopUpRecipient`), together with atomic
     /// changesets and asset-lock funding indices. An assignment arrives in a
     /// round of its own, with no upsert of the row: it is refused for a
-    /// missing or consumed row. Mirrors
+    /// missing row, and for a consumed row unless it repeats the identity the
+    /// row records (as the SQLite store answers `AlreadyRecorded`). Mirrors
     /// `PersistenceCapabilities::ASSET_LOCK_IDENTITY_RECIPIENTS`; Rust only
     /// honours the declaration when both recipient slots, the asset-lock
     /// persist callback and the wallet-list restore pair are wired.
