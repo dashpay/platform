@@ -419,10 +419,6 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// `errorWalletOperation`. Distinct from
     /// `errorShieldedSpendUnconfirmed`, which must NOT be retried.
     case errorShieldedMerkleWitnessUnavailable = 88
-    /// An identity create from the shielded pool did not create its identity
-    /// and can never execute, as proven reads show: every nullifier it
-    /// publishes is spent and the identity is absent. The wallet keeps the notes reserved until a
-    /// scan sees them spent. Do not re-submit.
     /// An unbound identity top-up lock records no identity to pay (it was
     /// rebuilt from the chain, for example after a restore from the seed, or
     /// recovered from a host's record), so no resume pays it. Nothing was
@@ -436,6 +432,10 @@ public enum PlatformWalletResultCode: Int32, Sendable {
     /// Nothing was stored or paid. Assign it again only after telling the
     /// user, with `acknowledgeUnknownConsumption`.
     case errorAssetLockConsumptionUnknown = 90
+    /// An identity create from the shielded pool did not create its identity
+    /// and can never execute, as proven reads show: every nullifier it
+    /// publishes is spent and the identity is absent. The wallet keeps the notes reserved until a
+    /// scan sees them spent. Do not re-submit.
     case errorShieldedIdentityCreateInputsConsumed = 91
     /// A withdrawal of a requested amount from Platform addresses asked for
     /// less than the protocol minimum at its Core fee rate, or for more than

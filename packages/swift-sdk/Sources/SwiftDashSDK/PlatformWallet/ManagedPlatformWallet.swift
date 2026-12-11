@@ -6668,6 +6668,11 @@ extension ManagedPlatformWallet {
     ///   finds it only after the rescan), so it is no reason to build a new
     ///   lock. Only `transactionBroadcastRejected` licenses a new call.
     ///
+    /// The outpoint reaches `onAssetLockBuilt` only when the native call returns, after the broadcast and the
+    /// Platform submit: a process that dies during the call never gets it, although the lock may be on the network
+    /// or already used. So on every launch, before offering a new top-up, list the tracked locks and resume one
+    /// that records an `identityRecipient`.
+    ///
     /// The native call runs to completion even if the calling task is
     /// cancelled, and its outcome is still delivered.
     public func topUpExternalIdentityWithFunding(
@@ -6799,11 +6804,12 @@ extension ManagedPlatformWallet {
     /// a lock already used is `assetLockAlreadyConsumed`, one not tracked is
     /// `assetLockNotTracked`, one that is not an unbound top-up is
     /// `assetLockFundingMismatch`; a failed Platform lookup is
-    /// `identityLookupFailed`. A store that refused the write leaves no
-    /// assignment, and any identity may be assigned again. Other errors do not
-    /// establish that the lock is unassigned (the store may have committed
-    /// before the lock was found swept, consumed or recording another
-    /// identity): read the tracked lock before offering another recipient.
+    /// `identityLookupFailed`. A store that refused the write stored nothing
+    /// of this call, but its backend may already record another recipient.
+    /// No error establishes that the lock is unassigned (the store may have
+    /// committed before the lock was found swept, consumed or recording another
+    /// identity): after any error, read the tracked lock before offering
+    /// another recipient.
     ///
     /// A lock that records no identity was not built with one (it was rebuilt
     /// from the chain or recovered from a host's record), so Platform may

@@ -1359,7 +1359,7 @@
           "sdk": "partial",
           "example_app": "unsupported",
           "restart": "required",
-          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a conflicting value on a consumed row dropped, an assignment refused on a missing or consumed row, fail-closed loads) and the handler attests bit 17; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. No example-app screen yet. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
+          "reason": "SwiftData keeps the identity-recipient sidecar on PersistentAssetLock (immutable, carried through upserts, a conflicting value on a consumed row dropped, an assignment refused on a missing row, on a consumed row unless it repeats the recorded identity, fail-closed loads) and the handler attests bit 18; ManagedPlatformWallet binds the external top-up (built outpoint reported to the caller), the recorded-recipient resume and the assignment, and both tracked-lock lists carry the recipient and the unassigned flag. No example-app screen yet. Remaining gates: a funded testnet run of external top-up, interrupted resume across process death, and assignment."
         },
         "kotlin": {
           "sdk": "unsupported",

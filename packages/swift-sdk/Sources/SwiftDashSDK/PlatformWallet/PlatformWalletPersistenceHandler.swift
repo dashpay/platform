@@ -822,7 +822,9 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
     /// the upsert itself was dropped as stale, so is its recipient.
     ///
     /// Without one it is an assignment: it fills or repeats the recipient of
-    /// an existing row, and is refused on a missing or consumed one.
+    /// an existing row. Repeating the recorded identity succeeds whatever the
+    /// row's status, as the SQLite store answers `AlreadyRecorded`; filling a
+    /// consumed row or naming another identity is refused, as is a missing row.
     func persistAssetLockIdentityRecipient(walletId: Data, outPoint: Data, identityId: Data) throws {
         try onQueue {
             guard inChangeset else { throw AssetLockPersistenceError.requiresChangeset }
@@ -837,6 +839,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                 throw AssetLockPersistenceError.missingRecord
             }
             guard let upsertApplied = assetLockUpsertsInRound[hex] else {
+                if record.identityRecipient == identityId { return }
                 if Self.isTerminalAssetLockStatus(record.statusRaw) {
                     throw AssetLockPersistenceError.assignmentOnConsumedLock
                 }

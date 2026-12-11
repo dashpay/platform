@@ -150,8 +150,9 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
         }
     }
 
-    /// A terminal row is never assigned: not a first recipient, another one,
-    /// nor the one it records. An upsert in an earlier round does not count.
+    /// A terminal row is never given a recipient: not a first one, nor another one. Repeating the one it records
+    /// succeeds and changes nothing, as the SQLite store answers `AlreadyRecorded`. An upsert in an earlier round
+    /// does not count.
     func testShouldRefuseAnAssignmentOnAConsumedRow() throws {
         for terminal in [4, 6] {
             for recorded in [nil, recipient] {
@@ -161,9 +162,15 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
                     try round(handler, status: 1, recipient: recorded)
                     try round(handler, status: terminal)
                     handler.beginChangeset(walletId: walletId)
-                    XCTAssertThrowsError(try handler.persistAssetLockIdentityRecipient(
-                        walletId: walletId, outPoint: rawOutPoint, identityId: assigned))
-                    XCTAssertFalse(handler.endChangeset(walletId: walletId, success: false))
+                    if recorded == assigned {
+                        XCTAssertNoThrow(try handler.persistAssetLockIdentityRecipient(
+                            walletId: walletId, outPoint: rawOutPoint, identityId: assigned))
+                        _ = handler.endChangeset(walletId: walletId, success: true)
+                    } else {
+                        XCTAssertThrowsError(try handler.persistAssetLockIdentityRecipient(
+                            walletId: walletId, outPoint: rawOutPoint, identityId: assigned))
+                        XCTAssertFalse(handler.endChangeset(walletId: walletId, success: false))
+                    }
                     XCTAssertEqual(
                         try handler.loadAssetLockIdentityRecipient(walletId: walletId, outPoint: rawOutPoint),
                         recorded)
@@ -261,7 +268,7 @@ final class AssetLockIdentityRecipientPersistenceTests: XCTestCase {
         }
     }
 
-    func testShouldDeclareIdentityRecipientsAsBit17() {
+    func testShouldDeclareIdentityRecipientsAsBit18() {
         XCTAssertEqual(PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients, 1 << 18)
         XCTAssertEqual(
             PlatformWalletPersistenceCapabilities.assetLockIdentityRecipients,
