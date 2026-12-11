@@ -1140,3 +1140,104 @@ async fn should_refuse_an_unshield_above_the_most_one_transition_moves_out_of_a_
         "got {error:?}"
     );
 }
+
+/// The SDK refuses to send a batch above the size limit of its own version, whatever the
+/// network takes.
+#[test]
+fn should_take_no_more_notes_than_the_sdk_itself_sends() {
+    let latest = PlatformVersion::latest();
+    let activation =
+        PlatformVersion::get(TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION).expect("version 14");
+    let fewer = max_unshield_notes(activation).expect("a limit");
+    assert!(
+        fewer < max_unshield_notes(latest).expect("a limit"),
+        "the largest transition grew since the activation"
+    );
+
+    for max_notes in [max_unshield_notes, max_transfer_notes] {
+        let fewer = max_notes(activation).expect("a limit");
+        assert_eq!(
+            max_sendable_notes(max_notes, activation, Some(latest.protocol_version))
+                .expect("a limit"),
+            fewer,
+            "an SDK pinned below the network sends what its own version allows"
+        );
+        assert_eq!(
+            max_sendable_notes(max_notes, latest, Some(activation.protocol_version))
+                .expect("a limit"),
+            fewer,
+            "an SDK pinned above the network sends what the network takes"
+        );
+        assert_eq!(
+            max_sendable_notes(max_notes, latest, None).expect("a limit"),
+            max_notes(latest).expect("a limit")
+        );
+    }
+}
+
+#[tokio::test]
+async fn should_not_take_back_a_spend_a_sync_took_to_send_again() {
+    let store = TestTables::new();
+    let marker = open_spend(&store).await;
+    let spend = records(&store).await.remove(0);
+
+    let claimed = on(&store, |conn| claim_rebroadcast(conn, &spend)).await;
+    assert!(claimed, "a record with sendings left is claimed");
+    let dropped = on(&store, |conn| {
+        forget_unclaimed_spend(conn, spender().subwallet(), spender().token_id(), marker)
+    })
+    .await;
+
+    assert!(
+        !dropped,
+        "its bytes may be on their way: it is not reported as not sent"
+    );
+    assert_eq!(records(&store).await.len(), 1);
+    assert_eq!(held_notes(&store).await, 1);
+}
+
+#[tokio::test]
+async fn should_send_nothing_again_for_a_spend_that_was_taken_back() {
+    let store = TestTables::new();
+    let marker = open_spend(&store).await;
+    // A sync read the record, then the spend that wrote it took it back as never delivered.
+    let spend = records(&store).await.remove(0);
+    let dropped = on(&store, |conn| {
+        forget_unclaimed_spend(conn, spender().subwallet(), spender().token_id(), marker)
+    })
+    .await;
+    assert!(dropped, "an unclaimed record is taken back");
+
+    let claimed = on(&store, |conn| claim_rebroadcast(conn, &spend)).await;
+
+    assert!(!claimed, "nothing is sent for a record that is gone");
+    assert!(records(&store).await.is_empty());
+}
+
+#[tokio::test]
+async fn should_not_count_a_sending_that_never_left_the_wallet() {
+    let store = TestTables::new();
+    open_spend(&store).await;
+    let spend = records(&store).await.remove(0);
+
+    for _ in 0..MAX_REBROADCASTS + 2 {
+        rebroadcast(&Arc::new(sdk_without_addresses()), &store, &spend)
+            .await
+            .expect("tried");
+    }
+    assert_eq!(
+        records(&store).await[0].rebroadcasts,
+        0,
+        "nothing was sent: every try is still there once a node can be reached"
+    );
+
+    let (refusing, _port) = sdk_refusing_connections();
+    rebroadcast(&Arc::new(refusing), &store, &spend)
+        .await
+        .expect("tried");
+    assert_eq!(
+        records(&store).await[0].rebroadcasts,
+        1,
+        "a sending that may have reached a node is one of the bounded tries"
+    );
+}

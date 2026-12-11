@@ -5979,7 +5979,7 @@
           "sdk": "partial",
           "example_app": "partial",
           "restart": "required",
-          "reason": "PlatformWalletManager.shieldedTokenUnshieldFromIdentity wraps the FFI entry point and passes the recipient identity and the amount to Rust as given. The platform-wallet operation (wallet/shielded/token_pool_identity_spend.rs) runs the steps the identity-paid transfer runs (the network's protocol version, the token's shielded pool, the notes one batch carries, the paying identity's credits, the record that keeps the notes held until a shielded sync settles the spend), bounds the amount to the most one transition moves out of a token pool, proves with the account's Orchard keys, signs with the identity's AUTHENTICATION key at CRITICAL level and broadcasts a batch holding TokenTransition::Unshield. The SwiftExampleApp Unshield form of Shielded Tokens offers an identity as the fee payer, chosen apart from the recipient. Partial: no Shielded Activity entry is written, there is no fee quote for this route, and the flow has not been run against a network (SH-33)."
+          "reason": "PlatformWalletManager.shieldedTokenUnshieldFromIdentity wraps the FFI entry point and passes the recipient identity and the amount to Rust as given. The platform-wallet operation (wallet/shielded/token_pool_identity_spend.rs) runs the steps the identity-paid transfer runs (the network's protocol version, the token's shielded pool, the notes one batch carries, the paying identity's credits, the record that keeps the notes held until a shielded sync settles the spend), bounds the amount to the most one transition moves out of a token pool, proves with the account's Orchard keys, signs with the identity's AUTHENTICATION key at CRITICAL level and broadcasts a batch holding TokenTransition::Unshield. The SwiftExampleApp Unshield form of Shielded Tokens offers an identity as the fee payer, chosen apart from the recipient. Run on a simulator against testnet, a relaunch with the spend still held included (SH-33). Partial: no Shielded Activity entry is written and there is no fee quote for this route."
         },
         "kotlin": {
           "sdk": "unsupported",
@@ -5994,7 +5994,7 @@
           "kind": "manual",
           "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
           "id": "SH-33",
-          "covers_restart": false
+          "covers_restart": true
         },
         {
           "host": "swift",

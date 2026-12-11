@@ -19,7 +19,8 @@
 //! the marker its notes are held by, and the sweep leaves a hold alone while its record is
 //! there.
 //!
-//! A broadcast that delivered nothing takes its record back and releases the notes. Every
+//! A broadcast that delivered nothing takes its record back and releases the notes, unless a
+//! sync took the record to send its bytes again meanwhile. Every
 //! other ending, an accepted spend included, leaves both: the proof a spend comes back with
 //! shows its nullifiers spent, which does not bind this transition, and a result wait that
 //! fails proves nothing. A shielded sync then settles the record
@@ -41,7 +42,9 @@
 //! record and the broadcast, a connection dropped before delivery). Its notes would stay
 //! reserved for as long as nothing else writes to its pool, so a sync sends the same signed
 //! bytes again, at most [`MAX_REBROADCASTS`] times: it then executes, or is refused in a way
-//! one of the rules above reads.
+//! one of the rules above reads. A sending that proved nothing left the wallet is not one of
+//! those times. The sync claims the record before it sends, and the spend that wrote the
+//! record takes it back only unclaimed, so a spend reported as not sent is never sent after.
 //!
 //! No shielded activity entry is written for these spends, as for the deposits an identity
 //! signs ([`super::token_pool_identity`]).
@@ -51,7 +54,6 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
-use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dpp::address_funds::OrchardAddress;
@@ -107,6 +109,7 @@ use super::token_pool::{
 use super::token_pool_identity::{
     scan_covered_through, token_pool_batch_credit_floor, token_pool_batch_requirement,
 };
+use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -316,6 +319,19 @@ fn spend_sizing_version(
         .unwrap_or(sdk_version)
 }
 
+/// The most token notes one spend may take: what fits the network
+/// ([`spend_sizing_version`]) and what fits the SDK's own version, whichever is fewer. The
+/// SDK refuses to send a transition above the size limit of its own version, so a batch
+/// sized for a network ahead of a pinned SDK would be proved, written down and never sent.
+fn max_sendable_notes(
+    max_notes: fn(&PlatformVersion) -> Result<usize, PlatformWalletError>,
+    sdk_version: &'static PlatformVersion,
+    verified_network_version: Option<u32>,
+) -> Result<usize, PlatformWalletError> {
+    let network = max_notes(spend_sizing_version(sdk_version, verified_network_version))?;
+    Ok(network.min(max_notes(sdk_version)?))
+}
+
 /// A spend built and signed, with what its record keeps of it.
 pub(crate) struct BuiltSpend {
     /// The signed batch.
@@ -419,6 +435,30 @@ fn forget_spend(
     )
     .map_err(storage("forget spend"))?;
     Ok(())
+}
+
+/// Drop the record of the spend holding notes under `marker` when no sync has taken it to
+/// send its bytes again ([`claim_rebroadcast`]). `false`: the record stays, claimed or gone.
+fn forget_unclaimed_spend(
+    conn: &Connection,
+    id: SubwalletId,
+    token_id: Identifier,
+    marker: [u8; 32],
+) -> Result<bool, PlatformWalletError> {
+    let dropped = conn
+        .execute(
+            "DELETE FROM shielded_token_pool_identity_spends \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
+             AND rebroadcasts = 0",
+            params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                token_id.as_slice(),
+                marker.as_slice()
+            ],
+        )
+        .map_err(storage("forget unclaimed spend"))?;
+    Ok(dropped > 0)
 }
 
 /// Read a 32-byte column.
@@ -569,11 +609,33 @@ fn mark_anchor_gone(
     Ok(())
 }
 
-/// Count one more sending of the batch of `spend`.
-fn count_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<(), PlatformWalletError> {
+/// Claim one more sending of the batch of `spend`: counted when its record is there and has
+/// sendings left. `false` means nothing may be sent: the record is gone (the spend that
+/// wrote it took it back as never delivered) or its sendings are used up.
+fn claim_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<bool, PlatformWalletError> {
+    let claimed = conn
+        .execute(
+            "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = rebroadcasts + 1 \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
+             AND rebroadcasts < ?5",
+            params![
+                spend.id.wallet_id.as_slice(),
+                spend.id.account_index,
+                spend.token_id.as_slice(),
+                spend.marker.as_slice(),
+                to_sql_u64(MAX_REBROADCASTS, "rebroadcast bound")?
+            ],
+        )
+        .map_err(storage("claim rebroadcast"))?;
+    Ok(claimed > 0)
+}
+
+/// Give back a claimed sending of `spend` that proved nothing left the wallet.
+fn return_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<(), PlatformWalletError> {
     conn.execute(
-        "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = rebroadcasts + 1 \
-         WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4",
+        "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = rebroadcasts - 1 \
+         WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
+         AND rebroadcasts > 0",
         params![
             spend.id.wallet_id.as_slice(),
             spend.id.account_index,
@@ -581,7 +643,7 @@ fn count_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<(), Platfor
             spend.marker.as_slice()
         ],
     )
-    .map_err(storage("count rebroadcast"))?;
+    .map_err(storage("return rebroadcast"))?;
     Ok(())
 }
 
@@ -723,17 +785,23 @@ type ProvedNonce = (Option<IdentityNonce>, u64);
 /// The anchors a proof showed a pool recording, and the height it was proved at.
 type ProvedAnchors = (HashSet<[u8; 32]>, u64);
 
-/// Send the signed bytes of `spend` again, counted first so that the count bounds the
-/// sendings whatever becomes of this one. A failure tells nothing: the spend stays as it was.
+/// Send the signed bytes of `spend` again, claimed first ([`claim_rebroadcast`]) so that the
+/// count bounds the sendings whatever becomes of this one, and so that nothing is sent for a
+/// record its spend took back meanwhile. A sending that proved nothing left the wallet gives
+/// its claim back: it used up none of the tries. Any other failure tells nothing: the spend
+/// stays as it was.
 async fn rebroadcast<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     spend: &OpenSpend,
 ) -> Result<(), PlatformWalletError> {
-    store
+    let claimed = store
         .read()
         .await
-        .with_token_pool_conn(|conn| count_rebroadcast(conn, spend))?;
+        .with_token_pool_conn(|conn| claim_rebroadcast(conn, spend))?;
+    if !claimed {
+        return Ok(());
+    }
     let state_transition = match StateTransition::deserialize_from_bytes_trusted(&spend.transition)
     {
         Ok(state_transition) => state_transition,
@@ -742,12 +810,19 @@ async fn rebroadcast<S: TokenPoolConnection>(
             return Ok(());
         }
     };
-    match state_transition.broadcast(sdk, None).await {
-        Ok(()) => {
+    match broadcast_tracking_delivery(sdk, &state_transition, None).await {
+        BroadcastDelivery::Admitted => {
             info!(token = %spend.token_id, nonce = spend.nonce, "token pool spend sent again")
         }
-        Err(e) => {
+        BroadcastDelivery::MaybeDelivered(e) => {
             info!(token = %spend.token_id, nonce = spend.nonce, error = %e, "sending a token pool spend again failed")
+        }
+        BroadcastDelivery::NeverDelivered(e) => {
+            info!(token = %spend.token_id, nonce = spend.nonce, error = %e, "a token pool spend could not be sent again; a later sync tries");
+            store
+                .read()
+                .await
+                .with_token_pool_conn(|conn| return_rebroadcast(conn, spend))?;
         }
     }
     Ok(())
@@ -855,10 +930,8 @@ async fn settle_spends<S: TokenPoolConnection>(
                     .await
                     .with_token_pool_conn(|conn| mark_anchor_gone(conn, spend, height))?;
             }
-            AnchorVerdict::Recorded if spend.rebroadcasts < MAX_REBROADCASTS => {
-                rebroadcast(sdk, store, spend).await?;
-            }
-            AnchorVerdict::Recorded | AnchorVerdict::Unknown => {}
+            AnchorVerdict::Recorded => rebroadcast(sdk, store, spend).await?,
+            AnchorVerdict::Unknown => {}
         }
     }
     Ok(())
@@ -895,10 +968,11 @@ async fn reserve_spend<S: TokenPoolConnection>(
         .await
         .with_token_pool_conn(|conn| insert_watch(conn, spender.wallet_id, &watch))?;
     let token_anchors = fetch_token_pool_anchor_set(sdk, token_id).await?;
-    let max_notes = max_notes(spend_sizing_version(
+    let max_notes = max_sendable_notes(
+        max_notes,
         sdk.version(),
         sdk.protocol_version_info().verified_version,
-    ))?;
+    )?;
     let (notes, reservation) = reserve_token_notes(
         &*store.read().await,
         spender.subwallet(),
@@ -983,7 +1057,10 @@ fn ensure_anchor_recorded(
 /// Write `built` down as the spend holding `reservation`'s notes, broadcast it and wait for
 /// the state it affects.
 ///
-/// A broadcast that delivered nothing takes the record back and releases the notes. Any
+/// A broadcast that delivered nothing takes the record back and releases the notes, and
+/// only then is the spend reported as not sent: a sync that took the record to send its
+/// bytes again ([`claim_rebroadcast`]), or a record that could not be dropped, leaves the
+/// spend unconfirmed with its notes held. Any
 /// other ending leaves both for a shielded sync to settle
 /// ([`settle_identity_signed_token_spends`]): an accepted spend is
 /// [`ShieldedTokenSpendOutcome::Submitted`], whose proof shows what its kind writes
@@ -1034,19 +1111,35 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
         }
         Err(failure) => failure,
     };
-    if failure.never_delivered {
-        let store = store.read().await;
-        match store
-            .with_token_pool_conn(|conn| forget_spend(conn, spender.subwallet(), token_id, marker))
-        {
-            Ok(()) => reservation.release(&*store),
-            // The record stays and keeps the notes held: a sync settles it.
-            Err(e) => {
-                warn!(operation, error = %e, "dropping the record of an undelivered spend failed")
-            }
-        }
+    if !failure.never_delivered {
+        return Err(failure.error);
     }
-    Err(failure.error)
+    // This broadcast sent nothing, but the bytes are written down: the spend is over only
+    // once the record is gone with no sync having taken it. Otherwise the record keeps the
+    // notes held and a sync settles it.
+    let store = store.read().await;
+    let reason = match store.with_token_pool_conn(|conn| {
+        forget_unclaimed_spend(conn, spender.subwallet(), token_id, marker)
+    }) {
+        Ok(true) => {
+            reservation.release(&*store);
+            return Err(failure.error);
+        }
+        Ok(false) => format!(
+            "its broadcast sent nothing ({}), but a shielded sync took its saved bytes to \
+             send them again",
+            failure.error
+        ),
+        Err(e) => {
+            warn!(operation, error = %e, "dropping the record of an undelivered spend failed");
+            format!(
+                "its broadcast sent nothing ({}), but its saved bytes could not be dropped \
+                 ({e}) and a shielded sync may send them",
+                failure.error
+            )
+        }
+    };
+    Err(PlatformWalletError::ShieldedSpendUnconfirmed { operation, reason })
 }
 
 /// Spend `spender`'s notes covering `amount` in its token's shielded pool with a batch its

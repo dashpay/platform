@@ -202,7 +202,9 @@ const TOKEN_UNSHIELD_FROM_IDENTITY_OPERATION: &str = "shielded token unshield fr
 /// can no longer execute, so do not repeat the call before the reserved
 /// amount has settled. Every other error was raised before anything was sent
 /// and holds no note; an amount above the most one transition moves out of a
-/// token pool is `ErrorInvalidParameter` with Rust's reason in the message.
+/// token pool is refused with Rust's reason in the message, under the code
+/// every spend export gives a refusal it has no code of its own for
+/// (`ErrorWalletOperation`).
 ///
 /// Blocks the calling thread for the proof, the broadcast and the result
 /// wait; never call it from a thread of the Rust runtime.
