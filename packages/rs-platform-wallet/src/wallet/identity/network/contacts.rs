@@ -753,9 +753,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // the retired account carries is the xpub of the account it was torn down from, and
         // a store without the pool reset keeps an earlier xpub's rows beside the current
         // one's). The rows it derives keep their used and reserved state; the others are
-        // dropped, and nothing is marked used that no row recorded as used
-        // (`retired_account_for_rebuild`). A pool with no row of this xpub is dropped and a
-        // fresh one built.
+        // dropped before the restore cutoff is set, so a foreign tail does not advance
+        // issuance, while a missing index below the highest kept row is treated as used, as
+        // on every restore (`retired_account_for_rebuild`). A pool with no row of this xpub
+        // is dropped and a fresh one built.
         let derives =
             key_wallet::Account::from_xpub(None, account_type, contact_xpub, wallet.network).ok();
         let managed = match info

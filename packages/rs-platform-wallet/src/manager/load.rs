@@ -1927,11 +1927,12 @@ pub fn restore_account_address_pools(
 ///
 /// A pool holds only the rows `account` derives ([`rows_the_account_derives`]): each of
 /// them keeps its state, used or reserved, so an address already handed out is never
-/// handed out again, and a row it does not derive, one a store without the pool reset
-/// kept from an earlier xpub, is dropped. Nothing is marked used that no row recorded as
-/// used: a pool that dropped rows is rebuilt from the rows it keeps through the restore a
-/// load runs ([`restore_address_rows`]), so it ends where the kept rows end, and the
-/// recipient, who watches past the addresses paid, watches the next one handed out.
+/// handed out again. Rows from a previous xpub, which a store without the pool reset keeps,
+/// are dropped before [`restore_address_rows`] sets the restore cutoff, so a foreign tail
+/// does not advance issuance: the pool ends where the kept rows end, and the recipient,
+/// who watches past the addresses paid, watches the next one handed out. A missing index
+/// below the highest kept row is treated as used, as on every restore, because a lost row
+/// can stand for an address already handed out.
 pub(crate) fn retired_account_for_rebuild(
     managed: &key_wallet::managed_account::ManagedCoreFundsAccount,
     account: &key_wallet::Account,
