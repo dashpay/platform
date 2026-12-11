@@ -64,7 +64,7 @@ impl ManagedIdentity {
     /// `xpub`: the account a rebuild from that xpub may take back, address pool and records
     /// included. `None` when none was kept or it was built from another xpub. The tag is
     /// only a filter: the rebuild derives every address of its pool from `xpub`, keeps the
-    /// rows that match and skips the index of each row that doesn't
+    /// rows that match with their state and drops the rows that don't
     /// (`retired_account_for_rebuild`).
     pub(crate) fn retired_external_account(
         &self,
