@@ -30,7 +30,7 @@ use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV
 use dpp::identity::{IdentityPublicKey, KeyID, PartialIdentity};
 use dpp::platform_value::btreemap_extensions::BTreeValueMapHelper;
 use dpp::platform_value::Value;
-use dpp::prelude::{AddressNonce, DataContract, Identifier};
+use dpp::prelude::{AddressNonce, DataContract, Identifier, Revision};
 use dpp::state_transition::data_contract_create_transition::accessors::DataContractCreateTransitionAccessorsV0;
 use dpp::state_transition::data_contract_update_transition::accessors::DataContractUpdateTransitionAccessorsV0;
 use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
@@ -60,6 +60,7 @@ use dpp::state_transition::batch_transition::document_replace_transition::Docume
 use dpp::state_transition::batch_transition::batched_transition::document_transfer_transition::v0::v0_methods::DocumentTransferTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::{DocumentTransition, DocumentTransitionV0Methods};
 use dpp::state_transition::batch_transition::batched_transition::document_update_price_transition::v0::v0_methods::DocumentUpdatePriceTransitionV0Methods;
+use dpp::state_transition::batch_transition::batched_transition::document_purchase_transition::v0::v0_methods::DocumentPurchaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::batched_transition::token_transition::{TokenTransition, TokenTransitionV0Methods};
 use dpp::state_transition::batch_transition::token_base_transition::v0::v0_methods::TokenBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::token_freeze_transition::v0::v0_methods::TokenFreezeTransitionV0Methods;
@@ -708,6 +709,19 @@ impl Drive {
                                 if document.owner_id() != recipient_owner_id {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not have the transfer executed after expected transfer with id {}", transfer_transition.base().id()))));
                                 }
+                                // On a type with permissions the transferred document is at least
+                                // at the revision the transfer gave it, and unlisted at it
+                                if writes_in_the_owners_name
+                                    && document_type.permissions().is_some()
+                                    && proved_at_the_write_revision(
+                                        &document,
+                                        transfer_transition.revision(),
+                                        "transfer",
+                                    )?
+                                    && document.properties().contains_key(PRICE)
+                                {
+                                    return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution held a listed document at the revision of transfer with id {}", transfer_transition.base().id()))));
+                                }
 
                                 Ok((root_hash, BTreeMap::from([(document.id(), Some(document))])))
                             }
@@ -726,6 +740,17 @@ impl Drive {
                                 if new_document_price != update_price_transition.price() {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain expected document update of price after price update with id {}", update_price_transition.base().id()))));
                                 }
+                                // On a type with permissions the repriced document is at least at
+                                // the revision the price update gave it
+                                if writes_in_the_owners_name
+                                    && document_type.permissions().is_some()
+                                {
+                                    proved_at_the_write_revision(
+                                        &document,
+                                        update_price_transition.revision(),
+                                        "price update",
+                                    )?;
+                                }
                                 Ok((root_hash, BTreeMap::from([(document.id(), Some(document))])))
                             }
                             DocumentTransition::Purchase(purchase_transition) => {
@@ -733,6 +758,19 @@ impl Drive {
 
                                 if document.owner_id() != owner_id {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not have the transfer executed after expected transfer with id {}", purchase_transition.base().id()))));
+                                }
+                                // On a type with permissions the purchased document is at least at
+                                // the revision the purchase gave it, and unlisted at it
+                                if writes_in_the_owners_name
+                                    && document_type.permissions().is_some()
+                                    && proved_at_the_write_revision(
+                                        &document,
+                                        purchase_transition.revision(),
+                                        "purchase",
+                                    )?
+                                    && document.properties().contains_key(PRICE)
+                                {
+                                    return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution held a listed document at the revision of purchase with id {}", purchase_transition.base().id()))));
                                 }
 
                                 Ok((root_hash, BTreeMap::from([(document.id(), Some(document))])))
@@ -3284,9 +3322,12 @@ impl Drive {
     /// document transitions bind their document or deletion outcome, except for
     /// erase, index-only storage, and shielded token payments, whose affected
     /// state does not identify the specific request that produced it. With
-    /// `writes_in_the_owners_name` (verifier generation 2), neither does a replace or
-    /// a price update on a document type with permissions: another identity may
-    /// write it in the owner's name, and the proved document does not say who did.
+    /// `writes_in_the_owners_name` (verifier generation 2, or a producer that writes
+    /// in the owner's name), neither does any write but a create on a document type
+    /// with permissions: another identity may replace or reprice a document in the
+    /// owner's name, transfer it or delete it, a transfer to an identity leaves what
+    /// its purchase does, and the proved document, or its absence, does not say who
+    /// signed.
     fn state_transition_proof_binds_execution(
         state_transition: &StateTransition,
         known_contracts_provider_fn: &ContractLookupFn,
@@ -3362,15 +3403,13 @@ impl Drive {
                                     Error::Proof(ProofError::UnknownContract(e.to_string()))
                                 })?;
                             let index_only = document_type.index_only();
-                            // A replace or a price update another identity may have written in
-                            // the owner's name leaves the same document whoever wrote it
+                            // Any write there but a create may be another identity's, and
+                            // what the proved document, or its absence, records does not tell
+                            // which write left it: a transfer to an identity leaves what its
+                            // purchase does. A create's document id derives from its signer
                             let written_by_any_grantee = writes_in_the_owners_name
                                 && document_type.permissions().is_some()
-                                && matches!(
-                                    document_transition,
-                                    DocumentTransition::Replace(_)
-                                        | DocumentTransition::UpdatePrice(_)
-                                );
+                                && !matches!(document_transition, DocumentTransition::Create(_));
                             // A document whose token cost is paid from a shielded pool is proven by the
                             // document and, where one is read, the owner's balance — neither of which
                             // names the bundle that paid. Two different payments leave the same document
@@ -3897,6 +3936,24 @@ fn verify_contract_document_change_execution(
             transition.action(),
             contract_id,
             transition.owner_id()
+        )))),
+    }
+}
+
+/// Whether `document`, proved after a `write` to `revision`, is the document that write left
+/// (`true`) or a later write's (`false`). A document with no revision, or an older one, is not
+/// what the write left.
+fn proved_at_the_write_revision(
+    document: &Document,
+    revision: Revision,
+    write: &str,
+) -> Result<bool, Error> {
+    match document.revision() {
+        Some(proved) if proved == revision => Ok(true),
+        Some(proved) if proved > revision => Ok(false),
+        proved => Err(Error::Proof(ProofError::IncorrectProof(format!(
+            "proof of state transition execution held document {} at revision {proved:?}, older than revision {revision} of the {write}",
+            document.id()
         )))),
     }
 }

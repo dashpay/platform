@@ -14,11 +14,14 @@ use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use dpp::platform_value;
 use dpp::platform_value::string_encoding::Encoding;
+use dpp::prelude::Revision;
+use dpp::state_transition::batch_transition::batched_transition::document_delete_transition::DocumentDeleteTransitionV0;
 use dpp::state_transition::batch_transition::batched_transition::document_purchase_transition::DocumentPurchaseTransitionV0;
 use dpp::state_transition::batch_transition::batched_transition::document_transfer_transition::DocumentTransferTransitionV0;
 use dpp::state_transition::batch_transition::batched_transition::document_update_price_transition::DocumentUpdatePriceTransitionV0;
 use dpp::state_transition::batch_transition::batched_transition::{
-    DocumentPurchaseTransition, DocumentTransferTransition, DocumentUpdatePriceTransition,
+    DocumentDeleteTransition, DocumentPurchaseTransition, DocumentTransferTransition,
+    DocumentUpdatePriceTransition,
 };
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
@@ -44,6 +47,11 @@ struct Fixture {
 /// revision 2, with `text` and listed at [`LISTED_PRICE`]: the state a grantee's replace leaves
 /// behind once it kept the listing.
 fn fixture() -> Fixture {
+    fixture_listed(true)
+}
+
+/// [`fixture`], listed at [`LISTED_PRICE`] or unlisted.
+fn fixture_listed(listed: bool) -> Fixture {
     let platform_version = PlatformVersion::latest();
     let drive = setup_drive_with_initial_state_structure(None);
     let contract = json!({
@@ -106,10 +114,11 @@ fn fixture() -> Fixture {
     let document = Document::V0(DocumentV0 {
         id: Identifier::from(DOCUMENT),
         owner_id: owner.id(),
-        properties: BTreeMap::from([
-            ("text".to_string(), Value::Text("edited".to_string())),
-            (PRICE.to_string(), Value::U64(LISTED_PRICE)),
-        ]),
+        properties: BTreeMap::from_iter(
+            [("text".to_string(), Value::Text("edited".to_string()))]
+                .into_iter()
+                .chain(listed.then(|| (PRICE.to_string(), Value::U64(LISTED_PRICE)))),
+        ),
         revision: Some(2),
         ..Default::default()
     });
@@ -209,14 +218,50 @@ impl Fixture {
         )
     }
 
-    fn reprice_by(&self, signer: Identifier, price: Credits) -> StateTransition {
+    fn reprice_by(
+        &self,
+        signer: Identifier,
+        price: Credits,
+        revision: Revision,
+    ) -> StateTransition {
         self.batch(
             signer,
             DocumentTransition::UpdatePrice(DocumentUpdatePriceTransition::V0(
                 DocumentUpdatePriceTransitionV0 {
                     base: self.base(),
-                    revision: 2,
+                    revision,
                     price,
+                },
+            )),
+        )
+    }
+
+    fn transfer_by(
+        &self,
+        signer: Identifier,
+        recipient: Identifier,
+        revision: Revision,
+    ) -> StateTransition {
+        self.batch(
+            signer,
+            DocumentTransition::Transfer(DocumentTransferTransition::V0(
+                DocumentTransferTransitionV0 {
+                    base: self.base(),
+                    revision,
+                    recipient_owner_id: recipient,
+                },
+            )),
+        )
+    }
+
+    fn purchase_by(&self, buyer: Identifier, revision: Revision) -> StateTransition {
+        self.batch(
+            buyer,
+            DocumentTransition::Purchase(DocumentPurchaseTransition::V0(
+                DocumentPurchaseTransitionV0 {
+                    base: self.base(),
+                    revision,
+                    price: LISTED_PRICE,
                 },
             )),
         )
@@ -352,7 +397,7 @@ fn should_verify_a_proof_by_the_write_rules_of_the_version_that_made_it() {
         ("replace", replace.clone()),
         (
             "price update",
-            fixture.reprice_by(fixture.owner.id(), LISTED_PRICE),
+            fixture.reprice_by(fixture.owner.id(), LISTED_PRICE, 2),
         ),
     ] {
         let (_, outcome) = fixture
@@ -364,4 +409,97 @@ fn should_verify_a_proof_by_the_write_rules_of_the_version_that_made_it() {
         );
     }
     assert!(fixture.verify_made_at(&replace, caller, caller).is_err());
+}
+
+/// On a type with permissions another identity may transfer or delete a document, and its
+/// transfer to an identity leaves what that identity's purchase does: the proved document, or
+/// its absence, does not tell which write left it, so a transfer, a delete and a purchase
+/// verify as the affected state only.
+#[test]
+fn should_prove_a_transfer_a_delete_and_a_purchase_on_a_type_with_permissions_as_the_affected_state(
+) {
+    let fixture = fixture_listed(false);
+    let delete = fixture.batch(
+        fixture.grantee.id(),
+        DocumentTransition::Delete(DocumentDeleteTransition::V0(DocumentDeleteTransitionV0 {
+            base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
+                id: Identifier::from([0x64; 32]),
+                identity_contract_nonce: 1,
+                document_type_name: "note".to_string(),
+                data_contract_id: fixture.contract.id(),
+            }),
+        })),
+    );
+    for (name, transition) in [
+        (
+            "transfer",
+            fixture.transfer_by(fixture.grantee.id(), fixture.owner.id(), 2),
+        ),
+        ("delete", delete),
+        ("purchase", fixture.purchase_by(fixture.owner.id(), 2)),
+    ] {
+        let (_, outcome) = fixture
+            .verify(&transition, PlatformVersion::latest())
+            .unwrap_or_else(|error| panic!("{name}: expected the proof to verify, got {error:?}"));
+        assert!(
+            !outcome.is_execution_proved(),
+            "{name}: a write on a type with permissions proves the affected state: {outcome:?}"
+        );
+    }
+}
+
+/// A transfer, a price update and a purchase on a type with permissions leave the document at
+/// the revision they give it, unlisted after a transfer or a purchase: a proved document older
+/// than that revision, or still listed at it, is not what the write left. A later revision is a
+/// later write's, whose state is proved.
+#[test]
+fn should_refuse_a_document_older_than_the_write_or_listed_at_its_revision() {
+    let listed = fixture();
+    let (owner, grantee) = (listed.owner.id(), listed.grantee.id());
+    for (name, transition) in [
+        ("older transfer", listed.transfer_by(grantee, owner, 3)),
+        (
+            "older price update",
+            listed.reprice_by(owner, LISTED_PRICE, 3),
+        ),
+        ("older purchase", listed.purchase_by(owner, 3)),
+        ("listed transfer", listed.transfer_by(grantee, owner, 2)),
+        ("listed purchase", listed.purchase_by(owner, 2)),
+    ] {
+        let verified = listed.verify(&transition, PlatformVersion::latest());
+        assert!(
+            matches!(verified, Err(Error::Proof(ProofError::IncorrectProof(_)))),
+            "{name}: expected the proof to be refused, got {verified:?}"
+        );
+    }
+    for (name, transition) in [
+        ("later transfer", listed.transfer_by(grantee, owner, 1)),
+        ("later purchase", listed.purchase_by(owner, 1)),
+        (
+            "price update at its revision",
+            listed.reprice_by(owner, LISTED_PRICE, 2),
+        ),
+    ] {
+        assert!(
+            listed
+                .verify(&transition, PlatformVersion::latest())
+                .is_ok(),
+            "{name}: expected the proof to verify"
+        );
+    }
+    let unlisted = fixture_listed(false);
+    for (name, transition) in [
+        (
+            "transfer",
+            unlisted.transfer_by(grantee, unlisted.owner.id(), 2),
+        ),
+        ("purchase", unlisted.purchase_by(unlisted.owner.id(), 2)),
+    ] {
+        assert!(
+            unlisted
+                .verify(&transition, PlatformVersion::latest())
+                .is_ok(),
+            "{name}: expected the proof of an unlisted document at its revision to verify"
+        );
+    }
 }

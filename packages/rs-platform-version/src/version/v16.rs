@@ -877,8 +877,11 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       by the owner is written as before.
 ///     - `verify_state_transition_was_executed_with_proof` 2 (`DRIVE_VERIFY_METHOD_VERSIONS_V5`)
 ///       checks a replace on a document type with permissions against the owner and the price
-///       of the proved document, and reports a replace or a price update there as the affected
-///       state: the proof does not say which identity wrote it.
+///       of the proved document, refuses a document older than the revision a transfer, a price
+///       update or a purchase gave it, or still listed at it after a transfer or a purchase, and
+///       reports every write there but a create as the affected state: the proof does not say
+///       which identity signed it. Generations 0 and 1 apply the same rules to a proof whose
+///       producer writes in the owner's name.
 pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
     protocol_version: PROTOCOL_VERSION_16,
     drive: DRIVE_VERSION_V11, // changed: create_initial_state_structure 5 creates the emergency switches' storage, and register_identity_vote 2 and remove_all_votes_given_by_identities 2 (note 2); create_initial_state_structure 5 also creates the tree of the public keys stored for platform addresses, with the methods that write, read and prove one and for_address_balance_update 2 (note 12); insert_reference_to_non_unique_key 1 charges a key that is not unique for the hash computed from its data (note 5); insert_reference_to_unique_key 1 charges a unique key for it too (note 20); document_replace_transition 1 and document_update_price_transition 2 write in the document owner's name (note 28)
