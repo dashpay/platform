@@ -358,7 +358,7 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
     let signer_id = if is_replacement {
         creation_options
             .unwrap_or_default()
-            .batch_owner_id(document.owner_id())
+            .batch_owner_id(document.owner_id(), sdk.version())?
     } else {
         document.owner_id()
     };

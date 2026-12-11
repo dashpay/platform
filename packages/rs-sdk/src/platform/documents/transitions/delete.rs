@@ -340,9 +340,11 @@ impl DocumentDeleteTransitionBuilder {
             creation_options.validate_base_carries_action_fee_agreement(platform_version)?;
         }
 
-        let signer_id = creation_options
-            .unwrap_or_default()
-            .delete_batch_owner_id(self.owner_id, document_type.index_only())?;
+        let signer_id = creation_options.unwrap_or_default().delete_batch_owner_id(
+            self.owner_id,
+            document_type.index_only(),
+            platform_version,
+        )?;
         let contract_id = self.data_contract.id();
         sdk.sign_with_identity_contract_nonce(
             signer_id,
