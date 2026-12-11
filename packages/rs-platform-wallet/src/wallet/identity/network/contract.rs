@@ -211,6 +211,27 @@ impl IdentityWallet {
         .await
     }
 
+    /// The protocol version to build a new contract at again, where dpp refused to build it at
+    /// `refused_at` and `builds_at` is the first later version this build knows that builds it
+    /// under full validation: a contract can need a later version for more than document
+    /// permissions and roles, such as a reference whose `where` reads `$actorId`. As for those,
+    /// an SDK that has not heard from the network yet, or last heard of an earlier version,
+    /// can run below the version a network past it is at, so `builds_at` is required of the
+    /// network through the SDK's protocol gate, which refuses with `ProtocolVersionNotActive`
+    /// on a network below it.
+    async fn version_building_a_new_contract(
+        &self,
+        refused_at: &PlatformVersion,
+        builds_at: &PlatformVersion,
+    ) -> Result<&'static PlatformVersion, PlatformWalletError> {
+        self.network_version_from_the_first_that(
+            refused_at,
+            |later| later.protocol_version >= builds_at.protocol_version,
+            "a data contract built at a later protocol version",
+        )
+        .await
+    }
+
     /// The SDK's version once the network is required to be at the first protocol version
     /// after `refused_at` that `admits`, asked through the SDK's protocol gate for `feature`.
     /// Where no later version admits it, the SDK's version, at which the build refuses again.
@@ -323,7 +344,11 @@ impl IdentityWallet {
         // ([`Self::version_admitting_document_permissions`]). Where dpp refuses the build as
         // not supported at a version it does not validate a document type's schema at, the
         // network's version is required first and the contract is assembled and built again
-        // at it ([`Self::version_validating_a_new_contract`]). The network is asked once.
+        // at it ([`Self::version_validating_a_new_contract`]). Where dpp refuses the build for
+        // any other reason, and a later version this build knows builds the contract, that
+        // version is required of the network and the contract is built again at the network's
+        // version ([`Self::version_building_a_new_contract`]); where no later version builds
+        // it, the refusal stands. The network is asked once.
         let mut platform_version = self.sdk.version();
         let mut asked_the_network = false;
         let data_contract = loop {
@@ -409,7 +434,8 @@ impl IdentityWallet {
                 platform_version
             };
 
-            let (format, serialized) = assembled_format(&format_value, config_obj, built_at)?;
+            let (format, serialized) =
+                assembled_format(&format_value, config_obj.clone(), built_at)?;
 
             let mut errors = vec![];
             match DataContract::try_from_platform_versioned(format, true, &mut errors, built_at) {
@@ -434,9 +460,20 @@ impl IdentityWallet {
                     platform_version = self.version_validating_a_new_contract(built_at).await?;
                 }
                 Err(e) => {
+                    if !asked_the_network {
+                        if let Some(builds_at) = first_version_after_that(built_at, |later| {
+                            builds_under_full_validation(&format_value, &config_obj, later)
+                        }) {
+                            asked_the_network = true;
+                            platform_version = self
+                                .version_building_a_new_contract(built_at, builds_at)
+                                .await?;
+                            continue;
+                        }
+                    }
                     return Err(PlatformWalletError::InvalidIdentityData(format!(
                         "Failed to build contract: {e}\n\nAssembled JSON:\n{serialized}"
-                    )))
+                    )));
                 }
             }
         };
@@ -1403,6 +1440,19 @@ fn assembled_format(
             ))
         })?;
     Ok((format, serialized))
+}
+
+/// Whether the contract the wallet assembles from `format_value` and `config_obj`
+/// ([`assembled_format`]) builds under full validation at `platform_version`.
+fn builds_under_full_validation(
+    format_value: &serde_json::Map<String, serde_json::Value>,
+    config_obj: &serde_json::Map<String, serde_json::Value>,
+    platform_version: &PlatformVersion,
+) -> bool {
+    assembled_format(format_value, config_obj.clone(), platform_version).is_ok_and(|(format, _)| {
+        DataContract::try_from_platform_versioned(format, true, &mut vec![], platform_version)
+            .is_ok()
+    })
 }
 
 /// Whether `schemas`, a contract's document schemas as JSON keyed by type name, declare
@@ -2384,6 +2434,103 @@ mod tests {
             .expect_err("the mock answers no broadcast");
 
         assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
+    }
+
+    /// A permanent `member` type, and a `post` whose `memberId` refers to the member whose
+    /// `identityId` is `$actorId`: a reference protocol version 15 refuses and 16 admits.
+    const ACTOR_REFERENCE_DOCUMENT_SCHEMAS: &str = r#"{"member": {"type": "object", "documentsMutable": false, "canBeDeleted": false, "properties": {"identityId": {"type": "identifier", "position": 0}}, "required": ["identityId"], "additionalProperties": false}, "post": {"type": "object", "documentsMutable": false, "properties": {"memberId": {"type": "identifier", "position": 0, "refersTo": {"type": "permanentDocument", "documentType": "member", "where": {"identityId": "$actorId"}}}}, "required": ["memberId"], "additionalProperties": false}}"#;
+
+    /// A contract that declares neither permissions nor roles can still need a later protocol
+    /// version than the SDK's own: here a reference whose `where` reads `$actorId`, which
+    /// protocol version 15 refuses and 16 admits. An SDK that has not heard from the network
+    /// yet (14) or last heard of protocol version 15, on a network at the latest version, has
+    /// the network confirmed at a later version before signing (from 14 in a build without the
+    /// schema checks of versions 1 to 14, the first it validates at), builds the contract again
+    /// at the network's version, and the create goes as far as the broadcast.
+    #[tokio::test]
+    async fn should_build_a_contract_referring_with_the_actor_at_the_network_s_version_from_an_sdk_below_it(
+    ) {
+        use super::super::signing_key::tests::assert_sent_once_with_the_next_key;
+
+        let owner = Identifier::default();
+        for started_at in [14, 15] {
+            let (wallet, signer) =
+                wallet_on_a_network_at_the_latest_version(owner, started_at).await;
+
+            let error = wallet
+                .identity()
+                .create_data_contract_with_signer(
+                    &owner,
+                    ACTOR_REFERENCE_DOCUMENT_SCHEMAS,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &signer,
+                )
+                .await
+                .expect_err("the mock answers no broadcast");
+
+            assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", started_at, &error));
+        }
+    }
+
+    /// Where the network cannot be shown at the first protocol version that builds a contract
+    /// the SDK's version refuses (here the mock answers no epoch query, from an SDK at protocol
+    /// version 15), the contract is refused with the SDK's `ProtocolVersionNotActive` naming
+    /// that version, before anything is signed; a contract that no version this build knows
+    /// builds is refused with its own build error, and the network is not asked.
+    #[tokio::test]
+    async fn should_refuse_a_contract_only_a_later_version_builds_where_the_network_is_not_shown_at_it(
+    ) {
+        use super::super::signing_key::tests::{wallet_with_signing_keys_on, MismatchedStoredKeys};
+        use crate::wallet::persister::NoPlatformPersistence;
+
+        let owner = Identifier::default();
+        for (what, documents) in [
+            (
+                "a reference reading $actorId",
+                ACTOR_REFERENCE_DOCUMENT_SCHEMAS,
+            ),
+            ("a document type that is no schema", r#"{"broken": 42}"#),
+        ] {
+            let sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_initial_version(PlatformVersion::get(15).expect("protocol version 15"))
+                .build()
+                .expect("mock sdk");
+            let wallet =
+                wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+            let signer = MismatchedStoredKeys::new(&[]);
+
+            let error = wallet
+                .identity()
+                .create_data_contract_with_signer(
+                    &owner, documents, None, None, None, None, None, &signer,
+                )
+                .await
+                .expect_err("the contract does not build at protocol version 15");
+
+            if documents == ACTOR_REFERENCE_DOCUMENT_SCHEMAS {
+                assert!(
+                    matches!(
+                        &error,
+                        PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                            required,
+                            feature: Some("a data contract built at a later protocol version"),
+                            ..
+                        }) if *required == 16
+                    ),
+                    "{what}: {error:?}"
+                );
+            } else {
+                assert!(
+                    matches!(&error, PlatformWalletError::InvalidIdentityData(message) if message.contains("Failed to build contract")),
+                    "{what}: {error:?}"
+                );
+            }
+            assert!(signer.asked().is_empty(), "{what}: {error:?}");
+        }
     }
 
     /// Every section the caller hands the wallet is parsed, and the contract they make built at
