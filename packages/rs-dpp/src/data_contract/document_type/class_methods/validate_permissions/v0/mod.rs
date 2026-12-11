@@ -190,7 +190,7 @@ pub(super) fn validate_document_type_permissions_v0(
                 schema_defs,
                 typed,
                 &subject,
-                &when.with_actor_read_as_owner(),
+                when,
                 true,
                 false,
                 &error,
