@@ -30,6 +30,7 @@
 //! reconciled, synchronously inside the composite library call; callers can
 //! re-read the balance via `ManagedIdentity` once this returns.
 
+use std::os::raw::c_void;
 use std::slice;
 use std::sync::{Arc, Mutex};
 
@@ -39,7 +40,7 @@ use dpp::prelude::Identifier;
 use platform_wallet::{panicked_payment_class, AssetLockFunding, PlatformWalletError};
 use rs_sdk_ffi::{MnemonicResolverCoreSigner, MnemonicResolverHandle, SignerHandle, VTableSigner};
 
-use crate::asset_lock::fee_ceiling;
+use crate::asset_lock::{fee_ceiling, AssetLockBuiltCallback, AssetLockBuiltFn};
 use crate::check_ptr;
 use crate::core_wallet_types::OutPointFFI;
 use crate::error::*;
@@ -555,9 +556,24 @@ unsafe fn platform_wallet_top_up_identity_with_funding_signer_inner(
 ///   establish that nothing was sent or paid (a wallet removed and re-created
 ///   may not have restored the row yet), so it is no reason to pay again.
 ///
+/// `on_asset_lock_built` (optional, `NULL` for none) receives the same
+/// outpoint as soon as the lock is built, before its row is stored or it is
+/// broadcast, so a host can record a top-up in flight before it matters: if
+/// the process dies during the call, `out_asset_lock_outpoint` is never read,
+/// but the outpoint the callback recorded can be resumed on the next launch.
+/// It follows [`AssetLockBuiltFn`]'s threading contract (synchronous, on the
+/// SDK's runtime thread, at most once, no wallet or SDK call from inside it).
+/// What happened to the lock is then the call's result, read as for
+/// `out_asset_lock_outpoint` above; in particular
+/// `ErrorAssetLockAbandonedBeforeSend` (93) means the reported lock was
+/// removed before anything was sent (the outpoint output is then all zero),
+/// so the host drops its record and a new call is safe.
+///
 /// # Safety
 /// Same contract as [`platform_wallet_top_up_identity_with_funding_signer`],
 /// and `out_asset_lock_outpoint` must be writable for the duration of the
+/// call. `on_asset_lock_built`, when non-null, and
+/// `on_asset_lock_built_context` must stay valid for the duration of the
 /// call.
 #[no_mangle]
 #[allow(clippy::too_many_arguments)]
@@ -570,8 +586,12 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
     out_asset_lock_outpoint: *mut OutPointFFI,
+    on_asset_lock_built: AssetLockBuiltFn,
+    on_asset_lock_built_context: *mut c_void,
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_asset_lock_outpoint);
+    let host_on_built =
+        AssetLockBuiltCallback::new(on_asset_lock_built, on_asset_lock_built_context);
     if identity_id.is_null() {
         // Nothing was built: the outpoint is all zero, as documented.
         *out_asset_lock_outpoint = OutPointFFI {
@@ -598,9 +618,26 @@ pub unsafe extern "C" fn platform_wallet_top_up_external_identity_with_funding_s
                 core_signer_handle,
                 out_new_balance,
                 built,
+                host_on_built,
             )
         })
     })
+}
+
+/// The `on_built` observer of an external top-up: records the outpoint for
+/// `out_asset_lock_outpoint`, then reports it to the host's callback, if
+/// any. Recorded first, so a host callback that panics cannot lose it.
+fn external_top_up_observer(
+    reported: BuiltOutPoint,
+    host_on_built: Option<AssetLockBuiltCallback>,
+) -> impl Fn(dashcore::OutPoint) + Send + Sync {
+    let host_on_built = host_on_built.map(AssetLockBuiltCallback::into_observer);
+    move |out_point: dashcore::OutPoint| {
+        *reported.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_point);
+        if let Some(notify) = &host_on_built {
+            notify(out_point);
+        }
+    }
 }
 
 /// The outpoint a funding call's `on_built` observer reported, shared with
@@ -646,6 +683,7 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
     core_signer_handle: *mut MnemonicResolverHandle,
     out_new_balance: *mut u64,
     built: BuiltOutPoint,
+    host_on_built: Option<AssetLockBuiltCallback>,
 ) -> PlatformWalletFFIResult {
     check_ptr!(identity_id);
     check_ptr!(core_signer_handle);
@@ -681,10 +719,9 @@ unsafe fn top_up_external_identity_with_funding_signer_inner(
             )
         };
         // Runs before the lock's row is stored or the lock is broadcast, so
-        // the outpoint is recorded for every failure after the build.
-        let on_built = move |out_point: dashcore::OutPoint| {
-            *reported.lock().unwrap_or_else(|e| e.into_inner()) = Some(out_point);
-        };
+        // the outpoint is recorded, and reported to the host, for every
+        // failure after the build.
+        let on_built = external_top_up_observer(reported, host_on_built);
         identity_wallet
             .top_up_external_identity_with_funding(
                 &identity_id,
@@ -871,6 +908,8 @@ mod top_up_with_funding_guard_tests {
                 signer,
                 out,
                 out_outpoint,
+                None,
+                std::ptr::null_mut(),
             )
         };
         assert_eq!(
@@ -972,6 +1011,42 @@ mod top_up_with_funding_guard_tests {
                 "{label}"
             );
         }
+    }
+
+    /// Appends the reported outpoint to the `Mutex<Vec<[u8; 36]>>` the
+    /// context points to.
+    unsafe extern "C" fn record_built(context: *mut c_void, out_point_36: *const u8) {
+        let received = &*(context as *const Mutex<Vec<[u8; 36]>>);
+        let mut bytes = [0u8; 36];
+        std::ptr::copy_nonoverlapping(out_point_36, bytes.as_mut_ptr(), 36);
+        received.lock().unwrap().push(bytes);
+    }
+
+    /// The external top-up's build observer reports the outpoint to the
+    /// host's `on_asset_lock_built` as soon as the lock is built, and records
+    /// the same outpoint for `out_asset_lock_outpoint`; without a host
+    /// callback it only records it.
+    #[test]
+    fn should_report_the_built_outpoint_to_the_host_callback_and_the_output() {
+        let built_at = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([0x42; 32]), 3);
+        let received = Mutex::new(Vec::<[u8; 36]>::new());
+        let host = AssetLockBuiltCallback::new(
+            Some(record_built),
+            &received as *const Mutex<Vec<[u8; 36]>> as *mut c_void,
+        );
+
+        let reported = BuiltOutPoint::default();
+        external_top_up_observer(Arc::clone(&reported), host)(built_at);
+        assert_eq!(*reported.lock().unwrap(), Some(built_at));
+        assert_eq!(
+            received.into_inner().unwrap(),
+            vec![crate::asset_lock_persistence::outpoint_to_bytes(&built_at)],
+            "the host is told the outpoint at build time"
+        );
+
+        let reported = BuiltOutPoint::default();
+        external_top_up_observer(Arc::clone(&reported), None)(built_at);
+        assert_eq!(*reported.lock().unwrap(), Some(built_at));
     }
 
     #[test]

@@ -345,8 +345,9 @@ pub trait PlatformWalletPersistence: Send + Sync {
     /// sync advanced (a proof attached, a status moved) or removed (a sweep)
     /// since the wallet read it keeps what the backend holds. It applies only
     /// to a stored row that records no recipient, or already records this
-    /// one (`Ok`, nothing changed). A missing row, one recording another
-    /// identity, or a consumed one is refused with
+    /// one (`Ok`, nothing changed, on a consumed row too). A missing row, one
+    /// recording another identity, or a consumed one recording none is
+    /// refused with
     /// [`PersistenceErrorKind::Constraint`].
     ///
     /// `Ok` means the recipient is committed. Any `Err` means it was not
