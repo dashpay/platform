@@ -466,10 +466,12 @@ fn should_fetch_profile(entry: Option<&ContactProfileEntry>, now_ms: u64) -> boo
     }
 }
 
-/// Take a fetched profile proved at `height` into the cache through
-/// [`apply_fetched_profile`], unless the cached entry came from a higher
-/// proof: a node one block behind must not revert a newer profile. Returns
-/// whether the cached profile changed.
+/// Take a fetched profile proved at `height`, received at `now_ms`, into the
+/// cache through [`apply_fetched_profile`], unless the cached entry came from
+/// a higher proof: a node one block behind must not revert a newer profile.
+/// A refused answer is still a check, so it stamps `checked_at_ms` and the
+/// contact waits a full window; the cached profile and its height stay.
+/// Returns whether the cached profile changed.
 fn take_fetched_profile(
     cache: &mut std::collections::BTreeMap<Identifier, ContactProfileEntry>,
     heights: &mut std::collections::BTreeMap<Identifier, u64>,
@@ -479,6 +481,9 @@ fn take_fetched_profile(
     now_ms: u64,
 ) -> bool {
     if heights.get(&contact_id).is_some_and(|held| height < *held) {
+        if let Some(entry) = cache.get_mut(&contact_id) {
+            entry.checked_at_ms = now_ms;
+        }
         tracing::debug!(
             contact = %contact_id,
             height,
@@ -606,14 +611,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // 2. Fetch (no guard held). Per owner: one call; a failure logs and
         //    continues so the other owners still land. Every requested id is
         //    answered, `None` when confirmed-absent (the negative cache), with
-        //    the height of its proof.
-        let mut results: Vec<(Identifier, Vec<FetchedContactProfile>)> = Vec::new();
+        //    the height of its proof, and stamped with the time it arrived, so
+        //    a slow sweep does not date a later owner's check back to planning.
+        let mut results: Vec<(Identifier, Vec<FetchedContactProfile>, u64)> = Vec::new();
         for (owner_id, to_fetch) in plan {
             match self
                 .fetch_profiles_with_heights(&dashpay_contract, &to_fetch)
                 .await
             {
-                Ok(fetched) => results.push((owner_id, fetched)),
+                Ok(fetched) => results.push((owner_id, fetched, crate::util::now_ms())),
                 Err(e) => {
                     tracing::warn!(
                         owner = %owner_id,
@@ -632,13 +638,20 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
                 return Ok(0);
             };
-            for (owner_id, fetched) in results {
+            for (owner_id, fetched, received_ms) in results {
                 let Some(managed) = info.identity_manager.managed_identity_mut(&owner_id) else {
                     continue;
                 };
                 let (cache, heights, unsettled) = managed.dashpay_contact_profile_sync_mut();
                 for (contact_id, profile, height) in fetched {
-                    if take_fetched_profile(cache, heights, contact_id, profile, height, now_ms) {
+                    if take_fetched_profile(
+                        cache,
+                        heights,
+                        contact_id,
+                        profile,
+                        height,
+                        received_ms,
+                    ) {
                         *unsettled = true;
                         written += 1;
                     }
@@ -1165,7 +1178,8 @@ mod tests {
     }
 
     /// A profile proved below the cached one is refused, a confirmed absence
-    /// included; one proved at the same or a higher height is taken.
+    /// included, yet still stamps the check time; one proved at the same or a
+    /// higher height is taken.
     #[test]
     fn should_refuse_a_contact_profile_proved_below_the_cached_one() {
         let id = Identifier::from([0xC2; 32]);
@@ -1203,6 +1217,7 @@ mod tests {
             3
         ));
         assert_eq!(cache[&id].profile, named("Bobby"));
+        assert_eq!(cache[&id].checked_at_ms, 3, "a refused answer is a check");
         assert_eq!(heights[&id], 10);
 
         assert!(take_fetched_profile(
@@ -1392,6 +1407,20 @@ mod tests {
             )
         }
 
+        /// When the cached profile was last checked.
+        async fn checked_at(&self) -> u64 {
+            let manager = self.wm.read().await;
+            manager
+                .get_wallet_info(&self.wallet_id)
+                .unwrap()
+                .identity_manager
+                .managed_identity(&self.owner)
+                .unwrap()
+                .dashpay()
+                .contact_profiles[&self.contact]
+                .checked_at_ms
+        }
+
         fn stores(&self) -> usize {
             self.recording.stored().len()
         }
@@ -1461,14 +1490,20 @@ mod tests {
         }
     }
 
-    /// An answer proved below the cached profile's proof does not revert it.
+    /// An answer proved below the cached profile's proof does not revert it,
+    /// but counts as a check: the contact is not due again within the window.
     #[tokio::test]
     async fn should_keep_a_contact_profile_over_an_older_proof() {
         let sweep = ContactSweep::new(stale("Bob"), Some(10), 9).await;
         let before = sweep.stores();
+        let started = crate::util::now_ms();
         assert_eq!(sweep.sweep().await, 0);
         assert_eq!(sweep.cached().await, (Some(named("Bob")), false));
         assert_eq!(sweep.stores(), before);
+        assert!(
+            sweep.checked_at().await >= started,
+            "the refusal is stamped"
+        );
     }
 
     /// Full-replace + persist-on-change: a new id changes; the same profile

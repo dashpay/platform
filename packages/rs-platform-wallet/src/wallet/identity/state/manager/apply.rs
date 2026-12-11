@@ -67,18 +67,11 @@ impl IdentityManager {
             existing
                 .dashpay_payments_mut()
                 .extend(entry.dashpay_payments);
-            // A persisted entry that changes a cached profile replaces it
-            // together with its proof-height watermark: the height of what it
-            // carries is not known, so a later sweep takes the next answer for
-            // that contact. An entry that carries the cached profile unchanged
-            // keeps the watermark, so a lagging node still cannot revert it.
-            let (cache, heights, _) = existing.dashpay_contact_profile_sync_mut();
-            for (contact_id, persisted) in &entry.contact_profiles {
-                if cache.get(contact_id).map(|e| &e.profile) != Some(&persisted.profile) {
-                    heights.remove(contact_id);
-                }
+            // Each persisted contact profile replaces the cached one together
+            // with its proof-height watermark.
+            for (contact_id, persisted) in entry.contact_profiles {
+                existing.restore_dashpay_contact_profile(contact_id, persisted);
             }
-            cache.extend(entry.contact_profiles);
             // Ignored senders: union (un-ignore is carried by an explicit
             // `ContactChangeSet::unignored` removal, applied separately).
             for sender in entry.ignored_senders {
@@ -126,7 +119,9 @@ impl IdentityManager {
                 managed.contested_dpns_names = entry.contested_dpns_names;
                 *managed.dashpay_profile_mut() = entry.dashpay_profile;
                 *managed.dashpay_payments_mut() = entry.dashpay_payments;
-                *managed.dashpay_contact_profiles_mut() = entry.contact_profiles;
+                for (contact_id, persisted) in entry.contact_profiles {
+                    managed.restore_dashpay_contact_profile(contact_id, persisted);
+                }
                 // Fresh-constructed identity: the ignored set starts empty,
                 // so per-element apply reproduces the wholesale assign.
                 for sender in entry.ignored_senders {
@@ -158,7 +153,9 @@ impl IdentityManager {
                 managed.contested_dpns_names = entry.contested_dpns_names;
                 *managed.dashpay_profile_mut() = entry.dashpay_profile;
                 *managed.dashpay_payments_mut() = entry.dashpay_payments;
-                *managed.dashpay_contact_profiles_mut() = entry.contact_profiles;
+                for (contact_id, persisted) in entry.contact_profiles {
+                    managed.restore_dashpay_contact_profile(contact_id, persisted);
+                }
                 // Fresh-constructed identity: the ignored set starts empty,
                 // so per-element apply reproduces the wholesale assign.
                 for sender in entry.ignored_senders {
@@ -304,14 +301,19 @@ mod tests {
             .locate_mut(&id)
             .expect("identity must exist")
             .dashpay_contact_profile_sync_mut();
-        assert!(cache.contains_key(&replaced));
+        assert_eq!(
+            cache.get(&replaced).map(|e| e.checked_at_ms),
+            Some(1),
+            "a changed profile comes with its own check time"
+        );
         assert_eq!(heights.get(&replaced), None);
         assert_eq!(heights.get(&kept), Some(&11));
     }
 
     /// A persisted entry that carries the cached contact profile unchanged
     /// keeps that contact's proof-height watermark, so a lower proof cannot
-    /// revert the profile afterwards.
+    /// revert the profile afterwards, and its later check time, so the
+    /// contact is not due again early.
     #[test]
     fn should_keep_the_proof_height_of_a_contact_profile_replayed_unchanged() {
         use crate::wallet::identity::{ContactProfileEntry, DashPayProfile};
@@ -356,5 +358,6 @@ mod tests {
             cache.get(&contact).and_then(|e| e.profile.clone()),
             Some(cached)
         );
+        assert_eq!(cache.get(&contact).map(|e| e.checked_at_ms), Some(5));
     }
 }

@@ -96,9 +96,11 @@ public final class PersistentDashpayContactProfile {
     /// equality checks on cached avatars. `nil` when absent.
     public var avatarFingerprint: Data?
 
-    /// Wall-clock ms of the last fetch on the Rust side
-    /// (`ContactProfileEntry.checked_at_ms`), stored only together with a
-    /// profile change. Informational: no sweep skips a fetch by it.
+    /// Wall-clock ms of the last check on the Rust side
+    /// (`ContactProfileEntry.checked_at_ms`). Restored into Rust, where the
+    /// sweep skips the contact until a refresh window has passed since it.
+    /// A change of it alone does not trigger a store, but a later snapshot
+    /// carries it.
     /// Round-tripped verbatim. Stored as the scalar so the predicate engine
     /// compares it directly.
     public var checkedAtMs: UInt64

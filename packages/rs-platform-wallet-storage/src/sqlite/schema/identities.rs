@@ -542,7 +542,9 @@ fn managed_identity_from_entry(
     }
     *managed.dashpay_profile_mut() = entry.dashpay_profile.clone();
     *managed.dashpay_payments_mut() = entry.dashpay_payments.clone();
-    *managed.dashpay_contact_profiles_mut() = entry.contact_profiles.clone();
+    for (contact_id, persisted) in &entry.contact_profiles {
+        managed.restore_dashpay_contact_profile(*contact_id, persisted.clone());
+    }
     managed
 }
 

@@ -5826,7 +5826,7 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
 
     /// Owned snapshot of one `ContactProfileRowFFI` — the contact's
     /// identity id, the five public profile fields, and the
-    /// `checked_at_ms` self-heal timestamp. Decouples every contained
+    /// `checked_at_ms` check time. Decouples every contained
     /// `String` / `Data` from the FFI heap so the callback can return
     /// immediately and the Rust side can run its free-loop. Same
     /// `*_present`-gated decode as `DashpayProfileSnapshot` plus the
@@ -5851,8 +5851,8 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         var corePaymentAddress: Data? = nil
         var platformPaymentAddress: Data? = nil
         var shieldedAddress: Data? = nil
-        /// Wall-clock ms of the last fetch attempt on the Rust side
-        /// (`ContactProfileEntry.checked_at_ms`).
+        /// Wall-clock ms of the last check on the Rust side
+        /// (`ContactProfileEntry.checked_at_ms`), which gates the next refetch.
         let checkedAtMs: UInt64
     }
 

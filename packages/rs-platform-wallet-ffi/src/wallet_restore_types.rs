@@ -390,7 +390,7 @@ pub struct PaymentRestoreEntryFFI {
 /// [`crate::identity_persistence::ContactProfileRowFFI`] field-for-field
 /// (the leading `contact_id` key, the public profile fields with
 /// their `_present` byte-array flags, and the trailing `checked_at_ms`
-/// self-heal timestamp).
+/// check time).
 ///
 /// Only **present** profiles ride this struct — the confirmed-absent
 /// negative cache is never persisted, so every restored entry rebuilds
@@ -441,8 +441,8 @@ pub struct ContactProfileRestoreEntryFFI {
     pub shielded_address_present: bool,
     /// NUL-terminated `publicMessage`, or null when `None`.
     pub public_message: *const std::os::raw::c_char,
-    /// Wall-clock ms of the last fetch attempt — the
-    /// `ContactProfileEntry::checked_at_ms` self-heal timestamp.
+    /// Wall-clock ms of the last check —
+    /// `ContactProfileEntry::checked_at_ms`, which gates the next refetch.
     pub checked_at_ms: u64,
 }
 
