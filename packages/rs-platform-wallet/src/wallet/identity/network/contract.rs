@@ -344,7 +344,9 @@ impl IdentityWallet {
         // ([`Self::version_admitting_document_permissions`]). Where dpp refuses the build as
         // not supported at a version it does not validate a document type's schema at, the
         // network's version is required first and the contract is assembled and built again
-        // at it ([`Self::version_validating_a_new_contract`]). Where dpp refuses the build for
+        // at it ([`Self::version_validating_a_new_contract`]), or, where only a later version
+        // than the first validating it builds it, that later version is required instead
+        // ([`Self::version_building_a_new_contract`]). Where dpp refuses the build for
         // any other reason, and a later version this build knows builds the contract, that
         // version is required of the network and the contract is built again at the network's
         // version ([`Self::version_building_a_new_contract`]); where no later version builds
@@ -457,7 +459,26 @@ impl IdentityWallet {
                     if !asked_the_network && !full_validation_is_built_in(built_at) =>
                 {
                     asked_the_network = true;
-                    platform_version = self.version_validating_a_new_contract(built_at).await?;
+                    // A contract that only a version past the first one validating it builds
+                    // has that version required, as an SDK validating at its own version
+                    // would: on a network below it the refusal is the same whatever version
+                    // below it the SDK started at. For a contract no later version builds, only the
+                    // first version validating it is required, and the build there gives the
+                    // contract's own error.
+                    let validates_at =
+                        first_version_after_that(built_at, full_validation_is_built_in);
+                    let builds_at = first_version_after_that(built_at, |later| {
+                        builds_under_full_validation(&format_value, &config_obj, later)
+                    });
+                    platform_version = match (validates_at, builds_at) {
+                        (Some(validates_at), Some(builds_at))
+                            if builds_at.protocol_version > validates_at.protocol_version =>
+                        {
+                            self.version_building_a_new_contract(built_at, builds_at)
+                                .await?
+                        }
+                        _ => self.version_validating_a_new_contract(built_at).await?,
+                    };
                 }
                 Err(e) => {
                     if !asked_the_network {
@@ -2318,6 +2339,19 @@ mod tests {
         std::sync::Arc<crate::PlatformWallet>,
         super::super::signing_key::tests::MismatchedStoredKeys,
     ) {
+        wallet_on_a_network_at(owner, started_at, dpp::version::LATEST_VERSION).await
+    }
+
+    /// [`wallet_on_a_network_at_the_latest_version`], on a network whose proved epoch answers
+    /// and response metadata give protocol version `network_at`.
+    async fn wallet_on_a_network_at(
+        owner: Identifier,
+        started_at: u32,
+        network_at: u32,
+    ) -> (
+        std::sync::Arc<crate::PlatformWallet>,
+        super::super::signing_key::tests::MismatchedStoredKeys,
+    ) {
         use super::super::signing_key::tests::{wallet_with_signing_keys_on, MismatchedStoredKeys};
         use crate::wallet::persister::NoPlatformPersistence;
         use dash_sdk::platform::types::epoch::EpochQuery;
@@ -2336,8 +2370,9 @@ mod tests {
             first_block_height: 0,
             first_core_block_height: 0,
             fee_multiplier_permille: 0,
-            protocol_version: dpp::version::LATEST_VERSION,
+            protocol_version: network_at,
         });
+        sdk.mock().set_response_protocol_version(network_at);
         sdk.mock()
             .expect_fetch::<ExtendedEpochInfo, _>(
                 LimitQuery {
@@ -2444,9 +2479,9 @@ mod tests {
     /// version than the SDK's own: here a reference whose `where` reads `$actorId`, which
     /// protocol version 15 refuses and 16 admits. An SDK that has not heard from the network
     /// yet (14) or last heard of protocol version 15, on a network at the latest version, has
-    /// the network confirmed at a later version before signing (from 14 in a build without the
-    /// schema checks of versions 1 to 14, the first it validates at), builds the contract again
-    /// at the network's version, and the create goes as far as the broadcast.
+    /// the network confirmed at the first version that builds the contract before signing,
+    /// builds the contract again at the network's version, and the create goes as far as the
+    /// broadcast.
     #[tokio::test]
     async fn should_build_a_contract_referring_with_the_actor_at_the_network_s_version_from_an_sdk_below_it(
     ) {
@@ -2473,6 +2508,92 @@ mod tests {
                 .expect_err("the mock answers no broadcast");
 
             assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", started_at, &error));
+        }
+    }
+
+    /// On a network at protocol version 15, a contract that only 16 builds (a reference reading
+    /// `$actorId`) is refused as not active at 16 whatever version below it the SDK starts at,
+    /// once the network is shown at 15: an SDK that has not heard from the network yet (14) is
+    /// told the same as one that last heard of 15, to wait for the version that admits the
+    /// contract, not that the contract is malformed, and nothing is signed. In a build without the schema checks of versions 1
+    /// to 14, the SDK at 14 has the network asked for the first version that builds the
+    /// contract, not only for the first it validates at.
+    #[tokio::test]
+    async fn should_refuse_a_contract_only_a_later_version_builds_as_not_active_on_a_network_below_it_from_any_sdk_version(
+    ) {
+        let owner = Identifier::default();
+        for started_at in [14, 15] {
+            let (wallet, signer) = wallet_on_a_network_at(owner, started_at, 15).await;
+
+            let error = wallet
+                .identity()
+                .create_data_contract_with_signer(
+                    &owner,
+                    ACTOR_REFERENCE_DOCUMENT_SCHEMAS,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &signer,
+                )
+                .await
+                .expect_err("a network at protocol version 15 does not admit the contract");
+
+            assert!(
+                matches!(
+                    &error,
+                    PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                        required,
+                        feature: Some("a data contract built at a later protocol version"),
+                        cause: None,
+                        ..
+                    }) if *required == 16
+                ),
+                "from {started_at}: {error:?}"
+            );
+            assert_eq!(
+                wallet.sdk().version().protocol_version,
+                15,
+                "from {started_at}: the network is shown at 15"
+            );
+            assert!(signer.asked().is_empty(), "from {started_at}: {error:?}");
+        }
+    }
+
+    /// A contract that no protocol version builds, here a string property whose `maxLength` is
+    /// negative, is refused with its own schema error on a network at protocol version 15,
+    /// from an SDK at 14 as from one at 15, not as a version the network is not at: the SDK
+    /// at 14, in a build without the schema checks of versions 1 to 14, has the network asked
+    /// for the first version it validates at and builds the contract there. Nothing is signed.
+    #[tokio::test]
+    async fn should_refuse_a_contract_no_version_builds_with_its_schema_error_from_any_sdk_version()
+    {
+        let owner = Identifier::default();
+        for started_at in [14, 15] {
+            let (wallet, signer) = wallet_on_a_network_at(owner, started_at, 15).await;
+
+            let error = wallet
+                .identity()
+                .create_data_contract_with_signer(
+                    &owner,
+                    r#"{"note": {"type": "object", "properties": {"message": {"type": "string", "maxLength": -1, "position": 0}}, "additionalProperties": false}}"#,
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    &signer,
+                )
+                .await
+                .expect_err("no protocol version builds the contract");
+
+            assert!(
+                matches!(&error, PlatformWalletError::InvalidIdentityData(message)
+                    if message.contains("Failed to build contract: JsonSchemaError")),
+                "from {started_at}: {error:?}"
+            );
+            assert!(signer.asked().is_empty(), "from {started_at}: {error:?}");
         }
     }
 
