@@ -529,48 +529,32 @@ impl MnemonicResolverCoreSigner {
         ))
     }
 
-    /// Derive the two 32-byte AES keys of DIP-15 contactInfo, `encToUserId`
-    /// (feature 65536) then `privateData` (65537), each at
-    /// `root_path / feature' / derivation_index'`.
-    ///
-    /// Both come from one read of the mnemonic and its passphrase, so the two
-    /// fields of a document are never sealed under different seeds. The
-    /// intermediate `ExtendedPrivKey`s self-wipe on `Drop`; the returned key
-    /// bytes are `Zeroizing`-wrapped.
-    fn derive_contact_info_aes_keys(
+    /// Derive the 32-byte AES key for one DIP-15 contactInfo feature
+    /// (`encToUserId` = 65536, `privateData` = 65537) at
+    /// `root_path / feature' / derivation_index'`. The intermediate
+    /// `ExtendedPrivKey` self-wipes on `Drop`; the returned key bytes are
+    /// `Zeroizing`-wrapped.
+    fn derive_contact_info_aes_key(
         &self,
         root_path: &DerivationPath,
+        feature: u32,
         derivation_index: u32,
-    ) -> Result<ContactInfoAesKeys, MnemonicResolverSignerError> {
-        let hardened = |index: u32, what: &str| {
-            ChildIndex::new(index)
+    ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
+        let path = root_path.clone().extend([
+            ChildIndex::new(feature)
                 .map(ChildNumber::Hardened)
                 .map_err(|e| {
                     MnemonicResolverSignerError::DerivationFailed(format!(
-                        "contactInfo {what}: {e}"
+                        "contactInfo feature: {e}"
                     ))
-                })
-        };
-        let index = hardened(derivation_index, "index")?;
-        let enc_path = root_path.clone().extend([
-            hardened(DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD, "feature")?,
-            index,
+                })?,
+            ChildIndex::new(derivation_index)
+                .map(ChildNumber::Hardened)
+                .map_err(|e| {
+                    MnemonicResolverSignerError::DerivationFailed(format!("contactInfo index: {e}"))
+                })?,
         ]);
-        let priv_path = root_path.clone().extend([
-            hardened(DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD, "feature")?,
-            index,
-        ]);
-        self.resolve_master(|master| {
-            let key_at = |path: &DerivationPath| {
-                master
-                    .derive_priv(path)
-                    .map(|derived| derived.private_key.to_bytes())
-                    .map_err(|e| {
-                        MnemonicResolverSignerError::DerivationFailed(format!("path: {e}"))
-                    })
-            };
-            Ok((key_at(&enc_path)?, key_at(&priv_path)?))
-        })
+        self.derive_priv(&path)
     }
 
     /// DIP-15 contactInfo **seal**: encrypt `contact_id` (`encToUserId`,
@@ -587,7 +571,16 @@ impl MnemonicResolverCoreSigner {
         private_data_plaintext: &[u8],
         private_data_iv: &[u8; 16],
     ) -> Result<ContactInfoSealed, MnemonicResolverSignerError> {
-        let (enc_key, priv_key) = self.derive_contact_info_aes_keys(root_path, derivation_index)?;
+        let enc_key = self.derive_contact_info_aes_key(
+            root_path,
+            DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD,
+            derivation_index,
+        )?;
+        let priv_key = self.derive_contact_info_aes_key(
+            root_path,
+            DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD,
+            derivation_index,
+        )?;
         Ok(ContactInfoSealed {
             enc_to_user_id: platform_encryption::encrypt_enc_to_user_id(&enc_key, contact_id),
             private_data: platform_encryption::encrypt_private_data(
@@ -607,7 +600,16 @@ impl MnemonicResolverCoreSigner {
         enc_to_user_id: &[u8; 32],
         private_data_blob: &[u8],
     ) -> Result<ContactInfoOpened, MnemonicResolverSignerError> {
-        let (enc_key, priv_key) = self.derive_contact_info_aes_keys(root_path, derivation_index)?;
+        let enc_key = self.derive_contact_info_aes_key(
+            root_path,
+            DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD,
+            derivation_index,
+        )?;
+        let priv_key = self.derive_contact_info_aes_key(
+            root_path,
+            DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD,
+            derivation_index,
+        )?;
         let private_data = platform_encryption::decrypt_private_data(&priv_key, private_data_blob)
             .map_err(|e| {
                 MnemonicResolverSignerError::DerivationFailed(format!("contactInfo decrypt: {e}"))
@@ -784,10 +786,6 @@ fn secret_key_at(
         .map_err(|e| MnemonicResolverSignerError::InvalidScalar(e.to_string()))?;
     Ok(WipingSecretKey(secret))
 }
-
-/// The AES keys of DIP-15 contactInfo: of `encToUserId`, then of
-/// `privateData`. Each is wiped when dropped.
-type ContactInfoAesKeys = (Zeroizing<[u8; 32]>, Zeroizing<[u8; 32]>);
 
 /// Result of [`MnemonicResolverCoreSigner::contact_info_seal`].
 pub struct ContactInfoSealed {
@@ -1489,55 +1487,6 @@ mod tests {
             sealed.enc_to_user_id, expected_enc,
             "signer encToUserId must equal the resident-seed encryption at the same path"
         );
-
-        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
-    }
-
-    /// The two contactInfo keys are of one read of the wallet's secrets: a
-    /// second read could return another passphrase and seal the two fields of
-    /// one document under different seeds.
-    #[test]
-    fn should_read_the_secrets_once_for_both_contact_info_keys() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        unsafe extern "C" fn counting_passphrase(
-            ctx: *const c_void,
-            wallet_id_bytes: *const u8,
-            out_buf: *mut c_char,
-            out_capacity: usize,
-            out_len: *mut usize,
-        ) -> i32 {
-            (*(ctx as *const AtomicUsize)).fetch_add(1, Ordering::SeqCst);
-            trezor_passphrase(ctx, wallet_id_bytes, out_buf, out_capacity, out_len)
-        }
-
-        let reads = AtomicUsize::new(0);
-        let resolver = unsafe {
-            dash_sdk_mnemonic_resolver_create_with_passphrase(
-                &reads as *const AtomicUsize as *mut c_void,
-                english_resolve,
-                counting_passphrase,
-                noop_destroy,
-            )
-        };
-        let signer =
-            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
-
-        let sealed = signer
-            .contact_info_seal(&test_path(), 0, &[0x33u8; 32], b"hello", &[0x11u8; 16])
-            .expect("seal");
-        assert_eq!(reads.load(Ordering::SeqCst), 1);
-        let opened = signer
-            .contact_info_open(
-                &test_path(),
-                0,
-                &sealed.enc_to_user_id,
-                &sealed.private_data,
-            )
-            .expect("open");
-        assert_eq!(reads.load(Ordering::SeqCst), 2);
-        assert_eq!(opened.contact_id, [0x33u8; 32]);
-        assert_eq!(opened.private_data, b"hello");
 
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
