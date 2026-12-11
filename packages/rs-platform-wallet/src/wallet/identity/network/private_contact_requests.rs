@@ -6535,6 +6535,25 @@ mod tests {
             .expect("the nonce read");
     }
 
+    /// Answer the read of `sender`'s identity contract nonce for the key exchange contract
+    /// on `wallet`'s SDK with `nonce`, which the key exchange a first contact writes takes.
+    async fn expect_key_exchange_nonce(wallet: &PlatformWallet, sender: &Identity, nonce: u64) {
+        use dash_sdk::query_types::IdentityContractNonceFetcher;
+
+        let mut sdk = (*wallet.identity().sdk).clone();
+        let key = (
+            sender.id(),
+            dpp::system_data_contracts::key_exchange_contract::ID,
+        );
+        sdk.mock()
+            .remove_fetch_expectation::<IdentityContractNonceFetcher, _>(key)
+            .await;
+        sdk.mock()
+            .expect_fetch(key, Some(IdentityContractNonceFetcher(nonce)))
+            .await
+            .expect("the nonce read");
+    }
+
     /// Answer the read of the request from `sender` to `recipient` carrying
     /// `account_reference` on `wallet`'s SDK with `document`, `None` proving
     /// there is none.
@@ -16183,7 +16202,12 @@ mod tests {
             let exchange = KeyExchange::from_document(&exchange_document).expect("an exchange");
             let bobs_secret = if alice_wrote_it {
                 bob_crypto
-                    .key_exchange_shared_secret(0, KEY_EXCHANGE_KEY_ID, &exchange.kem_ciphertext)
+                    .key_exchange_shared_secret(
+                        0,
+                        KEY_EXCHANGE_KEY_ID,
+                        bob.public_keys()[&KEY_EXCHANGE_KEY_ID].data().as_slice(),
+                        &exchange.kem_ciphertext,
+                    )
                     .await
                     .expect("Bob decapsulates")
             } else {
@@ -16200,6 +16224,23 @@ mod tests {
                     .expect("Bob opens his own exchange")
             };
             assert_eq!(*bobs_secret, *shared_secret);
+            if alice_wrote_it {
+                // A key the seed does not derive at the slot (Alice's key 4, not Bob's) is
+                // one Bob's wallet does not hold: nothing is decapsulated.
+                let not_held = bob_crypto
+                    .key_exchange_shared_secret(
+                        0,
+                        KEY_EXCHANGE_KEY_ID,
+                        alice.public_keys()[&KEY_EXCHANGE_KEY_ID].data().as_slice(),
+                        &exchange.kem_ciphertext,
+                    )
+                    .await
+                    .expect_err("the registered key is not the one the seed derives");
+                assert!(
+                    matches!(not_held, PlatformWalletError::KeyDerivation(_)),
+                    "{not_held}"
+                );
+            }
 
             // The request key is the one of Alice's use of the exchange, and decrypts her
             // receiving key for the pair.
@@ -16323,6 +16364,7 @@ mod tests {
         expect_key_exchanges_from_to(&mut sdk, &contract, &alice, &bob, vec![]).await;
         expect_key_exchanges_from_to(&mut sdk, &contract, &bob, &alice, vec![]).await;
         expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+        expect_key_exchange_nonce(&alice_wallet, &alice, 1).await;
 
         let sent = alice_wallet
             .identity()
@@ -16338,6 +16380,13 @@ mod tests {
             .await;
 
         assert!(sent.is_err(), "the exchange was not stored: {sent:?}");
+        // The mock refused the broadcast before taking it: nothing was dispatched.
+        assert_eq!(
+            sent.as_ref()
+                .err()
+                .map(PlatformWalletError::payment_delivery),
+            Some(crate::PaymentDelivery::NotSent)
+        );
         assert!(
             unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none(),
             "no request is signed before its exchange is stored: {sent:?}"
@@ -16347,6 +16396,186 @@ mod tests {
             assert!(!managed.dashpay().public_contact_request_claimed(&bob.id()));
         })
         .await;
+    }
+
+    /// An auto-accept proof the SDK refuses (shorter than 38 bytes) is refused while the
+    /// request is prepared, before the key exchange a first contact writes and pays for:
+    /// nothing is signed, nothing is held, and the pair is free afterwards.
+    #[tokio::test]
+    async fn should_refuse_a_short_auto_accept_proof_before_writing_the_key_exchange() {
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let contract = key_exchange_contract(PlatformVersion::latest()).expect("the contract");
+        let mut sdk = (*alice_wallet.identity().sdk).clone();
+        expect_key_exchanges_from_to(&mut sdk, &contract, &alice, &bob, vec![]).await;
+        expect_key_exchanges_from_to(&mut sdk, &contract, &bob, &alice, vec![]).await;
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+        expect_key_exchange_nonce(&alice_wallet, &alice, 1).await;
+
+        let sent = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::Provided(vec![1; 10]),
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await;
+
+        assert!(
+            matches!(source_of(&sent), Err(PlatformWalletError::InvalidParameter(message))
+                if message.contains("autoAcceptProof")),
+            "{sent:?}"
+        );
+        assert!(alice_signer.asked().is_empty(), "nothing is signed");
+        assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+        managed(&alice_wallet, ALICE, |managed| {
+            assert!(!managed.dashpay().public_contact_request_claimed(&bob.id()));
+        })
+        .await;
+    }
+
+    /// A stored key exchange written to a key its recipient has since disabled does not key
+    /// a new request: whoever holds that private key opens it. Alice wrote one to Bob's key
+    /// 4, which Bob disabled; it is passed over, and as Bob holds no other key an exchange is
+    /// written to, the send is refused before anything is signed.
+    #[tokio::test]
+    async fn should_not_name_an_exchange_written_to_a_key_its_recipient_disabled() {
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
+
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        let mut revoked = bob.clone();
+        revoked
+            .public_keys_mut()
+            .get_mut(&KEY_EXCHANGE_KEY_ID)
+            .expect("the key exchange key")
+            .set_disabled_at(1);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
+        let (_manager, alice_wallet) =
+            wallet(ALICE_PHRASE, &alice, &[&alice, &revoked], vec![]).await;
+        let contract = key_exchange_contract(PlatformVersion::latest()).expect("the contract");
+        // Written while Bob's key was enabled.
+        let (exchange, _) = stored_key_exchange(&contract, &alice, &bob)
+            .await
+            .expect("the exchange Alice wrote");
+        let mut sdk = (*alice_wallet.identity().sdk).clone();
+        expect_key_exchanges_from_to(&mut sdk, &contract, &alice, &revoked, vec![exchange]).await;
+        expect_key_exchanges_from_to(&mut sdk, &contract, &revoked, &alice, vec![]).await;
+
+        let sent = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await;
+
+        assert!(
+            matches!(source_of(&sent), Err(PlatformWalletError::InvalidIdentityData(message))
+                if message.contains("ML_KEM_768_ECDH_P384")),
+            "{sent:?}"
+        );
+        assert!(alice_signer.asked().is_empty(), "nothing is signed");
+        assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+    }
+
+    /// The key exchange a first contact writes is signed as the request is: a first key the
+    /// host reports unavailable when asked to sign is passed over and the next eligible key
+    /// signs it. The mock takes no broadcast, so the write does not go through, and the
+    /// request is not signed.
+    #[tokio::test]
+    async fn should_sign_the_key_exchange_with_the_next_key_the_signer_holds() {
+        let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let contract = key_exchange_contract(PlatformVersion::latest()).expect("the contract");
+        let mut sdk = (*alice_wallet.identity().sdk).clone();
+        expect_key_exchanges_from_to(&mut sdk, &contract, &alice, &bob, vec![]).await;
+        expect_key_exchanges_from_to(&mut sdk, &contract, &bob, &alice, vec![]).await;
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+        expect_key_exchange_nonce(&alice_wallet, &alice, 1).await;
+
+        let sent = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await;
+
+        assert!(sent.is_err(), "the exchange was not stored: {sent:?}");
+        assert_eq!(
+            alice_signer.asked(),
+            vec![SIGNING_KEY_ID, SECOND_SIGNING_KEY_ID],
+            "one refused signature, then the exchange's"
+        );
+        assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_none());
+    }
+
+    /// A wallet removed and imported again while the host signs the key exchange publishes
+    /// nothing: the signature is refused once it returns, as a request's is, and the send
+    /// reports the removal.
+    #[tokio::test]
+    async fn should_publish_no_key_exchange_signed_after_the_wallet_was_replaced() {
+        let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
+        let bob = identity(BOB_PHRASE, BOB);
+        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
+        let alice_signer =
+            FirstSigningKeyUnavailable::replacing(ALICE_PHRASE, &alice, &alice_wallet);
+        let contract = key_exchange_contract(PlatformVersion::latest()).expect("the contract");
+        let mut sdk = (*alice_wallet.identity().sdk).clone();
+        expect_key_exchanges_from_to(&mut sdk, &contract, &alice, &bob, vec![]).await;
+        expect_key_exchanges_from_to(&mut sdk, &contract, &bob, &alice, vec![]).await;
+        expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
+        expect_key_exchange_nonce(&alice_wallet, &alice, 1).await;
+
+        let sent = alice_wallet
+            .identity()
+            .dashpay()
+            .send_contact_request_with_external_signer(
+                &alice.id(),
+                &bob.id(),
+                None,
+                AutoAcceptProofSource::None,
+                &alice_signer,
+                &alice_crypto,
+            )
+            .await;
+
+        assert!(
+            matches!(
+                source_of(&sent),
+                Err(PlatformWalletError::WalletRemovedBeforeSend(_))
+            ),
+            "{sent:?}"
+        );
+        assert_eq!(
+            sent.as_ref()
+                .err()
+                .map(PlatformWalletError::payment_delivery),
+            Some(crate::PaymentDelivery::NotSent)
+        );
     }
 
     /// A private contact request whose first signing key the host reports unavailable when

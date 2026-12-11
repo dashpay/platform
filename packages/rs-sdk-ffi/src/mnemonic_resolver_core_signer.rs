@@ -80,8 +80,8 @@ use key_wallet::dashcore::ecdsa::{EcdsaError, EcdsaPublicKey, EcdsaSecretKey, Ec
 use key_wallet::dip9::{
     DASHPAY_CONTACT_INFO_ENC_TO_USER_ID_CHILD, DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD,
     FEATURE_PURPOSE, FEATURE_PURPOSE_DASHPAY_AUTO_ACCEPT, FEATURE_PURPOSE_IDENTITIES,
-    FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION,
-    FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS,
+    FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_INVITATIONS, IDENTITY_AUTHENTICATION_PATH_MAINNET,
+    IDENTITY_AUTHENTICATION_PATH_TESTNET,
 };
 use key_wallet::signer::{ExtendedPubKeySigner, Signer, SignerMethod};
 use key_wallet::Network;
@@ -183,6 +183,17 @@ pub enum MnemonicResolverSignerError {
     #[error("ECDSA signature conversion failed: {0}")]
     SignatureConversion(#[source] EcdsaError),
 
+    /// The seed does not hold the key asked for: the key it derives at the slot is not the
+    /// one the identity registered there, as an identity whose key came from another
+    /// source has. Renders with the key-unavailable marker, as [`Self::NotFound`] does: the
+    /// key is missing from this wallet, and nothing is wrong with what names it.
+    #[error(
+        "{prefix}{reason}",
+        prefix = crate::signer::DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
+        reason = .0
+    )]
+    KeyNotHeld(String),
+
     /// The SDK refused to seal a private contact request with the derived
     /// key: a malformed request, a key the identity does not hold, a
     /// signature that is not the signing key's, or a contract without the
@@ -196,6 +207,32 @@ pub enum MnemonicResolverSignerError {
     /// a derived key that is not the sender key's.
     #[error("private document: {0}")]
     PrivateDocument(PrivateDocumentSealError),
+}
+
+/// The derivation path of the sender recovery secret of the identity at `identity_index` on
+/// `network`: `m/9'/coin_type'/5'/0'/0'/identity_index'/65538'`, the DIP-9 identity
+/// authentication base path of the network (mainnet's coin type 5, every other network's 1),
+/// then key derivation type 0, the identity and [`KEY_EXCHANGE_SENDER_RECOVERY_CHILD`], every
+/// level hardened. `None` for an index a hardened level cannot hold. The path
+/// `platform_wallet::sender_recovery_derivation_path` builds on the same base.
+pub fn sender_recovery_path(network: Network, identity_index: u32) -> Option<DerivationPath> {
+    ChildIndex::new(identity_index)
+        .ok()
+        .map(|identity| sender_recovery_path_of(network, identity))
+}
+
+fn sender_recovery_path_of(network: Network, identity: ChildIndex) -> DerivationPath {
+    let base: DerivationPath = match network {
+        Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
+        _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
+    }
+    .into();
+    let hardened = |index: u32| ChildNumber::Hardened(ChildIndex::new_const(index));
+    base.extend([
+        hardened(0),
+        ChildNumber::Hardened(identity),
+        hardened(KEY_EXCHANGE_SENDER_RECOVERY_CHILD),
+    ])
 }
 
 /// `key_wallet::signer::Signer` implementation that derives ECDSA
@@ -563,12 +600,17 @@ impl MnemonicResolverCoreSigner {
     /// before this returns; only the 32-byte secret crosses the boundary, as the ECDH
     /// product does for [`Self::ecdh_shared_secret`].
     ///
-    /// A ciphertext made for another key decapsulates too, to a secret that is nobody's:
-    /// the caller learns it from what the secret keys not decrypting.
+    /// `expected_public_key` is the data of the key the identity registered under
+    /// `key_index`. The derived private key must be that key's, as dpp's ownership check
+    /// decides (`KeyType::private_key_matches_public_key_data`), before anything is
+    /// decapsulated: a ciphertext made for another key decapsulates too, to a secret that is
+    /// nobody's. A key the seed does not derive there is
+    /// [`MnemonicResolverSignerError::KeyNotHeld`].
     pub fn key_exchange_shared_secret(
         &self,
         identity_index: u32,
         key_index: u32,
+        expected_public_key: &[u8],
         kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
         self.resolve_seed(|seed| {
@@ -580,6 +622,20 @@ impl MnemonicResolverCoreSigner {
                 key_index,
             )
             .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+            if !KeyType::ML_KEM_768_ECDH_P384
+                .private_key_matches_public_key_data(
+                    expected_public_key,
+                    private_key.as_slice(),
+                    self.network,
+                )
+                .unwrap_or(false)
+            {
+                return Err(MnemonicResolverSignerError::KeyNotHeld(format!(
+                    "the seed derives another ML_KEM_768_ECDH_P384 key at identity \
+                     {identity_index} key {key_index} than the one the identity registered \
+                     there"
+                )));
+            }
             let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
                 private_key.as_slice().try_into().map_err(|_| {
                     MnemonicResolverSignerError::DerivationFailed(
@@ -597,24 +653,24 @@ impl MnemonicResolverCoreSigner {
     /// exchange its identity wrote and never leaves the signer; the key returned opens the
     /// exchanges of this one pair.
     ///
-    /// Scoped by defense in depth: `path` MUST be a sender recovery path,
-    /// `m/9'/coin_type'/5'/0'/0'/identity_index'/65538'`, or this errors, so the operation
-    /// cannot be pointed at a signing or encryption key.
+    /// Scoped by defense in depth: `path` MUST be the sender recovery path of an identity
+    /// on this signer's network, `m/9'/coin_type'/5'/0'/0'/identity_index'/65538'`
+    /// ([`sender_recovery_path`]), every level compared, the coin type included, or this
+    /// errors, so the operation cannot be pointed at a signing or encryption key or at
+    /// another network's tree.
     pub fn key_exchange_sender_recovery_key(
         &self,
         path: &DerivationPath,
         owner_id: &[u8; 32],
         to_user_id: &[u8; 32],
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
-        let hardened = |index: u32| ChildNumber::Hardened(ChildIndex::new_const(index));
         let comps: &[ChildNumber] = path.as_ref();
-        let is_recovery_path = comps.len() == 7
-            && comps[0] == hardened(FEATURE_PURPOSE)
-            && comps[2] == hardened(FEATURE_PURPOSE_IDENTITIES)
-            && comps[3] == hardened(FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_AUTHENTICATION)
-            && comps[4] == hardened(0)
-            && matches!(comps[5], ChildNumber::Hardened(_))
-            && comps[6] == hardened(KEY_EXCHANGE_SENDER_RECOVERY_CHILD);
+        let is_recovery_path = match comps.get(5) {
+            Some(ChildNumber::Hardened(identity)) => {
+                *path == sender_recovery_path_of(self.network, *identity)
+            }
+            _ => false,
+        };
         if !is_recovery_path {
             return Err(MnemonicResolverSignerError::DerivationFailed(
                 "key_exchange_sender_recovery_key: path is not a sender recovery path".to_string(),
@@ -1122,21 +1178,27 @@ mod tests {
                 .try_into()
                 .expect("a ciphertext of 1137 bytes");
 
+        let registered = encapsulation_key(5);
         assert_eq!(
             *signer
-                .key_exchange_shared_secret(2, 5, &kem_ciphertext)
+                .key_exchange_shared_secret(2, 5, &registered, &kem_ciphertext)
                 .expect("the signer decapsulates"),
             *shared_secret
         );
-        // Another key of the identity, and the same key of another identity: a secret that
-        // is nobody's, and no error.
+        // Another key of the identity, and the same key of another identity: the seed
+        // derives a key there that is not the registered one, so nothing is decapsulated,
+        // and the refusal is a key this wallet does not hold.
         for (identity_index, key_index) in [(2, 6), (3, 5)] {
-            assert_ne!(
-                *signer
-                    .key_exchange_shared_secret(identity_index, key_index, &kem_ciphertext)
-                    .expect("another key decapsulates too"),
-                *shared_secret
+            let refusal = signer
+                .key_exchange_shared_secret(identity_index, key_index, &registered, &kem_ciphertext)
+                .expect_err("another slot's key is not the registered one");
+            assert!(
+                matches!(refusal, MnemonicResolverSignerError::KeyNotHeld(_)),
+                "{refusal}"
             );
+            assert!(refusal
+                .to_string()
+                .starts_with(crate::signer::DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX));
         }
 
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
@@ -1154,6 +1216,15 @@ mod tests {
         let (owner, contact) = ([0xAA; 32], [0xBB; 32]);
 
         let recovery_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/65538'").expect("path");
+        assert_eq!(
+            sender_recovery_path(Network::Testnet, 2),
+            Some(recovery_path.clone())
+        );
+        assert_eq!(
+            sender_recovery_path(Network::Mainnet, 2),
+            Some(DerivationPath::from_str("m/9'/5'/5'/0'/0'/2'/65538'").expect("path"))
+        );
+        assert_eq!(sender_recovery_path(Network::Testnet, 1 << 31), None);
         let key = signer
             .key_exchange_sender_recovery_key(&recovery_path, &owner, &contact)
             .expect("a sender recovery path is answered");
@@ -1184,6 +1255,10 @@ mod tests {
             "m/9'/1'/15'/0'/0'/2'/65538'", // another feature
             "m/9'/1'/5'/0'/0'/2/65538'",   // an unhardened identity level
             "m/9'/1'/5'/0'/0'/65538'",     // too short
+            "m/9'/5'/5'/0'/0'/2'/65538'",  // mainnet's coin type on a testnet signer
+            "m/9'/1/5'/0'/0'/2'/65538'",   // an unhardened coin type
+            "m/9'/7'/5'/0'/0'/2'/65538'",  // another coin type
+            "m/9/1'/5'/0'/0'/2'/65538'",   // an unhardened purpose
         ] {
             let path = DerivationPath::from_str(bad).expect("valid path string");
             assert!(

@@ -75,8 +75,9 @@ impl std::fmt::Debug for PreparedContactRequest {
 }
 
 /// Refuse an auto-accept proof outside 38-102 bytes. It depends on the input alone, so callers
-/// run it before resolving the DashPay contract or asking the host for anything.
-fn check_auto_accept_proof(proof: Option<&[u8]>) -> Result<(), Error> {
+/// run it before resolving the DashPay contract or asking the host for anything, and a caller
+/// that pays for a write before the request (a key exchange) runs it before that write.
+pub fn check_auto_accept_proof(proof: Option<&[u8]>) -> Result<(), Error> {
     match proof {
         Some(proof) if proof.len() < 38 || proof.len() > 102 => Err(Error::Generic(format!(
             "autoAcceptProof must be 38-102 bytes, got {}",
