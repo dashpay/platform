@@ -1050,7 +1050,9 @@ fn owner_check_error(
 
 /// Every reference of the contract `data_contract_id` consuming a document of a type of it that
 /// has permissions needs that type to grant `$owner` an unconditional delete. A reference
-/// naming the contract's own id is one within it.
+/// naming the contract's own id is one within it. No create rule of the consuming type may total
+/// the consumed type: its decision reads the totals before the create deletes what it consumes,
+/// so it would count the document the create deletes.
 fn validate_consumes(
     document_types: &BTreeMap<String, DocumentType>,
     types: &BTreeMap<&str, &DocumentTypeV2>,
@@ -1073,6 +1075,34 @@ fn validate_consumes(
                 if !consumes || !in_contract {
                     continue;
                 }
+                let at = if leaf_path.is_empty() {
+                    String::new()
+                } else {
+                    format!(" {leaf_path}")
+                };
+                let totalling_rule = types
+                    .get(name.as_str())
+                    .and_then(|declaring| declaring.permissions.as_ref())
+                    .and_then(|permissions| {
+                        permissions
+                            .rules_granting(DocumentAction::Create)
+                            .find(|(_, rule)| {
+                                rule.when.as_ref().is_some_and(|when| {
+                                    when.aggregate_reads().iter().any(|read| {
+                                        read.document_type == declaration.document_type_name
+                                    })
+                                })
+                            })
+                    });
+                if let Some((rule_name, _)) = totalling_rule {
+                    return Err(DataContractError::InvalidContractStructure(format!(
+                        "document type \"{name}\" permissions rule \"{rule_name}\" totals \"{}\", \
+                         whose documents its create consumes through {}{at}: the decision would \
+                         count the document the create deletes",
+                        declaration.document_type_name,
+                        holder.describe()
+                    )));
+                }
                 let Some(consumed) = types.get(declaration.document_type_name) else {
                     continue;
                 };
@@ -1083,11 +1113,6 @@ fn validate_consumes(
                     .rules_granting(DocumentAction::Delete)
                     .any(|(_, rule)| rule.names(&PermissionSubject::Owner) && rule.when.is_none());
                 if !owner_deletes_unconditionally {
-                    let at = if leaf_path.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" {leaf_path}")
-                    };
                     return Err(DataContractError::InvalidContractStructure(format!(
                         "document type \"{name}\" {}{at} consumes a document of \"{}\", which \
                          has permissions but grants $owner no unconditional delete: a consume \
