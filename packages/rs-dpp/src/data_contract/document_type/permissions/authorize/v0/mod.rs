@@ -307,8 +307,9 @@ impl DocumentPermissions {
 }
 
 /// Fails when `request` does not describe its action, a fault of the code building it that never
-/// decides a permission: a create or a replace without what it writes, or a moderator-only
-/// change by an identity other than the document's owner, where the owner is known.
+/// decides a permission: a create or a replace without what it writes, a `$actorId` naming an
+/// identity other than the actor its subjects are matched with, or a moderator-only change by an
+/// identity other than the document's owner, where the owner is known.
 fn check_request(
     request: &AuthorizationRequest<'_>,
     owner_known: bool,
@@ -316,6 +317,16 @@ fn check_request(
     if request.action.takes_fields() && request.change_set.is_none() {
         return Err(ProtocolError::CorruptedCodeExecution(format!(
             "a {} is judged without what it writes",
+            request.action
+        )));
+    }
+    if request
+        .system
+        .actor_id
+        .is_some_and(|actor_id| actor_id != request.actor_id)
+    {
+        return Err(ProtocolError::CorruptedCodeExecution(format!(
+            "a {} is judged with a $actorId other than its actor",
             request.action
         )));
     }
