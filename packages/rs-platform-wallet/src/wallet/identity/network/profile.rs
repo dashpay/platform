@@ -455,15 +455,14 @@ fn is_valid_avatar_url(url: &str) -> bool {
 
 /// Whether a contact id should be (re)fetched this sweep: never-checked ids
 /// always, otherwise only past the refresh window, for present and
-/// confirmed-absent entries alike. A check stamped in the future (the clock
-/// moved back since) is due too, or the contact would freeze until the clock
-/// caught up with it.
+/// confirmed-absent entries alike. The window is measured both ways: a check
+/// stamped a window or more in the future (the clock moved back since) is
+/// due too, or the contact would freeze until the clock caught up with it,
+/// while a small step back keeps the once-per-window rate.
 fn should_fetch_profile(entry: Option<&ContactProfileEntry>, now_ms: u64) -> bool {
     match entry {
         None => true,
-        Some(e) => {
-            e.checked_at_ms > now_ms || now_ms - e.checked_at_ms >= CONTACT_PROFILE_REFRESH_MS
-        }
+        Some(e) => now_ms.abs_diff(e.checked_at_ms) >= CONTACT_PROFILE_REFRESH_MS,
     }
 }
 
@@ -1146,13 +1145,21 @@ mod tests {
                 should_fetch_profile(Some(&stale), now),
                 "a window ago => re-fetch"
             );
-            let future = ContactProfileEntry {
+            let just_ahead = ContactProfileEntry {
                 profile: stale.profile.clone(),
                 checked_at_ms: now + 1,
             };
             assert!(
-                should_fetch_profile(Some(&future), now),
-                "stamped in the future => re-fetch"
+                !should_fetch_profile(Some(&just_ahead), now),
+                "a small step back => still within the window"
+            );
+            let far_ahead = ContactProfileEntry {
+                profile: stale.profile.clone(),
+                checked_at_ms: now + CONTACT_PROFILE_REFRESH_MS,
+            };
+            assert!(
+                should_fetch_profile(Some(&far_ahead), now),
+                "stamped a window ahead => re-fetch"
             );
         }
     }
