@@ -10,6 +10,7 @@
 //! the keys of a new identity and registers what it gets.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Weak};
 
 use dash_sdk::platform::identity_keys::{
     check_identity_create_keys, derive_new_identity_keys, IdentityCreateKeysError,
@@ -33,6 +34,7 @@ use key_wallet::Network;
 use zeroize::Zeroizing;
 
 use crate::error::PlatformWalletError;
+use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::crypto::{identity_key_derivation, takes_a_derivation_breadcrumb};
 
 use super::identity_handle::{
@@ -168,7 +170,12 @@ impl std::fmt::Debug for NewIdentityKey {
 
 /// Where an identity of the wallet adds the key a key exchange is written to
 /// ([`IdentityWallet::key_exchange_key_slot`]).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+///
+/// Only the wallet that gave a slot derives a key at it ([`IdentityWallet::key_exchange_key_at`]):
+/// the slot carries that wallet's generation, which no caller outside this crate can set, so a
+/// slot cannot be built by hand or carried to another wallet, not even one that holds the same
+/// identity at the same index.
+#[derive(Debug, Clone)]
 pub struct KeyExchangeKeySlot {
     /// The identity.
     pub identity_id: Identifier,
@@ -178,7 +185,22 @@ pub struct KeyExchangeKeySlot {
     pub key_id: KeyID,
     /// The protocol version the network proved when the slot was taken.
     pub network_version: u32,
+    /// The generation of the wallet that gave the slot. Held weakly: a slot keeps no wallet
+    /// alive, and the pointer stays unique while the slot lives.
+    pub(crate) issuer: Weak<WalletGeneration>,
 }
+
+impl PartialEq for KeyExchangeKeySlot {
+    fn eq(&self, other: &Self) -> bool {
+        self.identity_id == other.identity_id
+            && self.identity_index == other.identity_index
+            && self.key_id == other.key_id
+            && self.network_version == other.network_version
+            && Weak::ptr_eq(&self.issuer, &other.issuer)
+    }
+}
+
+impl Eq for KeyExchangeKeySlot {}
 
 /// The keys a new identity registers and what registering them needs.
 #[derive(Debug)]
@@ -628,6 +650,7 @@ impl IdentityWallet {
             identity_index,
             key_id,
             network_version,
+            issuer: Arc::downgrade(&self.generation),
         }))
     }
 
@@ -669,6 +692,14 @@ impl IdentityWallet {
         seed: &[u8; 64],
         slot: &KeyExchangeKeySlot,
     ) -> Result<NewIdentityKey, PlatformWalletError> {
+        if !Weak::ptr_eq(&slot.issuer, &Arc::downgrade(&self.generation)) {
+            return Err(PlatformWalletError::KeyDerivation(format!(
+                "the slot for identity {} was given by another wallet: only the wallet that \
+                 gave it derives the key there",
+                slot.identity_id
+            ))
+            .before_dispatch());
+        }
         {
             let wm = self.wallet_manager.read().await;
             let held_index = self

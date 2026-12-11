@@ -9,7 +9,7 @@ use dpp::identity::identity_public_key::accessors::v0::{
     IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
 };
 use dpp::identity::Identity;
-use dpp::identity::{IdentityPublicKey, Purpose};
+use dpp::identity::{IdentityPublicKey, KeyID, Purpose};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::ProtocolError;
@@ -154,6 +154,13 @@ impl IdentityWallet {
             let index = manager.identity_index(identity_id);
             (identity, index)
         };
+
+        // The added keys are checked against the identity as the network holds it now,
+        // refreshed above: a plan made from an older view (another device added a key since,
+        // or an earlier update that landed without its confirmation already added this one)
+        // is refused before anything is signed. The network refuses it too, but in a block,
+        // after the fee: check_tx does not read the identity's keys.
+        refuse_keys_the_identity_already_holds(&identity, &add_public_keys)?;
 
         // Increment revision for the update transition.
         let transition_revision = update_revision(identity_id, identity.revision())?;
@@ -519,6 +526,33 @@ impl IdentityWallet {
 
 /// The revision an update of an identity cached at `cached` carries: one
 /// above it, refused at the last revision rather than wrapped.
+/// Refuses an update that adds a key `identity` cannot take: a key id it already holds, or a
+/// key it already holds under another id (the same type and data), as
+/// [`PlatformWalletError::IdentityUpdateKeysAlreadyHeld`], made before anything was sent.
+fn refuse_keys_the_identity_already_holds(
+    identity: &Identity,
+    add_public_keys: &[IdentityPublicKey],
+) -> Result<(), PlatformWalletError> {
+    let held = identity.public_keys();
+    let key_ids: Vec<KeyID> = add_public_keys
+        .iter()
+        .filter(|added| {
+            held.contains_key(&added.id())
+                || held
+                    .values()
+                    .any(|key| key.key_type() == added.key_type() && key.data() == added.data())
+        })
+        .map(|added| added.id())
+        .collect();
+    if key_ids.is_empty() {
+        return Ok(());
+    }
+    Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld {
+        identity_id: identity.id(),
+        key_ids,
+    })
+}
+
 fn update_revision(identity_id: &Identifier, cached: u64) -> Result<u64, PlatformWalletError> {
     cached.checked_add(1).ok_or_else(|| {
         PlatformWalletError::InvalidIdentityData(format!(
@@ -562,6 +596,7 @@ mod update_identity_tests {
     use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
     use super::*;
     use crate::changeset::PlatformWalletPersistence;
+    use crate::error::PaymentDelivery;
     use crate::wallet::persister::NoPlatformPersistence;
     use crate::PlatformWallet;
     use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
@@ -621,6 +656,101 @@ mod update_identity_tests {
             managed.identity.set_revision(revision);
         }
         wallet
+    }
+
+    /// A signer an update must not reach: it fails the test if asked to sign.
+    #[derive(Debug)]
+    struct NeverSigns;
+
+    #[async_trait]
+    impl Signer<IdentityPublicKey> for NeverSigns {
+        async fn sign(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            panic!("the update is refused before anything is signed")
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            panic!("the update is refused before anything is signed")
+        }
+
+        fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    /// An update is checked against the identity as the network holds it now, read at its
+    /// start: one that adds a key at an id the identity holds there (another device added a
+    /// key at it since the addition was planned, or an earlier update that landed without its
+    /// confirmation added this one), or a key the identity holds under another id, is refused
+    /// before anything is signed. The network would refuse it in a block, after the fee.
+    #[tokio::test]
+    async fn should_refuse_an_update_adding_a_key_the_identity_already_holds() {
+        let identity_id = Identifier::default();
+        let wallet = wallet_at_revision(4).await;
+        let mut on_the_network = cached_identity(wallet.identity(), &identity_id).await;
+        let mut added_elsewhere = key_3();
+        added_elsewhere.set_data(vec![9; KeyType::ECDSA_SECP256K1.default_size()].into());
+        on_the_network.add_public_key(added_elsewhere);
+        on_the_network.set_revision(5);
+        let mut sdk = dash_sdk::Sdk::clone(&wallet.identity().sdk);
+        sdk.mock()
+            .expect_fetch(identity_id, Some(on_the_network))
+            .await
+            .expect("the identity read");
+
+        // A key at an id taken since
+        let refused = wallet
+            .identity()
+            .update_identity_with_external_signer(
+                &identity_id,
+                vec![key_3()],
+                vec![],
+                &NeverSigns,
+                None,
+            )
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld { key_ids, .. })
+                    if key_ids == &vec![3]
+            ),
+            "{refused:?}"
+        );
+
+        // The key it holds at 3, added again under another id
+        let mut same_key_elsewhere = key_3();
+        same_key_elsewhere.set_id(7);
+        same_key_elsewhere.set_data(vec![9; KeyType::ECDSA_SECP256K1.default_size()].into());
+        let refused = wallet
+            .identity()
+            .update_identity_with_external_signer(
+                &identity_id,
+                vec![same_key_elsewhere],
+                vec![],
+                &NeverSigns,
+                None,
+            )
+            .await;
+        assert!(
+            matches!(
+                &refused,
+                Err(PlatformWalletError::IdentityUpdateKeysAlreadyHeld { key_ids, .. })
+                    if key_ids == &vec![7]
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(
+            refused.expect_err("refused").payment_delivery(),
+            PaymentDelivery::NotSent
+        );
     }
 
     /// The key the landed-update tests add.

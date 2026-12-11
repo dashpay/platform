@@ -16437,7 +16437,7 @@ mod tests {
 
         let of_another_identity = KeyExchangeKeySlot {
             identity_id: bob.id(),
-            ..slot
+            ..slot.clone()
         };
         let refused = iw
             .key_exchange_key_at(&seed(ALICE_PHRASE), &of_another_identity)
@@ -16452,7 +16452,7 @@ mod tests {
 
         let at_another_index = KeyExchangeKeySlot {
             identity_index: slot.identity_index + 1,
-            ..slot
+            ..slot.clone()
         };
         let refused = iw
             .key_exchange_key_at(&seed(ALICE_PHRASE), &at_another_index)
@@ -16464,6 +16464,33 @@ mod tests {
             ),
             "{refused:?}"
         );
+
+        // Another wallet that holds the same identity at the same index, from the same seed
+        // (a wallet restored beside this one, or one that found the identity after a master
+        // key rotation): the slot is this wallet's, and the other wallet does not derive at it
+        let (_other_manager, other_wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &without,
+            &[&without, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        let refused = other_wallet
+            .identity()
+            .key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+            .await;
+        assert!(
+            matches!(
+                source_of(&refused),
+                Err(PlatformWalletError::KeyDerivation(message)) if message.contains("another wallet")
+            ),
+            "{refused:?}"
+        );
+        // The wallet that gave it still derives there
+        iw.key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+            .await
+            .expect("the issuing wallet derives the key");
     }
 
     /// The answer is about an identity this wallet holds, on every network: one it does not
