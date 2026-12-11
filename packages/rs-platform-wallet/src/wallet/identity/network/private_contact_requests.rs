@@ -16140,68 +16140,207 @@ mod tests {
             .expect("the request is held")
     }
 
+    /// [`wallet_at`] at `platform_version`, on a network a verified answer showed at
+    /// `network_version`.
+    async fn wallet_proved_at(
+        phrase: &str,
+        own: &Identity,
+        known: &[&Identity],
+        platform_version: &'static PlatformVersion,
+        network_version: u32,
+    ) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+        wallet_at(
+            Arc::new(NoPersistence),
+            phrase,
+            own,
+            known,
+            vec![],
+            platform_version,
+            Some(network_version),
+        )
+        .await
+    }
+
     /// The wallet tells a host whether an identity has yet to add the key a key exchange is
-    /// written to, and derives that key for the slot of the key id the host gives it. On a
-    /// network that still takes a classical request neither applies: no identity needs the
-    /// key and none is derived. Another wallet's seed is refused before anything is derived.
+    /// written to, and where: the key id after the identity's highest, at its identity index.
+    /// It derives the key there from its own seed only, and reads no seed to say the key is
+    /// not needed. On a network that proves a version without key exchanges neither applies.
     #[tokio::test]
-    async fn should_tell_whether_an_identity_needs_the_key_exchange_key_and_derive_it() {
+    async fn should_give_the_slot_of_the_key_exchange_key_an_identity_lacks_and_derive_it() {
         let with_key = identity(ALICE_PHRASE, ALICE);
         let without = without_key(&with_key, KEY_EXCHANGE_KEY_ID);
         let bob = identity(BOB_PHRASE, BOB);
+        let latest = PlatformVersion::latest();
 
-        for (alice, needs_it) in [(&with_key, false), (&without, true)] {
-            let (_manager, alice_wallet) =
-                wallet(ALICE_PHRASE, alice, &[alice, &bob], vec![]).await;
-            assert_eq!(
-                alice_wallet
-                    .identity()
-                    .identity_needs_key_exchange_key(&alice.id())
-                    .await
-                    .expect("the answer"),
-                needs_it
-            );
-
-            let derived = alice_wallet
-                .identity()
-                .key_exchange_key_now(&seed(ALICE_PHRASE), 0, KEY_EXCHANGE_KEY_ID)
+        let (_manager, alice_wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &with_key,
+            &[&with_key, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        let iw = alice_wallet.identity();
+        assert_eq!(
+            iw.key_exchange_key_slot(&with_key.id())
                 .await
-                .expect("the wallet's own seed derives it")
-                .expect("the network has key exchanges");
-            assert_eq!(
-                derived.key.data().as_slice(),
-                ml_kem_public_key(ALICE_PHRASE, KEY_EXCHANGE_KEY_ID).as_slice(),
-                "the key the identity registers at that id"
-            );
-            assert_eq!(derived.key.purpose(), Purpose::DECRYPTION);
+                .expect("a slot"),
+            None
+        );
+        assert!(!iw
+            .identity_needs_key_exchange_key(&with_key.id())
+            .await
+            .expect("the answer"));
 
-            let refused = alice_wallet
-                .identity()
-                .key_exchange_key_now(&seed(BOB_PHRASE), 0, KEY_EXCHANGE_KEY_ID)
-                .await;
-            assert!(
-                matches!(
-                    source_of(&refused),
-                    Err(PlatformWalletError::SeedMismatch { .. })
-                ),
-                "{refused:?}"
-            );
-        }
-
-        // Where DashPay still takes a classical request, the key is not needed and not derived.
-        let (_manager, alice_wallet) =
-            classical_wallet(ALICE_PHRASE, &without, &[&without, &bob], vec![]).await;
-        assert!(!alice_wallet
-            .identity()
+        let (_manager, alice_wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &without,
+            &[&without, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        let iw = alice_wallet.identity();
+        let slot = iw
+            .key_exchange_key_slot(&without.id())
+            .await
+            .expect("an answer")
+            .expect("the identity lacks the key");
+        // Keys 0, 1 and 2 remain: the key goes after them.
+        assert_eq!(slot.key_id, DECRYPTION_KEY_ID + 1);
+        assert_eq!(slot.identity_index, 0);
+        assert_eq!(slot.identity_id, without.id());
+        assert!(iw
             .identity_needs_key_exchange_key(&without.id())
             .await
             .expect("the answer"));
-        assert!(alice_wallet
-            .identity()
-            .key_exchange_key_now(&seed(ALICE_PHRASE), 0, KEY_EXCHANGE_KEY_ID)
+        let derived = iw
+            .key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
             .await
-            .expect("no refusal")
-            .is_none());
+            .expect("the wallet's own seed derives it");
+        assert_eq!(derived.key.id(), slot.key_id);
+        assert_eq!(
+            derived.key.data().as_slice(),
+            ml_kem_public_key(ALICE_PHRASE, slot.key_id).as_slice(),
+            "the key the identity registers at that id"
+        );
+        assert_eq!(derived.key.purpose(), Purpose::DECRYPTION);
+        let refused = iw.key_exchange_key_at(&seed(BOB_PHRASE), &slot).await;
+        assert!(
+            matches!(
+                source_of(&refused),
+                Err(PlatformWalletError::SeedMismatch { .. })
+            ),
+            "{refused:?}"
+        );
+
+        // A network that proves protocol version 15 has no key exchanges: no slot.
+        let (_manager, alice_wallet) =
+            wallet_proved_at(ALICE_PHRASE, &without, &[&without, &bob], classical(), 15).await;
+        assert_eq!(
+            alice_wallet
+                .identity()
+                .key_exchange_key_slot(&without.id())
+                .await
+                .expect("an answer"),
+            None
+        );
+    }
+
+    /// Whether the key is needed is the network's proved version's answer, not the SDK's: an
+    /// SDK pinned at the latest version on a network that proves 15 offers no slot, and one
+    /// pinned at 15 on a network that proves the latest is told the identity lacks the key
+    /// and refused the key it cannot build an identity update with.
+    #[tokio::test]
+    async fn should_decide_the_key_exchange_key_by_the_network_version_not_the_sdk_pin() {
+        let without = without_key(&identity(ALICE_PHRASE, ALICE), KEY_EXCHANGE_KEY_ID);
+        let bob = identity(BOB_PHRASE, BOB);
+        let latest = PlatformVersion::latest();
+
+        let (_manager, ahead) =
+            wallet_proved_at(ALICE_PHRASE, &without, &[&without, &bob], latest, 15).await;
+        assert_eq!(
+            ahead
+                .identity()
+                .key_exchange_key_slot(&without.id())
+                .await
+                .expect("an answer"),
+            None,
+            "an SDK pinned above the network offers no key the network does not take"
+        );
+
+        let (_manager, behind) = wallet_proved_at(
+            ALICE_PHRASE,
+            &without,
+            &[&without, &bob],
+            classical(),
+            latest.protocol_version,
+        )
+        .await;
+        let slot = behind
+            .identity()
+            .key_exchange_key_slot(&without.id())
+            .await
+            .expect("an answer")
+            .expect("the network has key exchanges");
+        let refused = behind
+            .identity()
+            .key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+            .await;
+        assert!(
+            matches!(
+                source_of(&refused),
+                Err(PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. })
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// The answer is about an identity this wallet holds, on every network: one it does not
+    /// hold is `IdentityNotFound` there too, and a wallet removed since its handle was taken is
+    /// `WalletNotFound`, not an answer about whatever wallet the manager holds under its id.
+    #[tokio::test]
+    async fn should_answer_the_key_exchange_key_check_only_for_a_held_identity_of_the_wallet() {
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        for (platform_version, network_version) in [
+            (
+                PlatformVersion::latest(),
+                PlatformVersion::latest().protocol_version,
+            ),
+            (classical(), 15),
+        ] {
+            let (manager, alice_wallet) = wallet_proved_at(
+                ALICE_PHRASE,
+                &alice,
+                &[&alice, &bob],
+                platform_version,
+                network_version,
+            )
+            .await;
+            let iw = alice_wallet.identity().clone();
+            let not_held = iw.identity_needs_key_exchange_key(&bob.id()).await;
+            assert!(
+                matches!(
+                    source_of(&not_held),
+                    Err(PlatformWalletError::IdentityNotFound(id)) if *id == bob.id()
+                ),
+                "{network_version}: {not_held:?}"
+            );
+
+            manager
+                .remove_wallet(&alice_wallet.wallet_id())
+                .await
+                .expect("removed");
+            let removed = iw.identity_needs_key_exchange_key(&alice.id()).await;
+            assert!(
+                matches!(
+                    source_of(&removed),
+                    Err(PlatformWalletError::WalletNotFound(_))
+                ),
+                "{network_version}: {removed:?}"
+            );
+        }
     }
 
     /// On a network whose DashPay takes no new `contactRequest` (protocol version 16), a

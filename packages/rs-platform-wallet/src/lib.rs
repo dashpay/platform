@@ -104,8 +104,8 @@ pub use wallet::identity::network::{
 pub use wallet::identity::network::{
     classical_new_identity_keys, key_exchange_key, new_identity_funding_minimum,
     new_identity_funding_minimum_now, new_identity_keys, new_identity_keys_now,
-    IdentityKeySeedResolver, NewIdentityKey, NewIdentityKeys, PersistedNewIdentityKey,
-    CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+    IdentityKeySeedResolver, KeyExchangeKeySlot, NewIdentityKey, NewIdentityKeys,
+    PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
 };
 pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,

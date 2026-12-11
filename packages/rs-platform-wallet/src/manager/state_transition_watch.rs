@@ -81,13 +81,15 @@ const CONTACT_REQUEST_RECIPIENT: &str = "toUserId";
 /// Most values one `In` clause may list.
 const MAX_IN_VALUES: usize = 100;
 
-/// The DashPay document types a contact request is written as: the classical one, and the
-/// one of protocol version 16 that names a key exchange
-/// (`dash_sdk::platform::dashpay::ContactRequestKind`).
-const CONTACT_REQUEST_DOCUMENT_TYPES: [&str; 2] = [
-    "contactRequest",
-    dash_sdk::platform::dashpay::CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME,
-];
+/// The DashPay document type the stream watches contact requests as, `contactRequestV2`.
+///
+/// Nodes serve the stream from protocol version 16 only, and the SDK opens none before a
+/// verified answer shows the network there (`Sdk::subscribe_to_state_transitions`). From 16
+/// DashPay takes no new `contactRequest` (`creationRestrictionMode` 2), so no create of one can
+/// match: a filter for it would only take a filter slot and request bytes from the identities
+/// and addresses that can. The DashPay sweep still reads both types.
+const CONTACT_REQUEST_DOCUMENT_TYPE: &str =
+    dash_sdk::platform::dashpay::CONTACT_REQUEST_V2_DOCUMENT_TYPE_NAME;
 
 /// Largest encoded subscription request the watch sends, below the 128 KiB a node decodes.
 const MAX_REQUEST_BYTES: usize = 112 * 1024;
@@ -133,11 +135,9 @@ impl Watched {
         filters
     }
 
-    /// Contact requests created for any watched identity, 100 identities per `In` clause:
-    /// the documents of both contact request types, `contactRequest` and the
-    /// `contactRequestV2` a network takes from protocol version 16. A document filter names
-    /// one type, so each type has filters of its own, the classical type's first, and the
-    /// watch covers half as many identities as one type would let it.
+    /// Contact requests created for any watched identity, 100 identities per `In` clause: the
+    /// `contactRequestV2` documents, the only contact requests a network that serves the
+    /// stream takes ([`CONTACT_REQUEST_DOCUMENT_TYPE`]).
     fn contact_request_filters(&self) -> Filters {
         let ids: Vec<Identifier> = self.identities.iter().copied().collect();
         let actions: Vec<DocumentActionMatch> = ids
@@ -147,19 +147,15 @@ impl Watched {
                     .with_new_document_where(recipient_in(chunk))
             })
             .collect();
-        CONTACT_REQUEST_DOCUMENT_TYPES
-            .iter()
-            .flat_map(|document_type| {
-                actions
-                    .chunks(MAX_ACTIONS_PER_DOCUMENT_FILTER)
-                    .map(move |actions| {
-                        let filter = actions.iter().cloned().fold(
-                            DocumentFilter::new(SystemDataContract::Dashpay.id())
-                                .with_document_type(*document_type),
-                            DocumentFilter::with_action,
-                        );
-                        (StateTransitionFilter::Documents(filter), Covered::DashPay)
-                    })
+        actions
+            .chunks(MAX_ACTIONS_PER_DOCUMENT_FILTER)
+            .map(|actions| {
+                let filter = actions.iter().cloned().fold(
+                    DocumentFilter::new(SystemDataContract::Dashpay.id())
+                        .with_document_type(CONTACT_REQUEST_DOCUMENT_TYPE),
+                    DocumentFilter::with_action,
+                );
+                (StateTransitionFilter::Documents(filter), Covered::DashPay)
             })
             .collect()
     }
@@ -631,23 +627,21 @@ mod tests {
             ..Default::default()
         };
         let filters = watched.filters();
-        // One filter per contact request document type, the classical one first.
-        assert_eq!(kinds(&filters), [Covered::DashPay, Covered::DashPay]);
-        for ((filter, _), document_type) in filters.iter().zip(CONTACT_REQUEST_DOCUMENT_TYPES) {
-            let StateTransitionFilter::Documents(filter) = filter else {
-                panic!("a document filter");
-            };
-            assert_eq!(filter.data_contract_id, SystemDataContract::Dashpay.id());
-            assert_eq!(filter.document_type_name.as_deref(), Some(document_type));
-            assert_eq!(filter.actions.len(), 1);
-            assert_eq!(
-                filter.actions[0].new_document_where[0].operator,
-                WhereOperator::Equal
-            );
-        }
+        // One filter, for `contactRequestV2`: a network that serves the stream takes no new
+        // `contactRequest`.
+        assert_eq!(kinds(&filters), [Covered::DashPay]);
+        let StateTransitionFilter::Documents(filter) = &filters[0].0 else {
+            panic!("a document filter");
+        };
+        assert_eq!(filter.data_contract_id, SystemDataContract::Dashpay.id());
         assert_eq!(
-            CONTACT_REQUEST_DOCUMENT_TYPES,
-            ["contactRequest", "contactRequestV2"]
+            filter.document_type_name.as_deref(),
+            Some("contactRequestV2")
+        );
+        assert_eq!(filter.actions.len(), 1);
+        assert_eq!(
+            filter.actions[0].new_document_where[0].operator,
+            WhereOperator::Equal
         );
         assert!(resolves(&filters));
     }
@@ -659,21 +653,19 @@ mod tests {
             ..Default::default()
         };
         let filters = watched.filters();
-        assert_eq!(kinds(&filters), [Covered::DashPay, Covered::DashPay]);
-        for (filter, _) in &filters {
-            let StateTransitionFilter::Documents(filter) = filter else {
-                panic!("a document filter");
-            };
-            let listed: Vec<usize> = filter
-                .actions
-                .iter()
-                .map(|action| match &action.new_document_where[0].value {
-                    Value::Array(ids) => ids.len(),
-                    other => panic!("an In clause, not {other:?}"),
-                })
-                .collect();
-            assert_eq!(listed, [100, 50]);
-        }
+        assert_eq!(kinds(&filters), [Covered::DashPay]);
+        let StateTransitionFilter::Documents(filter) = &filters[0].0 else {
+            panic!("a document filter");
+        };
+        let listed: Vec<usize> = filter
+            .actions
+            .iter()
+            .map(|action| match &action.new_document_where[0].value {
+                Value::Array(ids) => ids.len(),
+                other => panic!("an In clause, not {other:?}"),
+            })
+            .collect();
+        assert_eq!(listed, [100, 50]);
         assert!(resolves(&filters));
     }
 
@@ -687,7 +679,6 @@ mod tests {
         assert_eq!(
             kinds(&filters),
             [
-                Covered::DashPay,
                 Covered::DashPay,
                 Covered::PlatformAddresses,
                 Covered::PlatformAddresses
@@ -712,19 +703,15 @@ mod tests {
     #[test]
     fn should_leave_out_addresses_that_do_not_fit_whole() {
         let watched = Watched {
-            addresses: addresses((MAX_FILTERS - 2) * MAX_ADDRESSES_PER_FILTER + 1),
+            addresses: addresses((MAX_FILTERS - 1) * MAX_ADDRESSES_PER_FILTER + 1),
             identities: identities(1),
         };
-        // The contact requests take two filters, one per document type.
-        assert_eq!(
-            kinds(&watched.filters()),
-            [Covered::DashPay, Covered::DashPay]
-        );
+        assert_eq!(kinds(&watched.filters()), [Covered::DashPay]);
         let only_addresses = Watched {
             identities: BTreeSet::new(),
             ..watched
         };
-        assert_eq!(only_addresses.filters().len(), MAX_FILTERS - 1);
+        assert_eq!(only_addresses.filters().len(), MAX_FILTERS);
     }
 
     /// Filters that fit the count a node takes can still make a request larger than it
@@ -733,7 +720,7 @@ mod tests {
     fn should_leave_out_addresses_beyond_the_request_size() {
         let watched = Watched {
             addresses: addresses(14 * MAX_ADDRESSES_PER_FILTER),
-            identities: (0..1200u32)
+            identities: (0..2400u32)
                 .map(|n| {
                     let mut id = [0u8; 32];
                     id[..4].copy_from_slice(&n.to_be_bytes());
@@ -755,7 +742,7 @@ mod tests {
     /// the subscription is kept: only a change to the filters sent replaces it.
     #[test]
     fn should_send_the_same_filters_when_only_left_out_addresses_change() {
-        let identities: BTreeSet<Identifier> = (0..1200u32)
+        let identities: BTreeSet<Identifier> = (0..2400u32)
             .map(|n| {
                 let mut id = [0u8; 32];
                 id[..4].copy_from_slice(&n.to_be_bytes());
@@ -817,9 +804,10 @@ mod tests {
         let _ = manager.shutdown().await;
     }
 
-    /// A contact request creating a document for `recipient`, signed by another identity.
+    /// A contact request creating a `contactRequestV2` document for `recipient`, signed by
+    /// another identity.
     fn contact_request_to(recipient: Identifier) -> StateTransition {
-        contact_request_of_type_to("contactRequest", recipient)
+        contact_request_of_type_to("contactRequestV2", recipient)
     }
 
     /// [`contact_request_to`] as a document of the type `document_type_name`.
@@ -867,21 +855,15 @@ mod tests {
             woken(&resolved, &wakes, &to_watched, platform_version),
             BTreeSet::from([Covered::DashPay])
         );
-        // A `contactRequestV2`, the document type a network takes from protocol version
-        // 16, wakes it as a classical one does; a document of another DashPay type does not.
-        let v2_to_watched =
-            contact_request_of_type_to("contactRequestV2", Identifier::from([1u8; 32]));
-        assert_eq!(
-            woken(&resolved, &wakes, &v2_to_watched, platform_version),
-            BTreeSet::from([Covered::DashPay])
-        );
+        // The stream watches `contactRequestV2` alone: a classical `contactRequest`, which no
+        // network that serves the stream takes, and a document of another DashPay type wake
+        // nothing.
+        let classical = contact_request_of_type_to("contactRequest", Identifier::from([1u8; 32]));
+        assert!(woken(&resolved, &wakes, &classical, platform_version).is_empty());
         let other_type = contact_request_of_type_to("contactInfo", Identifier::from([1u8; 32]));
         assert!(woken(&resolved, &wakes, &other_type, platform_version).is_empty());
         let to_another = contact_request_to(Identifier::from([7u8; 32]));
         assert!(woken(&resolved, &wakes, &to_another, platform_version).is_empty());
-        let v2_to_another =
-            contact_request_of_type_to("contactRequestV2", Identifier::from([7u8; 32]));
-        assert!(woken(&resolved, &wakes, &v2_to_another, platform_version).is_empty());
         let unrelated = StateTransition::IdentityCreditTransfer(
             IdentityCreditTransferTransition::V0(IdentityCreditTransferTransitionV0 {
                 identity_id: Identifier::from([1u8; 32]),

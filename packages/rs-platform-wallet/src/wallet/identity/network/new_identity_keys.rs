@@ -11,7 +11,6 @@
 
 use std::collections::BTreeSet;
 
-use dash_sdk::platform::dashpay::ContactRequestKind;
 use dash_sdk::platform::identity_keys::{
     check_identity_create_keys, derive_new_identity_keys, IdentityCreateKeysError,
 };
@@ -21,6 +20,7 @@ use dash_sdk::platform::key_exchange::{
 use dash_sdk::Sdk;
 use dpp::data_contracts::SystemDataContract;
 use dpp::fee::Credits;
+use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -62,9 +62,10 @@ const DASHPAY_KEYS_DOCUMENT_TYPE: &str = "contactRequest";
 /// It is the key another identity writes a key exchange to, which a DashPay contact request
 /// then names. Only an identity that wants to be reached first needs it: an identity without
 /// it still writes exchanges to others and answers over an exchange it wrote, and nobody can
-/// write one to it. A new identity registers it after its other keys; an identity that
-/// predates it adds it with an identity update. The host chooses `key_id`, the next free one,
-/// as it does for the secp256k1 DashPay pair.
+/// write one to it. An identity adds it with an identity update once it exists: an identity
+/// create takes at most six keys (`max_public_keys_in_creation`), which a new identity's four
+/// keys and the DashPay pair fill. [`IdentityWallet::key_exchange_key_slot`] picks `key_id` for
+/// an identity of the wallet and [`IdentityWallet::key_exchange_key_at`] derives the key there.
 ///
 /// The wallet opens an exchange with the key at the slot of the id the exchange names
 /// (`ContactCryptoProvider::key_exchange_shared_secret`), so the key must be registered
@@ -98,8 +99,8 @@ pub fn key_exchange_key(
 }
 
 /// Whether a network at protocol version `network_version` has the key exchange contract, read
-/// from that version's system contracts: where it does, an identity that uses DashPay
-/// registers [`key_exchange_key`] too.
+/// from that version's system contracts: where it does, an identity that wants to be reached
+/// first adds [`key_exchange_key`].
 fn network_has_key_exchanges_at(network_version: u32) -> Result<bool, PlatformWalletError> {
     let platform_version = PlatformVersion::get(network_version).map_err(|_| {
         PlatformWalletError::NetworkProtocolVersionUnsupported {
@@ -137,6 +138,20 @@ impl std::fmt::Debug for NewIdentityKey {
             .field("derivation_path", &self.derivation_path)
             .finish_non_exhaustive()
     }
+}
+
+/// Where an identity of the wallet adds the key a key exchange is written to
+/// ([`IdentityWallet::key_exchange_key_slot`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyExchangeKeySlot {
+    /// The identity.
+    pub identity_id: Identifier,
+    /// Its identity index, the index of the key's derivation path.
+    pub identity_index: u32,
+    /// The key id the key is registered under: the one after the identity's highest.
+    pub key_id: KeyID,
+    /// The protocol version the network proved when the slot was taken.
+    pub network_version: u32,
 }
 
 /// The keys a new identity registers and what registering them needs.
@@ -406,12 +421,15 @@ pub async fn new_identity_keys_now(
 /// version `network_version`: [`NewIdentityKeys::funding_minimum_credits`] of the keys
 /// [`new_identity_keys`] decides there, worked out without a wallet's seed (the keys have the
 /// same types, roles and sizes whatever seed derives them, and the estimate reads nothing else of
-/// them). With `include_dashpay_keys`, the estimate also counts the DashPay keys the hosts
+/// them). With `include_dashpay_keys`, the estimate also counts the DashPay pair the hosts
 /// register after those keys: an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security
-/// level, bound to the DashPay contract's `contactRequest` documents, and, where the network
-/// of that version has the key exchange contract (protocol version 16), the
-/// `ML_KEM_768_ECDH_P384` key a key exchange is written to ([`key_exchange_key`]), whose
-/// 1,233 bytes cost more to store than the pair. Errors as [`new_identity_keys`] does.
+/// level, bound to the DashPay contract's `contactRequest` documents. Errors as
+/// [`new_identity_keys`] does, and as an invalid identity when Platform would refuse the set.
+///
+/// The key a key exchange is written to ([`key_exchange_key`]) is not counted: with the pair
+/// the set already holds the six keys an identity create takes (`max_public_keys_in_creation`),
+/// so the identity adds that key with an identity update once it exists, paid from its
+/// balance.
 pub fn new_identity_funding_minimum(
     network: Network,
     include_dashpay_keys: bool,
@@ -434,10 +452,11 @@ pub async fn new_identity_funding_minimum_now(
 }
 
 /// `keys`' funding minimum, or with `include_dashpay_keys` the minimum of `keys` and the DashPay
-/// keys the hosts register after them, at the key ids that follow, in the shape they register
-/// them (only their types, roles, bounds and sizes count, so they are derived from
-/// [`FUNDING_MINIMUM_SEED`]): the secp256k1 pair, then the key for key exchanges where the
-/// network has the key exchange contract.
+/// pair the hosts register after them, at the key ids that follow, in the shape they register it
+/// (only its types, roles, bounds and sizes count, so it is derived from
+/// [`FUNDING_MINIMUM_SEED`]). The set priced is checked to be one an identity create takes at
+/// the network's version (`check_identity_create_keys`): a minimum for a set Platform refuses
+/// would fund nothing.
 fn funding_minimum_with_dashpay_keys(
     keys: NewIdentityKeys,
     network: Network,
@@ -476,11 +495,8 @@ fn funding_minimum_with_dashpay_keys(
         .map_err(|e| e.before_dispatch())?;
         public_keys.push(key.key);
     }
-    if network_has_key_exchanges_at(keys.network_version)? {
-        let key = key_exchange_key(&FUNDING_MINIMUM_SEED, network, 0, first_key_id + 2)
-            .map_err(|e| e.before_dispatch())?;
-        public_keys.push(key.key);
-    }
+    check_identity_create_keys(keys.network_version, &public_keys)
+        .map_err(identity_create_keys_refusal)?;
     identity_funding_minimum(&public_keys, keys.network_version, 0)
 }
 
@@ -513,66 +529,113 @@ impl IdentityWallet {
         new_identity_keys_now(&self.sdk, seed, self.sdk.network, identity_index).await
     }
 
-    /// [`key_exchange_key`] on this wallet's SDK and network: the key the identity at
-    /// `identity_index` holds for key exchanges, at key id `key_id`, derived from the wallet's
-    /// BIP39 `seed`. `None` where the network's DashPay still takes a classical contact
-    /// request (`Sdk::new_contact_request_kind`): such a network has no key exchanges, and may
-    /// not know the key type.
+    /// Where the identity `identity_id` of this wallet adds the key a key exchange is written
+    /// to ([`key_exchange_key`]), `None` when it does not: the network has no key exchanges
+    /// at the protocol version it proves now, or the identity, as the wallet holds it, already
+    /// holds an enabled key an exchange can be written to (the SDK's
+    /// `key_exchange_recipient_keys`). Reads no seed.
     ///
-    /// `seed` must be this wallet's, as for [`Self::new_identity_keys_now`]. Every error is
-    /// marked as made before anything was dispatched.
-    pub async fn key_exchange_key_now(
+    /// The slot is the key id after the identity's highest, at its identity index: the key
+    /// is added with an identity update and must be registered under that id, since the
+    /// wallet opens an exchange with the key at the slot of the id the exchange names.
+    ///
+    /// The network's version is proved (`Sdk::network_protocol_version_now`), not read from a
+    /// contract the context provider serves at the SDK's own version, which a fresh or pinned
+    /// SDK may not share with the network. It is asked before the wallet manager is locked;
+    /// the wallet is then checked to be the one this handle was taken for and to hold the
+    /// identity, so the answer is about that identity of that wallet, on every network.
+    ///
+    /// Errors, each marked as made before anything was dispatched:
+    /// [`PlatformWalletError::WalletNotFound`] for a wallet removed or re-created since the
+    /// handle was taken, [`PlatformWalletError::IdentityNotFound`] for an identity the wallet
+    /// does not hold, [`PlatformWalletError::IdentityIndexNotSet`] for one it holds without an
+    /// identity index (where the key is needed), and the SDK's error when the network's version
+    /// cannot be proved.
+    pub async fn key_exchange_key_slot(
+        &self,
+        identity_id: &Identifier,
+    ) -> Result<Option<KeyExchangeKeySlot>, PlatformWalletError> {
+        let network_version = network_protocol_version_now(&self.sdk).await?;
+        let has_key_exchanges = network_has_key_exchanges_at(network_version)?;
+        let wm = self.wallet_manager.read().await;
+        let managed = self
+            .current_wallet_info(&wm)
+            .map_err(PlatformWalletError::before_dispatch)?
+            .identity_manager
+            .managed_identity(identity_id)
+            .ok_or_else(|| PlatformWalletError::IdentityNotFound(*identity_id).before_dispatch())?;
+        if !has_key_exchanges
+            || key_exchange_recipient_keys(&managed.identity)
+                .next()
+                .is_some()
+        {
+            return Ok(None);
+        }
+        let identity_index = managed.identity_index.ok_or_else(|| {
+            PlatformWalletError::IdentityIndexNotSet(*identity_id).before_dispatch()
+        })?;
+        let key_id = managed
+            .identity
+            .public_keys()
+            .keys()
+            .max()
+            .map_or(Some(0), |last| last.checked_add(1))
+            .ok_or_else(|| {
+                PlatformWalletError::KeyDerivation(format!(
+                    "identity {identity_id} has no key id left for the key a key exchange is \
+                     written to"
+                ))
+                .before_dispatch()
+            })?;
+        Ok(Some(KeyExchangeKeySlot {
+            identity_id: *identity_id,
+            identity_index,
+            key_id,
+            network_version,
+        }))
+    }
+
+    /// The key a key exchange is written to, derived at `slot` ([`Self::key_exchange_key_slot`])
+    /// from the wallet's BIP39 `seed`, for the host to add to the identity with an identity
+    /// update.
+    ///
+    /// `seed` must be this wallet's, as for [`Self::new_identity_keys_now`]. An SDK pinned below
+    /// the protocol version that brought the key type is refused
+    /// ([`PlatformWalletError::IdentityKeysNeedNewerSdkVersion`]): it could not build the
+    /// update the network takes. A wallet removed or re-created since the handle was taken is
+    /// refused as [`PlatformWalletError::WalletRemovedBeforeKeysStored`]. Every error is marked
+    /// as made before anything was dispatched.
+    pub async fn key_exchange_key_at(
         &self,
         seed: &[u8; 64],
-        identity_index: u32,
-        key_id: KeyID,
-    ) -> Result<Option<NewIdentityKey>, PlatformWalletError> {
+        slot: &KeyExchangeKeySlot,
+    ) -> Result<NewIdentityKey, PlatformWalletError> {
         self.refuse_a_seed_of_another_wallet(seed)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        if !self.network_takes_key_exchange_requests().await? {
-            return Ok(None);
-        }
-        key_exchange_key(seed, self.sdk.network, identity_index, key_id)
-            .map(Some)
-            .map_err(PlatformWalletError::before_dispatch)
+        let key = key_exchange_key(seed, self.sdk.network, slot.identity_index, slot.key_id)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        refuse_keys_the_sdk_cannot_build(
+            self.sdk.version().protocol_version,
+            slot.network_version,
+            [&key.key],
+        )?;
+        self.refuse_if_wallet_replaced()
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        Ok(key)
     }
 
     /// Whether the identity `identity_id` of this wallet has yet to add the key a key exchange
-    /// is written to ([`key_exchange_key`]): the network's contact requests name a key
-    /// exchange and the identity, as the wallet holds it, has no enabled
-    /// `ML_KEM_768_ECDH_P384` DECRYPTION key bound to the `keyExchange` document type (the
-    /// SDK's `key_exchange_recipient_keys`). Until it adds one with an identity update, no
-    /// identity can send it a first contact request there. It can still send one, and answer
-    /// over a key exchange it wrote. `false` where the network still takes a classical request.
+    /// is written to: [`Self::key_exchange_key_slot`] gives a slot. Until it adds one with an
+    /// identity update, no identity can send it a first contact request there. It can still
+    /// send one, and answer over a key exchange it wrote. Errors as
+    /// [`Self::key_exchange_key_slot`] does.
     pub async fn identity_needs_key_exchange_key(
         &self,
         identity_id: &Identifier,
     ) -> Result<bool, PlatformWalletError> {
-        if !self.network_takes_key_exchange_requests().await? {
-            return Ok(false);
-        }
-        let wm = self.wallet_manager.read().await;
-        let managed = wm
-            .get_wallet_info(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
-            .identity_manager
-            .managed_identity(identity_id)
-            .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-        let reachable = key_exchange_recipient_keys(&managed.identity)
-            .next()
-            .is_some();
-        Ok(!reachable)
-    }
-
-    /// Whether a contact request on this wallet's network names a key exchange, read from
-    /// the network's DashPay contract (`Sdk::new_contact_request_kind`).
-    async fn network_takes_key_exchange_requests(&self) -> Result<bool, PlatformWalletError> {
-        self.sdk
-            .new_contact_request_kind()
-            .await
-            .map(|kind| kind == ContactRequestKind::KeyExchange)
-            .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())
+        Ok(self.key_exchange_key_slot(identity_id).await?.is_some())
     }
 
     /// [`new_identity_funding_minimum_now`] on this wallet's SDK and network: the credits an
@@ -1199,10 +1262,9 @@ mod tests {
     }
 
     /// The funding minimum a screen asks for before any key is derived is that of the keys a
-    /// wallet would get, whatever its seed; with the DashPay keys it also counts the two
-    /// MEDIUM secp256k1 keys bound to DashPay's `contactRequest` documents the hosts add and,
-    /// where the network has the key exchange contract, the `ML_KEM_768_ECDH_P384` key bound
-    /// to its `keyExchange` documents.
+    /// wallet would get, whatever its seed; with the DashPay pair it also counts the two
+    /// MEDIUM secp256k1 keys bound to DashPay's `contactRequest` documents the hosts add, and
+    /// nothing more: that set fills an identity create, and Platform takes it.
     #[test]
     fn should_give_the_funding_minimum_without_a_seed_with_and_without_the_dashpay_pair() {
         for version in [latest(), before_post_quantum_keys()] {
@@ -1220,37 +1282,23 @@ mod tests {
             let first_dashpay_key_id = keys.keys.len() as KeyID;
             let mut with_pair: Vec<IdentityPublicKey> =
                 keys.keys.iter().map(|key| key.key.clone()).collect();
+            // The pair as a host registers it: two distinct keys, as Platform requires.
+            let master = master_key_from_seed(NETWORK, &SEED).expect("the master key");
             for (key_id, purpose) in
                 (first_dashpay_key_id..).zip([Purpose::ENCRYPTION, Purpose::DECRYPTION])
             {
-                with_pair.push(
-                    IdentityPublicKeyV0 {
-                        id: key_id,
-                        purpose,
-                        security_level: SecurityLevel::MEDIUM,
-                        contract_bounds: Some(bounds.clone()),
-                        key_type: KeyType::ECDSA_SECP256K1,
-                        read_only: false,
-                        data: vec![2; 33].into(),
-                        disabled_at: None,
-                    }
-                    .into(),
-                );
-            }
-            let pair_alone = IdentityCreateTransition::estimated_funding_for_keys(
-                &with_pair,
-                0,
-                platform_version,
-            )
-            .expect("an estimate");
-            // Where the network has key exchanges, the key one is written to follows the pair.
-            let has_key_exchanges = version == latest();
-            if has_key_exchanges {
-                with_pair.push(
-                    key_exchange_key(&SEED, NETWORK, IDENTITY_INDEX, first_dashpay_key_id + 2)
-                        .expect("the key for key exchanges")
-                        .key,
-                );
+                let key = ecdsa_new_identity_key(
+                    &master,
+                    NETWORK,
+                    IDENTITY_INDEX,
+                    key_id,
+                    purpose,
+                    SecurityLevel::MEDIUM,
+                    Some(bounds.clone()),
+                )
+                .expect("a DashPay key");
+                assert_eq!(key.key.key_type(), KeyType::ECDSA_SECP256K1);
+                with_pair.push(key.key);
             }
             let with_dashpay =
                 new_identity_funding_minimum(NETWORK, true, version).expect("a minimum");
@@ -1264,10 +1312,31 @@ mod tests {
                 .expect("an estimate")
             );
             assert!(with_dashpay > keys.funding_minimum_credits);
+            // The set priced is one an identity create takes: the six keys
+            // `max_public_keys_in_creation` allows, with no room for the key a key exchange is
+            // written to, which the identity adds by an identity update.
+            check_identity_create_keys(version, &with_pair)
+                .unwrap_or_else(|e| panic!("Platform takes the set priced ({version}): {e}"));
             assert_eq!(
-                with_dashpay > pair_alone,
-                has_key_exchanges,
-                "the key is priced only where the network has key exchanges ({version})"
+                with_pair.len(),
+                usize::from(
+                    platform_version
+                        .dpp
+                        .state_transitions
+                        .identities
+                        .max_public_keys_in_creation
+                ),
+                "{version}"
+            );
+            let mut with_key_exchange_key = with_pair.clone();
+            with_key_exchange_key.push(
+                key_exchange_key(&SEED, NETWORK, IDENTITY_INDEX, first_dashpay_key_id + 2)
+                    .expect("the key for key exchanges")
+                    .key,
+            );
+            assert!(
+                check_identity_create_keys(version, &with_key_exchange_key).is_err(),
+                "a seventh key does not fit an identity create ({version})"
             );
         }
     }
