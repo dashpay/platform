@@ -1348,6 +1348,7 @@
         "platform_wallet_tracked_asset_locks_list"
       ],
       "required_persistence_capabilities": [
+        "asset_lock_funding_indices",
         "asset_lock_identity_recipients",
         "atomic_changesets",
         "tracked_asset_locks",

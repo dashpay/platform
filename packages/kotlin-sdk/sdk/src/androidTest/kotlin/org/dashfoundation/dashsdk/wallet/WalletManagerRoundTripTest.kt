@@ -121,7 +121,7 @@ class WalletManagerRoundTripTest {
 
     /**
      * The asset-lock sidecars through the REAL native load path: a manager
-     * over the Room handler attests bits 13, 14 and 17, and a reload hands
+     * over the Room handler attests bits 13, 14 and 18, and a reload hands
      * each stored row's operation UUID and identity recipient to Rust through
      * the `onLoadAssetLock*` trampolines, so the tracked-lock list reports
      * the recorded recipient — and an unbound top-up recording none as

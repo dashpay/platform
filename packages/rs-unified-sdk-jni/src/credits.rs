@@ -890,7 +890,7 @@ mod tests {
     use super::fee_ceiling_arg;
 
     #[test]
-    fn should_pass_a_fee_ceiling_through_and_read_minus_one_as_none() {
+    fn should_read_minus_one_as_no_ceiling_and_refuse_other_negatives() {
         assert_eq!(fee_ceiling_arg(-1), Some(u64::MAX));
         assert_eq!(fee_ceiling_arg(0), Some(0));
         assert_eq!(fee_ceiling_arg(22_600), Some(22_600));
