@@ -18,12 +18,15 @@ use dashcore::{PubkeyHash, QuorumHash, Transaction};
 
 use dash_spv::network::PeerNetworkManager;
 use dash_spv::{
-    BroadcastResult, ClientConfig, DashSpvClient, EventHandler, SyncProgress, SyncState,
+    BroadcastResult, ClientConfig, DashSpvClient, EventHandler, InstantLockStructureValidator,
+    InstantLockValidator, SyncProgress, SyncState, ValidationError, Validator,
 };
 
 use key_wallet_manager::WalletManager;
 
 use crate::broadcaster::BroadcastError;
+use crate::changeset::recorded_history::ReplayEvidence;
+use crate::changeset::CheckedInstantLock;
 use crate::error::PlatformWalletError;
 use crate::events::PlatformEventManager;
 use crate::masternode::list::{CurrentMasternodeList, MasternodeListSummary};
@@ -414,6 +417,63 @@ impl SpvRuntime {
     /// read, taken or replaced whole, so a panicking holder cannot tear it.
     fn task_slot(&self) -> MutexGuard<'_, Option<JoinHandle<()>>> {
         self.task.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Prefetch checked history evidence without holding a wallet or persistence lock.
+    pub(crate) async fn verify_history_locks(
+        &self,
+        candidates: Vec<dashcore::InstantLock>,
+    ) -> ReplayEvidence {
+        let mut evidence = ReplayEvidence::default();
+        let client = self.client.read().await;
+        let Some(client) = client.as_ref() else {
+            return evidence;
+        };
+        let network = client.network().await;
+        for lock in candidates {
+            match verify_history_lock(client, &lock).await {
+                Ok(()) => {
+                    evidence.unverifiable_instant_locks.remove(&lock.txid);
+                    evidence
+                        .instant_locks
+                        .insert(lock.txid, CheckedInstantLock::new(lock, network));
+                }
+                // Any verification failure (missing quorum cycle, bad signature,
+                // malformed lock) drops the stored lock so replay restores the
+                // transaction as pending instead of failing every later load.
+                Err(error) => {
+                    if !evidence.instant_locks.contains_key(&lock.txid)
+                        && evidence.unverifiable_instant_locks.insert(lock.txid)
+                    {
+                        let reason = match &error {
+                            ValidationError::MissingQuorumData => "missing quorum",
+                            _ => "invalid lock",
+                        };
+                        tracing::warn!(
+                            %error,
+                            reason,
+                            txid = %lock.txid,
+                            "stored InstantLock failed SPV verification ({reason}); replaying transaction as pending"
+                        );
+                    }
+                }
+            }
+        }
+        evidence
+    }
+
+    // TODO(rust-dashcore#1640): re-enable with dash_spv::test_utils::masternode_list_engine(&client)?.write().await.install_test_instant_lock_cycle(cyclehash, quorums); enable dash-spv/test-utils only under [dev-dependencies]
+    // The fixture's cyclehash must be a header-chain block at a DKG cycle start (genesis works).
+    #[cfg(any())] // `InstantLockFixture` is not in rust-dashcore #1639
+    pub(crate) async fn install_history_fixture(
+        &self,
+        fixture: &dash_spv::test_utils::InstantLockFixture,
+    ) {
+        let client = self.client.read().await;
+        fixture
+            .install(client.as_ref().expect("SPV started"))
+            .await
+            .unwrap();
     }
 
     /// Check whether the SPV client has been started.
@@ -1195,6 +1255,18 @@ mod masternodes_by_voting_key_tests {
     }
 }
 
+/// Check a stored `lock`'s structure, then its signature against `client`'s quorums.
+async fn verify_history_lock(
+    client: &SpvClient,
+    lock: &dashcore::InstantLock,
+) -> Result<(), dash_spv::ValidationError> {
+    // Structure first: the signature check does not look at it.
+    InstantLockStructureValidator.validate(lock)?;
+    InstantLockValidator::from_client(client, lock)
+        .await?
+        .validate(lock)
+}
+
 impl std::fmt::Debug for SpvRuntime {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SpvRuntime")
@@ -1208,7 +1280,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use dash_spv::error::{NetworkError, SpvError};
+    use dash_spv::error::{NetworkError, SpvError, ValidationError};
     use dashcore::Network;
     use key_wallet_manager::WalletManager;
     use tokio::sync::RwLock;
@@ -1220,6 +1292,7 @@ mod tests {
     use crate::broadcaster::BroadcastError;
     use crate::error::PlatformWalletError;
     use crate::events::{EventHandler, PlatformEventHandler, PlatformEventManager};
+    use crate::test_support::tracing_capture::{RecordedEvents, RecordingGuard};
     use crate::wallet::platform_wallet::PlatformWalletInfo;
     use dash_spv::{
         BlockHeadersProgress, ClientConfig, MasternodesProgress, SyncProgress, SyncState,
@@ -2807,5 +2880,104 @@ mod tests {
             None,
             "using the hash without reversal must miss — this was the regression"
         );
+    }
+
+    /// A well-formed lock on `txid` spending `inputs`, signed by no quorum.
+    fn unsigned_history_lock(inputs: Vec<dashcore::OutPoint>) -> dashcore::InstantLock {
+        dashcore::InstantLock {
+            txid: dashcore::Txid::from_byte_array([0x42; 32]),
+            inputs,
+            signature: dashcore::bls_sig_utils::BLSSignature::from([0x11; 96]),
+            ..Default::default()
+        }
+    }
+
+    fn history_input(byte: u8) -> dashcore::OutPoint {
+        dashcore::OutPoint::new(dashcore::Txid::from_byte_array([byte; 32]), 0)
+    }
+
+    #[tokio::test]
+    async fn should_return_no_history_evidence_without_a_started_client() {
+        let evidence = unstarted_runtime()
+            .verify_history_locks(vec![unsigned_history_lock(vec![history_input(1)])])
+            .await;
+        assert!(evidence.instant_locks.is_empty());
+        assert!(evidence.unverifiable_instant_locks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn should_reject_malformed_history_locks_before_asking_for_their_quorum() {
+        // Offline: no peers, so no quorum cycle is ever held.
+        let (runtime, _storage) = offline_runtime().await;
+        let mut zero_signature = unsigned_history_lock(vec![history_input(1)]);
+        zero_signature.signature = dashcore::bls_sig_utils::BLSSignature::from([0; 96]);
+        let duplicate_input = unsigned_history_lock(vec![history_input(1), history_input(1)]);
+        let expected_txid = zero_signature.txid;
+        {
+            let client = runtime.client.read().await;
+            let client = client.as_ref().unwrap();
+            for lock in [&zero_signature, &duplicate_input] {
+                assert!(
+                    matches!(
+                        super::verify_history_lock(client, lock).await,
+                        Err(ValidationError::InvalidInstantLock(_))
+                    ),
+                    "the structure check must refuse {lock:?} before any quorum lookup"
+                );
+            }
+        }
+        let events = RecordedEvents::default();
+        let _guard = RecordingGuard::install(events.clone());
+        let evidence = runtime
+            .verify_history_locks(vec![zero_signature, duplicate_input])
+            .await;
+        assert!(evidence.instant_locks.is_empty());
+        assert!(evidence.unverifiable_instant_locks.contains(&expected_txid));
+        assert!(
+            events.entries().iter().any(|(level, message)| {
+                *level == tracing::Level::WARN
+                    && message.contains("stored InstantLock failed SPV verification")
+                    && message.contains("invalid lock")
+            }),
+            "expected a warning log naming invalid lock; got {:?}",
+            events.entries()
+        );
+        runtime.stop().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn should_withhold_history_evidence_while_the_lock_cycle_is_not_held() {
+        // Offline: no peers, so no quorum cycle is ever held.
+        let (runtime, _storage) = offline_runtime().await;
+        let lock = unsigned_history_lock(vec![history_input(1), history_input(2)]);
+        let txid = lock.txid;
+        {
+            let client = runtime.client.read().await;
+            assert!(matches!(
+                super::verify_history_lock(client.as_ref().unwrap(), &lock).await,
+                Err(ValidationError::MissingQuorumData)
+            ));
+        }
+        let events = RecordedEvents::default();
+        let _guard = RecordingGuard::install(events.clone());
+        let evidence = runtime.verify_history_locks(vec![lock]).await;
+        assert!(
+            evidence.instant_locks.is_empty(),
+            "a lock no held quorum signed yields no verified evidence"
+        );
+        assert!(
+            evidence.unverifiable_instant_locks.contains(&txid),
+            "a lock that failed verification must be marked unverifiable"
+        );
+        assert!(
+            events.entries().iter().any(|(level, message)| {
+                *level == tracing::Level::WARN
+                    && message.contains("stored InstantLock failed SPV verification")
+                    && message.contains("missing quorum")
+            }),
+            "expected a warning log naming missing quorum for the unverifiable stored InstantLock; got {:?}",
+            events.entries()
+        );
+        runtime.stop().await.unwrap();
     }
 }

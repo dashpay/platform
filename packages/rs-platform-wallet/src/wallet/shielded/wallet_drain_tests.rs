@@ -236,6 +236,7 @@ impl PlatformWalletPersistence for RecoveryPersistence {
             wallets: BTreeMap::from([(
                 self.wallet.compute_wallet_id(),
                 ClientWalletStartState {
+                    recorded_history: Default::default(),
                     dashpay_backfill: Default::default(),
                     funding_issuance_floors: Default::default(),
                     wallet: self.wallet.clone(),
