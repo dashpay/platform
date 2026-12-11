@@ -22,7 +22,7 @@ impl Drive {
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, PrivateDocumentEntries), Error> {
         let private_document = private_document_of(document_type)?;
-        if bucket >= private_document.buckets() {
+        if !private_document.has_bucket(bucket) {
             return Err(Error::Proof(ProofError::IncorrectProof(format!(
                 "the private document type \"{}\" has {} bucket(s), not bucket {bucket}",
                 document_type.name(),

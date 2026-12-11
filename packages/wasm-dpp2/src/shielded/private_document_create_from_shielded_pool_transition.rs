@@ -35,8 +35,7 @@ export interface PrivateDocumentCreateFromShieldedPoolTransitionOptions {
     bindingSignature: Uint8Array;
 }
 
-export interface PrivateDocumentCreateFromShieldedPoolTransitionObject {
-    $formatVersion: string;
+interface PrivateDocumentCreateFromShieldedPoolTransitionObjectFields {
     dataContractId: Uint8Array;
     documentTypeName: string;
     entries: Uint8Array[];
@@ -47,8 +46,18 @@ export interface PrivateDocumentCreateFromShieldedPoolTransitionObject {
     bindingSignature: Uint8Array;
 }
 
-export interface PrivateDocumentCreateFromShieldedPoolTransitionJSON {
-    $formatVersion: string;
+/**
+ * Version 0 appends to bucket 0; version 1 (protocol version 16) names the bucket of the
+ * private type its entries go to.
+ */
+export type PrivateDocumentCreateFromShieldedPoolTransitionObject =
+    | (PrivateDocumentCreateFromShieldedPoolTransitionObjectFields & { $formatVersion: "0" })
+    | (PrivateDocumentCreateFromShieldedPoolTransitionObjectFields & {
+          $formatVersion: "1";
+          bucket: number;
+      });
+
+interface PrivateDocumentCreateFromShieldedPoolTransitionJSONFields {
     dataContractId: string;
     documentTypeName: string;
     entries: string[];
@@ -58,6 +67,17 @@ export interface PrivateDocumentCreateFromShieldedPoolTransitionJSON {
     proof: string;
     bindingSignature: string;
 }
+
+/**
+ * Version 0 appends to bucket 0; version 1 (protocol version 16) names the bucket of the
+ * private type its entries go to.
+ */
+export type PrivateDocumentCreateFromShieldedPoolTransitionJSON =
+    | (PrivateDocumentCreateFromShieldedPoolTransitionJSONFields & { $formatVersion: "0" })
+    | (PrivateDocumentCreateFromShieldedPoolTransitionJSONFields & {
+          $formatVersion: "1";
+          bucket: number;
+      });
 "#;
 
 #[wasm_bindgen]

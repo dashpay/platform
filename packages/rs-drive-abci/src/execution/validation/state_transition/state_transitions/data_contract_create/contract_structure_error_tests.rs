@@ -1039,6 +1039,61 @@ async fn should_refuse_private_buckets_over_the_cap_in_check_tx_as_the_block_doe
     );
 }
 
+/// The private types of one contract hold at most 1024 stores together
+/// (`max_private_document_stores_per_contract`): registering five types of 256 buckets, 1280
+/// stores, is refused by `check_tx`, before its fee estimate builds them, as the block refuses
+/// it, with a fee; four of them, 1024, register.
+#[tokio::test]
+async fn should_refuse_more_private_stores_than_a_contract_may_hold_in_check_tx_as_the_block_does()
+{
+    let protocol_version = PlatformVersion::latest().protocol_version;
+    let platform_version = PlatformVersion::latest();
+    assert_eq!(
+        platform_version
+            .system_limits
+            .max_private_document_stores_per_contract,
+        Some(1024)
+    );
+    let with_types = |types: usize| {
+        move |contract: &mut DataContractInSerializationFormat| {
+            edit_carried_schemas(
+                contract,
+                |schemas, _| {
+                    schemas.clear();
+                    for i in 0..types {
+                        schemas.insert(format!("item{i}"), private_schema_in_buckets(256));
+                    }
+                },
+                platform_version,
+            )
+        }
+    };
+    let refused = register_contract_with(with_types(5), protocol_version, dash_to_credits!(10.0))
+        .await
+        .outcome;
+    assert_paid_contract_structure_error(
+        &refused,
+        "above the most a contract's private types may hold",
+        1,
+    );
+    let registered =
+        register_contract_with(with_types(4), protocol_version, dash_to_credits!(10.0))
+            .await
+            .outcome;
+    assert_matches!(
+        registered.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        registered.check_tx
+    );
+    assert_matches!(
+        &registered.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. },
+        "block: {:?}",
+        registered.block
+    );
+}
+
 /// A private type declaring the largest entry it may registers through `check_tx` and a block.
 #[tokio::test]
 async fn should_register_a_private_type_declaring_the_largest_entry_size() {

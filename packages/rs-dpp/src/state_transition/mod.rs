@@ -23,7 +23,9 @@ use platform_serialization_derive::{
 };
 use platform_version::version::feature_initial_protocol_versions::{
     CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
-    PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION, YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
+    PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION,
+    PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
+    YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
 };
 use platform_version::version::{
     PlatformVersion, ProtocolVersion, ALL_VERSIONS, INITIAL_PROTOCOL_VERSION, LATEST_VERSION,
@@ -1537,10 +1539,10 @@ impl StateTransition {
             // bucket, which exists from protocol version 16: an earlier version refuses it
             // uncharged, before any proof is verified, as software that cannot decode it does.
             StateTransition::PrivateDocumentCreateFromShieldedPool(st) => match st {
-                PrivateDocumentCreateFromShieldedPoolTransition::V0(_) => self
-                    .state_transition_type()
-                    .fixed_active_version_range()
-                    .unwrap_or(NO_VERSION),
+                PrivateDocumentCreateFromShieldedPoolTransition::V0(_) => {
+                    PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION
+                        ..=LATEST_VERSION
+                }
                 PrivateDocumentCreateFromShieldedPoolTransition::V1(_) => {
                     PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
                 }

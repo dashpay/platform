@@ -59,9 +59,18 @@ impl PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0
             }),
         }
     }
+}
 
+impl PrivateDocumentCreateFromShieldedPoolTransition {
+    /// Build the transition appending to bucket `bucket` of the type, as version 1, which
+    /// names it, from an already proven and signed Orchard spend bundle whose binding signature
+    /// was computed over the sighash that also binds the bucket, bucket 0 included (see
+    /// `private_document_create_in_bucket_extra_sighash_data`). Refused where version 1 does
+    /// not exist, before protocol version 16. A bundle signed over the sighash of version 0
+    /// is built with `try_from_bundle`, which appends to bucket 0 at every version.
     #[cfg(feature = "state-transition-signing")]
-    fn try_from_bundle_in_bucket(
+    #[allow(clippy::too_many_arguments)]
+    pub fn try_from_bundle_in_bucket(
         data_contract_id: Identifier,
         document_type_name: String,
         bucket: u16,

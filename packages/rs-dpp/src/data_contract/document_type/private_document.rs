@@ -68,6 +68,13 @@ impl PrivateDocumentConfig {
         self.buckets.get()
     }
 
+    /// Whether the type has bucket `bucket`: buckets are numbered from 0 to one below
+    /// [`Self::buckets`]. The one rule every reader and writer of a bucket holds a bucket to;
+    /// each maps a bucket the type lacks to its own error.
+    pub fn has_bucket(&self, bucket: u16) -> bool {
+        bucket < self.buckets()
+    }
+
     /// Refuses more buckets than a private document type may declare
     /// (`max_private_document_buckets`), with the error registration refuses the type
     /// `document_type_name` declaring them with. One bucket is the store every private type

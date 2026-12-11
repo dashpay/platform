@@ -148,7 +148,7 @@ impl PrivateDocumentCreateFromShieldedPoolStateTransitionTransformIntoActionVali
             ));
         }
 
-        if bucket >= private_document.buckets() {
+        if !private_document.has_bucket(bucket) {
             return Ok(ConsensusValidationResult::new_with_error(
                 PrivateDocumentBucketNotFoundError::new(
                     data_contract_id,

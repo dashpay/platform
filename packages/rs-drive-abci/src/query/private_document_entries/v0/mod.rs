@@ -7,7 +7,6 @@ use crate::query::QueryValidationResult;
 use dapi_grpc::platform::v0::get_private_document_entries_request::{
     GetPrivateDocumentEntriesRequestV0, GetPrivateDocumentEntriesRequestV1,
 };
-use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use dapi_grpc::platform::v0::get_private_document_entries_response::get_private_document_entries_response_v0::{
     PrivateDocumentEntries, PrivateDocumentEntry,
 };
@@ -145,22 +144,10 @@ impl<C> Platform<C> {
                 document_type_name, contract_id
             ))));
 
-        // A bucket the type does not have is the client's mistake. Drive refuses it too, as an
-        // error of its own, which would answer as the node's
-        if let Some(private_document) = document_type.private_document() {
-            if bucket >= private_document.buckets() {
-                return Ok(QueryValidationResult::new_with_error(
-                    QueryError::InvalidArgument(format!(
-                        "private document type {} has {} bucket(s), not bucket {bucket}",
-                        document_type_name,
-                        private_document.buckets()
-                    )),
-                ));
-            }
-        }
-
         // Drive settles the page (from the start to the end of its chunk of the bucket's
-        // store) and refuses a type that is not private, for a read and a proof alike.
+        // store) and refuses a type that is not private, and a bucket the type does not have,
+        // for a read and a proof alike, with a query error a client is answered as an invalid
+        // argument.
         let response = if prove {
             let proof = self.drive.prove_private_document_entries(
                 contract_id.to_buffer(),

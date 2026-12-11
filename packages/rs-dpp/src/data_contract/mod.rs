@@ -66,7 +66,9 @@ use crate::ProtocolError::{PlatformDeserializationError, PlatformSerializationEr
 use crate::data_contract::accessors::v0::DataContractV0Getters;
 pub use crate::data_contract::associated_token::token_configuration::TokenConfiguration;
 use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
+use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
 use crate::data_contract::document_type::serialized_version::DocumentTypeInSerializationFormat;
+use crate::data_contract::errors::DataContractError;
 use crate::data_contract::group::Group;
 use crate::data_contract::v0::DataContractV0;
 use crate::data_contract::v1::DataContractV1;
@@ -248,8 +250,9 @@ impl DataContract {
     }
 
     /// Holds every private document type of the contract to the largest entry and the most
-    /// buckets a private type may declare, refusing a larger one with the error registration
-    /// refuses it with. Registration parses with full validation, which holds the types to both
+    /// buckets a private type may declare, and the private types together to the most stores a
+    /// contract's private types may hold (`max_private_document_stores_per_contract`), refusing
+    /// a contract over any of them with the error registration refuses it with. Registration parses with full validation, which holds the types to both
     /// there. A parse that does not validate, as check tx's, skips them, and a fee estimate
     /// would then price stores for entries GroveDB refuses, or a store for a bucket no store
     /// key names: an internal error where a block gives a consensus one. Nothing for a contract
@@ -270,7 +273,31 @@ impl DataContract {
             .try_for_each(|(name, private_document)| {
                 private_document.ensure_entry_size_within_limit(name, platform_version)?;
                 private_document.ensure_buckets_within_limit(name, platform_version)
-            })
+            })?;
+        // Every bucket is a store the contract's registration or update creates and its fee
+        // estimate builds, so the stores of the contract's private types together are held to
+        // the limit where one is set (protocol version 16)
+        let Some(max_stores) = platform_version
+            .system_limits
+            .max_private_document_stores_per_contract
+        else {
+            return Ok(());
+        };
+        let stores: u64 = self
+            .document_types()
+            .values()
+            .filter_map(|document_type| document_type.private_document())
+            .map(|private_document| u64::from(private_document.buckets()))
+            .sum();
+        if stores > u64::from(max_stores) {
+            return Err(consensus_or_protocol_data_contract_error(
+                DataContractError::InvalidContractStructure(format!(
+                    "the private document types of the contract hold {stores} stores together, \
+                     above the most a contract's private types may hold, {max_stores}"
+                )),
+            ));
+        }
+        Ok(())
     }
 
     /// [`Self::serialize_to_storage_bytes`], with the two sizes the protocol holds a stored

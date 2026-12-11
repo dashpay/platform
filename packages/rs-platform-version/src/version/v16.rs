@@ -789,7 +789,13 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     - `buckets` is an optional keyword of the typed definition of `private`, available from
 ///       this version, the first that carries definitions; a type that leaves it out has one
 ///       bucket, bucket 0. Registration refuses 0 and more than 256 (`InvalidContractStructure`)
-///       and protocol version 15's schemas keep refusing the key. A type keeps its buckets: an
+///       and protocol version 15's schemas keep refusing the key. The private types of one
+///       contract hold at most 1024 stores together
+///       (`max_private_document_stores_per_contract`): about 30 bytes declare a type of 256
+///       buckets, so the size of a contract alone would let it carry over 500,000, each of
+///       which admitting the contract builds to estimate its fee. Both limits are checked after
+///       the parse in check tx too (`DataContract::ensure_private_document_limits`), where the
+///       parse does not validate, with the error a block gives. A type keeps its buckets: an
 ///       update cannot change `private`. The compiled form of a type of one bucket is the bytes
 ///       it was before (`StoredDocumentStorage::Private`); one of more is
 ///       `StoredDocumentStorage::PrivateInBuckets`, the variant appended for it.
@@ -834,6 +840,6 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.dpp
     },
     system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22)
-    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets (note 27)
+    system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27)
     ..PLATFORM_V15
 };

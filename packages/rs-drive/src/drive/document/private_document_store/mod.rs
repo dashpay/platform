@@ -71,7 +71,7 @@ pub(crate) fn ensure_private_document_bucket(
     document_type_name: &str,
     bucket: u16,
 ) -> Result<(), Error> {
-    if bucket < private_document.buckets() {
+    if private_document.has_bucket(bucket) {
         Ok(())
     } else {
         Err(Error::Query(QuerySyntaxError::InvalidParameter(format!(
