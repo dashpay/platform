@@ -262,8 +262,11 @@ export interface DataContractConfig {
     /**
      * The contract's shared roles (config version 3, protocol version 16), by name, which the
      * `permissions` of its document types name as `@<name>`. Absent when the contract declares
-     * none. A contract update may not add, remove or change a role: send them back exactly as
-     * read, key order included.
+     * none. A contract update may not add, remove or change a role, and compares them as
+     * declared, number forms and key order included, which a role read here does not always
+     * keep (a whole number written as a float reads as an integer, and an object lists
+     * integer-like keys first). So leave `roles` out of a config given to `setConfig` for an
+     * update: the contract keeps its own.
      */
     roles?: Record<string, ContractRole>;
 }
@@ -310,7 +313,8 @@ export type DataContractConfigPatch = {
  * `'$actorId'` in place of `'$ownerId'` for the writer.
  */
 export type ContractRoleLeaf = {
-    contractId?: string;
+    /** Base58, or the 32 bytes as numbers, as the role declares it. */
+    contractId?: string | number[];
     documentType: string;
     findBy?: Record<string, string>;
     where?: DocumentReferenceWhere;

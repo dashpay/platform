@@ -734,8 +734,10 @@ pub struct DashSDKStateTransitionCreationOptions {
     /// The identity (32 bytes) signing a replace, delete, erase, transfer or price update of a
     /// document it does not own, one the document type's permissions grant the action
     /// (protocol version 16): the transition is signed with its key and identity contract
-    /// nonce, and the document keeps its owner. Null signs as the document's owner, as does
-    /// the owner's own id. Creates, purchases and token transitions do not read it. When
+    /// nonce. A transfer makes the recipient the owner; the other writes leave the owner as
+    /// it is. Null signs as the document's owner, as does the owner's own id. A create, which
+    /// its owner signs, and a purchase, which its buyer signs, do not sign with it but still
+    /// read a non-null pointer: pass null there. Token transitions do not read it. When
     /// non-null it must point to 32 readable bytes for the duration of the call.
     pub signer_identity_id: *const u8,
 }

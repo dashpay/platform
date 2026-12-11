@@ -147,7 +147,7 @@ Whether the retained history of a deleted document may be removed, from protocol
 | **On update** | Fixed in both directions (`DocumentTypeUpdateError`, 40212) |
 | **Requires** | `documentsKeepHistory: true` and `canBeDeleted: true` |
 
-Delete and erase are separate operations. Delete removes the current pointer and indexes, retaining the revisions. The document's current owner authorizes erasure with the first erase transition. Once erasure starts, any identity may pay to continue it in bounded chunks; the final chunk removes the lifecycle record and history without leaving a receipt. Each removed revision refunds its recorded storage payer. An erase carries no token payment or action fee.
+Delete and erase are separate operations. Delete removes the current pointer and indexes, retaining the revisions. The document's current owner authorizes erasure with the first erase transition; on a type with [`permissions`](permissions.md) an identity a rule grants `erase` may send it instead. Once erasure starts, any identity may pay to continue it in bounded chunks; the final chunk removes the lifecycle record and history without leaving a receipt. Each removed revision refunds its recorded storage payer. An erase carries no token payment or action fee.
 
 A type that allows erasure cannot withdraw deletion on update. A history type cannot carry a contested index, moderator deletion or a `ttl`. See [Keep-History Documents](../drive/keep-history-documents.md) for the complete lifecycle, temporal reads and proof behavior.
 

@@ -181,8 +181,10 @@ export class DocumentsFacade {
    * Erases a chunk of the retained revisions of an already deleted document.
    *
    * A document with more retained revisions than one transition may remove
-   * needs several calls. The first must be signed by the document's owner and
-   * commits the document to erasure; any identity may sign the ones after it.
+   * needs several calls. The first must be signed by the document's owner, or
+   * on a document type with `permissions` by an identity a rule grants
+   * `erase`, named as `identityId`, and commits the document to erasure; any
+   * identity may sign the ones after it.
    * Read `history` to see how many revisions are left.
    */
   async erase(options: wasm.DocumentEraseOptions): Promise<void> {
@@ -206,7 +208,7 @@ export class DocumentsFacade {
    *
    * To write a document another identity owns, where the document type's
    * `permissions` grant it the action, pass `signerIdentityId` with that
-   * identity's `identityKey` and `signer`.
+   * identity's `identityKey` and `signer`; the recipient becomes the owner.
    */
   async transfer(options: wasm.DocumentTransferOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();

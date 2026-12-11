@@ -397,6 +397,11 @@ impl DocumentGeneratedFromErrorCodeWasm {
 ///   }
 /// }
 /// ```
+///
+/// The code is there when the node refuses the transition as it is broadcast. A refusal
+/// that needs the roles or totals a block reads comes back while the SDK waits for the
+/// result, as an unconfirmed result whose `code` is -1 and whose message carries the
+/// node's error: that message is what the node reported, not a proved refusal.
 #[wasm_bindgen(js_name = "DocumentPermissionErrorCode")]
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum DocumentPermissionErrorCodeWasm {

@@ -119,7 +119,10 @@ All refusals are `InvalidContractStructure` (10231).
 - Every action is a capability of the type: `replace` needs `documentsMutable`, `delete` needs `canBeDeleted: true`, `erase` needs `canBeErased`, `transfer` needs `transferable`, `update_price` and `purchase` need a `tradeMode`.
 - `$owner` and `$creator` are refused in a rule granting `create`, since on a create both are the writer: use `$authenticated`. `$creator` is refused on a transferable or tradeable type that records no creator id (see [System Properties](system-properties.md)).
 - Every `@<role>` names a role of `config.roles`, which must meet the rules of [roles](#configroles) for this type. A rule naming an [open role](#open-and-closed-roles) outside `create` must carry the owner check.
-- Every `when` reads what a `propertyConstraints` rule of the type may read, plus `$actorId`, within the same limits on nodes and totals.
+- Every `when` is written in the grammar of a `propertyConstraints` rule, plus `$actorId`, within the same limits on nodes and totals, but it may read less:
+  - no value of a referenced document (`referenced`);
+  - no total in a rule granting `create` on a type with a contested index, whose document a later award inserts;
+  - no property that may be absent without a guard, since the value an absent property reads as (0, or equal to nothing) must not decide a grant. A read of a property that is not `required`, or under an object that is not, must sit inside `ifAbsent` with an explicit default, or come after a guard that makes it irrelevant when the property is absent: `{ "present": p }` before it in an `allOf`, `{ "absent": p }` before it in an `anyOf`, or `{ "present": p }` as the condition of an `ifThen` or `ifThenElse` whose `then` holds it (`{ "absent": p }` with its `else`). The guard tests the same path, `$old.` included.
 - Not on an `indexOnly` type, whose deletes rebuild its entries with the signer as owner, nor on a `private` type, whose documents nobody replaces or deletes.
 - Not beside the keywords that answer who: `creationRestrictionMode`, even at its default value, and an `ownerRefersTo` or `creatorRefersTo` in membership form ([below](#shortcuts-as-rules)). A commitment-form reference, such as DPNS's preorder reveal, stays and is checked on create in addition to the rules.
 - Not with `canBeDeleted: "onlyWhenConsumed"`. A `refersTo` with `consume` may target a type with permissions only when that type has a rule naming `$owner` that grants `delete` with no `when`: a consume deletes as the owner would, without a delete transition to judge.
@@ -136,7 +139,7 @@ A role is declared once, in the contract's config, and every document type of th
 | **Value** | An object of roles by name (a letter, then up to 63 letters, digits, `_` or `-`). Each role is a declaration in the grammar of an `ownerRefersTo`, with its own `"$formatVersion": "0"` |
 | **Default** | Absent: no roles |
 | **Since** | protocol version 16 |
-| **On update** | Fixed: adding, removing or changing a role is refused (`DataContractConfigUpdateError`, 40002). Roles are compared as written, key order included, so send them back exactly as you read them. |
+| **On update** | Fixed: adding, removing or changing a role is refused (`DataContractConfigUpdateError`, 40002). Roles are compared as written, key order and number forms included, so leave `roles` out of an update's config: the contract keeps its own. |
 | **Errors** | At registration `InvalidContractStructure` (10231), and for a role reading another contract the reference errors of [`findBy`](refers-to-lookup.md) and [`inList`](refers-to-list-element.md) (40121, 40126, 40137, 40138) |
 
 A role holds the actor when its lookup finds a document for them:
@@ -193,7 +196,7 @@ A leaf may name `contractId`, so that membership lives in another contract: "onl
 ```
 
 - **Always open.** The other contract's owner and rules decide who is a member, so such a role may gate `create`, and with the owner check the actor's own documents, never other people's.
-- **Checked at registration** against the stored contract, as a cross-contract `refersTo` is: the contract and type exist, `findBy` names a unique index, `where` can hold. Roles cannot change, so they are not checked again on update.
+- **Checked against the stored contract**, as a cross-contract `refersTo` is. At registration: the contract and type exist, `findBy` names a unique index, `where` can hold, and the found type meets the rules of a role. On an update, which may add a document type naming the role, the checks of each naming type against the role run again, a new type included: its values must fill the role's keys and let its `where` entries hold (a refusal is paid). The checks of the other contract's own type run at registration only, so a later change there never makes this contract un-updatable.
 - **A veto over your users' own documents.** If a type's only `replace` or `delete` grant runs through such a role, the other contract's owner can freeze your users' rights over their own documents by removing their memberships, and with no delete left their storage is stranded. Grant `$owner` an unconditional `delete` beside any rule gated by another contract.
 
 ## `$actorId`
@@ -287,7 +290,7 @@ Where the decision is the same, three things differ:
 ## In the client SDKs
 
 - **Reading the rules.** The JavaScript SDK's `DataContract.documentTypePermissions(name)` returns a type's rules in name order, each with its subjects, actions, fields and `when`, and the roles they name; `undefined` for a type without permissions, whose shortcuts decide. `contract.config.roles` returns the shared roles as declared. In Rust, `DocumentTypePermissionsGetters::permissions` gives a type's parsed rules and roles, and `DataContractConfigGettersV3::roles` the roles as declared.
-- **Signing as a grantee.** The transition builders take `signer_identity_id` (`signerIdentityId` in JavaScript): the identity that signs a replace, delete, erase, transfer or price update of a document it does not own. The batch is signed with its key and identity contract nonce, and the document keeps its owner. Without it the owner signs.
+- **Signing as a grantee.** The transition builders take `signer_identity_id` (`signerIdentityId` in JavaScript): the identity that signs a replace, delete, transfer or price update of a document it does not own. The batch is signed with its key and identity contract nonce. A replace, a delete or a price update leaves the document with its owner; a transfer makes the recipient its owner, whoever signs. An erase names the identity that signs it as `identityId` in JavaScript: the first erase of a document comes from its owner, or on a type with permissions from an identity a rule grants `erase`. Without either, the owner signs. A create is always signed by the document's owner, and the wallet signs a replace, transfer or price update of another identity's document only on a type with permissions.
 - **The error.** `DocumentPermissionErrorCode.DocumentActionNotPermitted` (40156) in JavaScript.
 - **What a proof proves.** On a type with permissions, a replace, a price update or a transfer may come from the owner or a grantee and leaves the same document either way: the editor and revision it records do not tell which write left it. So the SDKs wait for the state the write leaves, checked against the editor and listing at the revision it gave the document, and report it as the affected state, not as proof that this very transition executed. Read the document's history to see who wrote each revision.
 
