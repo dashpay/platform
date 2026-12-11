@@ -376,6 +376,12 @@ pub unsafe extern "C" fn dash_sdk_document_get_info(
         ptr
     };
 
+    // An identifier's Base58 holds no NUL
+    let editor_id_str = document
+        .editor_id()
+        .and_then(|editor_id| CString::new(editor_id.to_string(Encoding::Base58)).ok())
+        .map_or(std::ptr::null_mut(), CString::into_raw);
+
     let info = DashSDKDocumentInfo {
         id: id_str,
         owner_id: owner_id_str,
@@ -386,6 +392,7 @@ pub unsafe extern "C" fn dash_sdk_document_get_info(
         updated_at: document.updated_at().map(|t| t as i64).unwrap_or(0),
         data_fields_count,
         data_fields: data_fields_ptr,
+        editor_id: editor_id_str,
     };
 
     Box::into_raw(Box::new(info))
@@ -434,6 +441,36 @@ mod tests {
             assert_eq!(CStr::from_ptr(field.value).to_bytes(), b"ordinary");
 
             // Exercises the production destructor with the exported count.
+            dash_sdk_document_info_free(info);
+        }
+    }
+
+    /// A revision without `$editorId` reads as the owner's own, so a grantee's revision must
+    /// carry its editor through the single-document lookup as it does through a search.
+    #[test]
+    fn should_export_the_editor_of_a_revision_another_identity_wrote() {
+        let editor = Identifier::new([3; 32]);
+        let edited = Document::V0(DocumentV0 {
+            editor_id: Some(editor),
+            ..match document_with_properties(BTreeMap::new()) {
+                Document::V0(v0) => v0,
+            }
+        });
+        let owners_own = document_with_properties(BTreeMap::new());
+
+        unsafe {
+            let info = document_info(&edited);
+            assert!(!info.is_null());
+            assert!(!(*info).editor_id.is_null());
+            assert_eq!(
+                CStr::from_ptr((*info).editor_id).to_str().expect("UTF-8"),
+                editor.to_string(Encoding::Base58)
+            );
+            dash_sdk_document_info_free(info);
+
+            let info = document_info(&owners_own);
+            assert!(!info.is_null());
+            assert!((*info).editor_id.is_null());
             dash_sdk_document_info_free(info);
         }
     }

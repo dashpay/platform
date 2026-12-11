@@ -659,6 +659,10 @@ pub struct DashSDKDocumentInfo {
     pub data_fields_count: usize,
     /// Array of data fields
     pub data_fields: *mut DashSDKDocumentField,
+    /// `$editorId` in Base58 (null-terminated): the identity that wrote this revision when it
+    /// is not the document's owner, on a document type with permissions (protocol version
+    /// 16). Null when the owner wrote it.
+    pub editor_id: *mut c_char,
 }
 
 /// Put settings for platform operations
@@ -803,6 +807,7 @@ pub unsafe extern "C" fn dash_sdk_document_info_free(info: *mut DashSDKDocumentI
     dash_sdk_string_free(info.owner_id);
     dash_sdk_string_free(info.data_contract_id);
     dash_sdk_string_free(info.document_type);
+    dash_sdk_string_free(info.editor_id);
 
     // Free data fields
     if !info.data_fields.is_null() && info.data_fields_count > 0 {

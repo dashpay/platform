@@ -1042,6 +1042,10 @@ extension SDK {
             "$createdAt": documentInfo.created_at,
             "$updatedAt": documentInfo.updated_at
         ]
+        // Present only on a revision another identity wrote: absent, the owner wrote it
+        if let editorId = documentInfo.editor_id {
+            json["$editorId"] = String(cString: editorId)
+        }
 
         // Add data fields
         if documentInfo.data_fields_count > 0 && documentInfo.data_fields != nil {
