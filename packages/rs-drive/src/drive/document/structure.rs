@@ -55,6 +55,38 @@ const INDEX_PROPERTY_NOTE: &str = "A plain tree unless the index is range \
                                    to an earlier level; see \
                                    ranked_index_tree_type.rs.";
 
+/// What a document type's tree holds beside its fixed keys: an index's first level, or, for
+/// a private type of more than three buckets (protocol version 16), the store of a bucket from
+/// 3, at the one-byte key of its number.
+const TYPE_LEVEL_TREES: [ElementKind; 15] = [
+    ElementKind::Tree,
+    ElementKind::CountTree,
+    ElementKind::ProvableCountTree,
+    ElementKind::SumTree,
+    ElementKind::ProvableSumTree,
+    ElementKind::CountSumTree,
+    ElementKind::ProvableCountProvableSumTree,
+    ElementKind::ProvableCountIndexedTree,
+    ElementKind::ProvableSumIndexedTree,
+    ElementKind::ProvableCountProvableSumIndexedTree,
+    // A type that keeps its sums in 128 bits (protocol version 15)
+    ElementKind::ProvableBigSumTree,
+    ElementKind::ProvableCountProvableBigSumTree,
+    ElementKind::ProvableBigSumIndexedTree,
+    ElementKind::ProvableCountProvableBigSumIndexedTree,
+    // A bucket of a private type (protocol version 16)
+    ElementKind::PrivateDocumentStore,
+];
+const TYPE_LEVEL_NOTE: &str = "A plain tree unless the index is range \
+                               countable, range summable or ranked, or the \
+                               level carries a ranking's counts or sums up \
+                               to an earlier level; see \
+                               ranked_index_tree_type.rs. A private document \
+                               store for a bucket from 3 of a private type \
+                               that declares buckets (protocol version 16), \
+                               at the one-byte key of the bucket's number; \
+                               see private_document_store.rs.";
+
 /// One document type of a contract: its documents and its indexes
 pub(crate) fn document_type() -> StructureNode {
     StructureNode::dynamic(
@@ -151,7 +183,17 @@ pub(crate) fn document_type() -> StructureNode {
             "Lifecycle",
             "DOCUMENT_LIFECYCLE_TREE_KEY",
         )
-        .kind(ElementKind::Tree)
+        .kinds(
+            &[ElementKind::Tree, ElementKind::PrivateDocumentStore],
+            "A tree of lifecycle records; for a private type of more than one \
+             bucket (protocol version 16), the store of bucket 1 instead, as a \
+             private type keeps no lifecycle records.",
+        )
+        .flags(
+            &[FlagsKind::None, FlagsKind::EpochOwned],
+            "Unflagged as lifecycle records; the store of bucket 1 of a private \
+             type carries the contract's flags.",
+        )
         .since(15)
         .lazy()
         .describe(
@@ -176,7 +218,12 @@ pub(crate) fn document_type() -> StructureNode {
                 ),
         ),
         StructureNode::fixed("history", &[2], "History", "DOCUMENT_HISTORY_TREE_KEY")
-            .kind(ElementKind::Tree)
+            .kinds(
+                &[ElementKind::Tree, ElementKind::PrivateDocumentStore],
+                "A tree of retained revisions; for a private type of more than two \
+                 buckets (protocol version 16), the store of bucket 2 instead, as a \
+                 private type keeps no history.",
+            )
             .flags(&[FlagsKind::EpochOwned, FlagsKind::None], CONTRACT_FLAGS)
             .since(15)
             .lazy()
@@ -203,7 +250,7 @@ pub(crate) fn document_type() -> StructureNode {
                                     or integer range property appends its grid as \
                                     #range#step",
         )
-        .kinds(&INDEX_PROPERTY_TREES, INDEX_PROPERTY_NOTE)
+        .kinds(&TYPE_LEVEL_TREES, TYPE_LEVEL_NOTE)
         .flags(&[FlagsKind::EpochOwned, FlagsKind::None], LEVEL_FLAGS)
         .source("packages/rs-drive/src/drive/document/index_level_tree_types.rs")
         .book("drive/indexes.md")

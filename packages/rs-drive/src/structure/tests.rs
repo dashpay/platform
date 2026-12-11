@@ -139,6 +139,82 @@ fn should_record_a_contract_layer_with_its_documents_on_top() {
 
 mod walker {
     use super::*;
+    use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+    use dpp::data_contract::DataContract;
+    use dpp::platform_value::string_encoding::Encoding;
+    use dpp::platform_value::Identifier;
+    use dpp::version::TryFromPlatformVersioned;
+
+    /// A drive at the latest protocol version holding a contract whose private type spreads
+    /// its entries over 16 buckets: stores at the keys `[0]` to `[15]` of the type, among them
+    /// `[1]` and `[2]`, where a type that keeps history has its lifecycle and history trees.
+    #[test]
+    fn should_describe_every_bucket_store_of_a_private_type() {
+        let platform_version = PlatformVersion::latest();
+        let drive = setup_drive_with_initial_state_structure(Some(platform_version));
+        let contract = DataContract::from_value(
+            dpp::platform_value::to_value(serde_json::json!({
+                "$formatVersion": "1",
+                "id": Identifier::from([9; 32]).to_string(Encoding::Base58),
+                "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
+                "version": 1,
+                "documentSchemas": {
+                    "secret": {
+                        "type": "object",
+                        "private": { "entrySize": 585 },
+                        "documentsMutable": false,
+                        "canBeDeleted": false,
+                        "properties": { "note": { "type": "string", "maxLength": 63, "position": 0 } },
+                        "additionalProperties": false
+                    }
+                }
+            }))
+            .expect("the contract converts"),
+            true,
+            platform_version,
+        )
+        .expect("the contract registers");
+        let mut definitions = DataContractInSerializationFormat::try_from_platform_versioned(
+            contract,
+            platform_version,
+        )
+        .expect("the contract serializes")
+        .try_as_definitions(platform_version)
+        .expect("the schemas read as definitions");
+        match definitions.document_definitions.get_mut("secret") {
+            Some(DocumentTypeDefinition::V0(secret)) => {
+                secret.private.as_mut().expect("private").buckets = Some(16)
+            }
+            other => panic!("expected the secret type's definition, got {other:?}"),
+        }
+        let contract = DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::V3(definitions),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("the contract registers");
+        drive
+            .apply_contract(
+                &contract,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected to register the contract");
+
+        let report = check_conformance(&drive, &drive_structure(), None, platform_version)
+            .expect("expected to walk the state");
+        assert!(
+            report.violations.is_empty(),
+            "the description rejects a bucketed private type: {:?}",
+            report.violations
+        );
+    }
 
     #[test]
     fn should_report_an_element_the_description_lacks() {

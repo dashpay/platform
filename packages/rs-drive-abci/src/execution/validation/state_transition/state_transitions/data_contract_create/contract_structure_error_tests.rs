@@ -10,12 +10,12 @@ use crate::execution::validation::state_transition::state_transitions::data_cont
     contested_unbounded_sum_schema, edit_carried_schemas, expiring_unbounded_sum_schema,
     field_matches_before_an_unknown_index_key_schema, folding_every_code_point,
     max_private_entry_size, one_pattern_too_many, patterned_schema,
-    private_schema, regex_format_schema,
+    private_schema, private_schema_in_buckets, regex_format_schema,
     resign_with_contract, summed_u64_schema, terminal_without_index_only_schema,
     transient_summed_schema, unmeetable_required_schema, Outcome,
     CONTESTED_UNBOUNDED_SUM_MESSAGE, EXPIRING_UNBOUNDED_SUM_MESSAGE, PATTERN_FOLDS_TOO_MUCH_MESSAGE,
     PATTERN_TOO_LARGE_MESSAGE, PATTERN_TOO_LONG_MESSAGE,
-    PRIVATE_ENTRY_SIZE_OVER_CAP_MESSAGE, SMALL_PATTERN, SUMMED_U64_MESSAGE, TERMINAL_WITHOUT_INDEX_ONLY_MESSAGE,
+    PRIVATE_BUCKETS_OVER_CAP_MESSAGE, PRIVATE_ENTRY_SIZE_OVER_CAP_MESSAGE, SMALL_PATTERN, SUMMED_U64_MESSAGE, TERMINAL_WITHOUT_INDEX_ONLY_MESSAGE,
     TOO_MANY_PATTERNS_MESSAGE, TRANSIENT_SUMMED_MESSAGE,
 };
 use crate::execution::validation::state_transition::state_transitions::tests::setup_identity;
@@ -1003,6 +1003,40 @@ async fn should_refuse_a_private_entry_size_over_the_cap_in_check_tx_as_the_bloc
             1,
         );
     }
+}
+
+/// `check_tx` parses a contract without validating it, which skips the cap on a private type's
+/// buckets, and its fee estimate then prices a store for each: past bucket 255 no store key
+/// names one, an internal error. `check_tx` refuses the contract instead, for its `buckets`,
+/// with the error the block charges for; the most buckets a type may declare registers.
+#[tokio::test]
+async fn should_refuse_private_buckets_over_the_cap_in_check_tx_as_the_block_does() {
+    let protocol_version = PlatformVersion::latest().protocol_version;
+    for buckets in [257, u64::from(u16::MAX)] {
+        let registration =
+            register_contract_with_schema(private_schema_in_buckets(buckets), protocol_version)
+                .await;
+        assert_paid_contract_structure_error(
+            &registration.outcome,
+            PRIVATE_BUCKETS_OVER_CAP_MESSAGE,
+            1,
+        );
+    }
+    let outcome = register_contract_with_schema(private_schema_in_buckets(256), protocol_version)
+        .await
+        .outcome;
+    assert_matches!(
+        outcome.check_tx.as_deref(),
+        Ok([]),
+        "check_tx: {:?}",
+        outcome.check_tx
+    );
+    assert_matches!(
+        &outcome.block,
+        StateTransitionExecutionResult::SuccessfulExecution { .. },
+        "block: {:?}",
+        outcome.block
+    );
 }
 
 /// A private type declaring the largest entry it may registers through `check_tx` and a block.

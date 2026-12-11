@@ -1389,9 +1389,20 @@ impl StateTransition {
             let names_a_later_address_type = state_transition
                 .later_address_type_initial_protocol_version()
                 .is_some();
+            // And a private document create of version 1, which names a bucket (from 16), in
+            // the same way: before that version existed it did not decode in any build; it now
+            // refuses it below 16, as a network does, and decodes it from 16. Version 0
+            // decodes as it did.
+            let is_a_later_private_create_version = matches!(
+                state_transition,
+                StateTransition::PrivateDocumentCreateFromShieldedPool(
+                    PrivateDocumentCreateFromShieldedPoolTransition::V1(_)
+                )
+            );
             if state_transition.carried_contract().is_none()
                 && !registers_a_later_key_type
                 && !names_a_later_address_type
+                && !is_a_later_private_create_version
             {
                 return Ok(state_transition);
             }

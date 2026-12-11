@@ -3203,8 +3203,15 @@
                           "constant": "DOCUMENT_LIFECYCLE_TREE_KEY"
                         },
                         "kinds": [
-                          "Tree"
+                          "Tree",
+                          "PrivateDocumentStore"
                         ],
+                        "kinds_note": "A tree of lifecycle records; for a private type of more than one bucket (protocol version 16), the store of bucket 1 instead, as a private type keeps no lifecycle records.",
+                        "flags": [
+                          "None",
+                          "EpochOwned"
+                        ],
+                        "flags_note": "Unflagged as lifecycle records; the store of bucket 1 of a private type carries the contract's flags.",
                         "since": 15,
                         "presence": "lazy",
                         "source": "packages/rs-drive/src/drive/document/paths.rs",
@@ -3248,8 +3255,10 @@
                           "constant": "DOCUMENT_HISTORY_TREE_KEY"
                         },
                         "kinds": [
-                          "Tree"
+                          "Tree",
+                          "PrivateDocumentStore"
                         ],
+                        "kinds_note": "A tree of retained revisions; for a private type of more than two buckets (protocol version 16), the store of bucket 2 instead, as a private type keeps no history.",
                         "flags": [
                           "EpochOwned",
                           "None"
@@ -3341,9 +3350,10 @@
                           "ProvableBigSumTree",
                           "ProvableCountProvableBigSumTree",
                           "ProvableBigSumIndexedTree",
-                          "ProvableCountProvableBigSumIndexedTree"
+                          "ProvableCountProvableBigSumIndexedTree",
+                          "PrivateDocumentStore"
                         ],
-                        "kinds_note": "A plain tree unless the index is range countable, range summable or ranked, or the level carries a ranking's counts or sums up to an earlier level; see ranked_index_tree_type.rs.",
+                        "kinds_note": "A plain tree unless the index is range countable, range summable or ranked, or the level carries a ranking's counts or sums up to an earlier level; see ranked_index_tree_type.rs. A private document store for a bucket from 3 of a private type that declares buckets (protocol version 16), at the one-byte key of the bucket's number; see private_document_store.rs.",
                         "flags": [
                           "EpochOwned",
                           "None"

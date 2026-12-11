@@ -247,13 +247,16 @@ impl DataContract {
         })
     }
 
-    /// Holds every private document type of the contract to the largest entry a private type
-    /// may declare, refusing a larger one with the error registration refuses it with.
-    /// Registration parses with full validation, which holds the types to it there. A parse
-    /// that does not validate, as check tx's, skips it, and a fee estimate would then price a
-    /// store for entries GroveDB refuses. Nothing for a contract without a private type, which
-    /// is every contract before protocol version 15.
-    pub fn ensure_private_entry_sizes(
+    /// Holds every private document type of the contract to the largest entry and the most
+    /// buckets a private type may declare, refusing a larger one with the error registration
+    /// refuses it with. Registration parses with full validation, which holds the types to both
+    /// there. A parse that does not validate, as check tx's, skips them, and a fee estimate
+    /// would then price stores for entries GroveDB refuses, or a store for a bucket no store
+    /// key names: an internal error where a block gives a consensus one. Nothing for a contract
+    /// without a private type, which is every contract before protocol version 15, and no
+    /// bucket refusal for a type of one bucket, which every private type is before protocol
+    /// version 16.
+    pub fn ensure_private_document_limits(
         &self,
         platform_version: &PlatformVersion,
     ) -> Result<(), ProtocolError> {
@@ -265,7 +268,8 @@ impl DataContract {
                     .map(|private_document| (name, private_document))
             })
             .try_for_each(|(name, private_document)| {
-                private_document.ensure_entry_size_within_limit(name, platform_version)
+                private_document.ensure_entry_size_within_limit(name, platform_version)?;
+                private_document.ensure_buckets_within_limit(name, platform_version)
             })
     }
 
