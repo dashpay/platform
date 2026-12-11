@@ -129,9 +129,35 @@ impl StateTransitionCreationOptions {
     }
 
     /// The identity a batch acting on a document owned by `document_owner_id` is signed as:
-    /// the options' signer, or the document's owner.
-    pub fn batch_owner_id(&self, document_owner_id: Identifier) -> Identifier {
-        self.signer_identity_id.unwrap_or(document_owner_id)
+    /// the options' signer, or the document's owner. Only a protocol version with document
+    /// permissions (`authorize_document_action`) authorizes an action an identity other than
+    /// the owner signs; at an earlier `platform_version` such a signer is refused here, before
+    /// a caller reserves its nonce for a transition the network refuses.
+    pub fn batch_owner_id(
+        &self,
+        document_owner_id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> Result<Identifier, ProtocolError> {
+        match self.signer_identity_id {
+            Some(signer_id) if signer_id != document_owner_id => {
+                if platform_version
+                    .dpp
+                    .contract_versions
+                    .document_type_versions
+                    .methods
+                    .authorize_document_action
+                    .is_none()
+                {
+                    return Err(ProtocolError::NotSupported(format!(
+                        "protocol version {} has no document permissions, so only a document's \
+                         owner signs an action on it",
+                        platform_version.protocol_version
+                    )));
+                }
+                Ok(signer_id)
+            }
+            _ => Ok(document_owner_id),
+        }
     }
 
     /// The identity a delete of a document owned by `document_owner_id` is signed as
@@ -141,8 +167,9 @@ impl StateTransitionCreationOptions {
         &self,
         document_owner_id: Identifier,
         index_only: bool,
+        platform_version: &PlatformVersion,
     ) -> Result<Identifier, ProtocolError> {
-        let owner_id = self.batch_owner_id(document_owner_id);
+        let owner_id = self.batch_owner_id(document_owner_id, platform_version)?;
         if index_only && owner_id != document_owner_id {
             return Err(ProtocolError::NotSupported(
                 "a delete of an indexOnly document is signed by its owner, under whom its entry \
@@ -1719,6 +1746,51 @@ mod action_fee_agreement_option_tests {
         assert!(StateTransitionCreationOptions::default()
             .validate_base_carries_action_fee_agreement(version_13)
             .is_ok());
+    }
+}
+
+#[cfg(test)]
+mod signer_option_tests {
+    use super::*;
+
+    const OWNER: Identifier = Identifier::new([1; 32]);
+    const EDITOR: Identifier = Identifier::new([2; 32]);
+
+    fn signed_by(signer: Option<Identifier>) -> StateTransitionCreationOptions {
+        StateTransitionCreationOptions {
+            signer_identity_id: signer,
+            ..Default::default()
+        }
+    }
+
+    /// Only a protocol version with document permissions authorizes an action an identity other
+    /// than the document's owner signs, so an earlier one refuses to build it before a nonce is
+    /// reserved, while the owner, named or not, signs at every version.
+    #[test]
+    fn should_sign_as_another_identity_only_at_a_version_with_document_permissions() {
+        let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+        for options in [signed_by(None), signed_by(Some(OWNER))] {
+            for version in [version_15, PlatformVersion::latest()] {
+                assert_eq!(options.batch_owner_id(OWNER, version).ok(), Some(OWNER));
+                assert_eq!(
+                    options.delete_batch_owner_id(OWNER, false, version).ok(),
+                    Some(OWNER)
+                );
+            }
+        }
+        let editor = signed_by(Some(EDITOR));
+        assert_eq!(
+            editor.batch_owner_id(OWNER, PlatformVersion::latest()).ok(),
+            Some(EDITOR)
+        );
+        assert!(matches!(
+            editor.batch_owner_id(OWNER, version_15),
+            Err(ProtocolError::NotSupported(_))
+        ));
+        assert!(matches!(
+            editor.delete_batch_owner_id(OWNER, false, version_15),
+            Err(ProtocolError::NotSupported(_))
+        ));
     }
 }
 

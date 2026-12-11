@@ -229,7 +229,7 @@ impl DocumentSetPriceTransitionBuilder {
 
         let signer_id = creation_options
             .unwrap_or_default()
-            .batch_owner_id(self.document.owner_id());
+            .batch_owner_id(self.document.owner_id(), platform_version)?;
         let contract_id = self.data_contract.id();
         sdk.sign_with_identity_contract_nonce(
             signer_id,

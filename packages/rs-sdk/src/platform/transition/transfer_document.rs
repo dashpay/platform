@@ -139,7 +139,7 @@ pub(crate) async fn prepare_transfer_state_transition<S: Signer<IdentityPublicKe
     let signer_id = put_settings
         .state_transition_creation_options
         .unwrap_or_default()
-        .batch_owner_id(document.owner_id());
+        .batch_owner_id(document.owner_id(), sdk.version())?;
     let contract_id = document_type.data_contract_id();
     let (document_type, identity_public_key) = (&document_type, &identity_public_key);
     sdk.sign_with_identity_contract_nonce(

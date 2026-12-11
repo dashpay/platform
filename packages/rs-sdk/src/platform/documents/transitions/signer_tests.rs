@@ -210,3 +210,49 @@ async fn should_reserve_the_signers_nonce_for_each_action_on_anothers_document()
         assert_eq!(signed_as(built, transition), EDITOR, "{built}");
     }
 }
+
+/// Before protocol version 16 no builder signs as another identity, and it refuses before the
+/// signer's nonce is reserved: the mock SDK holds no nonce, so a builder reading one first would
+/// fail with the mock's error instead.
+#[tokio::test]
+async fn should_refuse_to_sign_as_another_identity_before_reserving_a_nonce_at_protocol_15() {
+    let version = PlatformVersion::get(15).expect("protocol version 15");
+    let sdk = SdkBuilder::new_mock()
+        .with_version(version)
+        .build()
+        .expect("a mock SDK");
+    let contract = Arc::new(
+        load_system_data_contract(SystemDataContract::DPNS, version).expect("the DPNS contract"),
+    );
+    let document_type = contract
+        .document_type_cloned_for_name(DOCUMENT_TYPE)
+        .expect("the domain document type");
+    let mut document = document_type
+        .random_document(Some(1), version)
+        .expect("a random domain");
+    document.set_revision(Some(2));
+    let key =
+        IdentityPublicKey::random_ecdsa_critical_level_authentication_key(1, Some(1), version)
+            .expect("an authentication key")
+            .0;
+    let signer = CountingSigner::default();
+    let options = StateTransitionCreationOptions {
+        signer_identity_id: Some(EDITOR),
+        ..Default::default()
+    };
+    let refused = DocumentReplaceTransitionBuilder::new(
+        contract.clone(),
+        DOCUMENT_TYPE.to_string(),
+        document,
+    )
+    .with_state_transition_creation_options(options)
+    .sign(&sdk, &key, &signer, version)
+    .await;
+    assert!(
+        matches!(
+            refused,
+            Err(Error::Protocol(dpp::ProtocolError::NotSupported(_)))
+        ),
+        "expected the version refusal, got {refused:?}"
+    );
+}
