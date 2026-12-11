@@ -908,8 +908,10 @@ impl<'a> Classifier<'a> {
     /// The chain `leaf` is closed through given its source `source` with `permissions`, judged
     /// relative to `scope_key` (`None` for globally): one more than the highest chain of the
     /// subjects that create source documents and that may change what the leaf reads, with
-    /// `$owner` and `$creator` standing for `owner_height`. Nothing it reads may sit under a
-    /// moderator's field.
+    /// `$owner` and `$creator` standing for `owner_height`. A property a `generatedFrom`
+    /// function fills changes with its parameters, so the parameters of one the leaf reads,
+    /// unless it never changes, count as read. Nothing it reads may sit under a moderator's
+    /// field.
     fn source_height(
         &mut self,
         leaf: RoleLeaf<'a>,
@@ -918,7 +920,22 @@ impl<'a> Classifier<'a> {
         scope_key: Option<&str>,
         owner_height: Option<u16>,
     ) -> Result<Option<u16>, DataContractError> {
-        let reads = leaf.source_reads();
+        let mut reads = leaf.source_reads();
+        let parameters: Vec<&'a str> = source
+            .generated_from_fields()
+            .iter()
+            .filter(|(generated, _)| {
+                !is_frozen(source, generated)
+                    && reads.iter().any(|read| {
+                        generated == read
+                            || generated
+                                .strip_prefix(*read)
+                                .is_some_and(|rest| rest.starts_with('.'))
+                    })
+            })
+            .flat_map(|(_, declaration)| declaration.property_params())
+            .collect();
+        reads.extend(parameters);
         let moderated = reads.iter().any(|read| {
             let top_level = read.split('.').next().unwrap_or(read);
             source.moderator_changeable_fields.contains(top_level)
