@@ -4956,6 +4956,46 @@ fn should_count_a_rule_reading_the_actor_as_read_by_every_system_and_moderator_c
     assert!(!reads_buyer.reads_changed_fields(&note));
 }
 
+/// A create's signer is the document's owner, which a client knows before the block: the
+/// values of a create name it as the actor too, so a rule reading `$actorId` is judged, while
+/// `owned_by`, which names no actor, still skips it.
+#[test]
+fn should_judge_an_actor_rule_on_a_create_by_its_owner_as_the_actor() {
+    let (owner, _) = identifier(3);
+    let (buyer, _) = identifier(4);
+    let to_actor = parse_rule_value(platform_value!({ "equal": ["$actorId", "buyerId"] }));
+    let created = DocumentSystemValues::created_by(owner);
+    assert_eq!(created.owner_id, Some(owner));
+    assert_eq!(created.actor_id, Some(owner));
+    assert_eq!(
+        to_actor.violation(
+            &data(&[("buyerId", Value::Identifier(buyer.to_buffer()))]),
+            &created
+        ),
+        Some(PropertyConstraintViolation::NotMet)
+    );
+    assert_eq!(
+        to_actor.violation(
+            &data(&[("buyerId", Value::Identifier(owner.to_buffer()))]),
+            &created
+        ),
+        None
+    );
+    assert_eq!(
+        to_actor.violation(
+            &data(&[("buyerId", Value::Identifier(buyer.to_buffer()))]),
+            &DocumentSystemValues::owned_by(owner)
+        ),
+        None
+    );
+    // A create in a block names the same owner and actor, with the block's times and heights
+    let in_block = DocumentSystemValues::created_in_block(owner, &BlockInfo::default());
+    assert_eq!(
+        (in_block.owner_id, in_block.actor_id, in_block.stored),
+        (created.owner_id, created.actor_id, created.stored)
+    );
+}
+
 /// A client that does not know who signs skips a rule reading the actor, as it skips one
 /// reading any value it is not given; consensus gives the actor on every write but one
 /// moderation decides, so a rule reading it without one is otherwise a fault in the code

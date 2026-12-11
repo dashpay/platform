@@ -41,7 +41,7 @@ use dash_sdk::dpp::data_contract::document_type::methods::{
     DocumentTypeBasicMethods, DocumentTypeV0Methods,
 };
 use dash_sdk::dpp::data_contract::document_type::property_constraints::{
-    AggregateKind, AggregateRead, DocumentSystemValues, PropertyRead, StoredVersion,
+    AggregateKind, AggregateRead, DocumentSystemValues, PropertyRead,
 };
 use dash_sdk::dpp::data_contract::document_type::DocumentTypeRef;
 use dash_sdk::dpp::document::{Document, DocumentV0Getters};
@@ -384,7 +384,8 @@ fn total_read_json(read: &AggregateRead) -> serde_json::Value {
 }
 
 /// The system values the create of `document` will have, as far as a client
-/// can tell before its block: its owner and its revision, the device clock in
+/// can tell before its block: its owner, who signs it and is read as
+/// `$actorId` too, and its revision, the device clock in
 /// place of the block time it records as its creation, update and transfer,
 /// and no stored version, so a path through `$old.` reads absent, as consensus
 /// reads it on a create, and a stored time, height or revision 0. The block
@@ -401,8 +402,7 @@ fn system_values_for_create(document: &Document) -> DocumentSystemValues {
         updated_at: Some(now),
         transferred_at: Some(now),
         revision: document.revision(),
-        stored: Some(StoredVersion::Absent),
-        ..DocumentSystemValues::owned_by(document.owner_id())
+        ..DocumentSystemValues::created_by(document.owner_id())
     }
 }
 
@@ -500,6 +500,7 @@ mod tests {
     use crate::dash_sdk_error_free;
     use crate::test_utils::test_utils::destroy_mock_sdk_handle;
     use crate::types::dash_sdk_string_free;
+    use dash_sdk::dpp::data_contract::document_type::property_constraints::StoredVersion;
     use dash_sdk::dpp::data_contract::DataContractFactory;
     use dash_sdk::dpp::platform_value::platform_value;
     use dash_sdk::dpp::platform_value::string_encoding::Encoding;
@@ -857,6 +858,21 @@ mod tests {
         assert_eq!(untiered["rule"], "tieredFee");
         assert_eq!(untiered["violation"], "NotMet");
         assert_eq!(both["rule"], "discountBelowPrice");
+    }
+
+    /// A create is signed by its owner, which the client knows before the block: the values
+    /// it is checked with read that owner as `$actorId` too, as consensus does.
+    #[test]
+    fn should_read_a_creates_owner_as_its_actor() {
+        let document = Document::V0(dash_sdk::dpp::document::DocumentV0 {
+            owner_id: Identifier::new(OWNER),
+            revision: Some(1),
+            ..Default::default()
+        });
+        let system = system_values_for_create(&document);
+        assert_eq!(system.owner_id, Some(Identifier::new(OWNER)));
+        assert_eq!(system.actor_id, Some(Identifier::new(OWNER)));
+        assert_eq!(system.stored, Some(StoredVersion::Absent));
     }
 
     #[test]
