@@ -293,9 +293,12 @@ call encapsulates anew, so two calls are two exchanges.
 Only an identity that is written to needs a key. A key exchange is written to an
 enabled `ML_KEM_768_ECDH_P384` DECRYPTION key whose contract bounds are the
 `keyExchange` document type of the key exchange contract.
-`key_exchange_recipient_keys` lists an identity's, and the SDK refuses to write
-to any other key: consensus checks the purpose and the bounds and not the type,
-and an exchange written to a key of another type can never be opened.
+`key_exchange_recipient_keys_in` lists an identity's under the `keyExchange`
+type an exchange is written as (`key_exchange_recipient_keys` under the one this
+SDK bundles, for a caller without the contract), and the SDK refuses to write
+to any other key, checking it again against the type it builds the exchange
+from: consensus checks the purpose and the bounds and not the type, and an
+exchange written to a key of another type can never be opened.
 
 `SenderRecovery::Key` takes the recovery key `rk` of the pair in place of the
 secret, for a wallet that keeps the secret away from the SDK. A party whose
@@ -323,10 +326,13 @@ From 16 the network's DashPay takes no new `contactRequest`, and
 `prepare_contact_request` (with `create_contact_request` and
 `send_contact_request`, which prepare one) returns `Error::InvalidRequest`
 before the host is asked for a key, in place of a create the network refuses.
-The SDK reads this from the contract's `creationRestrictionMode`. An SDK that
-has had no verified answer yet first learns the network's protocol version, as
-its own says nothing of the network's; one that was running through the upgrade
-and still holds the DashPay from before it reads the network's again first.
+The SDK reads this from the contract's `creationRestrictionMode`. When the
+DashPay its context provider holds has no `contactRequestV2`, the SDK lets it
+stand only if a verified answer shows the network below protocol version 16
+(`Sdk::network_proven_below`, one proved probe, then held for the epoch), and
+reads the network's DashPay again otherwise: a provider keeps serving the
+DashPay it was given before the upgrade, and an SDK's own version, pinned or
+not yet raised by a verified answer, shows nothing of the network's.
 
 The prepared request names its document type
 (`PreparedContactRequest::contact_request_document_type`), which the key that
@@ -349,7 +355,10 @@ assert_eq!(ContactRequestKind::KeyExchange.document_type_name(), "contactRequest
 ```
 
 On a network before protocol version 16 the `contactRequestV2` helpers read
-nothing and return an empty, complete result.
+nothing and return an empty, complete result, but only when a verified answer
+shows the network there, by the same rule: otherwise they read the network's
+DashPay first, and a probe or read that fails is an error, never an empty
+inbox.
 
 To read a request, take its kind, derive its key, and decrypt the fields with
 `platform_encryption` as for a classical request. `ContactRequestKind::of` tells
