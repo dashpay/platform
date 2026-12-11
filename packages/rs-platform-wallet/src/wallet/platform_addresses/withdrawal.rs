@@ -2139,9 +2139,8 @@ mod plan_withdrawal_seam_tests {
     }
 
     /// `withdraw` itself reads 0 as the default rate before the SDK builds the
-    /// transition: at 0 the structure check passes (the rate is 144) and the
-    /// withdrawal goes on to the broadcast, while an unaccepted rate is
-    /// refused by the structure check before it gets there.
+    /// transition: at 0 it broadcasts the same transition as at 144, while an
+    /// unaccepted rate is refused by the structure check before it gets there.
     #[tokio::test]
     async fn should_submit_a_rate_of_zero_at_the_default_rate() {
         const CORE_FEE_ERROR: &str = "InvalidCreditWithdrawalTransitionCoreFeeError";
@@ -2155,13 +2154,24 @@ mod plan_withdrawal_seam_tests {
             "4 duffs/byte is not a Fibonacci rate: {unaccepted}"
         );
 
-        for rate in [0, 144] {
-            let failure = withdrawal_failure_at(rate).await;
-            assert!(
-                failure.contains(UNANSWERED_BROADCAST),
-                "rate {rate} must pass the structure check and reach the broadcast: {failure}"
-            );
-        }
+        let at_default = withdrawal_failure_at(super::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE).await;
+        assert!(
+            at_default.contains(UNANSWERED_BROADCAST),
+            "the default rate must pass the structure check and reach the broadcast: {at_default}"
+        );
+        // The fixture is deterministic, so the same rate builds the same
+        // transition: rate 0 must broadcast exactly what the default does,
+        // and rate 1, which also reaches the broadcast, something else.
+        assert_eq!(
+            withdrawal_failure_at(0).await,
+            at_default,
+            "rate 0 must be submitted at the default rate"
+        );
+        assert_ne!(
+            withdrawal_failure_at(1).await,
+            at_default,
+            "the broadcast request must tell rates apart"
+        );
     }
 }
 
