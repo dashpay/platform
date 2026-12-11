@@ -333,7 +333,10 @@ DashPay declares, so when the DashPay the SDK's context provider holds has no
 uses it. A context provider keeps serving the DashPay it was given before an
 upgrade that replaced it (#6871), so its copy alone cannot answer. Preparing is
 rare, and keeps no answer: on a network below protocol version 16 each prepare
-reads DashPay once beyond the contract.
+reads DashPay once. An SDK that verifies no proofs cannot read a contract from
+the network, so its provider's DashPay decides. Building a `contactRequestV2`
+also needs an SDK that builds at protocol version 16 or later: one pinned below
+it is refused before the host is asked for anything.
 
 The prepared request names its document type
 (`PreparedContactRequest::contact_request_document_type`), which the key that
@@ -360,10 +363,12 @@ helpers read the network's DashPay too. If it has no such type, they return an
 empty, complete result, and keep that answer for
 `DASHPAY_CONTACT_REQUEST_V2_ABSENCE_TTL` (five minutes): until protocol version
 16 activates every wallet's poll would otherwise read the contract again each
-time. Across activation a poll reads the first `contactRequestV2` documents at
-most one TTL late. An empty answer reads no document, so a caller's
-`contactRequestV2` cursor does not move. A read that fails is an error, never an
-empty inbox.
+time, also with a provider that keeps no contract. Across activation a poll
+reads the first `contactRequestV2` documents at most one TTL late, and sooner
+once any verified answer shows the network at protocol version 16. An empty
+answer reads no document, so a caller's `contactRequestV2` cursor does not move.
+A read that fails is an error, never an empty inbox. An SDK that verifies no
+proofs reads no contract from the network: its provider's DashPay decides.
 
 To read a request, take its kind, derive its key, and decrypt the fields with
 `platform_encryption` as for a classical request. `ContactRequestKind::of` tells
