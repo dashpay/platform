@@ -34,6 +34,9 @@ use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::config::{property as config_property, DataContractConfig};
+use dpp::data_contract::document_type::permissions::{
+    registers_document_permissions, PERMISSIONS as DOCUMENT_PERMISSIONS,
+};
 use dpp::data_contract::full_validation_is_built_in;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
@@ -174,20 +177,28 @@ impl IdentityWallet {
         .await
     }
 
-    /// The protocol version to assemble a new contract at again, after dpp refused its
-    /// config's `roles` at `refused_at`, the SDK's version, as a version admitting no config
-    /// version 3 (`DataContractConfig::version_to_read`). As for full validation, an SDK that
-    /// has not heard from the network yet can run below the version a network past it is at,
-    /// so the first version admitting roles is required of the network through the SDK's
-    /// protocol gate, which refuses with `ProtocolVersionNotActive` on a network below it.
-    async fn version_admitting_config_roles(
+    /// The protocol version to assemble a new contract at, where `refused_at`, the SDK's
+    /// version, admits not all it declares: `declares` (document permissions, and shared roles
+    /// in its config, as [`DocumentPermissionsDeclared`] says), each judged by dpp
+    /// ([`registers_document_permissions`], `DataContractConfig::version_to_read`). As for full
+    /// validation, an SDK that has not heard from the network yet, or last heard of an earlier
+    /// version, can run below the version a network past it is at, so the first version
+    /// admitting both is required of the network through the SDK's protocol gate, which
+    /// refuses with `ProtocolVersionNotActive` on a network below it.
+    async fn version_admitting_document_permissions(
         &self,
         refused_at: &PlatformVersion,
+        declares: DocumentPermissionsDeclared,
     ) -> Result<&'static PlatformVersion, PlatformWalletError> {
+        let feature = if declares.permissions {
+            "a data contract declaring document permissions"
+        } else {
+            "a data contract config declaring roles"
+        };
         self.network_version_from_the_first_that(
             refused_at,
-            |later| DataContractConfig::version_to_read(true, later).is_ok(),
-            "a data contract config declaring roles",
+            |later| declares.admitted_at(later),
+            feature,
         )
         .await
     }
@@ -201,10 +212,7 @@ impl IdentityWallet {
         admits: impl Fn(&PlatformVersion) -> bool,
         feature: &'static str,
     ) -> Result<&'static PlatformVersion, PlatformWalletError> {
-        let Some(required) = PLATFORM_VERSIONS
-            .iter()
-            .find(|later| later.protocol_version > refused_at.protocol_version && admits(later))
-        else {
+        let Some(required) = first_version_after_that(refused_at, admits) else {
             return Ok(self.sdk.version());
         };
         self.sdk
@@ -298,35 +306,19 @@ impl IdentityWallet {
         // `config().version() >= contract_versions.config.min_version`,
         // and that minimum is 1 for v12+. We therefore tag every
         // config we build with the version dpp reads it as at the
-        // running protocol version (`build_config_object`) rather than
-        // a hardcoded "0".
+        // protocol version it is built at (`tag_config_object`) rather
+        // than a hardcoded "0".
         //
-        // The contract is built at the SDK's version under full validation. Where dpp
-        // refuses that as not supported at a version it does not validate a document type's
-        // schema at, the network's version is required first and the contract is assembled
-        // and built again at it ([`Self::version_validating_a_new_contract`]), once.
+        // The contract is built at the SDK's version under full validation, or, where that
+        // version admits not all the document permissions and shared roles it declares, at
+        // the first version admitting them, which the network is then required to be at
+        // ([`Self::version_admitting_document_permissions`]). Where dpp refuses the build as
+        // not supported at a version it does not validate a document type's schema at, the
+        // network's version is required first and the contract is assembled and built again
+        // at it ([`Self::version_validating_a_new_contract`]). The network is asked once.
         let mut platform_version = self.sdk.version();
         let mut asked_the_network = false;
-        // A config that does not parse is refused where it is assembled, after the fields
-        // before it, as it always was
-        let declares_roles = matches!(
-            parse_optional_json("config_json", config_json),
-            Ok(Some(serde_json::Value::Object(config))) if config_declares_roles(&config)
-        );
         let data_contract = loop {
-            // A config declaring roles needs a protocol version admitting config version 3,
-            // which the SDK's own version may be below on a network past it: that version is
-            // required of the network first, once, as for full validation below
-            if declares_roles
-                && !asked_the_network
-                && DataContractConfig::version_to_read(true, platform_version).is_err()
-            {
-                asked_the_network = true;
-                platform_version = self
-                    .version_admitting_config_roles(platform_version)
-                    .await?;
-            }
-
             // 2. Build the V1 serialization format with a placeholder id.
             //    The SDK's `DataContractCreateTransition::new_from_data_contract`
             //    fetches the identity nonce itself and overwrites the
@@ -361,10 +353,13 @@ impl IdentityWallet {
                 serde_json::Value::Number(serde_json::Number::from(INITIAL_DATA_CONTRACT_VERSION)),
             );
 
-            format_value.insert(
-                "documentSchemas".to_string(),
-                parse_required_json("documents_schema_json", documents_schema_json)?,
+            let document_schemas =
+                parse_required_json("documents_schema_json", documents_schema_json)?;
+            let declares_permissions = matches!(
+                &document_schemas,
+                serde_json::Value::Object(schemas) if schemas_declare_permissions(schemas)
             );
+            format_value.insert("documentSchemas".to_string(), document_schemas);
             if let Some(v) = parse_optional_json("tokens_schema_json", tokens_schema_json)? {
                 format_value.insert("tokens".to_string(), v);
             }
@@ -384,44 +379,51 @@ impl IdentityWallet {
             // None) so the version tag is explicit rather than relying on
             // the serialization format's `#[serde(default)]`; this keeps the
             // emitted config aligned with the running protocol version. See
-            // `build_config_object` for the full assembly contract.
-            let config_obj = build_config_object(config_json, platform_version)?;
-            format_value.insert("config".to_string(), serde_json::Value::Object(config_obj));
+            // `parse_config_object` and `tag_config_object` for the full
+            // assembly contract.
+            let config_obj = parse_config_object(config_json)?;
 
-            // Round-trip through a string instead of `from_value` —
-            // serde's `#[serde(tag = "...")]` enum dispatch can drop /
-            // reorder fields through the `from_value` path and produce
-            // a misleading "missing field `$formatVersion`" error even
-            // when the field is present in the assembled `Map`. Going
-            // via `to_string` + `from_str` avoids that.
-            let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(format_value))
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to serialize contract format: {e}"
-                    ))
-                })?;
-            let format: DataContractInSerializationFormat = serde_json::from_str(&serialized)
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Failed to assemble contract format: {e}\n\nAssembled JSON:\n{serialized}"
-                    ))
-                })?;
+            // Document permissions, and shared roles in the config, need a protocol version
+            // admitting them, which the SDK's own version may be below on a network past it.
+            // The contract is then built, under full validation, at the first version admitting
+            // what it declares, so that a contract that does not build is refused as it would
+            // be there, before anything is asked; only one that builds has that version required
+            // of the network, once, as for full validation below, and is kept where the network
+            // is at that version, or built again at the network's
+            let declares = DocumentPermissionsDeclared {
+                permissions: declares_permissions,
+                roles: config_declares_roles(&config_obj),
+            };
+            let built_at = if !asked_the_network && !declares.admitted_at(platform_version) {
+                first_version_after_that(platform_version, |later| declares.admitted_at(later))
+                    .unwrap_or(platform_version)
+            } else {
+                platform_version
+            };
+
+            let (format, serialized) = assembled_format(&format_value, config_obj, built_at)?;
 
             let mut errors = vec![];
-            match DataContract::try_from_platform_versioned(
-                format,
-                true,
-                &mut errors,
-                platform_version,
-            ) {
-                Ok(data_contract) => break data_contract,
-                Err(ProtocolError::NotSupported(_))
-                    if !asked_the_network && !full_validation_is_built_in(platform_version) =>
+            match DataContract::try_from_platform_versioned(format, true, &mut errors, built_at) {
+                Ok(data_contract)
+                    if built_at.protocol_version == platform_version.protocol_version =>
                 {
+                    break data_contract
+                }
+                Ok(data_contract) => {
                     asked_the_network = true;
                     platform_version = self
-                        .version_validating_a_new_contract(platform_version)
+                        .version_admitting_document_permissions(platform_version, declares)
                         .await?;
+                    if platform_version.protocol_version == built_at.protocol_version {
+                        break data_contract;
+                    }
+                }
+                Err(ProtocolError::NotSupported(_))
+                    if !asked_the_network && !full_validation_is_built_in(built_at) =>
+                {
+                    asked_the_network = true;
+                    platform_version = self.version_validating_a_new_contract(built_at).await?;
                 }
                 Err(e) => {
                     return Err(PlatformWalletError::InvalidIdentityData(format!(
@@ -1302,20 +1304,35 @@ fn merge_map_section(
 ///   - `Some(object)` -> that object's fields preserved, then the tag.
 ///   - `Some(non-object)` (array / string / number) ->
 ///     `PlatformWalletError::InvalidIdentityData`.
+#[cfg(test)]
 fn build_config_object(
     config_json: Option<&str>,
     platform_version: &PlatformVersion,
 ) -> Result<serde_json::Map<String, serde_json::Value>, PlatformWalletError> {
-    let mut config_obj = match parse_optional_json("config_json", config_json)? {
-        Some(serde_json::Value::Object(map)) => map,
-        Some(other) => {
-            return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "config_json must be a JSON object, got: {other}"
-            )));
-        }
-        None => serde_json::Map::new(),
-    };
-    config_obj.remove("$formatVersion");
+    tag_config_object(parse_config_object(config_json)?, platform_version)
+}
+
+/// The caller's `config_json` as a JSON object, its fields in the caller's order: the first
+/// half of the assembly `build_config_object` describes, which reads no protocol version.
+/// [`tag_config_object`] writes the `$formatVersion` over any the caller gave, in its place.
+fn parse_config_object(
+    config_json: Option<&str>,
+) -> Result<serde_json::Map<String, serde_json::Value>, PlatformWalletError> {
+    match parse_optional_json("config_json", config_json)? {
+        Some(serde_json::Value::Object(map)) => Ok(map),
+        Some(other) => Err(PlatformWalletError::InvalidIdentityData(format!(
+            "config_json must be a JSON object, got: {other}"
+        ))),
+        None => Ok(serde_json::Map::new()),
+    }
+}
+
+/// `config_obj`, parsed by [`parse_config_object`], tagged with the version dpp reads it as
+/// at `platform_version`: the second half of the assembly `build_config_object` describes.
+fn tag_config_object(
+    mut config_obj: serde_json::Map<String, serde_json::Value>,
+    platform_version: &PlatformVersion,
+) -> Result<serde_json::Map<String, serde_json::Value>, PlatformWalletError> {
     let config_format_version =
         DataContractConfig::version_to_read(config_declares_roles(&config_obj), platform_version)
             .map_err(|e| {
@@ -1334,6 +1351,76 @@ fn config_declares_roles(config: &serde_json::Map<String, serde_json::Value>) ->
     config
         .get(config_property::ROLES)
         .is_some_and(|roles| !roles.is_null())
+}
+
+/// The first protocol version this build knows after `refused_at` that `admits`, `None`
+/// where none does.
+fn first_version_after_that(
+    refused_at: &PlatformVersion,
+    admits: impl Fn(&PlatformVersion) -> bool,
+) -> Option<&'static PlatformVersion> {
+    PLATFORM_VERSIONS
+        .iter()
+        .find(|later| later.protocol_version > refused_at.protocol_version && admits(later))
+}
+
+/// The contract format the wallet assembles at `platform_version`: `format_value`, the
+/// caller's sections, with `config_obj` tagged at that version ([`tag_config_object`]), and
+/// the JSON it was read from, which the errors of a build quote.
+///
+/// Round-trip through a string instead of `from_value`: serde's `#[serde(tag = "...")]` enum
+/// dispatch can drop or reorder fields through the `from_value` path and produce a
+/// misleading "missing field `$formatVersion`" error even when the field is present in the
+/// assembled map. Going via `to_string` and `from_str` avoids that.
+fn assembled_format(
+    format_value: &serde_json::Map<String, serde_json::Value>,
+    config_obj: serde_json::Map<String, serde_json::Value>,
+    platform_version: &PlatformVersion,
+) -> Result<(DataContractInSerializationFormat, String), PlatformWalletError> {
+    let mut format_value = format_value.clone();
+    format_value.insert(
+        "config".to_string(),
+        serde_json::Value::Object(tag_config_object(config_obj, platform_version)?),
+    );
+    let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(format_value))
+        .map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Failed to serialize contract format: {e}"
+            ))
+        })?;
+    let format: DataContractInSerializationFormat =
+        serde_json::from_str(&serialized).map_err(|e| {
+            PlatformWalletError::InvalidIdentityData(format!(
+                "Failed to assemble contract format: {e}\n\nAssembled JSON:\n{serialized}"
+            ))
+        })?;
+    Ok((format, serialized))
+}
+
+/// Whether `schemas`, a contract's document schemas as JSON keyed by type name, declare
+/// document permissions: a type's `permissions` is present and not null.
+fn schemas_declare_permissions(schemas: &serde_json::Map<String, serde_json::Value>) -> bool {
+    schemas.values().any(|schema| {
+        schema
+            .get(DOCUMENT_PERMISSIONS)
+            .is_some_and(|permissions| !permissions.is_null())
+    })
+}
+
+/// What of document permissions a contract a caller hands the wallet declares: permissions on
+/// its document types, and shared roles in its config.
+#[derive(Clone, Copy)]
+struct DocumentPermissionsDeclared {
+    permissions: bool,
+    roles: bool,
+}
+
+impl DocumentPermissionsDeclared {
+    /// Whether `platform_version` admits all of it, as dpp judges each part.
+    fn admitted_at(self, platform_version: &PlatformVersion) -> bool {
+        (!self.permissions || registers_document_permissions(platform_version))
+            && (!self.roles || DataContractConfig::version_to_read(true, platform_version).is_ok())
+    }
 }
 
 #[cfg(test)]
@@ -2162,11 +2249,13 @@ mod tests {
         }
     }
 
-    /// A wallet whose SDK starts at protocol version 14, as an SDK does before it has heard
-    /// from the network, on a network whose proved epoch answers give the latest protocol
-    /// version, and whose nonce read for `owner` answers 3; with the signer it signs with.
-    async fn wallet_at_14_on_a_network_at_the_latest_version(
+    /// A wallet whose SDK starts at protocol version `started_at`, as an SDK does before it has
+    /// heard from the network (14) or after it last heard from it, on a network whose proved
+    /// epoch answers give the latest protocol version, and whose nonce read for `owner`
+    /// answers 3; with the signer it signs with.
+    async fn wallet_on_a_network_at_the_latest_version(
         owner: Identifier,
+        started_at: u32,
     ) -> (
         std::sync::Arc<crate::PlatformWallet>,
         super::super::signing_key::tests::MismatchedStoredKeys,
@@ -2180,7 +2269,7 @@ mod tests {
         use dpp::block::extended_epoch_info::ExtendedEpochInfo;
 
         let mut sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_initial_version(PlatformVersion::get(14).expect("protocol version 14"))
+            .with_initial_version(PlatformVersion::get(started_at).expect("a known version"))
             .build()
             .expect("mock sdk");
         let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
@@ -2227,16 +2316,17 @@ mod tests {
     const MEMBER_DOCUMENT_SCHEMAS: &str = r#"{"member": {"type": "object", "documentsMutable": false, "canBeDeleted": true, "indices": [{"name": "byIdentity", "properties": [{"identityId": "asc"}], "unique": true}], "properties": {"identityId": {"type": "identifier", "position": 0}}, "required": ["identityId"], "additionalProperties": false}}"#;
 
     /// A config declaring roles needs a protocol version admitting config version 3. An SDK
-    /// that starts below it, on a network at the latest version, asks for the network's
-    /// version before the contract is built: the create goes as far as the broadcast, where
-    /// the roles would have been refused at the SDK's starting version.
+    /// that starts below it, on a network at the latest version, builds the contract at the
+    /// first version admitting roles and has the network confirmed at it before signing: the
+    /// create goes as far as the broadcast, where the roles would have been refused at the
+    /// SDK's starting version.
     #[tokio::test]
     async fn should_build_a_contract_declaring_roles_at_the_network_s_version_from_an_sdk_below_it()
     {
         use super::super::signing_key::tests::assert_sent_once_with_the_next_key;
 
         let owner = Identifier::default();
-        let (wallet, signer) = wallet_at_14_on_a_network_at_the_latest_version(owner).await;
+        let (wallet, signer) = wallet_on_a_network_at_the_latest_version(owner, 14).await;
 
         let error = wallet
             .identity()
@@ -2254,6 +2344,103 @@ mod tests {
             .expect_err("the mock answers no broadcast");
 
         assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
+    }
+
+    /// A contract whose document types declare `permissions`, with no shared roles, needs a
+    /// protocol version registering document permissions, which the SDK's own version may be
+    /// below on a network past it. An SDK that last heard of protocol version 15, whose full
+    /// validation refuses the keyword, builds the contract at the first version registering
+    /// them and has the network confirmed at it before signing, and the create goes as far as
+    /// the broadcast.
+    #[tokio::test]
+    async fn should_build_a_contract_declaring_permissions_at_the_network_s_version_from_an_sdk_at_15(
+    ) {
+        use super::super::signing_key::tests::assert_sent_once_with_the_next_key;
+
+        let owner = Identifier::default();
+        let (wallet, signer) = wallet_on_a_network_at_the_latest_version(owner, 15).await;
+
+        let error = wallet
+            .identity()
+            .create_data_contract_with_signer(
+                &owner,
+                r#"{"note": {"type": "object", "documentsMutable": false, "canBeDeleted": true, "properties": {"text": {"type": "string", "maxLength": 63, "position": 0}}, "required": ["text"], "additionalProperties": false, "permissions": {"anyone": {"roles": "$authenticated", "actions": ["create"], "fields": ["*"]}}}}"#,
+                None,
+                None,
+                None,
+                None,
+                None,
+                &signer,
+            )
+            .await
+            .expect_err("the mock answers no broadcast");
+
+        assert_sent_once_with_the_next_key(&signer, &[], 1, &("create", &error));
+    }
+
+    /// Every section the caller hands the wallet is parsed, and the contract they make built at
+    /// the first version admitting document permissions, before the network is asked for that
+    /// version, so a malformed section is refused as it always was, not hidden by a network check that
+    /// fails (here the mock answers no epoch query, from an SDK at protocol version 15): tokens
+    /// that are no JSON, beside a config declaring roles; keywords that are JSON of another
+    /// type than a list, beside document types declaring permissions; and a document type
+    /// that is no schema, which only the build refuses, beside one declaring permissions.
+    #[tokio::test]
+    async fn should_refuse_a_malformed_section_before_asking_the_network_for_permissions() {
+        use super::super::signing_key::tests::{wallet_with_signing_keys_on, MismatchedStoredKeys};
+        use crate::wallet::persister::NoPlatformPersistence;
+
+        const NOTE_WITH_PERMISSIONS: &str = r#"{"note": {"type": "object", "documentsMutable": false, "canBeDeleted": true, "properties": {"text": {"type": "string", "maxLength": 63, "position": 0}}, "required": ["text"], "additionalProperties": false, "permissions": {"anyone": {"roles": "$authenticated", "actions": ["create"], "fields": ["*"]}}}}"#;
+        const BROKEN_BESIDE_NOTE_WITH_PERMISSIONS: &str = r#"{"broken": 42, "note": {"type": "object", "documentsMutable": false, "canBeDeleted": true, "properties": {"text": {"type": "string", "maxLength": 63, "position": 0}}, "required": ["text"], "additionalProperties": false, "permissions": {"anyone": {"roles": "$authenticated", "actions": ["create"], "fields": ["*"]}}}}"#;
+        let owner = Identifier::default();
+        for (what, documents, tokens, keywords, config, error_names) in [
+            (
+                "tokens that are no JSON, with roles",
+                MEMBER_DOCUMENT_SCHEMAS,
+                Some("{ not json"),
+                None,
+                Some(CONFIG_DECLARING_ROLES),
+                "tokens_schema_json",
+            ),
+            (
+                "keywords that are no list, with permissions",
+                NOTE_WITH_PERMISSIONS,
+                None,
+                Some("{}"),
+                None,
+                "Failed to assemble contract format: invalid type: map, expected a sequence",
+            ),
+            (
+                "a document type that is no schema, beside one declaring permissions",
+                BROKEN_BESIDE_NOTE_WITH_PERMISSIONS,
+                None,
+                None,
+                None,
+                "Failed to build contract",
+            ),
+        ] {
+            let sdk = dash_sdk::SdkBuilder::new_mock()
+                .with_initial_version(PlatformVersion::get(15).expect("protocol version 15"))
+                .build()
+                .expect("mock sdk");
+            let wallet =
+                wallet_with_signing_keys_on(sdk, std::sync::Arc::new(NoPlatformPersistence)).await;
+            let signer = MismatchedStoredKeys::new(&[]);
+
+            let error = wallet
+                .identity()
+                .create_data_contract_with_signer(
+                    &owner, documents, tokens, None, keywords, None, config, &signer,
+                )
+                .await
+                .expect_err("the section is malformed");
+
+            assert!(
+                matches!(&error, PlatformWalletError::InvalidIdentityData(message) if message.contains(error_names)),
+                "{what}: {error:?}"
+            );
+            assert!(signer.asked().is_empty(), "{what}: {error:?}");
+        }
     }
 
     /// Where the network cannot be shown at a protocol version admitting config version 3
@@ -2293,8 +2480,11 @@ mod tests {
         assert!(
             matches!(
                 &error,
-                PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required, .. })
-                    if *required == 16
+                PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
+                    required,
+                    feature: Some("a data contract config declaring roles"),
+                    ..
+                }) if *required == 16
             ),
             "{error:?}"
         );
