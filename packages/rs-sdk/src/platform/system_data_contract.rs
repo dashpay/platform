@@ -1,12 +1,13 @@
 //! Resolving a system data contract for the helpers built on one (DPNS, DashPay, moderation
 //! charters).
 
-use crate::platform::{DataContract, Fetch, Identifier};
+use crate::platform::{DataContract, Fetch, Identifier, Query, QuerySettings};
 use crate::{Error, Sdk};
-use dapi_grpc::platform::v0::{get_data_contract_request, GetDataContractRequest};
+use dapi_grpc::platform::v0::GetDataContractRequest;
 use dash_context_provider::{ContextProvider, ContextProviderError};
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::version::ProtocolVersion;
+use rs_dapi_client::RequestSettings;
 use std::sync::Arc;
 
 impl Sdk {
@@ -128,15 +129,20 @@ impl Sdk {
         provider: Arc<dyn ContextProvider>,
         contract_id: Identifier,
     ) -> Result<Option<Arc<DataContract>>, Error> {
-        let proved_request = GetDataContractRequest {
-            version: Some(get_data_contract_request::Version::V0(
-                get_data_contract_request::GetDataContractRequestV0 {
-                    id: contract_id.to_vec(),
-                    prove: true,
-                },
-            )),
-        };
-        let contract = DataContract::fetch(self, proved_request)
+        // Encoded by the contract id's own query, with a proof whatever this SDK's proof
+        // setting, as the protocol gate's probe asks for one
+        let proved_request: GetDataContractRequest = contract_id.query(&QuerySettings {
+            prove: true,
+            ..self.query_settings()
+        })?;
+        let mut settings = RequestSettings::default();
+        if !self.prove() {
+            // As for the probe and `live_start_height`: an SDK that does not ask for proofs may
+            // hold a context provider that cannot give quorum keys, and the read then fails on
+            // every node, which says nothing about the nodes. Its error still propagates.
+            settings.ban_failed_address = Some(false);
+        }
+        let contract = DataContract::fetch_with_settings(self, proved_request, settings)
             .await?
             .map(Arc::new);
         // Each `set_context_provider` installs a new `Arc`, so an unchanged pointer means the
