@@ -964,12 +964,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// [`AssetLockBuildAmount::DrainAll`] requires a positive
     /// `minimum_lock_duffs` floor (`Some(floor)` with `floor > 0`); `None` or
     /// `Some(0)` is refused with [`PlatformWalletError::InvalidParameter`]
-    /// before touching wallet state. For
-    /// [`AssetLockFundingType::AssetLockShieldedAddressTopUp`] and
-    /// [`AssetLockFundingType::AssetLockAddressTopUp`], the pre-broadcast
-    /// floor is raised to at least the versioned minimum needed to redeem a
-    /// single-recipient transition so small drains cannot burn Core coins into
-    /// an unredeemable lock.
+    /// before touching wallet state. For every [`AssetLockFundingType`], the
+    /// pre-broadcast floor is raised to at least the versioned minimum needed
+    /// to redeem that transition (single-recipient shielded, single-output
+    /// Platform address, identity top-up, or single-key identity creation) so
+    /// small drains cannot burn Core coins into an unredeemable lock.
     pub async fn create_funded_asset_lock_proof_with_funding<S: ExtendedPubKeySigner>(
         &self,
         amount: AssetLockBuildAmount,
@@ -1004,12 +1003,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// * [`AssetLockBuildAmount::DrainAll`] requires a positive
     ///   `minimum_lock_duffs` floor (`Some(floor)` with `floor > 0`); `None` or
     ///   `Some(0)` is refused with [`PlatformWalletError::InvalidParameter`]
-    ///   before touching wallet state. For
-    ///   [`AssetLockFundingType::AssetLockShieldedAddressTopUp`] and
-    ///   [`AssetLockFundingType::AssetLockAddressTopUp`], the pre-broadcast
-    ///   floor is raised to at least the versioned minimum needed to redeem a
-    ///   single-recipient transition so small drains cannot burn Core coins
-    ///   into an unredeemable lock.
+    ///   before touching wallet state. For every [`AssetLockFundingType`], the
+    ///   pre-broadcast floor is raised to at least the versioned minimum
+    ///   needed to redeem that transition (single-recipient shielded,
+    ///   single-output Platform address, identity top-up, or single-key
+    ///   identity creation) so small drains cannot burn Core coins into an
+    ///   unredeemable lock.
     /// * An empty `funding_sources` slice does **not** select zero sources:
     ///   key-wallet substitutes [`AccountTypePreference::DEFAULT`] (BIP44 and
     ///   BIP32 at `source_index`, without DashPay or CoinJoin), so `DrainAll`
@@ -1985,7 +1984,14 @@ fn resolve_public_drain_amount(
                 );
             caller_floor.max(required)
         }
-        _ => caller_floor,
+        AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound => {
+            let required = super::minimum_identity_top_up_asset_lock_duffs(platform_version)?;
+            caller_floor.max(required)
+        }
+        AssetLockFundingType::IdentityRegistration | AssetLockFundingType::IdentityInvitation => {
+            let required = super::minimum_identity_create_asset_lock_duffs(platform_version)?;
+            caller_floor.max(required)
+        }
     };
     Ok(AssetLockBuildAmount::DrainAll {
         minimum_lock_duffs: Some(effective_floor),
@@ -7473,6 +7479,14 @@ mod tests {
                 1,
                 manager.sdk.version(),
             );
+        let top_up_floor = crate::wallet::asset_lock::minimum_identity_top_up_asset_lock_duffs(
+            manager.sdk.version(),
+        )
+        .expect("identity top-up floor");
+        let create_floor = crate::wallet::asset_lock::minimum_identity_create_asset_lock_duffs(
+            manager.sdk.version(),
+        )
+        .expect("identity create floor");
 
         let shielded_pooled = manager
             .create_funded_asset_lock_proof_with_sources(
@@ -7520,6 +7534,70 @@ mod tests {
             "expected pre-broadcast refusal at address floor {address_floor}, got {address_pooled:?}"
         );
 
+        for top_up_type in [
+            AssetLockFundingType::IdentityTopUp,
+            AssetLockFundingType::IdentityTopUpNotBound,
+        ] {
+            let top_up_pooled = manager
+                .create_funded_asset_lock_proof_with_sources(
+                    super::AssetLockBuildAmount::DrainAll {
+                        minimum_lock_duffs: Some(1),
+                    },
+                    &ASSET_LOCK_FUNDING_SOURCES,
+                    0,
+                    top_up_type,
+                    0,
+                    &signer,
+                )
+                .await;
+            assert!(
+                matches!(
+                    top_up_pooled,
+                    Err(PlatformWalletError::AssetLockInsufficientFunds {
+                        available,
+                        required,
+                    }) if available > 0 && available < required && required == top_up_floor
+                ),
+                "expected pre-broadcast refusal at top-up floor {top_up_floor} for {top_up_type:?}, got {top_up_pooled:?}"
+            );
+        }
+
+        let (create_wallet_manager, create_wallet_id, _gen_create, create_signer, _) =
+            funded_wallet_manager_with_contact(&[80_000], &[80_000]).await;
+        let create_broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (create_manager, _persistence_create) = asset_lock_manager_over(
+            create_wallet_manager,
+            create_wallet_id,
+            Arc::clone(&create_broadcaster),
+        );
+        for create_type in [
+            AssetLockFundingType::IdentityRegistration,
+            AssetLockFundingType::IdentityInvitation,
+        ] {
+            let create_pooled = create_manager
+                .create_funded_asset_lock_proof_with_sources(
+                    super::AssetLockBuildAmount::DrainAll {
+                        minimum_lock_duffs: Some(1),
+                    },
+                    &ASSET_LOCK_FUNDING_SOURCES,
+                    0,
+                    create_type,
+                    0,
+                    &create_signer,
+                )
+                .await;
+            assert!(
+                matches!(
+                    create_pooled,
+                    Err(PlatformWalletError::AssetLockInsufficientFunds {
+                        available,
+                        required,
+                    }) if available > 0 && available < required && required == create_floor
+                ),
+                "expected pre-broadcast refusal at create floor {create_floor} for {create_type:?}, got {create_pooled:?}"
+            );
+        }
+
         let (single_wallet_manager, single_wallet_id, _gen2, single_signer) =
             funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[49_000]).await;
         let single_broadcaster = Arc::new(CountingOkBroadcaster::default());
@@ -7552,6 +7630,7 @@ mod tests {
             "expected single-account pre-broadcast refusal at shielded floor {shielded_floor}, got {shielded_single:?}"
         );
         assert_eq!(broadcaster.calls(), 0);
+        assert_eq!(create_broadcaster.calls(), 0);
         assert_eq!(single_broadcaster.calls(), 0);
     }
 }
