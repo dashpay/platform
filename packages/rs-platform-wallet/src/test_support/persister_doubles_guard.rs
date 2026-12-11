@@ -198,13 +198,15 @@ const ALLOWED: &[(&str, usize, &str)] = &[
 ];
 
 /// Every `.rs` file under `directory`, the shared persisters' own files left
-/// out.
+/// out. A directory or an entry that cannot be read fails the test: a subtree
+/// left out would pass unchecked.
 fn rust_files(directory: &Path, found: &mut Vec<PathBuf>) {
-    let Ok(entries) = fs::read_dir(directory) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        let path = entry.path();
+    let entries = fs::read_dir(directory)
+        .unwrap_or_else(|error| panic!("cannot list {}: {error}", directory.display()));
+    for entry in entries {
+        let path = entry
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", directory.display()))
+            .path();
         if path.is_dir() {
             if !path.ends_with("src/test_support") {
                 rust_files(&path, found);
@@ -217,20 +219,51 @@ fn rust_files(directory: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// How many times `source` implements the trait. Counted over the tokens that
-/// whitespace separates, line comments removed, so that neither the layout of
-/// an `impl` header nor a path before the trait's name changes the count.
-fn implementations(source: &str) -> usize {
-    let code: String = source
+/// `source` without its line comments.
+fn without_line_comments(source: &str) -> String {
+    source
         .lines()
         .map(|line| line.split("//").next().unwrap_or_default())
         .collect::<Vec<_>>()
-        .join("\n");
+        .join("\n")
+}
+
+/// Whether `token` is the trait's name, with or without a path before it.
+fn names_the_trait(token: &str) -> bool {
+    token == TRAIT_NAME
+        || token
+            .strip_suffix(TRAIT_NAME)
+            .is_some_and(|path| path.ends_with("::"))
+}
+
+/// How many times `source` implements the trait. Counted over the tokens that
+/// whitespace separates, line comments removed, so that neither the layout of
+/// an `impl` header nor a path before the trait's name changes the count.
+///
+/// An implementation inside a block comment or a string literal is counted
+/// too. That errs towards a failure the author sees; taking those out without
+/// a lexer could hide an implementation behind a `/*` in a string.
+fn implementations(source: &str) -> usize {
+    let code = without_line_comments(source);
     let tokens: Vec<&str> = code.split_whitespace().collect();
-    let qualified = format!("::{TRAIT_NAME}");
     tokens
         .windows(2)
-        .filter(|pair| (pair[0] == TRAIT_NAME || pair[0].ends_with(&qualified)) && pair[1] == "for")
+        .filter(|pair| names_the_trait(pair[0]) && pair[1] == "for")
+        .count()
+}
+
+/// How many times `source` imports the trait under another name, which would
+/// let an implementation go uncounted. `as _` names nothing and is left out.
+fn renamed_imports(source: &str) -> usize {
+    let code = without_line_comments(source);
+    let tokens: Vec<&str> = code.split_whitespace().collect();
+    tokens
+        .windows(3)
+        .filter(|triple| {
+            names_the_trait(triple[0])
+                && triple[1] == "as"
+                && triple[2].trim_end_matches([',', ';', '}']) != "_"
+        })
         .count()
 }
 
@@ -250,6 +283,19 @@ fn should_count_an_implementation_however_it_is_written() {
 }
 
 #[test]
+fn should_count_an_import_that_renames_the_trait() {
+    let renamed = format!("use crate::changeset::{TRAIT_NAME} as Persistence;");
+    let grouped = format!("use crate::changeset::{{ClientStartState, {TRAIT_NAME} as P}};");
+    let anonymous = format!("use crate::changeset::{TRAIT_NAME} as _;");
+    let plain = format!("use crate::changeset::{TRAIT_NAME};");
+
+    assert_eq!(renamed_imports(&renamed), 1);
+    assert_eq!(renamed_imports(&grouped), 1);
+    assert_eq!(renamed_imports(&anonymous), 0);
+    assert_eq!(renamed_imports(&plain), 0);
+}
+
+#[test]
 fn should_implement_the_persistence_trait_only_in_the_allowed_files() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let mut files = Vec::new();
@@ -258,21 +304,28 @@ fn should_implement_the_persistence_trait_only_in_the_allowed_files() {
     assert!(!files.is_empty(), "no source file found under {root:?}");
 
     let mut found = BTreeMap::new();
+    let mut problems = Vec::new();
     for file in files {
-        let source = fs::read_to_string(&file).expect("a source file is readable");
+        let source = fs::read_to_string(&file)
+            .unwrap_or_else(|error| panic!("cannot read {}: {error}", file.display()));
+        let relative = file.strip_prefix(root).expect("the file is in the crate");
+        let name = relative
+            .components()
+            .map(|component| component.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/");
+        if renamed_imports(&source) > 0 {
+            problems.push(format!(
+                "{name} imports {TRAIT_NAME} under another name, which hides an implementation \
+                 from this count: import it by its own name"
+            ));
+        }
         let count = implementations(&source);
         if count > 0 {
-            let relative = file.strip_prefix(root).expect("the file is in the crate");
-            let name = relative
-                .components()
-                .map(|component| component.as_os_str().to_string_lossy())
-                .collect::<Vec<_>>()
-                .join("/");
             found.insert(name, count);
         }
     }
 
-    let mut problems = Vec::new();
     for (file, count) in &found {
         match ALLOWED.iter().find(|(allowed, _, _)| allowed == file) {
             None => problems.push(format!(
