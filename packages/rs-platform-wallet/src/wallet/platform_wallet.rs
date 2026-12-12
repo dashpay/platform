@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
@@ -22,8 +22,8 @@ use super::asset_lock::tracked::TrackedAssetLock;
 use super::core::{CoreWallet, WalletBalance, WalletGeneration};
 use super::identity::network::{
     identity_create_size_for_inputs, identity_funding_fee_for_inputs,
-    refuse_keys_the_network_refuses_now, stored_input_key_refusal, IdentityFundingInputs,
-    NoStoredKeyAddressSigner, TopUpScope,
+    refuse_keys_the_network_refuses_now, stored_input_key_refusal, top_up_fee_for_inputs,
+    top_up_size_for_inputs, IdentityFundingInputs, NoStoredKeyAddressSigner, TopUpScope,
 };
 #[cfg(feature = "shielded")]
 use super::identity::state::manager::NewIdentityKeyOrigin;
@@ -783,6 +783,91 @@ impl PlatformWallet {
             TopUpScope::AnyIdentity,
         )
         .await
+    }
+
+    /// Top up an identity's credit balance by `amount` credits from the platform addresses of
+    /// `account_index`, the wallet choosing the inputs: as
+    /// [`Self::top_up_identity_from_addresses`], with the funding rows selected here.
+    ///
+    /// The inputs give the identity exactly `amount`, and the first of them (the lowest
+    /// address, which pays the fee under `[DeductFromInput(0)]`) keeps the fee the network's
+    /// protocol version requires it to afford, raised by the fee increase of `settings`. The
+    /// candidates are those a transfer's automatic selection reads: the account's `P2pkh`
+    /// addresses and those of its `P2pqkh` addresses `address_signer` can sign for
+    /// (`can_sign_with`), the `P2pqkh` ones only where the network has the type, with their
+    /// balances read from Platform; the signed top-up is held to the size a state transition
+    /// may have. A `P2pqkh` address is spent with a key derived from the wallet's seed, which
+    /// only a signer built for it holds
+    /// ([`P2pqkhSeedSigner`](crate::wallet::platform_addresses::P2pqkhSeedSigner), by itself
+    /// or inside a [`WithP2pqkhSigner`](crate::wallet::platform_addresses::WithP2pqkhSigner)).
+    ///
+    /// The kept fee counts no stored input key, so a signer whose `P2pqkh` witness asks
+    /// Platform to store its public key is refused before anything is sent; to store keys,
+    /// name the inputs ([`Self::top_up_identity_from_addresses`]). A selection that cannot be
+    /// made (too little on the account, no input able to keep the fee, a top-up too large) is
+    /// refused before anything is signed.
+    ///
+    /// Returns the identity's new credit balance: for a managed identity the one the identity
+    /// manager keeps.
+    pub async fn top_up_identity_from_account_addresses<S>(
+        &self,
+        identity_id: &Identifier,
+        account_index: u32,
+        amount: Credits,
+        address_signer: &S,
+        settings: Option<PutSettings>,
+    ) -> Result<Credits, PlatformWalletError>
+    where
+        S: Signer<PlatformAddress> + Send + Sync,
+    {
+        let user_fee_increase = settings
+            .and_then(|settings| settings.user_fee_increase)
+            .unwrap_or(0);
+        // The selection keeps the paying input's fee without the storage of an input's public
+        // key, so a witness asking for one is refused before it is sent.
+        let address_signer = NoStoredKeyAddressSigner::new(address_signer);
+        let topped_up = self
+            .top_up_identity_with(
+                identity_id,
+                async {
+                    // The fees are worked out at the SDK's version when the selection first
+                    // asks for one: after the candidates were looked up, which brings an SDK
+                    // that tracks the network up to the network's version.
+                    let fees = OnceLock::new();
+                    let inputs = self
+                        .platform
+                        .auto_select_identity_funding_inputs(
+                            account_index,
+                            amount,
+                            &BTreeMap::new(),
+                            |input_count| {
+                                fees.get_or_init(|| {
+                                    top_up_fee_for_inputs(user_fee_increase, self.sdk.version())
+                                })(input_count)
+                            },
+                            top_up_size_for_inputs(*identity_id, user_fee_increase, || {
+                                self.sdk.version()
+                            }),
+                            &address_signer,
+                        )
+                        .await?;
+                    self.identity
+                        .sign_top_up_from_addresses(
+                            identity_id,
+                            inputs,
+                            &address_signer,
+                            settings,
+                            TopUpScope::AnyIdentity,
+                        )
+                        .await
+                },
+                |signed| self.identity.send_signed_top_up(signed),
+            )
+            .await;
+        match topped_up {
+            Err(_) if address_signer.refused_a_stored_key() => Err(stored_input_key_refusal()),
+            topped_up => topped_up,
+        }
     }
 
     /// Top up an identity the identity manager holds, as

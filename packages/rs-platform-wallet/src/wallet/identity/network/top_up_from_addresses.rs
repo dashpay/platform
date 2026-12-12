@@ -5,8 +5,8 @@ use std::future::Future;
 
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
-use dpp::identity::Identity;
-use dpp::prelude::{AddressNonce, Identifier};
+use dpp::identity::{Identity, KeyType};
+use dpp::prelude::{AddressNonce, Identifier, UserFeeIncrease};
 
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::dash_platform_queries::transition::validation::ensure_valid_state_transition_structure;
@@ -16,12 +16,15 @@ use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::Fetch;
 
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressFundsFeeStrategyStep, AddressWitness, PlatformAddress};
 use dpp::fee::Credits;
+use dpp::serialization::PlatformSerializable;
 use dpp::state_transition::identity_topup_from_addresses_transition::methods::IdentityTopUpFromAddressesTransitionMethodsV0;
+use dpp::state_transition::identity_topup_from_addresses_transition::v0::IdentityTopUpFromAddressesTransitionV0;
 use dpp::state_transition::identity_topup_from_addresses_transition::IdentityTopUpFromAddressesTransition;
 use dpp::state_transition::proof_result::StateTransitionProofResult;
-use dpp::state_transition::StateTransition;
+use dpp::state_transition::{StateTransition, StateTransitionEstimatedFeeValidation};
+use dpp::version::PlatformVersion;
 
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 
@@ -33,11 +36,136 @@ use tokio::sync::RwLockReadGuard;
 use super::*;
 
 #[cfg(test)]
+mod auto_input_tests;
+#[cfg(test)]
 mod external_identity_tests;
 
 // ---------------------------------------------------------------------------
 // Top-up from platform addresses
 // ---------------------------------------------------------------------------
+
+/// How many times the fee the version requires the paying input to afford
+/// ([`top_up_fee_for_inputs`]) an automatic top-up leaves on it.
+///
+/// The version's rule is a floor that counts inputs, not what Drive meters: Drive charges the
+/// paying input for the operations it runs, the verification of each input's witness among
+/// them, and a post-quantum witness costs many times an ECDSA one (the signature check of an
+/// `ML_DSA_65_ECDSA_P384` input alone is the floor's whole share for an input). No estimate of
+/// the metered fee exists for this transition (platform#3040), so the floor is doubled, which
+/// covers the witnesses of every key type an address may have. What is kept and not charged
+/// stays on the address.
+const TOP_UP_FEE_SAFETY_MULTIPLE: Credits = 2;
+
+/// What the first input of an address top-up must keep to pay the fee, submitted with
+/// `user_fee_increase` at `platform_version`, for each number of inputs a selection may have
+/// (`0..=max_address_inputs`; `Credits::MAX`, which no input can keep, for more): the fee the
+/// version requires the paying input to afford (`calculate_min_required_fee`, the version's
+/// own rule), [`TOP_UP_FEE_SAFETY_MULTIPLE`] times over, raised by the fee increase, in
+/// percent. The rule counts the inputs, not who they are, so placeholders of the right number
+/// stand in for them. It counts no stored input key: a `P2pqkh` witness that asks Platform to
+/// store its public key costs the storage on top.
+///
+/// A fee that cannot be worked out is `Credits::MAX` too: the selection is refused.
+pub(crate) fn top_up_fee_for_inputs(
+    user_fee_increase: UserFeeIncrease,
+    platform_version: &PlatformVersion,
+) -> impl Fn(usize) -> Credits {
+    let placeholder = |index: usize| {
+        let mut hash = [0u8; 20];
+        hash[..8].copy_from_slice(&(index as u64).to_be_bytes());
+        PlatformAddress::P2pkh(hash)
+    };
+    let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
+    let fees: Vec<Credits> = (0..=max_inputs)
+        .map(|input_count| {
+            let floor = IdentityTopUpFromAddressesTransition::from(
+                IdentityTopUpFromAddressesTransitionV0 {
+                    inputs: (0..input_count)
+                        .map(|index| (placeholder(index), (0, 0)))
+                        .collect(),
+                    ..Default::default()
+                },
+            )
+            .calculate_min_required_fee(platform_version);
+            match floor {
+                Ok(floor) => {
+                    let kept = floor.saturating_mul(TOP_UP_FEE_SAFETY_MULTIPLE);
+                    kept.saturating_add(kept.saturating_mul(Credits::from(user_fee_increase)) / 100)
+                }
+                Err(_) => Credits::MAX,
+            }
+        })
+        .collect();
+    move |input_count| fees.get(input_count).copied().unwrap_or(Credits::MAX)
+}
+
+/// The size, in bytes, the signed top-up of `identity_id` will have at most, submitted with
+/// `user_fee_increase`, for a selection of inputs: a function of the inputs and the key type
+/// of each `P2pqkh` one among them, for automatic selection to hold a selection to the size a
+/// state transition may have.
+///
+/// The size is that of the transition serialized in the form the wallet signs
+/// (`IdentityTopUpFromAddressesTransitionV0` under `[DeductFromInput(0)]`, no output), with
+/// each input's full witness in place of its signature
+/// (`AddressWitness::unsigned_placeholder`) and its nonce at its largest, so it is never below
+/// the signed top-up's size. An input with no witness whose size the address shows is an
+/// internal error: automatic selection offers none.
+///
+/// A selection whose top-up the rules of `platform_version()` refuse by its structure (an
+/// amount below the least an identity may be funded with, for one) is refused here with the
+/// rules' own error, so that the signer is not asked to sign what the wallet would then
+/// refuse: the check is the one made of the signed top-up
+/// (`ensure_valid_state_transition_structure`), and the placeholders stand in for the
+/// witnesses it counts. `platform_version` is read when a selection is sized.
+pub(crate) fn top_up_size_for_inputs<'v>(
+    identity_id: Identifier,
+    user_fee_increase: UserFeeIncrease,
+    platform_version: impl Fn() -> &'v PlatformVersion,
+) -> impl Fn(
+    &BTreeMap<PlatformAddress, Credits>,
+    &BTreeMap<PlatformAddress, KeyType>,
+) -> Result<usize, PlatformWalletError> {
+    move |inputs, p2pqkh_key_types| {
+        let input_witnesses = inputs
+            .keys()
+            .map(|address| {
+                AddressWitness::unsigned_placeholder(
+                    address,
+                    p2pqkh_key_types.get(address).copied(),
+                )
+            })
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| {
+                PlatformWalletError::AddressOperation(
+                    "Internal selection error: a selected input has no witness of a known size"
+                        .to_string(),
+                )
+            })?;
+        let top_up = StateTransition::from(IdentityTopUpFromAddressesTransition::from(
+            IdentityTopUpFromAddressesTransitionV0 {
+                inputs: inputs
+                    .iter()
+                    .map(|(address, credits)| (*address, (AddressNonce::MAX, *credits)))
+                    .collect(),
+                output: None,
+                identity_id,
+                fee_strategy: vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                user_fee_increase,
+                input_witnesses,
+            },
+        ));
+        ensure_valid_state_transition_structure(&top_up, platform_version())
+            .map_err(|e| top_up_error(e.into()))?;
+        top_up
+            .serialize_to_bytes()
+            .map(|bytes| bytes.len())
+            .map_err(|e| {
+                PlatformWalletError::AddressOperation(format!(
+                    "could not work out the size of the identity's top-up: {e}"
+                ))
+            })
+    }
+}
 
 /// Which identities an address top-up accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
