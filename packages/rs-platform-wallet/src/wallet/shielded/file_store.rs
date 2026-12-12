@@ -564,6 +564,16 @@ impl FileBackedShieldedStore {
         })
     }
 
+    /// Whether the subwallet has completed a scan: a completed pass or a
+    /// restored sync state left scan coverage, or its watermark is above 0,
+    /// which only a completed scan sets (and a failed Clear, which forgets
+    /// the coverage, keeps).
+    pub(super) fn has_completed_a_scan(&self, id: SubwalletId) -> bool {
+        self.subwallets
+            .get(&id)
+            .is_some_and(|state| state.last_scanned_index.is_some() || state.last_synced_index > 0)
+    }
+
     /// Add restore provenance without downgrading a live scan or rewinding it.
     /// A positive legacy watermark also proves a prior scan even when an older
     /// Rust persister did not supply the new row-presence metadata.

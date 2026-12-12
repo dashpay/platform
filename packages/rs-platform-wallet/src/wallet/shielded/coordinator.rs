@@ -3252,10 +3252,10 @@ impl NetworkShieldedCoordinator {
         Ok(held)
     }
 
-    /// The subwallets whose store holds evidence of a completed scan: a
-    /// completed pass, or a sync state restored from the host. A watermark
-    /// of 0 alone does not tell, since a completed scan of an empty pool
-    /// leaves it there.
+    /// The subwallets whose store holds evidence of a completed scan (see
+    /// `FileBackedShieldedStore::has_completed_a_scan`). A watermark of 0
+    /// alone does not tell, since a completed scan of an empty pool leaves
+    /// it there.
     async fn subwallets_with_a_completed_scan(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
@@ -3263,11 +3263,7 @@ impl NetworkShieldedCoordinator {
         let store = self.store.read().await;
         subwallets
             .iter()
-            .filter(|(id, _)| {
-                store
-                    .local_account_balance(*id)
-                    .is_ok_and(|balance| balance.last_scanned_index.is_some())
-            })
+            .filter(|(id, _)| store.has_completed_a_scan(*id))
             .map(|(id, _)| *id)
             .collect()
     }
@@ -4747,6 +4743,10 @@ mod tests {
             .unwrap();
         assert_eq!(rows_holding(&rows, cmxs[0]), 1, "{rows:?}");
         assert_eq!(rows_holding(&rows, cmxs[1]), 1, "{rows:?}");
+        assert!(
+            rows.iter().all(|row| row.created_at_ms == 1_234),
+            "dated by the sighting kept while they waited: {rows:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

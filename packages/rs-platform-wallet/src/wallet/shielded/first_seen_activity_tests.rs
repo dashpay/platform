@@ -225,3 +225,25 @@ async fn should_date_the_first_payment_after_a_completed_scan_of_an_empty_pool()
         "{entries:?}"
     );
 }
+
+#[tokio::test]
+async fn should_keep_a_scanned_subwallet_resumed_after_a_failed_clear_forgets_its_coverage() {
+    let keys = viewing_keys();
+    let (sdk, _) = chunked_pool_at(&[vec![owned_note(&keys, RESTORED_VALUE)]], 100).await;
+    let coordinator = coordinator_at(
+        sdk,
+        &tree_path(),
+        &keys,
+        Arc::new(RecordingPersistence::default()),
+    )
+    .await;
+    let sub = SubwalletId::new(WALLET, 0);
+    assert!(!coordinator.store().read().await.has_completed_a_scan(sub));
+    coordinator.sync(true, &CancellationToken::new()).await;
+    let mut store = coordinator.store().write().await;
+    assert!(store.has_completed_a_scan(sub));
+    // What a failed Clear does: the watermark stays, so a payment found
+    // after it is still dated.
+    store.forget_scan_evidence();
+    assert!(store.has_completed_a_scan(sub));
+}
