@@ -561,7 +561,8 @@ mod update_revision_tests {
 mod update_identity_tests {
     use super::super::signing_key::tests::{wallet_with_signing_keys_on, CapturingStore};
     use super::*;
-    use crate::changeset::PlatformWalletPersistence;
+    use crate::changeset::{PersistenceErrorKind, PlatformWalletPersistence};
+    use crate::test_support::RecordingPersister;
     use crate::wallet::persister::NoPlatformPersistence;
     use crate::PlatformWallet;
     use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
@@ -1161,9 +1162,9 @@ mod update_identity_tests {
             assert_eq!(cached_identity(wallet, &identity_id).await.revision(), 5);
         }
 
-        let store = Arc::new(FailingStore::default());
+        let store = Arc::new(RecordingPersister::new());
         let wallet = wallet_at_revision_on(4, store.clone()).await;
-        store.0.store(true, Ordering::SeqCst);
+        store.refuse_stores(Some(PersistenceErrorKind::Fatal));
         let error = wallet
             .identity()
             .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
@@ -1173,35 +1174,6 @@ mod update_identity_tests {
             matches!(&error, PlatformWalletError::Persistence(text) if text.contains("do not resubmit")),
             "{error:?}"
         );
-    }
-
-    /// Refuses every store once set.
-    #[derive(Default)]
-    struct FailingStore(std::sync::atomic::AtomicBool);
-
-    impl PlatformWalletPersistence for FailingStore {
-        fn store(
-            &self,
-            _: crate::wallet::platform_wallet::WalletId,
-            _: crate::changeset::PlatformWalletChangeSet,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            if self.0.load(Ordering::SeqCst) {
-                return Err(crate::changeset::PersistenceError::backend("store refused"));
-            }
-            Ok(())
-        }
-        fn flush(
-            &self,
-            _: crate::wallet::platform_wallet::WalletId,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-        fn load(
-            &self,
-        ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError>
-        {
-            Ok(Default::default())
-        }
     }
 
     /// Drive's refusal of an update for an identity it holds at `current`,

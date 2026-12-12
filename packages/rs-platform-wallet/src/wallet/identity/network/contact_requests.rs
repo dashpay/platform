@@ -5982,7 +5982,10 @@ mod sweep_tests {
     use super::super::contacts::receiving_scan_checkpoint;
     use super::*;
     use crate::broadcaster::SpvBroadcaster;
-    use crate::changeset::{ContactChangeSet, PlatformWalletChangeSet, SentContactRequestKey};
+    use crate::changeset::{
+        ContactChangeSet, PersistenceErrorKind, PlatformWalletChangeSet, SentContactRequestKey,
+    };
+    use crate::test_support::RecordingPersister;
     use crate::wallet::core::WalletGeneration;
     use crate::wallet::identity::IdentityManager;
     use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
@@ -6002,34 +6005,10 @@ mod sweep_tests {
 
     /// A host persister whose `store()` always fails — disk full, DB error,
     /// host bug. The condition the ingest `break`s on.
-    struct FailingPersistence;
-
-    impl crate::changeset::PlatformWalletPersistence for FailingPersistence {
-        fn store(
-            &self,
-            _wallet_id: crate::wallet::platform_wallet::WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            Err(crate::changeset::PersistenceError::backend("disk full"))
-        }
-
-        fn flush(
-            &self,
-            _wallet_id: crate::wallet::platform_wallet::WalletId,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-
-        fn load(
-            &self,
-        ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError>
-        {
-            Ok(crate::changeset::ClientStartState::default())
-        }
-    }
-
     fn failing_persister() -> WalletPersister {
-        WalletPersister::new([0u8; 32], Arc::new(FailingPersistence))
+        let backend = RecordingPersister::new();
+        backend.refuse_stores(Some(PersistenceErrorKind::Fatal));
+        WalletPersister::new([0u8; 32], Arc::new(backend))
     }
 
     fn build_test_wallet() -> Wallet {
@@ -6423,43 +6402,13 @@ mod sweep_tests {
     // three branches.
     // -----------------------------------------------------------------------
 
-    /// Counts the writes that reached the backend, so a retry that silently
-    /// no-ops is distinguishable from one that re-stored.
-    #[derive(Default)]
-    struct CountingPersistence(std::sync::atomic::AtomicUsize);
-
-    impl crate::changeset::PlatformWalletPersistence for CountingPersistence {
-        fn store(
-            &self,
-            _wallet_id: crate::wallet::platform_wallet::WalletId,
-            _changeset: crate::changeset::PlatformWalletChangeSet,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Ok(())
-        }
-
-        fn flush(
-            &self,
-            _wallet_id: crate::wallet::platform_wallet::WalletId,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-
-        fn load(
-            &self,
-        ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError>
-        {
-            Ok(crate::changeset::ClientStartState::default())
-        }
-    }
-
-    fn counting_persister() -> (WalletPersister, Arc<CountingPersistence>) {
-        let backend = Arc::new(CountingPersistence::default());
+    fn counting_persister() -> (WalletPersister, Arc<RecordingPersister>) {
+        let backend = Arc::new(RecordingPersister::default());
         (WalletPersister::new([0u8; 32], backend.clone()), backend)
     }
 
-    fn store_count(backend: &Arc<CountingPersistence>) -> usize {
-        backend.0.load(std::sync::atomic::Ordering::SeqCst)
+    fn store_count(backend: &Arc<RecordingPersister>) -> usize {
+        backend.stored().len()
     }
 
     /// Branch 1, the fresh received request (`add_incoming_contact_request`).
@@ -8427,12 +8376,10 @@ mod drain_budget_tests {
 mod receiving_restore_tests {
     use super::*;
     use crate::broadcaster::SpvBroadcaster;
-    use crate::changeset::{
-        ClientStartState, PendingContactCryptoOp, PersistenceError, PlatformWalletChangeSet,
-        PlatformWalletPersistence,
-    };
+    use crate::changeset::PendingContactCryptoOp;
     use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::wallet::platform_wallet::WalletId;
+    use crate::test_support::RecordingPersister;
+
     use crate::PlatformWalletManager;
     use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
     use dash_sdk::error::ContextProviderError;
@@ -8451,29 +8398,7 @@ mod receiving_restore_tests {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     use key_wallet::Network;
-    use std::sync::{Arc, Mutex};
-
-    #[derive(Default)]
-    struct RecordingPersistence(Mutex<Vec<PlatformWalletChangeSet>>);
-
-    impl PlatformWalletPersistence for RecordingPersistence {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.0.lock().expect("recording lock").push(changeset);
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
+    use std::sync::Arc;
 
     enum RestoreState {
         SentOnly,
@@ -8606,7 +8531,7 @@ mod receiving_restore_tests {
                 .expect("contact query expectation");
         }
 
-        let persister = Arc::new(RecordingPersistence::default());
+        let persister = Arc::new(RecordingPersister::default());
         let manager = PlatformWalletManager::new(
             Arc::new(sdk),
             Arc::clone(&persister),
@@ -8738,7 +8663,7 @@ mod receiving_restore_tests {
                 .is_empty());
         }
         {
-            let writes = persister.0.lock().expect("recording lock");
+            let writes = persister.stored_changesets();
             let queued: Vec<_> = writes
                 .iter()
                 .flat_map(|cs| &cs.pending_contact_crypto_added)
@@ -8794,7 +8719,7 @@ mod receiving_restore_tests {
         if let Some(contact) = managed.dashpay().established_contacts().get(&contact) {
             assert_eq!(contact.payment_channel_broken, channel_broken);
         }
-        let writes = persister.0.lock().expect("recording lock");
+        let writes = persister.stored_changesets();
         assert_eq!(
             writes
                 .iter()

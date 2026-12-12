@@ -517,38 +517,14 @@ mod tests {
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
     use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::test_support::NoopTestPersister;
     use crate::PlatformWalletManager;
 
     // Canonical all-`abandon` BIP-39 test vector. Deterministic, so the
     // wallet id is reproducible across runs.
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
-
-    /// No-op persister: these tests don't need the real persistence
-    /// pipeline, just a handle satisfying the manager constructor.
-    struct NoopPersister;
-
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
 
     struct NoopEventHandler;
     impl EventHandler for NoopEventHandler {}
@@ -558,9 +534,9 @@ mod tests {
     /// the network: the wallets they register carry zero identities, so
     /// each `dashpay_sync()` iterates an empty identity set and returns
     /// `Ok(())` without issuing a query.
-    fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
+    fn make_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(NoopPersister);
+        let persister = Arc::new(NoopTestPersister);
         let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
     }
@@ -572,7 +548,9 @@ mod tests {
     /// [`IdentitySyncManager`](crate::manager::identity_sync::IdentitySyncManager)
     /// registry, which is exactly the case that registry-driven DashPay
     /// sync would skip.
-    async fn register_test_wallet(manager: &Arc<PlatformWalletManager<NoopPersister>>) -> WalletId {
+    async fn register_test_wallet(
+        manager: &Arc<PlatformWalletManager<NoopTestPersister>>,
+    ) -> WalletId {
         let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
         let seed_bytes = mnemonic.to_seed("");
         let wallet = manager

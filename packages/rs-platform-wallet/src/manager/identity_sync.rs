@@ -953,81 +953,24 @@ where
 mod tests {
     use super::*;
 
-    use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletChangeSet};
-    use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-
-    /// Test-only persister that swallows every `store` call and
-    /// records nothing. Lifecycle / registry tests don't need the
-    /// real persistence pipeline; they just need a handle that
-    /// satisfies the `Arc<dyn PlatformWalletPersistence>` constructor
-    /// parameter.
-    struct NoopPersister;
-
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
-    struct RecordingPersister {
-        stores: AtomicUsize,
-    }
-
-    impl RecordingPersister {
-        fn new() -> Self {
-            Self {
-                stores: AtomicUsize::new(0),
-            }
-        }
-    }
-
-    impl PlatformWalletPersistence for RecordingPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            self.stores.fetch_add(1, AtomicOrdering::SeqCst);
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
+    use crate::test_support::{NoopTestPersister, RecordingPersister};
 
     /// Build a manager wired to a no-op persister. The SDK is
     /// constructed via `SdkBuilder::new_mock` so we don't need a
     /// running runtime for the registry/lifecycle tests below; none
     /// of them exercise the network path.
-    fn make_manager() -> Arc<IdentitySyncManager<NoopPersister>> {
+    fn make_manager() -> Arc<IdentitySyncManager<NoopTestPersister>> {
         make_manager_with_registry().0
     }
 
     /// [`make_manager`] plus the registry that owns the loop thread, for
     /// tests that join it.
     fn make_manager_with_registry() -> (
-        Arc<IdentitySyncManager<NoopPersister>>,
+        Arc<IdentitySyncManager<NoopTestPersister>>,
         Arc<ThreadRegistry<WalletWorker>>,
     ) {
         let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(NoopPersister);
+        let persister = Arc::new(NoopTestPersister);
         let registry = ThreadRegistry::<WalletWorker>::new();
         (
             Arc::new(IdentitySyncManager::new(
@@ -1185,7 +1128,7 @@ mod tests {
         mgr.unregister_identity(&id_a).await;
         mgr.apply_fresh_balances(id_a, fresh).await;
 
-        assert_eq!(persister.stores.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(persister.stored().len(), 0);
     }
 
     /// `set_interval` clamps to >=1s and is read back via `interval`.
@@ -1300,7 +1243,7 @@ mod tests {
 
         // No persister store happened, and the slot was released so a
         // later (post-quiesce) pass can still run.
-        assert_eq!(persister.stores.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(persister.stored().len(), 0);
         assert!(!summary.pass_ran(), "a skipped pass must not report as ran");
         assert!(summary.is_empty());
         assert!(!mgr.is_syncing());
@@ -1523,7 +1466,7 @@ mod tests {
         fresh.insert(token_x, Some(5u64));
         mgr.apply_fresh_balances(id_a, fresh).await;
 
-        assert_eq!(persister.stores.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(persister.stored().len(), 0);
         let row = mgr.state_for_identity(&id_a).await.unwrap();
         assert_eq!(row.tokens.len(), 1);
         assert_eq!(row.tokens[0].token_id, token_y);
@@ -1547,7 +1490,7 @@ mod tests {
         fresh.insert(token_x, Some(5u64));
         mgr.apply_fresh_balances(id_a, fresh).await;
 
-        assert_eq!(persister.stores.load(AtomicOrdering::SeqCst), 0);
+        assert_eq!(persister.stored().len(), 0);
         mgr.release_sync_slot_for_test();
     }
 
@@ -1696,7 +1639,7 @@ mod tests {
         fresh.insert(token_x, None);
         fresh.insert(token_y, Some(5u64));
         mgr.apply_fresh_balances(id_a, fresh).await;
-        assert_eq!(persister.stores.load(AtomicOrdering::SeqCst), 1);
+        assert_eq!(persister.stored().len(), 1);
 
         let row = mgr.state_for_identity(&id_a).await.unwrap();
         let by_id: BTreeMap<Identifier, IdentityTokenSyncInfo> =
