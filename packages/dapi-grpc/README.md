@@ -169,9 +169,18 @@ preserves the previous output. `scripts/patch-asset-lock-clients.py` corrects th
 locked JavaScript generators' asset-lock optional-field, enum, unsigned-integer,
 submessage-merge and oneof edge cases during staging. It checks the expected
 generated shapes and fails without replacing clients if they change; do not
-hand-edit the generated clients. The patches are scoped to the asset-lock API,
-with existing-message decoding enabled on its scalar Proof/ResponseMetadata
-submessages only for callers that supply a merge target.
+hand-edit the generated clients. Optional-field, enum, credit conversion and oneof
+patches are scoped to the asset-lock API. The shared PBJS `Proof` and
+`ResponseMetadata` decoders accept existing-message merge targets (used by the
+asset-lock API) and check known-field wire types for **all** RPCs that call them.
+The same locked protobufjs loader emits a schema descriptor during staging:
+field numbers and wire kinds come from that descriptor, and the patch validates
+the complete field set and each generated reader operation before adding checks.
+Unsupported repeated/map decoder shapes fail the build without replacing clients.
+The shared `ResponseMetadata.toObject` also projects caller-created numeric and
+word-pair heights/timestamps to exact unsigned strings, consistently for direct
+callers and every enclosing RPC, without mutating the input. Wire-decoded Long
+values keep the same projections.
 Java, Objective-C and Python are generated for
 repository consumers; the NPM archive continues to exclude them and ships the
 Node and web clients. Run the generation regressions after installing the tools:

@@ -1,10 +1,11 @@
 """Correct locked-generator edge cases for the asset-lock query before publishing.
 
-Keep these patches local to the new messages (and their merge-capable scalar
-submessages), rather than changing every existing API's generated conversions.
+Keep asset-lock-specific patches local to the new messages. Shared Proof and
+ResponseMetadata decoder checks, and metadata projection, apply to every caller.
 Every replacement checks the locked generator's shape and fails before build.sh
 replaces clients/ if that shape changes. Wire regressions live in asset-lock.spec.js.
 """
+import json
 import re
 import sys
 from pathlib import Path
@@ -16,7 +17,77 @@ def replace_once(source, old, new):
     return source.replace(old, new, 1)
 
 
-def merge_decoder(source, name):
+# Wire kinds are properties of protobuf scalar types, not of particular fields.
+SCALAR_WIRE_TYPES = {
+    **dict.fromkeys(('int32', 'uint32', 'sint32', 'int64', 'uint64', 'sint64', 'bool'), 0),
+    **dict.fromkeys(('fixed64', 'sfixed64', 'double'), 1),
+    **dict.fromkeys(('string', 'bytes'), 2),
+    **dict.fromkeys(('fixed32', 'sfixed32', 'float'), 5),
+}
+
+
+def schema_types(descriptor):
+    """Index protobufjs's schema descriptor, including nested messages and enums."""
+    types = {}
+
+    def visit(node, path):
+        types[path] = node
+        for name, child in node.get('nested', {}).items():
+            visit(child, f'{path}.{name}' if path else name)
+
+    visit(descriptor, '')
+    return types
+
+
+def resolve_type(types, scope, name):
+    if name.startswith('.'):
+        return name[1:], types[name[1:]]
+    parts = scope.split('.')
+    for size in range(len(parts), -1, -1):
+        path = '.'.join(parts[:size] + [name])
+        if path in types:
+            return path, types[path]
+    raise ValueError(f'unknown schema type {name} in {scope}')
+
+
+def check_decoder_fields(block, name, types):
+    """Match EVERY generated field and reader operation to the schema before patching."""
+    paths = [path for path, node in types.items()
+             if path.rsplit('.', 1)[-1] == name and 'fields' in node]
+    if len(paths) != 1:
+        raise ValueError(f'expected one schema message {name}')
+    path = paths[0]
+    fields = types[path]['fields']
+    cases = re.findall(r'(?ms)^[ \t]*case (\d+):\n(.*?)(?=^[ \t]*(?:case \d+:|default:))', block)
+    if sorted(int(number) for number, _ in cases) != sorted(f['id'] for f in fields.values()):
+        raise ValueError(f'{name} decoder fields differ from schema')
+    bodies = {int(number): body for number, body in cases}
+    wire_types = {}
+    for field_name, field in fields.items():
+        if field.get('rule') == 'repeated' or 'keyType' in field:
+            raise ValueError(f'unsupported repeated/map decoder field {name}.{field_name}')
+        kind = field['type']
+        target = re.escape(f'message.{field_name}')
+        if kind in SCALAR_WIRE_TYPES:
+            wire_type = SCALAR_WIRE_TYPES[kind]
+            operation = rf'reader\.{kind}\(\)'
+        else:
+            type_path, definition = resolve_type(types, path, kind)
+            if 'values' in definition:
+                wire_type, operation = 0, r'reader\.int32\(\)'
+            else:
+                wire_type = 2
+                operation = (re.escape(f'$root.{type_path}')
+                             + rf'\.decode\(reader, reader\.uint32\(\)(?:, {target})?\)')
+        # Oneof selection may clear a sibling before reading this field.
+        body = re.sub(r'delete message\.\w+;\s*', '', bodies[field['id']])
+        if not re.fullmatch(rf'\s*{target} = {operation};\s*break;\s*', body):
+            raise ValueError(f'{name}.{field_name} reader differs from schema')
+        wire_types[field['id']] = wire_type
+    return wire_types
+
+
+def merge_decoder(source, name, types):
     """Allow asset-lock callers to decode repeated submessages into an existing one."""
     pattern = rf'\b{name}\.decode = function decode\(reader, length\) \{{.*?\n[ \t]*\}};'
     matches = list(re.finditer(pattern, source, re.DOTALL))
@@ -31,16 +102,7 @@ def merge_decoder(source, name):
         raise ValueError(f'expected one {name} decoder initialization')
     # The generated switch dispatches on field number alone. Check known-field
     # wire types before a bounded read can mistake (for example) bytes for bool.
-    wire_types = {
-        'GetAssetLockOutpointInfoRequest': {1: 2},
-        'GetAssetLockOutpointInfoResponse': {1: 2},
-        'GetAssetLockOutpointInfoRequestV0': {1: 2, 2: 0},
-        'GetAssetLockOutpointInfoResponseV0': {1: 2, 2: 2, 3: 2},
-        'AssetLockOutpointInfo': {1: 0, 2: 0},
-        'Proof': {1: 2, 2: 2, 3: 2, 4: 0, 5: 2, 6: 0},
-        'ResponseMetadata': {1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 2},
-    }
-    for field, wire_type in wire_types[name].items():
+    for field, wire_type in check_decoder_fields(block, name, types).items():
         block, count = re.subn(
             rf'(?m)^([ \t]*)case {field}:$',
             rf'\1case {field}:\n\1    if ((tag & 7) !== {wire_type})\n'
@@ -58,7 +120,7 @@ def patch_shared_pbjs_dictionaries(source, type_name, next_type_name):
     return source[:start] + block + source[end:]
 
 
-def patch_pbjs(source):
+def patch_pbjs(source, types):
     start = source.index('v0.GetAssetLockOutpointInfoRequest = (function() {')
     end = source.index('return GetAssetLockOutpointInfoResponse;', start)
     block = source[start:end]
@@ -97,23 +159,6 @@ def patch_pbjs(source):
                          'BigInt(message.remainingCredits).toString()')
     block = replace_once(block, '$util.Long.prototype.toString.call(message.remainingCredits)',
                          'new $util.Long(message.remainingCredits.low, message.remainingCredits.high, true).toString()')
-    # Keep this normalization local to asset-lock response projection, rather
-    # than changing every RPC that uses the shared ResponseMetadata converter.
-    block, count = re.subn(
-        r'(?m)^([ \t]*)if \(message.metadata != null && Object.prototype.hasOwnProperty.call\(message, "metadata"\)\)\n'
-        r'[ \t]*object.metadata = (.*)\.toObject\(message.metadata, options\);',
-        lambda m: (m[1] + 'if (message.metadata != null && Object.prototype.hasOwnProperty.call(message, "metadata")) {\n'
-                   + m[1] + '    var metadata = message.metadata;\n'
-                   + m[1] + '    if (options.longs === String && $util.Long) {\n'
-                   + m[1] + '        metadata = Object.assign({}, metadata);\n'
-                   + ''.join(m[1] + f'        if (metadata.{field} != null && Object.prototype.hasOwnProperty.call(metadata, "{field}"))\n'
-                             + m[1] + f'            metadata.{field} = $util.Long.fromValue(metadata.{field}, true);\n'
-                             for field in ('height', 'timeMs'))
-                   + m[1] + '    }\n'
-                   + m[1] + f'    object.metadata = {m[2]}.toObject(metadata, options);\n'
-                   + m[1] + '}'), block)
-    if count != 1:
-        raise ValueError('expected one asset-lock metadata projection')
     # Defaults must not manufacture presence for this proto3 optional field.
     block, count = re.subn(
         r'(?m)^[ \t]*if \(\$util.Long\) \{\n[ \t]*var long = new \$util.Long\(0, 0, true\);\n'
@@ -149,14 +194,24 @@ def patch_pbjs(source):
     for name in ('GetAssetLockOutpointInfoRequest', 'GetAssetLockOutpointInfoResponse',
                  'GetAssetLockOutpointInfoRequestV0', 'GetAssetLockOutpointInfoResponseV0',
                  'AssetLockOutpointInfo', 'Proof', 'ResponseMetadata'):
-        source = merge_decoder(source, name)
+        source = merge_decoder(source, name, types)
     source = patch_shared_pbjs_dictionaries(
         source, 'v0.Proof = (function()', '\n                    v0.ResponseMetadata = (function()')
     metadata_start = source.index('v0.ResponseMetadata = (function()')
     metadata_end = source.index('\n                    v0.', metadata_start + 10)
     source = patch_shared_pbjs_dictionaries(
         source, 'v0.ResponseMetadata = (function()', metadata_end)
-    return source
+    metadata_end = source.index('\n                    v0.', metadata_start + 10)
+    # This is a representation rule of ResponseMetadata itself, not of an RPC.
+    # Fix the shared converter so direct callers and all enclosing responses
+    # project plain word pairs just like wire-decoded Long values, without mutation.
+    block = source[metadata_start:metadata_end]
+    for field in ('height', 'timeMs'):
+        block = replace_once(block, f'String(message.{field})',
+                             f'BigInt(message.{field}).toString()')
+        block = replace_once(block, f'$util.Long.prototype.toString.call(message.{field})',
+                             f'new $util.Long(message.{field}.low, message.{field}.high, true).toString()')
+    return source[:metadata_start] + block + source[metadata_end:]
 
 
 def patch_jspb(source):
@@ -218,9 +273,10 @@ def patch_dts(source):
 
 def main():
     clients = Path(sys.argv[1])
+    types = schema_types(json.loads(Path(sys.argv[2]).read_text()))
     for service in ('platform', 'drive'):
         path = clients / service / 'v0/nodejs' / f'{service}_pbjs.js'
-        path.write_text(patch_pbjs(path.read_text()))
+        path.write_text(patch_pbjs(path.read_text(), types))
     for folder, name in (('nodejs', 'platform_protoc.js'), ('web', 'platform_pb.js')):
         path = clients / 'platform/v0' / folder / name
         path.write_text(patch_jspb(path.read_text()))

@@ -5533,18 +5533,18 @@ $root.org = (function() {
                             }
                             if (message.height != null && Object.prototype.hasOwnProperty.call(message, "height"))
                                 if (typeof message.height === "number")
-                                    object.height = options.longs === String ? String(message.height) : message.height;
+                                    object.height = options.longs === String ? BigInt(message.height).toString() : message.height;
                                 else
-                                    object.height = options.longs === String ? $util.Long.prototype.toString.call(message.height) : options.longs === Number ? new $util.LongBits(message.height.low >>> 0, message.height.high >>> 0).toNumber(true) : message.height;
+                                    object.height = options.longs === String ? new $util.Long(message.height.low, message.height.high, true).toString() : options.longs === Number ? new $util.LongBits(message.height.low >>> 0, message.height.high >>> 0).toNumber(true) : message.height;
                             if (message.coreChainLockedHeight != null && Object.prototype.hasOwnProperty.call(message, "coreChainLockedHeight"))
                                 object.coreChainLockedHeight = message.coreChainLockedHeight;
                             if (message.epoch != null && Object.prototype.hasOwnProperty.call(message, "epoch"))
                                 object.epoch = message.epoch;
                             if (message.timeMs != null && Object.prototype.hasOwnProperty.call(message, "timeMs"))
                                 if (typeof message.timeMs === "number")
-                                    object.timeMs = options.longs === String ? String(message.timeMs) : message.timeMs;
+                                    object.timeMs = options.longs === String ? BigInt(message.timeMs).toString() : message.timeMs;
                                 else
-                                    object.timeMs = options.longs === String ? $util.Long.prototype.toString.call(message.timeMs) : options.longs === Number ? new $util.LongBits(message.timeMs.low >>> 0, message.timeMs.high >>> 0).toNumber(true) : message.timeMs;
+                                    object.timeMs = options.longs === String ? new $util.Long(message.timeMs.low, message.timeMs.high, true).toString() : options.longs === Number ? new $util.LongBits(message.timeMs.low >>> 0, message.timeMs.high >>> 0).toNumber(true) : message.timeMs;
                             if (message.protocolVersion != null && Object.prototype.hasOwnProperty.call(message, "protocolVersion"))
                                 object.protocolVersion = message.protocolVersion;
                             if (message.chainId != null && Object.prototype.hasOwnProperty.call(message, "chainId"))
@@ -25431,17 +25431,8 @@ $root.org = (function() {
                                     if (options.oneofs)
                                         object.result = "proof";
                                 }
-                                if (message.metadata != null && Object.prototype.hasOwnProperty.call(message, "metadata")) {
-                                    var metadata = message.metadata;
-                                    if (options.longs === String && $util.Long) {
-                                        metadata = Object.assign({}, metadata);
-                                        if (metadata.height != null && Object.prototype.hasOwnProperty.call(metadata, "height"))
-                                            metadata.height = $util.Long.fromValue(metadata.height, true);
-                                        if (metadata.timeMs != null && Object.prototype.hasOwnProperty.call(metadata, "timeMs"))
-                                            metadata.timeMs = $util.Long.fromValue(metadata.timeMs, true);
-                                    }
-                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(metadata, options);
-                                }
+                                if (message.metadata != null && Object.prototype.hasOwnProperty.call(message, "metadata"))
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
                                 return object;
                             };
 

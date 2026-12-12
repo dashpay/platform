@@ -1,5 +1,6 @@
 """Integration regressions; run with `yarn workspace @dashevo/dapi-grpc exec python3 -m unittest discover -s tests/codegen -v`."""
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -14,6 +15,35 @@ PACKAGE = Path(__file__).resolve().parents[2]
 def snapshot(path):
     return {str(p.relative_to(path)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in path.rglob('*') if p.is_file()}
+
+
+class DecoderShapeTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        spec = importlib.util.spec_from_file_location(
+            'asset_lock_patcher', PACKAGE / 'scripts/patch-asset-lock-clients.py')
+        cls.patcher = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(cls.patcher)
+
+    def check(self, fields, body):
+        types = self.patcher.schema_types({'nested': {'Sample': {'fields': fields}}})
+        return self.patcher.check_decoder_fields(body, 'Sample', types)
+
+    def test_should_reject_reader_operation_that_disagrees_with_schema(self):
+        with self.assertRaisesRegex(ValueError, 'reader differs from schema'):
+            self.check({'value': {'id': 7, 'type': 'uint32'}},
+                       'case 7:\n message.value = reader.fixed32();\n break;\ndefault:')
+
+    def test_should_reject_missing_or_unexpected_generated_fields(self):
+        for field_id in (1, 8):
+            with self.assertRaisesRegex(ValueError, 'decoder fields differ from schema'):
+                self.check({'value': {'id': 7, 'type': 'uint32'}},
+                           f'case {field_id}:\n message.value = reader.uint32();\n break;\ndefault:')
+
+    def test_should_fail_closed_for_unsupported_repeated_fields(self):
+        with self.assertRaisesRegex(ValueError, 'unsupported repeated/map decoder field'):
+            self.check({'value': {'id': 7, 'type': 'uint32', 'rule': 'repeated'}},
+                       'case 7:\n message.value.push(reader.uint32());\n break;\ndefault:')
 
 
 class GenerationTests(unittest.TestCase):
@@ -48,6 +78,24 @@ class GenerationTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(snapshot(clients), first)
         self.assertEqual(manual.read_text(), 'preserve me')
+
+    def test_should_derive_wire_checks_from_added_and_changed_schema_fields(self):
+        schema = self.package / 'protos/platform/v0/platform.proto'
+        source = schema.read_text()
+        source = source.replace('uint32 quorum_type = 6;',
+                                'uint32 quorum_type = 6;\n  fixed32 extra_wire_field = 7;')
+        source = source.replace('uint32 epoch = 3;', 'fixed32 epoch = 3;')
+        schema.write_text(source)
+        result = self.run_build()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for service in ('platform', 'drive'):
+            source = (self.package / f'clients/{service}/v0/nodejs/{service}_pbjs.js').read_text()
+            for message, field in (('Proof', 7), ('ResponseMetadata', 3)):
+                start = source.index(f'{message}.decode = function decode(')
+                end = source.index('return message;', start)
+                self.assertRegex(source[start:end],
+                                 rf'case {field}:\n\s+if \(\(tag & 7\) !== 5\)')
+                self.assertIn('reader.fixed32()', source[start:end])
 
     def test_should_preserve_clients_when_a_patch_no_longer_matches_the_schema(self):
         schema = self.package / 'protos/platform/v0/platform.proto'

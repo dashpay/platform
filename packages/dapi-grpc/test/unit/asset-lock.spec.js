@@ -164,6 +164,32 @@ Info.toObject(Info.create(), { defaults: true, enums: String }).status,
       assert.deepEqual(metadata, { height: { low: 1, high: 0 }, timeMs: { low: -1, high: -1 } });
     });
 
+    it('should project caller-created metadata consistently across enclosing RPCs', () => {
+      const metadata = { height: { low: 1, high: 0 }, timeMs: { low: -1, high: -1 } };
+      const Metadata = messages.ResponseMetadata;
+      const IdentityV0 = messages.GetIdentityResponse.GetIdentityResponseV0;
+      assert.equal(Metadata.verify(metadata), null);
+      const direct = Metadata.toObject(metadata, { longs: String });
+      const identity = IdentityV0.toObject(IdentityV0.create({ metadata }), { longs: String });
+      const assetLock = V0.toObject(V0.create({ metadata }), { longs: String });
+      assert.equal(direct.height, '1');
+      assert.equal(direct.timeMs, '18446744073709551615');
+      assert.deepEqual(identity.metadata, direct);
+      assert.deepEqual(assetLock.metadata, direct);
+      assert.deepEqual(metadata, { height: { low: 1, high: 0 }, timeMs: { low: -1, high: -1 } });
+      // Normal wire decoding already produces Long instances; it must agree.
+      const decoded = Metadata.decode(Metadata.encode(metadata).finish());
+      assert.equal(protobuf.util.Long.isLong(decoded.height), true);
+      assert.deepEqual(Metadata.toObject(decoded, { longs: String }), direct);
+      const numeric = Metadata.create({ height: 2 ** 63, timeMs: 25 });
+      const numericObject = Metadata.toObject(numeric, { longs: String });
+      assert.equal(numericObject.height, '9223372036854775808');
+      assert.equal(numericObject.timeMs, '25');
+      assert.deepEqual(Metadata.toObject(Metadata.create(), { defaults: true, longs: String }), {
+        height: '0', coreChainLockedHeight: 0, epoch: 0, timeMs: '0', protocolVersion: 0, chainId: '',
+      });
+    });
+
     it('should not promote inherited credits or result arms to own fields', () => {
       const info = Object.assign(Object.create({ remainingCredits: 0 }), { status: 1 });
       assert.equal(Object.hasOwn(Info.fromObject(info), 'remainingCredits'), false);
