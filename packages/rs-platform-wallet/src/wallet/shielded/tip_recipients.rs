@@ -66,6 +66,15 @@ pub(super) fn confirm(
     Ok(())
 }
 
+/// Drop the recipient confirmed for `label` from `wallet_id`, if any.
+pub(super) fn forget(conn: &Connection, wallet_id: WalletId, label: &str) -> rusqlite::Result<()> {
+    conn.execute(
+        "DELETE FROM shielded_tip_recipients WHERE wallet_id = ?1 AND label = ?2",
+        params![wallet_id.as_slice(), label],
+    )?;
+    Ok(())
+}
+
 /// Drop every recipient `wallet_id` confirmed, as the wallet is removed.
 pub(super) fn purge_wallet(conn: &Connection, wallet_id: WalletId) -> rusqlite::Result<()> {
     conn.execute(

@@ -299,6 +299,84 @@ final class ShieldedSpendPlanTests: XCTestCase {
         await manager.shutdown()
     }
 
+    // MARK: - A shielded tip against a plan
+
+    private static let tipRecipient = ShieldedTipRecipient(
+        identityId: Data(repeating: 2, count: 32), address: Data(repeating: 4, count: 43))
+
+    /// The tip's two exports record themselves in `log`, with the digest the
+    /// plan-bound one was handed.
+    private nonisolated static func recordingTipCalls(
+        _ log: SpendLog
+    ) -> PlatformWalletNativeShieldedTipCalls {
+        @Sendable func ok() -> PlatformWalletFFIResult {
+            PlatformWalletFFIResult(code: PLATFORM_WALLET_FFI_RESULT_CODE_SUCCESS, message: nil)
+        }
+        return PlatformWalletNativeShieldedTipCalls(
+            sendTip: { _, _, _, _, _, _, _, _, _, _, _ in log.record("sendTip", nil); return ok() },
+            sendTipWithPlan: { _, _, _, _, _, _, _, _, _, _, _, d in
+                log.record("sendTipWithPlan", d); return ok()
+            })
+    }
+
+    /// The tip keeps its signature beside the overload taking a plan. The
+    /// overload calls the plan-bound export once, with the plan's exact
+    /// digest bytes, and never the plain one; the original calls only the
+    /// plain export.
+    func testShouldRouteEachTipOverloadToItsExport() async throws {
+        let digest = Data((0..<32).map { UInt8($0 * 5 + 3) })
+        let plan = ShieldedSpendPlan(
+            kind: .transfer, coreFeePerByte: 0, amount: 1, recipientAmount: 1, fee: 2,
+            totalInput: 3, totalDebited: 3, noteCount: 1, digest: digest)
+        let resolver = MnemonicResolver()
+        let cases: [(String, (PlatformWalletManager) async throws -> Void)] = [
+            ("sendTipWithPlan", { manager in
+                let send: (Data, ShieldedTipSource, String, ShieldedTipRecipient, Data?, UInt64,
+                           String?, MnemonicResolver, ShieldedSpendPlan) async throws -> Void =
+                    manager.sendShieldedTip(
+                        walletId:source:username:expectedRecipient:contactIdentityId:amount:memo:
+                        resolver:plan:)
+                try await send(Self.walletId, .account(0), "alice", Self.tipRecipient, nil, 1, nil,
+                               resolver, plan)
+            }),
+            ("sendTip", { manager in
+                let send: (Data, ShieldedTipSource, String, ShieldedTipRecipient, Data?, UInt64,
+                           String?, MnemonicResolver) async throws -> Void =
+                    manager.sendShieldedTip(
+                        walletId:source:username:expectedRecipient:contactIdentityId:amount:memo:
+                        resolver:)
+                try await send(Self.walletId, .account(0), "alice", Self.tipRecipient, nil, 1, nil,
+                               resolver)
+            })
+        ]
+        for (expected, send) in cases {
+            let manager = makeManager()
+            let log = SpendLog()
+            manager.nativeShieldedTipCalls = Self.recordingTipCalls(log)
+            try await send(manager)
+            XCTAssertEqual(log.entries.map(\.0), [expected], "\(expected): wrong export(s) called")
+            if expected == "sendTipWithPlan" {
+                XCTAssertEqual(log.entries.first?.1, digest, "the plan's digest bytes differ")
+            }
+            await manager.shutdown()
+        }
+    }
+
+    /// A malformed plan is invalid input, refused before any FFI call.
+    func testShouldRejectAWrongLengthTipPlanDigestBeforeTheFFI() async {
+        let manager = makeManager()
+        let log = SpendLog()
+        manager.nativeShieldedTipCalls = Self.recordingTipCalls(log)
+        await assertThrows("tip with a plan", Self.isInvalidParameter) {
+            try await manager.sendShieldedTip(
+                walletId: Self.walletId, source: .account(0), username: "alice",
+                expectedRecipient: Self.tipRecipient, amount: 1, resolver: MnemonicResolver(),
+                plan: self.plan(kind: .transfer, digestCount: 31))
+        }
+        XCTAssertTrue(log.entries.isEmpty, "no export was called")
+        await manager.shutdown()
+    }
+
     /// Records which native spend export ran, the digest it was handed and,
     /// for a withdrawal, the Core fee rate.
     private final class SpendLog: @unchecked Sendable {

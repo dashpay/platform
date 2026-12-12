@@ -315,7 +315,7 @@ impl From<&ShieldedSpendPlan> for ShieldedSpendPlanFFI {
 ///
 /// # Safety
 /// `digest` must point to 32 readable bytes.
-unsafe fn read_plan_digest(digest: *const u8) -> [u8; 32] {
+pub(crate) unsafe fn read_plan_digest(digest: *const u8) -> [u8; 32] {
     let mut out = [0u8; 32];
     std::ptr::copy_nonoverlapping(digest, out.as_mut_ptr(), 32);
     out
