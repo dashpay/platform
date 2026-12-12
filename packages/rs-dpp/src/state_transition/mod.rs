@@ -23,6 +23,8 @@ use platform_serialization_derive::{
 };
 use platform_version::version::feature_initial_protocol_versions::{
     CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION, EMERGENCY_SWITCHES_INITIAL_PROTOCOL_VERSION,
+    PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION,
+    PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
     YES_NO_VOTE_POLL_INITIAL_PROTOCOL_VERSION,
 };
 use platform_version::version::{
@@ -1391,9 +1393,20 @@ impl StateTransition {
             let names_a_later_address_type = state_transition
                 .later_address_type_initial_protocol_version()
                 .is_some();
+            // And a private document create of version 1, which names a bucket (from 16), in
+            // the same way: before that version existed it did not decode in any build; it now
+            // refuses it below 16, as a network does, and decodes it from 16. Version 0
+            // decodes as it did.
+            let is_a_later_private_create_version = matches!(
+                state_transition,
+                StateTransition::PrivateDocumentCreateFromShieldedPool(
+                    PrivateDocumentCreateFromShieldedPoolTransition::V1(_)
+                )
+            );
             if state_transition.carried_contract().is_none()
                 && !registers_a_later_key_type
                 && !names_a_later_address_type
+                && !is_a_later_private_create_version
             {
                 return Ok(state_transition);
             }
@@ -1524,6 +1537,18 @@ impl StateTransition {
                 ShieldFromAssetLockTransition::V0(_) => 12..=13,
                 ShieldFromAssetLockTransition::V1(_) => 14..=LATEST_VERSION,
             },
+            // Version 0 appends to bucket 0 wherever the type is active. Version 1 names a
+            // bucket, which exists from protocol version 16: an earlier version refuses it
+            // uncharged, before any proof is verified, as software that cannot decode it does.
+            StateTransition::PrivateDocumentCreateFromShieldedPool(st) => match st {
+                PrivateDocumentCreateFromShieldedPoolTransition::V0(_) => {
+                    PRIVATE_DOCUMENT_CREATE_FROM_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION
+                        ..=LATEST_VERSION
+                }
+                PrivateDocumentCreateFromShieldedPoolTransition::V1(_) => {
+                    PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
+                }
+            },
             // These types are active in a range their contents cannot change, defined once on the
             // type. Each is named here so a new type cannot compile without a range decision. The
             // fallback is unreachable, since the type answers for every one of them; it would keep
@@ -1547,8 +1572,7 @@ impl StateTransition {
             | StateTransition::ContractFeeClaim(_)
             | StateTransition::TokenShieldedTransferWithShieldedFee(_)
             | StateTransition::TokenUnshieldWithShieldedFee(_)
-            | StateTransition::TokenPurchaseFromShieldedPool(_)
-            | StateTransition::PrivateDocumentCreateFromShieldedPool(_) => self
+            | StateTransition::TokenPurchaseFromShieldedPool(_) => self
                 .state_transition_type()
                 .fixed_active_version_range()
                 .unwrap_or(NO_VERSION),

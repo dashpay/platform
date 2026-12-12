@@ -1,4 +1,5 @@
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::document_type::accessors::DocumentTypeV2Getters;
 use crate::data_contract::document_type::definition::v0::nested::Nested;
 use crate::data_contract::document_type::definition::v0::property::Property;
 use crate::data_contract::document_type::definition::v0::support::OrderedMap;
@@ -853,4 +854,75 @@ fn should_compile_contested_patterns_under_the_rules_of_registration_whatever_is
     // Without those rules the pattern is compiled, or left to its first match, as asked
     assert!(built(false, ContestedPatterns::CompiledOnBuild).is_err());
     assert!(built(false, ContestedPatterns::CompiledOnFirstMatch).is_ok());
+}
+
+/// A private type of `entrySize` 704 whose `private` declaration also holds `buckets`, when
+/// given.
+fn private_note_schema(buckets: Option<u64>) -> Value {
+    let declaration = match buckets {
+        Some(buckets) => platform_value!({ "entrySize": 704, "buckets": buckets }),
+        None => platform_value!({ "entrySize": 704 }),
+    };
+    platform_value!({
+        "type": "object",
+        "private": declaration,
+        "documentsMutable": false,
+        "canBeDeleted": false,
+        "properties": { "text": { "type": "string", "maxLength": 50, "position": 0 } },
+        "additionalProperties": false,
+    })
+}
+
+fn private_buckets_of(document_type: &DocumentType) -> u16 {
+    document_type
+        .as_ref()
+        .private_document()
+        .expect("expected a private type")
+        .buckets()
+}
+
+/// A private type's definition may spread its entries over buckets, from 1 to the 256 of
+/// `max_private_document_buckets`; one that declares none has one, bucket 0.
+#[test]
+fn should_build_a_private_type_of_the_buckets_its_definition_declares() {
+    let latest = PlatformVersion::latest();
+    assert_eq!(latest.system_limits.max_private_document_buckets, Some(256));
+    for (buckets, expected) in [(None, 1), (Some(1), 1), (Some(16), 16), (Some(256), 256)] {
+        let definition =
+            DocumentTypeDefinition::try_from_schema(&private_note_schema(buckets), latest)
+                .expect("reads");
+        let document_type = from_definition(&definition, latest)
+            .unwrap_or_else(|error| panic!("{buckets:?} buckets: {error}"));
+        assert_eq!(private_buckets_of(&document_type), expected, "{buckets:?}");
+    }
+}
+
+/// A definition declaring no bucket, or more than `max_private_document_buckets`, is refused
+/// with the contract structure error registration gives.
+#[test]
+fn should_refuse_a_private_type_of_no_buckets_or_more_than_the_limit() {
+    let latest = PlatformVersion::latest();
+    for (buckets, expected) in [(0, "optionally `buckets`"), (257, "above the most buckets")] {
+        let definition =
+            DocumentTypeDefinition::try_from_schema(&private_note_schema(Some(buckets)), latest)
+                .expect("reads");
+        let error = from_definition(&definition, latest)
+            .expect_err("expected the declaration to be refused");
+        assert!(
+            error.to_string().contains(expected),
+            "{buckets} buckets: {error}"
+        );
+    }
+}
+
+/// Buckets exist from protocol version 16: a protocol version 15 schema declaring them is
+/// refused, as one declaring any other key beside `entrySize` is, and one without them
+/// registers as before.
+#[test]
+fn should_refuse_buckets_in_a_protocol_version_15_schema() {
+    let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    from_schema(&private_note_schema(None), version_15)
+        .expect("expected a private type without buckets to register at 15");
+    from_schema(&private_note_schema(Some(16)), version_15)
+        .expect_err("expected buckets to be refused at 15");
 }
