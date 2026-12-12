@@ -680,7 +680,7 @@ mod tests {
     /// * the first block of the next epoch runs 16. It adds the emergency switches and the tree
     ///   of the public keys stored for platform addresses, and rewrites every stored contract
     ///   to its typed definitions. The token marketplace's escrow trees and its contract come
-    ///   with protocol version 17, so 16 adds neither. Beside that it writes only what the first block of any epoch writes:
+    ///   with protocol version 18, so 16 adds neither. Beside that it writes only what the first block of any epoch writes:
     ///   every identity, key, document, address balance, token balance and vote is held as
     ///   it was;
     /// * a node restarted after the lock-in block, whose first candidate of the activation
@@ -918,7 +918,7 @@ mod tests {
             let after = state_by_hash(drive, version_16);
 
             // What the first block of 16 adds, and nothing else beside it: no escrow tree of
-            // the token marketplace, which starts with protocol version 17
+            // the token marketplace, which starts with protocol version 18
             assert_eq!(
                 keys_added("tokens", &before.tokens, &after.tokens),
                 BTreeSet::new()
@@ -950,7 +950,7 @@ mod tests {
 
             // Every contract is rewritten to its definitions, the contract it was, and the
             // documents under it are untouched. No contract is added: the token market
-            // contract comes with protocol version 17. One contract is replaced: DashPay is
+            // contract comes with protocol version 18. One contract is replaced: DashPay is
             // its v4 from this version (v16 note 22), so the version it is stored with (key 2)
             // changes with it, and its documents do not
             let dashpay_id = SystemDataContract::Dashpay.id().to_vec();

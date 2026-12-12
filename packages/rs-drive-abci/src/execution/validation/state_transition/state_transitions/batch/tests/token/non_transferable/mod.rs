@@ -721,10 +721,10 @@ mod tradeable {
         (check_tx_errors, result, is_tradeable)
     }
 
-    /// Before protocol version 17 nothing can trade a token, so an update that makes one tradeable
+    /// Before protocol version 18 nothing can trade a token, so an update that makes one tradeable
     /// is refused unpaid as not active, in the mempool and in a block, whether or not the token
     /// is transferable: the refusal comes before the transferable rule (10281), which the update
-    /// first reaches at protocol version 17.
+    /// first reaches at protocol version 18.
     #[tokio::test]
     async fn should_refuse_making_a_token_tradeable_unpaid_as_not_active_at_protocol_versions_15_and_16(
     ) {
@@ -738,7 +738,7 @@ mod tradeable {
                 [ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(error))]
                     if error.state_transition_type()
                         == "TokenConfigUpdateMarketplaceTradeModeTradeable"
-                        && error.required_protocol_version() == 17,
+                        && error.required_protocol_version() == 18,
                 "non_transferable {non_transferable}: {check_tx_errors:?}"
             );
             assert_matches!(
@@ -778,7 +778,7 @@ mod tradeable {
     }
 
     #[tokio::test]
-    async fn should_make_a_transferable_token_tradeable_from_protocol_version_17() {
+    async fn should_make_a_transferable_token_tradeable_from_protocol_version_18() {
         let (check_tx_errors, result, is_tradeable) =
             make_tradeable(TEST_PROTOCOL_VERSION_6, false).await;
         assert!(check_tx_errors.is_empty(), "{check_tx_errors:?}");

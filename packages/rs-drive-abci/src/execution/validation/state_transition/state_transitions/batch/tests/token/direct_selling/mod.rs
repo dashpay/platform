@@ -35,7 +35,7 @@ mod token_selling_tests {
             // contract adds one sibling to the genesis contracts tree, which reshapes the tree
             // so the token contract's node is billed fewer bytes to reach
             // PROTOCOL_VERSION_16: as protocol version 15: the token market contract, which
-            // would reshape the genesis contracts tree, comes with the token marketplace in 17
+            // would reshape the genesis contracts tree, comes with the token marketplace in 18
             699_868_098_480,
         )
         .await;

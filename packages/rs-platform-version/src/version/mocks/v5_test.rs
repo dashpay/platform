@@ -24,7 +24,7 @@ pub const TEST_PROTOCOL_VERSION_5: u32 = (1 << TEST_PROTOCOL_VERSION_SHIFT_BYTES
 /// exercises the permission model where no protocol version selects it.
 ///
 /// Its number is above every protocol version's, so it passes every check of an initial
-/// protocol version, the token marketplace's (17) among them. It takes the Drive and system
+/// protocol version, the token marketplace's (18) among them. It takes the Drive and system
 /// contract tables of the marketplace mock (`TEST_PLATFORM_V6`), so that the marketplace it
 /// passes the check of exists: genesis registers the token market contract and creates the
 /// escrow trees. Every other table is protocol version 16's. The slots:

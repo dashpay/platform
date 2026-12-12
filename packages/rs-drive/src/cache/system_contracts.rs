@@ -251,7 +251,7 @@ impl SystemDataContracts {
             SystemDataContract::DecisionProposals => {
                 DECISION_PROPOSALS_CONTRACT_INITIAL_PROTOCOL_VERSION
             }
-            // Written to state by the transition to protocol version 17.
+            // Written to state by the transition to protocol version 18.
             SystemDataContract::TokenMarket => TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION,
             // Never served from this cache: `WalletUtils` is only ever read from grovedb, and
             // the reserved `FeatureFlags` slot has no implementation.

@@ -261,11 +261,11 @@ mod tests {
         assert_eq!(resolver.token_configuration(&token_id), Some(config));
     }
 
-    /// The token market contract does not exist before protocol version 17.
+    /// The token market contract does not exist before protocol version 18.
     /// The SPV and adaptive providers read contracts only from the resolver,
     /// so it must refuse a contract preloaded under that id there itself.
     #[test]
-    fn should_refuse_a_preloaded_token_market_contract_before_protocol_17() {
+    fn should_refuse_a_preloaded_token_market_contract_before_protocol_18() {
         let resolver = LocalContextResolver::new();
         let mut contract = app_contract();
         let id = SystemDataContract::TokenMarket.id();

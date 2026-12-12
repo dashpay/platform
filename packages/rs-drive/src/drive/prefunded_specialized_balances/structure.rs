@@ -63,7 +63,7 @@ pub(crate) fn structure() -> StructureNode {
             "PREFUNDED_BALANCES_FOR_TOKEN_ORDERS",
         )
         .kind(ElementKind::SumTree)
-        .since(17)
+        .since(18)
         .source("packages/rs-drive/src/drive/prefunded_specialized_balances/mod.rs")
         .book("data-model/token-marketplace.md")
         .describe(

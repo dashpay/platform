@@ -29,7 +29,7 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 /// v16 hosts these consensus changes:
 ///
 /// 1. **Token marketplace state**: not part of this version. The token marketplace starts with
-///    protocol version 17 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), the version that brings
+///    protocol version 18 (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`), the version that brings
 ///    the transitions placing and filling its orders. This version holds none of it, as
 ///    protocol v15 holds none (v15 note 17):
 ///    - A token configuration, or a configuration update, that makes a token tradeable

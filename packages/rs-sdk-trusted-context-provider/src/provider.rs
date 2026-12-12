@@ -2637,7 +2637,7 @@ pub(crate) mod tests {
     /// The token market system contract is served only from its activation version on.
     #[cfg(any(feature = "token-market-contract", feature = "all-system-contracts"))]
     #[test]
-    fn should_serve_token_market_only_from_protocol_17() {
+    fn should_serve_token_market_only_from_protocol_18() {
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
         use dpp::version::PlatformVersion;
 
@@ -2657,8 +2657,8 @@ pub(crate) mod tests {
 
         let contract = provider
             .get_data_contract(&id, token_marketplace_version())
-            .expect("the lookup must succeed at protocol version 17")
-            .expect("the token market contract must be served at protocol version 17");
+            .expect("the lookup must succeed at protocol version 18")
+            .expect("the token market contract must be served at protocol version 18");
         assert_eq!(contract.id(), id);
 
         // A copy preloaded into the known contracts is not served before activation either.
@@ -2669,14 +2669,14 @@ pub(crate) mod tests {
             .is_none());
         assert!(provider
             .get_data_contract(&id, token_marketplace_version())
-            .expect("the lookup must succeed at protocol version 17")
+            .expect("the lookup must succeed at protocol version 18")
             .is_some());
     }
 
     /// A build without the token market feature still refuses a contract preloaded under the
-    /// token market's id before protocol version 17, and serves it from 17.
+    /// token market's id before protocol version 18, and serves it from 18.
     #[test]
-    fn should_refuse_a_preloaded_token_market_id_before_protocol_17_in_any_build() {
+    fn should_refuse_a_preloaded_token_market_id_before_protocol_18_in_any_build() {
         use dpp::data_contract::config::DataContractConfig;
         use dpp::data_contract::v1::DataContractV1;
         use dpp::version::PlatformVersion;
@@ -2718,7 +2718,7 @@ pub(crate) mod tests {
             .is_none());
         assert!(provider
             .get_data_contract(&id, platform_version)
-            .expect("the lookup must succeed from protocol version 17")
+            .expect("the lookup must succeed from protocol version 18")
             .is_some());
     }
 
@@ -2780,11 +2780,11 @@ pub(crate) mod tests {
         }
     }
 
-    /// The token market contract does not exist before protocol version 17,
+    /// The token market contract does not exist before protocol version 18,
     /// so no source may serve one under its id there: a fallback provider
     /// asked after the local contracts must not be able to supply it either.
     #[test]
-    fn should_refuse_a_token_market_contract_from_the_fallback_before_protocol_17() {
+    fn should_refuse_a_token_market_contract_from_the_fallback_before_protocol_18() {
         use dpp::version::PlatformVersion;
 
         // A numeric loopback URL avoids DNS; contract lookups make no HTTP requests.
@@ -2813,7 +2813,7 @@ pub(crate) mod tests {
             .is_none());
         assert!(provider
             .get_data_contract(&token_market, token_marketplace_version())
-            .expect("the lookup must succeed from protocol version 17")
+            .expect("the lookup must succeed from protocol version 18")
             .is_some());
     }
 

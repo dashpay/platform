@@ -121,7 +121,7 @@ mod tests {
     /// Through the version dispatch: the latest bindings bind exactly one trigger to each
     /// replace and delete of an `ask` and a `bid`, and running it refuses the write with
     /// `DataTriggerConditionError`. Protocol version 14 binds none of them. The token market
-    /// contract exists from protocol version 17, which no protocol version of this release
+    /// contract exists from protocol version 18, which no protocol version of this release
     /// reaches, so the platform is born at the marketplace mock version, whose validation
     /// tables, the bindings among them, are the latest version's.
     #[test]

@@ -5016,17 +5016,17 @@ mod tests {
         );
     }
 
-    /// The token marketplace starts with protocol version 17: protocol versions 15 and 16
+    /// The token marketplace starts with protocol version 18: protocol versions 15, 16 and 17
     /// create neither of its escrow trees nor the token market contract, at genesis or on the
     /// upgrade to them.
     #[test]
-    fn should_not_create_the_token_marketplace_at_genesis_or_on_the_upgrade_before_protocol_17() {
+    fn should_not_create_the_token_marketplace_at_genesis_or_on_the_upgrade_before_protocol_18() {
         use drive::drive::prefunded_specialized_balances::PREFUNDED_BALANCES_FOR_TOKEN_ORDERS;
         use drive::drive::tokens::paths::TOKEN_ORDER_ESCROW_KEY;
 
         let token_market_id = SystemDataContract::TokenMarket.id();
 
-        for (from, to) in [(14, 15), (15, 16)] {
+        for (from, to) in [(14, 15), (15, 16), (16, 17)] {
             let platform_version = PlatformVersion::get(to).expect("expected the version");
 
             let born_at = TestPlatformBuilder::new()
@@ -5699,7 +5699,7 @@ mod tests {
 
         // And that state is the one of 16: every system contract that version registers is
         // in state, the decision proposals contract of 15 among them, held as its definitions.
-        // The token market contract comes with the token marketplace, in 17
+        // The token market contract comes with the token marketplace, in 18
         let mut registered = Vec::new();
         for system_contract in SystemDataContract::ALL {
             // The one slot no contract was ever registered under, and the token market

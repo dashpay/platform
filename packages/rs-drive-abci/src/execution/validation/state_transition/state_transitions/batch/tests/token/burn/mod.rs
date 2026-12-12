@@ -3967,7 +3967,7 @@ mod token_burn_tests {
             // sibling to the genesis contracts tree, which reshapes the tree so the token
             // contract's node is billed fewer bytes to reach
             // PROTOCOL_VERSION_16: as protocol version 15: the token market contract, which
-            // would reshape the genesis contracts tree, comes with the token marketplace in 17
+            // would reshape the genesis contracts tree, comes with the token marketplace in 18
             4_307_560,
         )
         .await;

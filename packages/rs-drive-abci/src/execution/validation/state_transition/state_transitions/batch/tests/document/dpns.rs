@@ -40,7 +40,7 @@ mod dpns_tests {
             // proposals contract adds a third at protocol 15, which reshapes it back to as
             // many bytes as with the app-connect contract alone (+287_760, 95_920 a create).
             // Protocol 16 as protocol 15: the token market contract, which would add a fourth,
-            // comes with protocol 17.
+            // comes with protocol 18.
             6_049_360,
         )
         .await;
