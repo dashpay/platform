@@ -4631,8 +4631,6 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
         removals: [TokenBalanceRemovalSnapshot]
     ) {
         onQueue {
-        let network = walletNetwork(walletId: walletId) ?? .testnet
-
         for entry in upserts {
             let tokenIdBase58 = entry.tokenId.toBase58String()
             let identityIdData = entry.identityId
@@ -4641,15 +4639,28 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                     $0.tokenId == tokenIdBase58 && $0.identityId == identityIdData
                 }
             )
+            // The network a balance row belongs to is this handler's own,
+            // or the owning identity's when the handler has none. It is
+            // NOT read from `walletId` first: identity sync stores token
+            // balances under the all-zero wallet id (the changeset is
+            // identity-scoped), which matches no wallet row, so that
+            // lookup used to stamp every row `testnet` on every network.
+            let knownNetwork = self.network ?? identityNetwork(identityId: identityIdData)
             let row: PersistentTokenBalance
             if let existing = try? backgroundContext.fetch(descriptor).first {
                 row = existing
+                // Repair a row stamped before the network was resolved
+                // this way; the periodic sync re-upserts every watched
+                // balance, so wrongly stamped rows correct themselves.
+                if let knownNetwork, row.network != knownNetwork {
+                    row.network = knownNetwork
+                }
             } else {
                 row = PersistentTokenBalance(
                     tokenId: tokenIdBase58,
                     identityId: entry.identityId,
                     unsignedBalance: 0,
-                    network: network
+                    network: knownNetwork ?? walletNetwork(walletId: walletId) ?? .testnet
                 )
                 backgroundContext.insert(row)
                 linkTokenBalanceRelations(
@@ -9427,6 +9438,19 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
                         row.expires_at = 0
                     }
 
+                    // A key stored as disabled restores as disabled.
+                    // Without this every restored key came back active
+                    // until the next key refresh from Platform. Stored
+                    // as the `Int64` bit pattern of the `UInt64` block
+                    // time in milliseconds (see `persistIdentityKeys`).
+                    if let disabledAt = pk.disabledAt {
+                        row.disabled_at_is_some = true
+                        row.disabled_at = UInt64(bitPattern: disabledAt)
+                    } else {
+                        row.disabled_at_is_some = false
+                        row.disabled_at = 0
+                    }
+
                     keyBuf[k] = row
                 }
                 entry.keys = UnsafePointer(keyBuf)
@@ -10121,6 +10145,15 @@ public final class PlatformWalletPersistenceHandler: @unchecked Sendable {
             }
             return (txids, false)
         }
+    }
+
+    /// The network of the stored identity row with this id, or `nil`
+    /// when no such row exists yet.
+    private func identityNetwork(identityId: Data) -> Network? {
+        let descriptor = FetchDescriptor<PersistentIdentity>(
+            predicate: #Predicate { $0.identityId == identityId }
+        )
+        return (try? backgroundContext.fetch(descriptor).first)?.network
     }
 
     /// Look up the network for a wallet id by reading the owning

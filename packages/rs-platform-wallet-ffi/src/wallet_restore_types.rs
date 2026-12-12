@@ -197,9 +197,9 @@ pub struct AccountSpecFFI {
 /// DashPay keys (registered with `SingleContractDocumentType`) come
 /// back as unbounded on cold restart.
 ///
-/// Disabled-at and other non-essential fields remain omitted —
-/// they're either always `None` for newly derived identity-auth
-/// keys or get re-populated by the next identity sync round.
+/// `disabled_at` rides along too: without it a key disabled on
+/// Platform comes back as active on every cold restart, until the
+/// next identity key refresh.
 #[repr(C)]
 pub struct IdentityKeyRestoreFFI {
     pub key_id: u32,
@@ -234,6 +234,12 @@ pub struct IdentityKeyRestoreFFI {
     pub total_budget: u64,
     pub expires_at_is_some: bool,
     pub expires_at: u64,
+    /// When the key was disabled (block time in milliseconds), mirroring
+    /// [`crate::identity_persistence::IdentityKeyEntryFFI`]. Read only when
+    /// `disabled_at_is_some`; an explicit flag, because `0` is not a
+    /// reserved "never disabled" value.
+    pub disabled_at_is_some: bool,
+    pub disabled_at: u64,
 }
 
 /// Per-identity entry attached to a [`WalletRestoreEntryFFI`].
