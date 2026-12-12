@@ -21,7 +21,7 @@ mod document_permissions_tests {
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dpp::data_contract::config::moderation::ContractModerationReason;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
-    use dpp::document::Document;
+    use dpp::document::{Document, DocumentV0Setters};
     use dpp::identifier::Identifier;
     use dpp::identity::signer::Signer;
     use dpp::identity::IdentityPublicKey;
@@ -865,8 +865,12 @@ mod document_permissions_tests {
             Some(&Value::from("b"))
         );
 
+        // The builders refuse to sign as anyone but the owner on such a type, so the editor's
+        // batch claims the document as its own, as a client building it by hand may
+        let mut claimed = plain.clone();
+        claimed.set_owner_id(setup.editor.id);
         let result = setup
-            .replace(Who::Editor, "plain", &plain, &[("text", "c".into())])
+            .replace(Who::Editor, "plain", &claimed, &[("text", "c".into())])
             .await;
         match result.execution_results().as_slice() {
             [StateTransitionExecutionResult::PaidConsensusError {
