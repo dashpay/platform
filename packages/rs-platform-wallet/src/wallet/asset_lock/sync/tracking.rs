@@ -305,6 +305,34 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(cs)
     }
 
+    /// The row [`Self::consume_asset_lock_in`] would store for `out_point`, with nothing
+    /// changed: for a caller that stores it in one changeset with something else and
+    /// applies the consumption to memory only once that store succeeded. Empty for a lock
+    /// already consumed or not tracked; a wallet drain's lock is refused as there.
+    pub(crate) fn consumed_asset_lock_row(
+        &self,
+        info: &PlatformWalletInfo,
+        out_point: &OutPoint,
+    ) -> Result<AssetLockChangeSet, PlatformWalletError> {
+        let mut cs = AssetLockChangeSet::default();
+        match info.tracked_asset_locks.get(out_point) {
+            Some(entry) if entry.operation_id.is_some() => {
+                return Err(PlatformWalletError::Persistence(
+                    "wallet drains require authenticated completion through drain reconciliation"
+                        .into(),
+                ));
+            }
+            Some(entry) if !entry.status.is_consumed() => {
+                let mut consumed = entry.clone();
+                consumed.status = AssetLockStatus::Consumed;
+                consumed.proof = None;
+                cs.asset_locks.insert(*out_point, (&consumed).into());
+            }
+            _ => {}
+        }
+        Ok(cs)
+    }
+
     /// [`Self::consume_asset_lock`] on a wallet `info` the caller holds under the wallet
     /// manager's write lock, for a caller that decides the consumption and something else
     /// (which wallet generation it is, what the wallet holds) under that one lock. Returns

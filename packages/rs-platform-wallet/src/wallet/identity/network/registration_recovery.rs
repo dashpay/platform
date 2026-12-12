@@ -22,7 +22,7 @@ use dash_sdk::platform::Fetch;
 use dashcore::OutPoint;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::{Identity, KeyType};
+use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::Network;
@@ -30,6 +30,8 @@ use zeroize::Zeroizing;
 
 use crate::changeset::{IdentityScanStateEntry, KeyWithBreadcrumb, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
+use crate::wallet::identity::crypto::{identity_key_derivation, IdentityKeyDerivation};
+use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::BlockTime;
 
@@ -175,30 +177,6 @@ impl IdentityWallet {
         let mut found = Vec::new();
         let mut platform_answers = true;
         for (out_point, identity_index) in locks {
-            let identity_id = identity_id_for_out_point(out_point);
-            if self.holds_identity_at(&identity_id, identity_index).await {
-                match self
-                    .settle_registration_lock(
-                        out_point,
-                        identity_index,
-                        None,
-                        HeldIndex::RetireLock,
-                    )
-                    .await
-                {
-                    Ok(_) => recovery.recovered += 1,
-                    Err(error) => {
-                        tracing::warn!(
-                            %out_point,
-                            %error,
-                            "the wallet holds a registration lock's identity, but the lock \
-                             could not be marked consumed"
-                        );
-                        recovery.unanswered += 1;
-                    }
-                }
-                continue;
-            }
             if !platform_answers {
                 recovery.unanswered += 1;
                 continue;
@@ -271,7 +249,8 @@ impl IdentityWallet {
                     .settle_registration_lock(
                         out_point,
                         identity_index,
-                        Some((lock_identity, key_decisions)),
+                        lock_identity,
+                        key_decisions,
                         HeldIndex::RetireLock,
                     )
                     .await
@@ -343,132 +322,141 @@ impl IdentityWallet {
         }))
     }
 
-    /// Whether this handle's wallet holds `identity_id` at its identity index
-    /// `identity_index`.
-    pub(super) async fn holds_identity_at(
+    /// The identity this handle's wallet holds at its identity index `identity_index`, when
+    /// it is `identity_id`.
+    pub(super) async fn held_identity_at(
         &self,
         identity_id: &Identifier,
         identity_index: u32,
-    ) -> bool {
+    ) -> Option<Identity> {
         let wm = self.wallet_manager.read().await;
-        self.current_wallet_and_info(&wm).is_some_and(|(_, info)| {
-            info.identity_manager
-                .identity_id_at_index(&self.wallet_id, identity_index)
-                == Some(*identity_id)
-        })
+        let (_, info) = self.current_wallet_and_info(&wm)?;
+        let manager = &info.identity_manager;
+        (manager.identity_id_at_index(&self.wallet_id, identity_index) == Some(*identity_id))
+            .then(|| manager.identity(identity_id))
+            .flatten()
+            .map(|managed| managed.identity.clone())
     }
 
     /// Put the identity the registration lock at `out_point` created on file at
-    /// `identity_index` and mark the lock consumed, in that order and under one hold of the
-    /// wallet manager's write lock, in the wallet this handle was taken for (one removed,
-    /// or re-created under its id, is refused as
+    /// `identity_index` and mark the lock consumed, as one changeset and under one hold of
+    /// the wallet manager's write lock, in the wallet this handle was taken for (one
+    /// removed, or re-created under its id, is refused as
     /// [`PlatformWalletError::WalletNotFound`]).
     ///
-    /// `fetched` is the identity as Platform proved it for the lock's outpoint, with its
-    /// keys' breadcrumb decisions ([`Self::derive_key_breadcrumbs`]). It is stored as a
-    /// loaded identity is, the identity and its keys as one changeset, and the lock is
-    /// touched only once that store succeeded: a store that fails leaves the wallet without
-    /// the identity and the lock as it was, for a later call. With `None` only an identity
-    /// the wallet already holds at the index is settled.
+    /// `lock_identity` is the identity as Platform proved it for the lock's outpoint and
+    /// `key_decisions` its keys' breadcrumb decisions ([`Self::derive_key_breadcrumbs`]).
+    /// The identity, its keys and the lock's consumed row reach the store together or not
+    /// at all, and memory follows only a store that succeeded: a failed one leaves the lock
+    /// as it was, for a later call. That holds for an identity the wallet already has at
+    /// the index too. It is written again with the lock, since holding it in memory does
+    /// not show that an earlier store of it succeeded.
     ///
     /// The lock must be tracked as a registration lock for `identity_index`, and the
     /// identity must not be known to the wallet outside that slot (one it only watches is
-    /// not moved into a slot here): both are refused with nothing changed.
+    /// not moved into a slot here): both are refused with nothing changed. An index that
+    /// holds another identity is left to its holder; `on_held_index` says what becomes of
+    /// the lock then.
     ///
     /// The first identity of a wallet no identity scan has left a verdict for is no
     /// evidence that the wallet has no other: a scan is recorded as owed (the verdict of a
-    /// scan cut off before it probed anything), which the launch sequence reads before it
-    /// trusts the identities on file.
+    /// scan cut off before it probed anything) in the same changeset, which the launch
+    /// sequence reads before it trusts the identities on file.
     pub(super) async fn settle_registration_lock(
         &self,
         out_point: OutPoint,
         identity_index: u32,
-        fetched: Option<(LockIdentity, Vec<KeyWithBreadcrumb>)>,
+        lock_identity: LockIdentity,
+        key_decisions: Vec<KeyWithBreadcrumb>,
         on_held_index: HeldIndex,
     ) -> Result<LockSettlement, PlatformWalletError> {
         let identity_id = identity_id_for_out_point(out_point);
         let wallet_id = self.wallet_id;
-        let identity = {
-            let mut wm = self.wallet_manager.write().await;
-            let info = self.current_wallet_info_mut(&mut wm)?;
-            check_registration_lock(info, &out_point, identity_index)?;
-            let mut scan_owed = None;
-            match info
-                .identity_manager
-                .identity_id_at_index(&wallet_id, identity_index)
-            {
-                Some(holder) if holder == identity_id => {}
-                Some(_) => {
-                    if on_held_index == HeldIndex::RetireLock {
-                        // Under the hold that saw the index taken: released first, the
-                        // holder could be removed and a lock retired whose identity the
-                        // free index would have taken.
-                        let changeset = self.asset_locks.consume_asset_lock_in(info, &out_point)?;
-                        self.asset_locks.queue_asset_lock_changeset(changeset);
-                    }
-                    return Ok(LockSettlement::IndexHeldByAnother);
+        let mut wm = self.wallet_manager.write().await;
+        let info = self.current_wallet_info_mut(&mut wm)?;
+        check_registration_lock(info, &out_point, identity_index)?;
+        let held = match info
+            .identity_manager
+            .identity_id_at_index(&wallet_id, identity_index)
+        {
+            Some(holder) if holder == identity_id => true,
+            Some(_) => {
+                if on_held_index == HeldIndex::RetireLock {
+                    // Under the hold that saw the index taken: released first, the holder
+                    // could be removed and a lock retired whose identity the free index
+                    // would have taken.
+                    let changeset = self.asset_locks.consume_asset_lock_in(info, &out_point)?;
+                    self.asset_locks.queue_asset_lock_changeset(changeset);
                 }
-                None => {
-                    if info.identity_manager.identity(&identity_id).is_some() {
-                        return Err(PlatformWalletError::InvalidIdentityData(format!(
-                            "identity {identity_id} is known to the wallet outside identity \
-                             index {identity_index}; it is not recorded there"
-                        )));
-                    }
-                    let Some((lock_identity, key_decisions)) = fetched else {
-                        return Err(PlatformWalletError::IdentityNotFound(identity_id));
-                    };
-                    let first_unscanned = info
-                        .identity_manager
-                        .wallet_identity_ids(&wallet_id)
-                        .is_empty()
-                        && info
-                            .identity_manager
-                            .identity_scan_state(&wallet_id)
-                            .is_none();
-                    info.identity_manager.add_fetched_identity(
-                        lock_identity.identity,
-                        identity_index,
-                        wallet_id,
-                        key_decisions,
-                        lock_identity.block_time,
-                        &self.persister,
-                    )?;
-                    if first_unscanned {
-                        // Recorded while the lock is held, so nothing sees the identity
-                        // on file without the scan owed beside it.
-                        scan_owed = Some(info.identity_manager.record_identity_scan(
-                            wallet_id,
-                            IdentityScanStateEntry::incomplete(0, 0, Vec::new()),
-                        ));
-                    }
-                }
+                return Ok(LockSettlement::IndexHeldByAnother);
             }
-            let identity = info
-                .identity_manager
-                .identity(&identity_id)
-                .map(|managed| managed.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
-            // Stored under the lock, as the identity was: released first, a wallet
-            // re-created under the id in between would have this lock's row stored for it.
-            let changeset = self.asset_locks.consume_asset_lock_in(info, &out_point)?;
-            self.asset_locks.queue_asset_lock_changeset(changeset);
-            if let Some(recorded) = scan_owed {
-                let verdict = PlatformWalletChangeSet {
-                    identity_scan_state: Some(recorded),
-                    ..Default::default()
-                };
-                if let Err(error) = self.persister.store(verdict) {
-                    tracing::warn!(
-                        wallet_id = %hex::encode(wallet_id),
-                        %error,
-                        "the identity scan owed after recording a wallet's first identity \
-                         could not be persisted; it is owed for this session only"
-                    );
+            None => {
+                if info.identity_manager.identity(&identity_id).is_some() {
+                    return Err(PlatformWalletError::InvalidIdentityData(format!(
+                        "identity {identity_id} is known to the wallet outside identity \
+                         index {identity_index}; it is not recorded there"
+                    )));
                 }
+                false
             }
-            identity
         };
+        let scan_owed = (!held
+            && info
+                .identity_manager
+                .wallet_identity_ids(&wallet_id)
+                .is_empty()
+            && info
+                .identity_manager
+                .identity_scan_state(&wallet_id)
+                .is_none())
+        .then(|| IdentityScanStateEntry::incomplete(0, 0, Vec::new()));
+        let consumed_row = self.asset_locks.consumed_asset_lock_row(info, &out_point)?;
+        let with = PlatformWalletChangeSet {
+            asset_locks: (!consumed_row.asset_locks.is_empty()).then_some(consumed_row),
+            identity_scan_state: scan_owed.clone(),
+            ..Default::default()
+        };
+        if held {
+            let managed = info
+                .identity_manager
+                .managed_identity_mut(&identity_id)
+                .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
+            managed.status = IdentityStatus::Active;
+            managed
+                .store_fetched_identity_keys_with(
+                    &lock_identity.identity,
+                    key_decisions,
+                    lock_identity.block_time,
+                    with,
+                    &self.persister,
+                )
+                .map_err(|error| {
+                    PlatformWalletError::Persistence(format!(
+                        "identity {identity_id} and its keys were not persisted: {error}"
+                    ))
+                })?;
+        } else {
+            info.identity_manager.add_fetched_identity(
+                lock_identity.identity,
+                identity_index,
+                wallet_id,
+                key_decisions,
+                lock_identity.block_time,
+                with,
+                &self.persister,
+            )?;
+        }
+        // On file. Memory follows; the row this returns is the one just stored.
+        self.asset_locks.consume_asset_lock_in(info, &out_point)?;
+        if let Some(verdict) = scan_owed {
+            info.identity_manager
+                .record_identity_scan(wallet_id, verdict);
+        }
+        let identity = info
+            .identity_manager
+            .identity(&identity_id)
+            .map(|managed| managed.identity.clone())
+            .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
         Ok(LockSettlement::Held(identity))
     }
 
@@ -507,27 +495,30 @@ impl IdentityWallet {
         {
             return Ok(LockIdentityKeys::Wallets(decisions));
         }
-        // No breadcrumb for key 0 shows it is not the wallet's only when the wallet could
-        // have derived a key of its type: one made from an extended private key derives
-        // the ECDSA keys alone.
-        let derives_ecdsa_only = seed.is_none() && {
-            let wm = self.wallet_manager.read().await;
-            let (wallet, _) = self
-                .current_wallet_and_info(&wm)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            wallet.wallet_seed_bytes().is_none()
+        // No breadcrumb for key 0 shows it is not the wallet's only when the wallet derives
+        // keys of its type from what it holds (the wallet's own rule,
+        // `identity_key_derivation`): a type it derives nowhere, or one of the seed's trees
+        // in a wallet made from an extended private key, was not checked at all.
+        let Some(master) = identity.public_keys().get(&0) else {
+            return Ok(LockIdentityKeys::NotWallets);
         };
-        let unchecked = derives_ecdsa_only
-            && identity.public_keys().get(&0).is_some_and(|master| {
-                !matches!(
-                    master.key_type(),
-                    KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160
-                )
-            });
-        if unchecked {
+        let checked = match identity_key_derivation(master.key_type()) {
+            None => false,
+            Some(IdentityKeyDerivation::Secp256k1Bip32) => true,
+            Some(IdentityKeyDerivation::Hardened(_) | IdentityKeyDerivation::P384) => {
+                seed.is_some() || {
+                    let wm = self.wallet_manager.read().await;
+                    let (wallet, _) = self.current_wallet_and_info(&wm).ok_or_else(|| {
+                        PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+                    })?;
+                    wallet.wallet_seed_bytes().is_some()
+                }
+            }
+        };
+        if !checked {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
-                "identity {} has a master key of a type this wallet, which holds no seed, \
-                 cannot derive; whether it is the wallet's is not known",
+                "identity {} has a master key of a type this wallet cannot derive from what \
+                 it holds; whether it is the wallet's is not known",
                 identity.id()
             )));
         }
@@ -593,7 +584,7 @@ mod tests {
     use dpp::identity::accessors::IdentitySettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
-    use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
+    use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
     use dpp::platform_value::BinaryData;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use std::collections::BTreeMap;
@@ -830,24 +821,26 @@ mod tests {
                 key_index: 0,
             })
         );
-        let identity_stored_at = stored
+        let with_identity = stored
             .iter()
-            .position(|changeset| changeset.identity_keys.is_some())
+            .find(|changeset| changeset.identity_keys.is_some())
             .expect("the identity reaches the store");
-        let lock_stored_at = stored
-            .iter()
-            .position(|changeset| {
-                changeset.asset_locks.as_ref().is_some_and(|locks| {
-                    locks
-                        .asset_locks
-                        .get(&out_point)
-                        .is_some_and(|lock| lock.status == AssetLockStatus::Consumed)
-                })
-            })
-            .expect("the consumed lock reaches the store");
         assert!(
-            identity_stored_at < lock_stored_at,
-            "the identity is on file before the lock is consumed"
+            with_identity.asset_locks.as_ref().is_some_and(|locks| {
+                locks
+                    .asset_locks
+                    .get(&out_point)
+                    .is_some_and(|lock| lock.status == AssetLockStatus::Consumed)
+            }),
+            "the consumed lock reaches the store in the identity's changeset"
+        );
+        assert!(
+            stored
+                .iter()
+                .filter(|changeset| changeset.asset_locks.is_some())
+                .count()
+                == 1,
+            "and nowhere else"
         );
     }
 
@@ -911,18 +904,21 @@ mod tests {
         assert!(store.take().is_empty(), "nothing is stored");
     }
 
-    /// The identity was recorded and the process died before the lock was consumed: the
-    /// wallet holds the identity at the lock's index, so the lock is consumed without
-    /// asking Platform (the mock has no answer) or reading the seed.
+    /// The wallet holds the identity at the lock's index and the lock is not consumed
+    /// (the process died in between, or an earlier store of the identity failed and left
+    /// it in memory only). Holding it does not show it is on file: the identity Platform
+    /// has is written again, with its key's breadcrumb, in the changeset that consumes the
+    /// lock.
     #[tokio::test]
-    async fn should_only_consume_the_lock_of_an_identity_the_wallet_already_holds() {
+    async fn should_write_a_held_identity_again_with_the_lock_it_consumes() {
         let (_, out_point) = lock_out_point(0);
         let on_chain = identity_created_by(out_point);
-        let (wallet, _) = wallet_on(dash_sdk::SdkBuilder::new_mock().build().unwrap()).await;
+        let (wallet, store) = wallet_on(sdk_holding(&on_chain).await).await;
         track_registration(&wallet, AssetLockStatus::ChainLocked).await;
         hold(&wallet, on_chain.clone(), INDEX).await;
+        store.take();
 
-        let (recovery, seed_reads) = recover(&wallet).await;
+        let (recovery, _) = recover(&wallet).await;
 
         assert_eq!(
             recovery,
@@ -931,11 +927,25 @@ mod tests {
                 unanswered: 0
             }
         );
-        assert_eq!(seed_reads, 0, "an identity the wallet holds needs no check");
         assert_eq!(
             lock_status(&wallet, &out_point).await,
             AssetLockStatus::Consumed
         );
+        let stored = store.take();
+        assert_eq!(stored.len(), 1, "one changeset: {stored:?}");
+        assert!(stored[0].identities.is_some());
+        assert_eq!(
+            stored[0]
+                .identity_keys
+                .as_ref()
+                .and_then(|keys| keys.upserts.get(&(on_chain.id(), 0)))
+                .and_then(|key| key.derivation_indices),
+            Some(IdentityKeyDerivationIndices {
+                identity_index: INDEX,
+                key_index: 0,
+            })
+        );
+        assert!(stored[0].asset_locks.is_some());
     }
 
     /// An identity at the lock's id that carries no MASTER key the wallet derives at the
@@ -1224,7 +1234,8 @@ mod tests {
             .settle_registration_lock(
                 out_point,
                 INDEX,
-                Some((lock_identity, key_decisions)),
+                lock_identity,
+                key_decisions,
                 HeldIndex::RetireLock,
             )
             .await;

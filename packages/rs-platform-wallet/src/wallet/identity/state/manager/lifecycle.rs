@@ -288,8 +288,8 @@ impl IdentityManager {
     }
 
     /// Add an identity just fetched from Platform at its HD slot and store it with the key
-    /// `decisions` derived for it, as one changeset
-    /// ([`ManagedIdentity::store_fetched_identity_keys`]). Unlike
+    /// `decisions` derived for it and with `with`, as one changeset
+    /// ([`ManagedIdentity::store_fetched_identity_keys_with`]). Unlike
     /// [`Self::add_identity_unstored`] followed by that store, a failed store leaves the
     /// manager as it was: the identity is not held for the session either, so "the wallet
     /// holds it" keeps meaning "it reached the store" for a caller that settles something
@@ -297,6 +297,7 @@ impl IdentityManager {
     /// created is on file).
     ///
     /// Refused, with nothing changed, as [`Self::add_identity_unstored`] refuses.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn add_fetched_identity(
         &mut self,
         identity: Identity,
@@ -304,6 +305,7 @@ impl IdentityManager {
         wallet_id: WalletId,
         decisions: Vec<KeyWithBreadcrumb>,
         block_time: BlockTime,
+        with: PlatformWalletChangeSet,
         persister: &WalletPersister,
     ) -> Result<(), PlatformWalletError> {
         let identity_id = identity.id();
@@ -313,8 +315,8 @@ impl IdentityManager {
             .managed_identity_mut(&identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
         managed.status = IdentityStatus::Active;
-        if let Err(e) =
-            managed.store_fetched_identity_keys(&identity, decisions, block_time, persister)
+        if let Err(e) = managed
+            .store_fetched_identity_keys_with(&identity, decisions, block_time, with, persister)
         {
             self.remove_for_apply(&identity_id);
             if marker_retained {

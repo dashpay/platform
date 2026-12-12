@@ -296,21 +296,49 @@ impl IdentityWallet {
             }
             _ => None,
         };
-        let resolution = match self
-            .asset_locks
-            .resolve_funding_with_is_timeout_fallback(
-                funding,
-                AssetLockFundingType::IdentityRegistration,
-                identity_index,
-                None,
-                asset_lock_signer,
-                None,
-            )
-            .await
-        {
-            Ok(resolution) => resolution,
-            // The launch pass may have settled this lock since the check above: the
-            // identity the wallet now holds for it is the registration's result.
+        // Both stages of the resolution as one result: either may find the lock consumed.
+        let resolved = async {
+            match self
+                .asset_locks
+                .resolve_funding_with_is_timeout_fallback(
+                    funding,
+                    AssetLockFundingType::IdentityRegistration,
+                    identity_index,
+                    None,
+                    asset_lock_signer,
+                    None,
+                )
+                .await?
+            {
+                FundingResolution::Resolved(rf) => Ok(rf),
+                FundingResolution::IsTimeout { out_point } => {
+                    tracing::warn!(
+                        "IS-lock did not propagate within 300s for funded identity registration \
+                         (tx {}), falling back to ChainLock proof",
+                        out_point.txid
+                    );
+                    let (chain_proof, path) = self
+                        .asset_locks
+                        .resolve_chain_proof_after_is_timeout(&out_point, None)
+                        .await?;
+                    Ok(ResolvedFunding {
+                        proof: chain_proof,
+                        path,
+                        tracked_out_point: Some(out_point),
+                    })
+                }
+            }
+        }
+        .await;
+        let ResolvedFunding {
+            proof,
+            path,
+            tracked_out_point,
+        } = match resolved {
+            Ok(resolved) => resolved,
+            // The launch pass may have settled this lock since the check above, also while
+            // this resume waited for the lock's proof: the identity the wallet now holds
+            // for it is the registration's result.
             Err(error) => {
                 let Some((out_point, master_key)) =
                     resumed_lock.filter(|(out_point, _)| reports_lock_consumed(&error, out_point))
@@ -325,29 +353,6 @@ impl IdentityWallet {
                     Ok(None) => Err(error),
                     Err(settlement) => Err(settlement),
                 };
-            }
-        };
-        let ResolvedFunding {
-            proof,
-            path,
-            tracked_out_point,
-        } = match resolution {
-            FundingResolution::Resolved(rf) => rf,
-            FundingResolution::IsTimeout { out_point } => {
-                tracing::warn!(
-                    "IS-lock did not propagate within 300s for funded identity registration \
-                     (tx {}), falling back to ChainLock proof",
-                    out_point.txid
-                );
-                let (chain_proof, path) = self
-                    .asset_locks
-                    .resolve_chain_proof_after_is_timeout(&out_point, None)
-                    .await?;
-                ResolvedFunding {
-                    proof: chain_proof,
-                    path,
-                    tracked_out_point: Some(out_point),
-                }
             }
         };
 
@@ -582,33 +587,17 @@ impl IdentityWallet {
             _ => return Ok(None),
         };
         let identity_id = identity_id_for_out_point(out_point);
-        if self.holds_identity_at(&identity_id, identity_index).await {
-            return match self
-                .settle_registration_lock(out_point, identity_index, None, HeldIndex::LeaveLock)
-                .await?
-            {
-                LockSettlement::Held(identity)
-                    if identity.public_keys().get(&0).is_some_and(|key| {
-                        key.key_type() == master_key.key_type() && key.data() == master_key.data()
-                    }) =>
-                {
-                    Ok(Some(identity))
-                }
-                LockSettlement::Held(_) => {
-                    tracing::warn!(
-                        %out_point,
-                        identity_index,
-                        "the wallet holds the identity a registration lock created, with a \
-                         master key that is not the one this registration registers; it is \
-                         not this registration's result"
-                    );
-                    Ok(None)
-                }
-                LockSettlement::IndexHeldByAnother => Ok(None),
-            };
-        }
         if status.is_consumed() {
-            return Ok(None);
+            // Settled already (the launch pass got there first): the identity on file is
+            // the result when it is this registration's.
+            return Ok(self
+                .held_identity_at(&identity_id, identity_index)
+                .await
+                .filter(|identity| {
+                    identity.public_keys().get(&0).is_some_and(|key| {
+                        key.key_type() == master_key.key_type() && key.data() == master_key.data()
+                    })
+                }));
         }
         let lock_identity = match self.fetch_lock_identity(out_point, None).await {
             Ok(Some(lock_identity)) => lock_identity,
@@ -684,7 +673,8 @@ impl IdentityWallet {
             .settle_registration_lock(
                 out_point,
                 identity_index,
-                Some((lock_identity, key_decisions)),
+                lock_identity,
+                key_decisions,
                 HeldIndex::LeaveLock,
             )
             .await?
@@ -1000,18 +990,22 @@ mod tests {
         ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     use crate::error::is_instant_lock_timeout;
+    use crate::test_support::WalletSigner;
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
     use crate::wallet::identity::network::new_identity_keys;
     use crate::wallet::platform_wallet::WalletId;
     use crate::PlatformWallet;
     use dashcore::{Transaction, Txid};
+    use dpp::address_funds::AddressWitness;
     use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
     use dpp::identity::accessors::IdentitySettersV0;
     use dpp::identity::identity_public_key::accessors::v0::{
         IdentityPublicKeyGettersV0, IdentityPublicKeySettersV0,
     };
     use dpp::identity::KeyType;
+    use dpp::platform_value::BinaryData;
     use dpp::version::PlatformVersion;
+    use dpp::ProtocolError;
     use key_wallet::Network;
     use std::sync::{Arc, Mutex};
     use zeroize::Zeroizing;
@@ -1392,6 +1386,123 @@ mod tests {
                 .derivation_indices,
             None
         );
+    }
+
+    /// An identity signer a resume that adopts must never reach.
+    #[derive(Debug)]
+    struct UnreachedSigner;
+
+    #[async_trait::async_trait]
+    impl Signer<IdentityPublicKey> for UnreachedSigner {
+        async fn sign(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<BinaryData, ProtocolError> {
+            panic!("a resume that found its identity signs nothing")
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &IdentityPublicKey,
+            _data: &[u8],
+        ) -> Result<AddressWitness, ProtocolError> {
+            panic!("a resume that found its identity signs nothing")
+        }
+
+        fn can_sign_with(&self, _key: &IdentityPublicKey) -> bool {
+            true
+        }
+    }
+
+    /// The wallet's asset-lock signer, which such a resume never reaches either.
+    async fn lock_signer(wallet: &PlatformWallet) -> WalletSigner {
+        let wm = wallet.identity().wallet_manager.read().await;
+        WalletSigner::for_wallet(wm.get_wallet(&wallet.wallet_id()).unwrap().clone())
+    }
+
+    /// Through the public call: a resume of a lock whose identity Platform already holds
+    /// returns that identity, on file with the lock consumed, before any funding is
+    /// resolved or anything is signed.
+    #[tokio::test]
+    async fn should_return_the_identity_a_resumed_lock_already_created_without_submitting() {
+        let (_, out_point) = registration_lock();
+        let on_chain = identity_created_by(out_point);
+        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        sdk.mock()
+            .expect_fetch(on_chain.id(), Some(on_chain.clone()))
+            .await
+            .unwrap();
+        let (wallet, out_point, _) =
+            wallet_tracking_a_registration_lock(sdk, AssetLockStatus::ChainLocked).await;
+        let asset_lock_signer = lock_signer(&wallet).await;
+
+        let identity = wallet
+            .identity()
+            .register_identity_with_funding(
+                AssetLockFunding::FromExistingAssetLock {
+                    out_point,
+                    consume_invitation_voucher: false,
+                },
+                1,
+                on_chain.public_keys().clone(),
+                &UnreachedSigner,
+                &asset_lock_signer,
+                Some(&restored_seed),
+                None,
+            )
+            .await
+            .expect("the identity the lock created");
+
+        assert_eq!(identity.id(), on_chain.id());
+        assert_eq!(
+            tracked_status(&wallet, &out_point).await,
+            AssetLockStatus::Consumed
+        );
+    }
+
+    /// Through the public call: once Platform has shown the lock's identity, a wallet that
+    /// cannot read its seed to put it on file fails there. It does not go on to resolve
+    /// funding and submit again, and the lock stays as it was.
+    #[tokio::test]
+    async fn should_stop_a_resume_that_cannot_put_its_confirmed_identity_on_file() {
+        let (_, out_point) = registration_lock();
+        let on_chain = identity_created_by(out_point);
+        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        sdk.mock()
+            .expect_fetch(on_chain.id(), Some(on_chain.clone()))
+            .await
+            .unwrap();
+        let (wallet, out_point, store) =
+            wallet_tracking_a_registration_lock(sdk, AssetLockStatus::ChainLocked).await;
+        let asset_lock_signer = lock_signer(&wallet).await;
+
+        let error = wallet
+            .identity()
+            .register_identity_with_funding(
+                AssetLockFunding::FromExistingAssetLock {
+                    out_point,
+                    consume_invitation_voucher: false,
+                },
+                1,
+                on_chain.public_keys().clone(),
+                &UnreachedSigner,
+                &asset_lock_signer,
+                None,
+                None,
+            )
+            .await
+            .expect_err("the seed is not available");
+
+        assert!(
+            matches!(error, PlatformWalletError::InvalidIdentityData(_)),
+            "{error:?}"
+        );
+        assert_eq!(
+            tracked_status(&wallet, &out_point).await,
+            AssetLockStatus::ChainLocked
+        );
+        assert!(store.take().is_empty(), "nothing is stored");
     }
 
     /// A wallet that holds no private key in process cannot check the identity's keys

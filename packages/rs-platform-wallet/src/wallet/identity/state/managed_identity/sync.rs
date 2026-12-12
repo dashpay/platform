@@ -121,11 +121,22 @@ impl ManagedIdentity {
         keys_cs: IdentityKeysChangeSet,
         persister: &WalletPersister,
     ) -> Result<(), PersistenceError> {
+        self.store_keys_and_balance_with(keys_cs, PlatformWalletChangeSet::default(), persister)
+    }
+
+    /// [`Self::store_keys_and_balance`], with `with` stored in the same changeset. `with`
+    /// carries no identity and no identity key.
+    pub(crate) fn store_keys_and_balance_with(
+        &mut self,
+        keys_cs: IdentityKeysChangeSet,
+        with: PlatformWalletChangeSet,
+        persister: &WalletPersister,
+    ) -> Result<(), PersistenceError> {
         let (balance, block_time) = self.balance_snapshot_for_persistence();
         persister.store(PlatformWalletChangeSet {
             identities: Some(self.snapshot_changeset()),
             identity_keys: Some(keys_cs),
-            ..Default::default()
+            ..with
         })?;
         if self.pending_balance_snapshot.is_some() && persister.store_commits_inline() {
             self.identity.set_balance(balance);
