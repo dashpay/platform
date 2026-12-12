@@ -2037,10 +2037,10 @@ struct WithdrawAddressFundsView: View {
             Text("Core Fee Per Byte")
               .font(.subheadline)
               .fontWeight(.medium)
-            TextField("e.g., 1", text: $viewModel.coreFeePerByte)
+            TextField("e.g., \(WithdrawalFees.defaultCoreFeePerByte)", text: $viewModel.coreFeePerByte)
               .textFieldStyle(RoundedBorderTextFieldStyle())
               .keyboardType(.numberPad)
-            Text("0 means use default (1)")
+            Text("0 means use default (\(WithdrawalFees.defaultCoreFeePerByte))")
               .font(.caption)
               .foregroundColor(.secondary)
           }

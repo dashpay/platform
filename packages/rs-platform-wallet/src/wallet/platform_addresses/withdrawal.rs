@@ -27,6 +27,7 @@ use crate::wallet::identity::network::NoStoredKeyAddressSigner;
 use crate::wallet::PlatformAddressWallet;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::transition::address_credit_withdrawal::WithdrawAddressFunds;
+use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
 
@@ -69,11 +70,12 @@ pub struct WithdrawalPlan {
     /// its BTreeMap index. The AUTO path owns this because only the planner
     /// knows the final input ordering.
     pub fee_strategy: AddressFundsFeeStrategy,
-    /// The net credits that will actually be withdrawn:
-    /// `Σ inputs − estimated_fee`. This is the figure a UI should show as
-    /// "amount to withdraw" and the figure that must clear the protocol's
-    /// minimum withdrawal at the chosen Core fee rate (see
-    /// `min_withdrawal_amount_for`).
+    /// The credits reserved for Core: the sum of the adjusted amounts in
+    /// [`Self::inputs`] (the fee-source entry already leaves room for
+    /// [`Self::estimated_fee`]). From protocol version 14 the Core fee at the
+    /// plan's rate is carved out of it, so it is not the L1 payout. It is
+    /// the figure that must clear the protocol's minimum withdrawal at the
+    /// chosen Core fee rate (see `min_withdrawal_amount_for`).
     pub net_withdrawable: Credits,
     /// The estimated address-credit-withdrawal transition fee reserved on the
     /// fee-source input, sized from the selected input count (no change
@@ -120,6 +122,9 @@ impl PlatformAddressWallet {
     /// `address_signer` signs for the input [`PlatformAddress`]es; the wallet
     /// struct carries no key material itself (see the type-level docs on
     /// [`PlatformAddressWallet`]).
+    ///
+    /// A `core_fee_per_byte` of 0 pays [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`],
+    /// as in rs-sdk-ffi and the preflights; any other rate is submitted as given.
     #[allow(clippy::too_many_arguments)]
     pub async fn withdraw<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
@@ -131,6 +136,7 @@ impl PlatformAddressWallet {
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
     ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+        let core_fee_per_byte = core_fee_per_byte_or_default(core_fee_per_byte);
         // Validate that the output script is a supported type (P2PKH or P2SH).
         if !output_script.is_p2pkh() && !output_script.is_p2sh() {
             return Err(PlatformWalletError::AddressOperation(
@@ -494,6 +500,9 @@ impl PlatformAddressWallet {
         core_fee_per_byte: u32,
         explicit_version: Option<&PlatformVersion>,
     ) -> Result<WithdrawalPlan, PlatformWalletError> {
+        // The same rate `withdraw` submits for this input, so a preflight at 0
+        // plans what the withdrawal at 0 pays.
+        let core_fee_per_byte = core_fee_per_byte_or_default(core_fee_per_byte);
         // Candidate SET only — balances are read fresh from the chain below,
         // NOT from the account cache. The wallet-manager read lock was dropped
         // when the set was gathered, so a concurrent sync/reconcile isn't
@@ -631,6 +640,65 @@ where
     Ok(selected)
 }
 
+/// The Core fee rate a Platform address withdrawal pays for the rate its caller
+/// gave: 0 means [`DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`], as it does in
+/// rs-sdk-ffi, so a host that passes 0 for "the default" plans and submits the
+/// same rate on every layer. Any other rate is kept, valid or not: the protocol
+/// judges it.
+fn core_fee_per_byte_or_default(core_fee_per_byte: u32) -> u32 {
+    if core_fee_per_byte == 0 {
+        DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
+    } else {
+        core_fee_per_byte
+    }
+}
+
+/// The minimum net withdrawal the protocol version accepts at `core_fee_per_byte`.
+///
+/// From the version whose address withdrawal structure rules are fee-capped, the Core fee of
+/// the asset unlock is carved out of the withdrawn amount, so the floor is
+/// `min_withdrawal_amount` plus that fee (`validate_structure_v1` in dpp). Earlier versions
+/// draw the fee from the Core credit pool and floor at `min_withdrawal_amount` alone.
+///
+/// Callers pass the effective rate ([`core_fee_per_byte_or_default`] has already read 0 as
+/// the default). A rate below `MIN_CORE_FEE_PER_BYTE` is never valid on-chain, so it is still
+/// treated as that minimum rather than planning against a floor no withdrawal can use.
+fn min_withdrawal_amount_for(
+    core_fee_per_byte: u32,
+    platform_version: &PlatformVersion,
+) -> Credits {
+    let core_fee_per_byte = core_fee_per_byte.max(MIN_CORE_FEE_PER_BYTE);
+    if platform_version
+        .dpp
+        .state_transitions
+        .address_funds
+        .validate_credit_withdrawal_structure
+        == 0
+    {
+        platform_version.system_limits.min_withdrawal_amount
+    } else {
+        min_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version)
+    }
+}
+
+/// The most one withdrawal may reserve at `core_fee_per_byte`, as the structure validation
+/// reads it (`max_withdrawal_amount_with_core_fee` in dpp): `max_withdrawal_amount` (500 DASH)
+/// up to protocol version 15, and `max_withdrawal_amount` (4000 DASH) plus the Core fee from
+/// 16, where the limit applies to the output.
+///
+/// A rate below `MIN_CORE_FEE_PER_BYTE` is treated as that minimum, as in
+/// [`min_withdrawal_amount_for`].
+fn max_withdrawal_amount_for(
+    core_fee_per_byte: u32,
+    platform_version: &PlatformVersion,
+) -> Result<Credits, PlatformWalletError> {
+    max_withdrawal_amount_with_core_fee(
+        core_fee_per_byte.max(MIN_CORE_FEE_PER_BYTE),
+        platform_version,
+    )
+    .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
+}
+
 /// Convert a full-balance input map into a withdraw-amount map that leaves the
 /// chain enough fee headroom on the fee-source input, and compute the fee
 /// strategy that targets that input.
@@ -670,52 +738,6 @@ where
 /// when no input can absorb the fee while respecting the per-input minimum, the
 /// net falls below the minimum withdrawal amount, there are too many inputs, or
 /// the net exceeds the maximum withdrawal amount.
-/// The minimum net withdrawal the protocol version accepts at `core_fee_per_byte`.
-///
-/// From the version whose address withdrawal structure rules are fee-capped, the Core fee of
-/// the asset unlock is carved out of the withdrawn amount, so the floor is
-/// `min_withdrawal_amount` plus that fee (`validate_structure_v1` in dpp). Earlier versions
-/// draw the fee from the Core credit pool and floor at `min_withdrawal_amount` alone.
-///
-/// A rate below `MIN_CORE_FEE_PER_BYTE` is never valid on-chain, so it is treated as that
-/// minimum: a binding that defaults the rate to zero must not plan against a lower floor than
-/// any withdrawal can actually use.
-fn min_withdrawal_amount_for(
-    core_fee_per_byte: u32,
-    platform_version: &PlatformVersion,
-) -> Credits {
-    let core_fee_per_byte = core_fee_per_byte.max(MIN_CORE_FEE_PER_BYTE);
-    if platform_version
-        .dpp
-        .state_transitions
-        .address_funds
-        .validate_credit_withdrawal_structure
-        == 0
-    {
-        platform_version.system_limits.min_withdrawal_amount
-    } else {
-        min_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version)
-    }
-}
-
-/// The most one withdrawal may reserve at `core_fee_per_byte`, as the structure validation
-/// reads it (`max_withdrawal_amount_with_core_fee` in dpp): `max_withdrawal_amount` (500 DASH)
-/// up to protocol version 15, and `max_withdrawal_amount` (4000 DASH) plus the Core fee from
-/// 16, where the limit applies to the output.
-///
-/// A rate below `MIN_CORE_FEE_PER_BYTE` is treated as that minimum, as in
-/// [`min_withdrawal_amount_for`].
-fn max_withdrawal_amount_for(
-    core_fee_per_byte: u32,
-    platform_version: &PlatformVersion,
-) -> Result<Credits, PlatformWalletError> {
-    max_withdrawal_amount_with_core_fee(
-        core_fee_per_byte.max(MIN_CORE_FEE_PER_BYTE),
-        platform_version,
-    )
-    .map_err(|e| PlatformWalletError::AddressOperation(e.to_string()))
-}
-
 fn reserve_withdrawal_fee_on_largest_input(
     mut selected: BTreeMap<PlatformAddress, Credits>,
     p2pqkh_key_types: &BTreeMap<PlatformAddress, KeyType>,
@@ -887,10 +909,11 @@ fn reserve_withdrawal_fee_on_largest_input(
         max_withdrawable,
         inputs: selected,
         fee_strategy,
-        // `withdraw_total = accumulated − estimated_fee` is the net amount the
-        // chain pays out (the fee is booked from the fee-source input's
-        // remaining balance). We computed and validated it above against
-        // `min_withdrawal_amount`, so it is the figure a UI should display.
+        // `withdraw_total = accumulated − estimated_fee` is the amount that
+        // leaves Platform for Core (the transition fee is booked from the
+        // fee-source input's remaining balance). From protocol version 14 the
+        // Core fee is carved out of it, so the L1 payout is lower. We validated
+        // it above against `min_withdrawal_amount`.
         net_withdrawable: withdraw_total,
         estimated_fee,
     })
@@ -1589,6 +1612,18 @@ mod tests {
         assert!(min_withdrawal_amount_for(0, v14) > v14.system_limits.min_withdrawal_amount);
     }
 
+    /// 0 means the default rate, as in rs-sdk-ffi: `withdraw` and the planner
+    /// both resolve it, so a preflight and a withdrawal at 0 agree on 144.
+    #[test]
+    fn should_pay_the_default_core_fee_rate_for_a_rate_of_zero() {
+        assert_eq!(
+            core_fee_per_byte_or_default(0),
+            DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE
+        );
+        assert_eq!(core_fee_per_byte_or_default(1), 1);
+        assert_eq!(core_fee_per_byte_or_default(4), 4);
+    }
+
     #[test]
     fn plan_more_than_max_inputs_cant_fund() {
         let pv = PlatformVersion::latest();
@@ -2262,6 +2297,199 @@ mod plan_withdrawal_seam_tests {
             planned,
             funded_balance - plan.estimated_fee,
             "the sole input is the fee source, planned at balance − estimated fee"
+        );
+    }
+
+    /// A wallet whose platform account holds one known address, and a mock SDK
+    /// whose `fetch_many` reports `balance` for it: what the planner reads.
+    async fn wallet_with_one_funded_address(
+        byte: u8,
+        balance: u64,
+    ) -> crate::wallet::PlatformAddressWallet {
+        use dash_sdk::query_types::{AddressInfo, AddressInfos};
+
+        let mut sdk = dash_sdk::Sdk::new_mock();
+        let query: BTreeSet<PlatformAddress> = [platform_addr(byte)].into_iter().collect();
+        let response: AddressInfos = [(
+            platform_addr(byte),
+            Some(AddressInfo {
+                address: platform_addr(byte),
+                nonce: 1,
+                balance,
+            }),
+        )]
+        .into_iter()
+        .collect();
+        sdk.mock()
+            .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
+                query,
+                Some(response),
+            )
+            .await
+            .expect("set fetch_many expectation");
+
+        let mut wm = WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(
+            Network::Testnet,
+        );
+        let wallet_id = wm
+            .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
+            .expect("create wallet");
+        {
+            let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+            let base_path = DerivationPath::from(vec![
+                ChildNumber::Hardened(ChildIndex::new_const(9)),
+                ChildNumber::Hardened(ChildIndex::new_const(1)),
+                ChildNumber::Hardened(ChildIndex::new_const(17)),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+                ChildNumber::Hardened(ChildIndex::ZERO),
+            ]);
+            let mut pool = AddressPool::new_without_generation(
+                base_path,
+                AddressPoolType::Absent,
+                20,
+                Network::Testnet,
+            );
+            pool.insert(pool_entry(byte, 0)).expect("store the address");
+            let platform_account =
+                ManagedPlatformAccount::new(ChildIndex::ZERO, ChildIndex::ZERO, pool, false);
+            info.core_wallet
+                .accounts
+                .insert_platform_account(platform_account);
+        }
+        platform_address_wallet_in(Arc::new(sdk), Arc::new(RwLock::new(wm)), wallet_id)
+    }
+
+    /// The public amount preflight reads 0 as the default rate: 20,000,000
+    /// credits clears the minimum at 1 duff/byte but not at 144, and a rate of
+    /// 0 reports the same minimum as 144, through the planner `withdraw` runs.
+    #[tokio::test]
+    async fn should_preflight_a_rate_of_zero_at_the_default_rate() {
+        use dash_sdk::platform::transition::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE;
+        use dpp::withdrawal::min_withdrawal_amount_with_core_fee;
+
+        const AMOUNT: u64 = 20_000_000;
+        let wallet = wallet_with_one_funded_address(0x33, 1_000_000_000).await;
+        let default_minimum = min_withdrawal_amount_with_core_fee(
+            DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE,
+            wallet.sdk.version(),
+        );
+        assert!(
+            AMOUNT < default_minimum,
+            "test setup: below the default rate's minimum"
+        );
+
+        wallet
+            .preflight_withdrawal_amount(0, AMOUNT, 1)
+            .await
+            .expect("20,000,000 credits clears the minimum at 1 duff/byte");
+
+        for rate in [0, DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE] {
+            let error = wallet
+                .preflight_withdrawal_amount(0, AMOUNT, rate)
+                .await
+                .expect_err("20,000,000 credits is below the minimum at the default rate");
+            assert!(
+                matches!(
+                    error,
+                    crate::PlatformWalletError::WithdrawalAmountOutOfRange { min, .. }
+                        if min == default_minimum
+                ),
+                "rate {rate}: {error:?}"
+            );
+        }
+    }
+
+    /// A signer that returns a placeholder P2PKH witness: enough for the SDK to
+    /// build a transition and run its structure check, which is all these
+    /// tests reach.
+    #[derive(Debug)]
+    struct PlaceholderSigner;
+
+    #[async_trait::async_trait]
+    impl dpp::identity::signer::Signer<PlatformAddress> for PlaceholderSigner {
+        async fn sign(
+            &self,
+            _key: &PlatformAddress,
+            _data: &[u8],
+        ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
+            Ok(dpp::platform_value::BinaryData::new(vec![1; 65]))
+        }
+
+        async fn sign_create_witness(
+            &self,
+            _key: &PlatformAddress,
+            _data: &[u8],
+        ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
+            Ok(dpp::address_funds::AddressWitness::P2pkh {
+                signature: dpp::platform_value::BinaryData::new(vec![1; 65]),
+            })
+        }
+
+        fn can_sign_with(&self, key: &PlatformAddress) -> bool {
+            key.is_p2pkh()
+        }
+    }
+
+    /// Withdraws 100,000,000 credits from one address with a known nonce at
+    /// `rate` and returns the failure: the mock SDK answers no broadcast, so a
+    /// transition that passes the SDK's structure check fails there instead.
+    async fn withdrawal_failure_at(rate: u32) -> String {
+        use dpp::address_funds::AddressFundsFeeStrategyStep;
+        use dpp::identity::core_script::CoreScript;
+
+        let byte = 0x44;
+        let wallet = wallet_with_one_funded_address(byte, 1_000_000_000).await;
+        let inputs = [(platform_addr(byte), (1, 100_000_000))]
+            .into_iter()
+            .collect();
+        let error = wallet
+            .withdraw(
+                0,
+                super::InputSelection::ExplicitWithNonces(inputs),
+                CoreScript::new_p2pkh([0x55; 20]),
+                rate,
+                vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
+                None,
+                &PlaceholderSigner,
+            )
+            .await
+            .expect_err("the mock SDK answers no broadcast");
+        format!("{error:?}")
+    }
+
+    /// `withdraw` itself reads 0 as the default rate before the SDK builds the
+    /// transition: at 0 it broadcasts the same transition as at 144, while an
+    /// unaccepted rate is refused by the structure check before it gets there.
+    #[tokio::test]
+    async fn should_submit_a_rate_of_zero_at_the_default_rate() {
+        const CORE_FEE_ERROR: &str = "InvalidCreditWithdrawalTransitionCoreFeeError";
+        // The mock SDK has no answer for a broadcast, so a transition that
+        // passes every check before it fails here and nowhere else.
+        const UNANSWERED_BROADCAST: &str = "BroadcastStateTransitionRequest";
+
+        let unaccepted = withdrawal_failure_at(4).await;
+        assert!(
+            unaccepted.contains(CORE_FEE_ERROR),
+            "4 duffs/byte is not a Fibonacci rate: {unaccepted}"
+        );
+
+        let at_default = withdrawal_failure_at(super::DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE).await;
+        assert!(
+            at_default.contains(UNANSWERED_BROADCAST),
+            "the default rate must pass the structure check and reach the broadcast: {at_default}"
+        );
+        // The fixture is deterministic, so the same rate builds the same
+        // transition: rate 0 must broadcast exactly what the default does,
+        // and rate 1, which also reaches the broadcast, something else.
+        assert_eq!(
+            withdrawal_failure_at(0).await,
+            at_default,
+            "rate 0 must be submitted at the default rate"
+        );
+        assert_ne!(
+            withdrawal_failure_at(1).await,
+            at_default,
+            "the broadcast request must tell rates apart"
         );
     }
 }

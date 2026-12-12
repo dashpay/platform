@@ -38,7 +38,8 @@ use tracing::{debug, error, info, warn};
 /// - `identity_handle`: Identity to withdraw credits from
 /// - `address`: Base58-encoded Dash address to withdraw to
 /// - `amount`: Amount of credits to withdraw
-/// - `core_fee_per_byte`: Core fee per byte (optional, pass 0 for default)
+/// - `core_fee_per_byte`: Core fee per byte (optional, pass 0 for the SDK's
+///   `DEFAULT_WITHDRAWAL_CORE_FEE_PER_BYTE`, 144)
 /// - `public_key_id`: ID of the public key to use for signing (pass 0 to auto-select TRANSFER key)
 /// - `signer_handle`: Cryptographic signer
 /// - `put_settings`: Optional settings for the operation (can be null for defaults)
