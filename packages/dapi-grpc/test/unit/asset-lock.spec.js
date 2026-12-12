@@ -117,6 +117,87 @@ Info.toObject(Info.create(), { defaults: true, enums: String }).status,
       assert.equal(Info.toObject(decoded, { defaults: true, longs: String }).remainingCredits, '0');
     });
 
+    it('should verify only uint64 numbers and 32-bit word pairs', () => {
+      [0, 25, 2 ** 63, 2 ** 64 - 2048,
+        { low: -1, high: -1, unsigned: true },
+        { low: 0xffffffff, high: 0xffffffff },
+        protobuf.util.Long.fromString('18446744073709551615', true)]
+        .forEach((remainingCredits) => {
+          assert.equal(Info.verify({ remainingCredits }), null);
+        });
+      [-1, 0.5, NaN, Infinity, 2 ** 64,
+        { low: 0, high: 2 ** 32 }, { low: 2 ** 32, high: 0 },
+        { low: -(2 ** 31) - 1, high: 0 }, { low: 0, high: -(2 ** 31) - 1 },
+        { low: 0.5, high: 0 }]
+        .forEach((remainingCredits) => {
+          assert.equal(Info.verify({ remainingCredits }), 'remainingCredits: integer|Long expected');
+        });
+    });
+
+    it('should verify unknown int32 enum values but not non-int32 values', () => {
+      [4, -1, -(2 ** 31), 2 ** 31 - 1].forEach((status) => {
+        assert.equal(Info.verify({ status }), null);
+      });
+      [2 ** 31, -(2 ** 31) - 1, 0.5, 'NOT_PRESENT'].forEach((status) => {
+        assert.equal(Info.verify({ status }), 'status: enum value expected');
+      });
+    });
+
+    it('should project exact unsigned strings directly from created numeric and word values', () => {
+      [[25, '25'], [2 ** 63, '9223372036854775808'],
+        [{ low: 1, high: 0 }, '1'],
+        [{ low: -1, high: -1, unsigned: true }, '18446744073709551615']]
+        .forEach(([remainingCredits, expected]) => {
+          const info = Info.create({ status: 2, remainingCredits });
+          assert.equal(Info.verify(info), null);
+          assert.equal(Info.toObject(info, { longs: String }).remainingCredits, expected);
+        });
+    });
+
+    it('should normalize metadata word pairs without mutating caller-created responses', () => {
+      const metadata = { height: { low: 1, high: 0 }, timeMs: { low: -1, high: -1 } };
+      const response = Response.create({ v0: { proof: {}, metadata } });
+      assert.equal(Response.verify(response), null);
+      const object = Response.toObject(response, { longs: String });
+      assert.equal(object.v0.metadata.height, '1');
+      assert.equal(object.v0.metadata.timeMs, '18446744073709551615');
+      assert.deepEqual(metadata, { height: { low: 1, high: 0 }, timeMs: { low: -1, high: -1 } });
+    });
+
+    it('should not promote inherited credits or result arms to own fields', () => {
+      const info = Object.assign(Object.create({ remainingCredits: 0 }), { status: 1 });
+      assert.equal(Object.hasOwn(Info.fromObject(info), 'remainingCredits'), false);
+      [['assetLockOutpointInfo', { status: 1 }, 'proof', {}],
+        ['proof', {}, 'assetLockOutpointInfo', { status: 3 }]]
+        .forEach(([own, value, inherited, defaultValue]) => {
+          const v0 = Object.assign(Object.create({ [inherited]: defaultValue }), { [own]: value });
+          assert.equal(V0.verify(v0), null);
+          const converted = V0.fromObject(v0);
+          assert.equal(V0.verify(converted), null);
+          assert.equal(Object.hasOwn(converted, inherited), false);
+          assert.deepEqual(V0.encode(converted).finish(), V0.encode(v0).finish());
+        });
+    });
+
+    it('should reject mismatched known-field wire types and retain valid bool encodings', () => {
+      const RequestV0 = Request.GetAssetLockOutpointInfoRequestV0;
+      // Every other legal wire type for prove (field 2) and outpoint (field 1).
+      [[0x11, ...Buffer.alloc(8)], [0x12, 0], [0x13, 0x14],
+        [0x15, ...Buffer.alloc(4)], [0x08, 0], [0x09, ...Buffer.alloc(8)],
+        [0x0b, 0x0c], [0x0d, ...Buffer.alloc(4)]]
+        .forEach((bytes) => assert.throws(() => RequestV0.decode(Buffer.from(bytes)), /wire type/));
+      [[Request, [0x08, 0]], [Response, [0x08, 0]],
+        [V0, [0x08, 0]], [Info, [0x0a, 0]], [messages.Proof, [0x0d, 0, 0, 0, 0]],
+        [messages.ResponseMetadata, [0x0a, 0]]]
+        .forEach(([Type, bytes]) => assert.throws(() => Type.decode(Buffer.from(bytes)), /wire type/));
+      assert.equal(RequestV0.decode(Buffer.from([0x10, 0])).prove, false);
+      assert.equal(RequestV0.decode(Buffer.from([0x10, 2])).prove, true);
+      // Unknown fields retain normal skip semantics.
+      assert.equal(RequestV0.decode(Buffer.from([0x1a, 1, 7, 0x10, 1])).prove, true);
+      const rpc = getPlatformDefinition(0).service.getAssetLockOutpointInfo;
+      assert.throws(() => rpc.requestDeserialize(Buffer.from([0x0a, 2, 0x12, 0])), /wire type/);
+    });
+
     it('should merge repeated request versions and respect explicitly encoded false', () => {
       const outpoint = Buffer.alloc(36, 7);
       [[{ outpoint }, { prove: true }], [{ prove: true }, { outpoint }]]

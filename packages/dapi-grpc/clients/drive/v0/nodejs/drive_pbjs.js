@@ -5029,21 +5029,33 @@ $root.org = (function() {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
+                                    if ((tag & 7) !== 2)
+                                        throw Error("invalid wire type for Proof field 1");
                                     message.grovedbProof = reader.bytes();
                                     break;
                                 case 2:
+                                    if ((tag & 7) !== 2)
+                                        throw Error("invalid wire type for Proof field 2");
                                     message.quorumHash = reader.bytes();
                                     break;
                                 case 3:
+                                    if ((tag & 7) !== 2)
+                                        throw Error("invalid wire type for Proof field 3");
                                     message.signature = reader.bytes();
                                     break;
                                 case 4:
+                                    if ((tag & 7) !== 0)
+                                        throw Error("invalid wire type for Proof field 4");
                                     message.round = reader.uint32();
                                     break;
                                 case 5:
+                                    if ((tag & 7) !== 2)
+                                        throw Error("invalid wire type for Proof field 5");
                                     message.blockIdHash = reader.bytes();
                                     break;
                                 case 6:
+                                    if ((tag & 7) !== 0)
+                                        throw Error("invalid wire type for Proof field 6");
                                     message.quorumType = reader.uint32();
                                     break;
                                 default:
@@ -5364,21 +5376,33 @@ $root.org = (function() {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
+                                    if ((tag & 7) !== 0)
+                                        throw Error("invalid wire type for ResponseMetadata field 1");
                                     message.height = reader.uint64();
                                     break;
                                 case 2:
+                                    if ((tag & 7) !== 0)
+                                        throw Error("invalid wire type for ResponseMetadata field 2");
                                     message.coreChainLockedHeight = reader.uint32();
                                     break;
                                 case 3:
+                                    if ((tag & 7) !== 0)
+                                        throw Error("invalid wire type for ResponseMetadata field 3");
                                     message.epoch = reader.uint32();
                                     break;
                                 case 4:
+                                    if ((tag & 7) !== 0)
+                                        throw Error("invalid wire type for ResponseMetadata field 4");
                                     message.timeMs = reader.uint64();
                                     break;
                                 case 5:
+                                    if ((tag & 7) !== 0)
+                                        throw Error("invalid wire type for ResponseMetadata field 5");
                                     message.protocolVersion = reader.uint32();
                                     break;
                                 case 6:
+                                    if ((tag & 7) !== 2)
+                                        throw Error("invalid wire type for ResponseMetadata field 6");
                                     message.chainId = reader.string();
                                     break;
                                 default:
@@ -24300,14 +24324,17 @@ $root.org = (function() {
                          * @throws {Error} If the payload is not a reader or valid buffer
                          * @throws {$protobuf.util.ProtocolError} If required fields are missing
                          */
-                        GetAssetLockOutpointInfoRequest.decode = function decode(reader, length) {
+                        GetAssetLockOutpointInfoRequest.decode = function decode(reader, length, message) {
                             if (!(reader instanceof $Reader))
                                 reader = $Reader.create(reader);
-                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest();
+                            var end = length === undefined ? reader.len : reader.pos + length;
+                            message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest();
                             while (reader.pos < end) {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
+                                    if ((tag & 7) !== 2)
+                                        throw Error("invalid wire type for GetAssetLockOutpointInfoRequest field 1");
                                     message.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoRequest.GetAssetLockOutpointInfoRequestV0.decode(reader, reader.uint32(), message.v0);
                                     break;
                                 default:
@@ -24514,9 +24541,13 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for GetAssetLockOutpointInfoRequestV0 field 1");
                                         message.outpoint = reader.bytes();
                                         break;
                                     case 2:
+                                        if ((tag & 7) !== 0)
+                                            throw Error("invalid wire type for GetAssetLockOutpointInfoRequestV0 field 2");
                                         message.prove = reader.bool();
                                         break;
                                     default:
@@ -24731,14 +24762,17 @@ $root.org = (function() {
                          * @throws {Error} If the payload is not a reader or valid buffer
                          * @throws {$protobuf.util.ProtocolError} If required fields are missing
                          */
-                        GetAssetLockOutpointInfoResponse.decode = function decode(reader, length) {
+                        GetAssetLockOutpointInfoResponse.decode = function decode(reader, length, message) {
                             if (!(reader instanceof $Reader))
                                 reader = $Reader.create(reader);
-                            var end = length === undefined ? reader.len : reader.pos + length, message = new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse();
+                            var end = length === undefined ? reader.len : reader.pos + length;
+                            message = message || new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse();
                             while (reader.pos < end) {
                                 var tag = reader.uint32();
                                 switch (tag >>> 3) {
                                 case 1:
+                                    if ((tag & 7) !== 2)
+                                        throw Error("invalid wire type for GetAssetLockOutpointInfoResponse field 1");
                                     message.v0 = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.decode(reader, reader.uint32(), message.v0);
                                     break;
                                 default:
@@ -24963,9 +24997,13 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
+                                        if ((tag & 7) !== 0)
+                                            throw Error("invalid wire type for AssetLockOutpointInfo field 1");
                                         message.status = reader.int32();
                                         break;
                                     case 2:
+                                        if ((tag & 7) !== 0)
+                                            throw Error("invalid wire type for AssetLockOutpointInfo field 2");
                                         message.remainingCredits = reader.uint64();
                                         break;
                                     default:
@@ -25004,17 +25042,10 @@ $root.org = (function() {
                                 if (typeof message !== "object" || message === null)
                                     return "object expected";
                                 if (message.status != null && Object.prototype.hasOwnProperty.call(message, "status"))
-                                    switch (message.status) {
-                                    default:
+                                    if (!$util.isInteger(message.status) || message.status < -2147483648 || message.status > 2147483647)
                                         return "status: enum value expected";
-                                    case 0:
-                                    case 1:
-                                    case 2:
-                                    case 3:
-                                        break;
-                                    }
                                 if (message.remainingCredits != null && Object.prototype.hasOwnProperty.call(message, "remainingCredits"))
-                                    if (!$util.isInteger(message.remainingCredits) && !(message.remainingCredits && $util.isInteger(message.remainingCredits.low) && $util.isInteger(message.remainingCredits.high)))
+                                    if (!($util.isInteger(message.remainingCredits) && message.remainingCredits >= 0 && message.remainingCredits < 18446744073709551616) && !(message.remainingCredits && $util.isInteger(message.remainingCredits.low) && message.remainingCredits.low >= -2147483648 && message.remainingCredits.low <= 4294967295 && $util.isInteger(message.remainingCredits.high) && message.remainingCredits.high >= -2147483648 && message.remainingCredits.high <= 4294967295))
                                         return "remainingCredits: integer|Long expected";
                                 return null;
                             };
@@ -25053,7 +25084,7 @@ $root.org = (function() {
                                     message.status = 3;
                                     break;
                                 }
-                                if (object.remainingCredits != null)
+                                if (object.remainingCredits != null && Object.prototype.hasOwnProperty.call(object, "remainingCredits"))
                                     if ($util.Long)
                                         message.remainingCredits = $util.Long.fromValue(object.remainingCredits, true);
                                     else if (typeof object.remainingCredits === "string")
@@ -25085,9 +25116,9 @@ $root.org = (function() {
                                     object.status = options.enums === String && $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.Status[message.status] !== undefined ? $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.Status[message.status] : message.status;
                                 if (message.remainingCredits != null && Object.prototype.hasOwnProperty.call(message, "remainingCredits"))
                                     if (typeof message.remainingCredits === "number")
-                                        object.remainingCredits = options.longs === String ? String(message.remainingCredits) : message.remainingCredits;
+                                        object.remainingCredits = options.longs === String ? BigInt(message.remainingCredits).toString() : message.remainingCredits;
                                     else
-                                        object.remainingCredits = options.longs === String ? $util.Long.prototype.toString.call(message.remainingCredits) : options.longs === Number ? new $util.LongBits(message.remainingCredits.low >>> 0, message.remainingCredits.high >>> 0).toNumber(true) : message.remainingCredits;
+                                        object.remainingCredits = options.longs === String ? new $util.Long(message.remainingCredits.low, message.remainingCredits.high, true).toString() : options.longs === Number ? new $util.LongBits(message.remainingCredits.low >>> 0, message.remainingCredits.high >>> 0).toNumber(true) : message.remainingCredits;
                                 return object;
                             };
 
@@ -25235,14 +25266,20 @@ $root.org = (function() {
                                     var tag = reader.uint32();
                                     switch (tag >>> 3) {
                                     case 1:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for GetAssetLockOutpointInfoResponseV0 field 1");
                                         delete message.proof;
                                         message.assetLockOutpointInfo = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.decode(reader, reader.uint32(), message.assetLockOutpointInfo);
                                         break;
                                     case 2:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for GetAssetLockOutpointInfoResponseV0 field 2");
                                         delete message.assetLockOutpointInfo;
                                         message.proof = $root.org.dash.platform.dapi.v0.Proof.decode(reader, reader.uint32(), message.proof);
                                         break;
                                     case 3:
+                                        if ((tag & 7) !== 2)
+                                            throw Error("invalid wire type for GetAssetLockOutpointInfoResponseV0 field 3");
                                         message.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.decode(reader, reader.uint32(), message.metadata);
                                         break;
                                     default:
@@ -25319,12 +25356,12 @@ $root.org = (function() {
                                 if (object instanceof $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0)
                                     return object;
                                 var message = new $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0();
-                                if (object.assetLockOutpointInfo != null) {
+                                if (object.assetLockOutpointInfo != null && Object.prototype.hasOwnProperty.call(object, "assetLockOutpointInfo")) {
                                     if (typeof object.assetLockOutpointInfo !== "object")
                                         throw TypeError(".org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.assetLockOutpointInfo: object expected");
                                     message.assetLockOutpointInfo = $root.org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.AssetLockOutpointInfo.fromObject(object.assetLockOutpointInfo);
                                 }
-                                if (object.proof != null) {
+                                if (object.proof != null && Object.prototype.hasOwnProperty.call(object, "proof")) {
                                     if (typeof object.proof !== "object")
                                         throw TypeError(".org.dash.platform.dapi.v0.GetAssetLockOutpointInfoResponse.GetAssetLockOutpointInfoResponseV0.proof: object expected");
                                     message.proof = $root.org.dash.platform.dapi.v0.Proof.fromObject(object.proof);
@@ -25362,8 +25399,17 @@ $root.org = (function() {
                                     if (options.oneofs)
                                         object.result = "proof";
                                 }
-                                if (message.metadata != null && Object.prototype.hasOwnProperty.call(message, "metadata"))
-                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(message.metadata, options);
+                                if (message.metadata != null && Object.prototype.hasOwnProperty.call(message, "metadata")) {
+                                    var metadata = message.metadata;
+                                    if (options.longs === String && $util.Long) {
+                                        metadata = Object.assign({}, metadata);
+                                        if (metadata.height != null && Object.prototype.hasOwnProperty.call(metadata, "height"))
+                                            metadata.height = $util.Long.fromValue(metadata.height, true);
+                                        if (metadata.timeMs != null && Object.prototype.hasOwnProperty.call(metadata, "timeMs"))
+                                            metadata.timeMs = $util.Long.fromValue(metadata.timeMs, true);
+                                    }
+                                    object.metadata = $root.org.dash.platform.dapi.v0.ResponseMetadata.toObject(metadata, options);
+                                }
                                 return object;
                             };
 
