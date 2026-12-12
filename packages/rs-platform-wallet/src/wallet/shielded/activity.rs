@@ -15,8 +15,8 @@
 //! - **Scan deriver** (the restore path): on a wallet that upgraded
 //!   with existing note/outgoing-note state (or whose live entries were
 //!   lost), [`derive_activity_from_scan_data`] reconstructs entries
-//!   best-effort from the data the wallet already holds — clustering
-//!   own notes, OVK sends, and spends by block height. Classification is
+//!   best-effort from the data the wallet already holds — separating
+//!   receipts from groups of sends and change. Classification is
 //!   100% client-side (Option B): it queries nothing new (no node/DAPI,
 //!   no note→transition index).
 //!
@@ -39,7 +39,7 @@
 //! Compute the id ONLY via [`compute_activity_id`] on both sides so the
 //! sort-then-hash stays identical.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::wallet::shielded::store::{ShieldedNote, ShieldedOutgoingNote};
 
@@ -403,7 +403,7 @@ pub struct DerivedActivity {
 /// notes alike, so "same height" really means "surfaced by the same
 /// fetch batch".
 ///
-/// Documented limitation (acceptable for v1): events that share a batch
+/// Remaining limitation: outgoing operations that share a batch
 /// merge into one cluster — the anchor height is the only join key
 /// available client-side without a note→transition index (which Option B
 /// forbids). For live syncing this approximates "same block" well (a
@@ -478,23 +478,31 @@ fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
 /// "did this subwallet spend anything" signal. This is the v1
 /// limitation called out in the task: spend-only residuals can't be
 /// height-correlated client-side, so they fall to `ShieldedSpend`.
-fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
-    let mut clusters: BTreeMap<u64, HeightCluster> = BTreeMap::new();
+fn cluster_events(
+    input: &ScanDeriveInput,
+    linked_spend: impl Fn(&ShieldedNote) -> Option<([u8; 32], u64)>,
+) -> impl Iterator<Item = (u64, HeightCluster)> {
+    let outgoing: BTreeSet<_> = input.outgoing.iter().map(|note| note.cmx).collect();
+    let mut clusters = BTreeMap::new();
     for note in &input.notes {
+        let receipt =
+            (!outgoing.contains(&note.cmx) && linked_spend(note).is_none()).then_some(note.cmx);
         clusters
-            .entry(note.block_height)
-            .or_default()
+            .entry((note.block_height, receipt))
+            .or_insert_with(HeightCluster::default)
             .received
             .push(note.clone());
     }
     for out in &input.outgoing {
         clusters
-            .entry(out.block_height)
+            .entry((out.block_height, None))
             .or_default()
             .outgoing
             .push(out.clone());
     }
     clusters
+        .into_iter()
+        .map(|((height, _), cluster)| (height, cluster))
 }
 
 /// Reconstruct activity entries best-effort from a subwallet's persisted
@@ -543,10 +551,9 @@ fn cluster_events(input: &ScanDeriveInput) -> BTreeMap<u64, HeightCluster> {
 /// Overlap subsumes the exact-id case AND handles the same-block merge
 /// hazard: when one cluster merges two live ops (cmx sets A and B) its
 /// computed id `H(A∪B)` matches neither live id, but the overlap catches
-/// both and forgoes synthesizing a spurious aggregate row. The
-/// conservative trade: a same-block mix of an owned-op and an unrelated
-/// receive forgoes the receive's own row (it folds into the confirmation
-/// for the owned op) — acceptable to avoid both clobber and aggregates.
+/// both and forgoes synthesizing a spurious aggregate row. Each note
+/// without an OVK match or a link to our own spend forms its own cluster
+/// before deduplication: the batch height cannot tie it to another payment.
 ///
 /// [`Sent`]: ShieldedActivityKind::Sent
 /// [`Received`]: ShieldedActivityKind::Received
@@ -555,7 +562,6 @@ pub fn derive_activity_from_scan_data(
     input: &ScanDeriveInput,
     existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
 ) -> DerivedActivity {
-    let clusters = cluster_events(input);
     let mut out = DerivedActivity::default();
     // Scan-derived entries deliberately carry NO height and NO
     // timestamp (dashwallet-ios restored-history acceptance criteria):
@@ -598,7 +604,13 @@ pub fn derive_activity_from_scan_data(
     // receive in that case.
     let wallet_has_any_spend = input.notes.iter().any(|n| n.is_spent);
 
-    for (height, cluster) in clusters {
+    let linked_spend = |note: &ShieldedNote| {
+        let rho = note_rho(&note.note_data)?;
+        let &(value, parent) = own_nullifiers.get(&rho)?;
+        (parent != note.cmx).then_some((rho, value))
+    };
+    let mut sightings = BTreeSet::new();
+    for (height, cluster) in cluster_events(input, linked_spend) {
         // Visible output cmxs for this cluster: own received-note cmxs +
         // recovered-send cmxs. This is exactly the set the live recorder
         // hashes, so the ids line up for dedupe.
@@ -625,21 +637,19 @@ pub fn derive_activity_from_scan_data(
         // intersects this cluster's cmxs already owns (part of) the
         // cluster. `BTreeSet` so each overlapped id is reported once even
         // when several of the cluster's cmxs map to the same entry.
-        let overlapping: std::collections::BTreeSet<[u8; 32]> = visible_cmxs
+        let mut overlapping = visible_cmxs
             .iter()
             .filter_map(|c| existing_cmxs.get(c))
             .copied()
-            .collect();
-        if !overlapping.is_empty() {
+            .peekable();
+        if overlapping.peek().is_some() {
             // A live entry (or an earlier scan) already owns this cluster
             // (exactly, or as one of a same-block merge). Don't synthesize
             // a (coarser, or spuriously aggregate) duplicate — but DO
             // report the on-chain sighting for EACH overlapped id so the
             // caller can flip a still-`Pending` row (the ambiguous
             // post-broadcast paths) to Confirmed at this height.
-            for entry_id in overlapping {
-                out.confirmations.push((entry_id, height));
-            }
+            sightings.extend(overlapping.map(|entry_id| (height, entry_id)));
             continue;
         }
 
@@ -658,15 +668,9 @@ pub fn derive_activity_from_scan_data(
         // matched spent note to be a different cmx).
         let mut linked_spent_total: u64 = 0;
         let mut linked_nullifiers: Vec<[u8; 32]> = Vec::new();
-        for n in &cluster.received {
-            if let Some(rho) = note_rho(&n.note_data) {
-                if let Some((spent_value, spent_cmx)) = own_nullifiers.get(&rho) {
-                    if *spent_cmx != n.cmx {
-                        linked_spent_total = linked_spent_total.saturating_add(*spent_value);
-                        linked_nullifiers.push(rho);
-                    }
-                }
-            }
+        for (rho, value) in cluster.received.iter().filter_map(linked_spend) {
+            linked_spent_total = linked_spent_total.saturating_add(value);
+            linked_nullifiers.push(rho);
         }
         let change_total: u64 = cluster.received.iter().map(|n| n.value).sum();
 
@@ -723,6 +727,9 @@ pub fn derive_activity_from_scan_data(
                 spent_nullifiers: linked_nullifiers,
             }
         } else if cluster.outgoing.is_empty() {
+            if change_total == 0 {
+                continue;
+            }
             // RECEIVED: own new notes with no OVK pairing at all. A true
             // third-party receive has exactly this shape (we never hold
             // the sender's OVK), so `Received` is reliable here.
@@ -788,6 +795,10 @@ pub fn derive_activity_from_scan_data(
         out.new_entries.push(entry);
     }
 
+    out.confirmations = sightings
+        .into_iter()
+        .map(|(height, id)| (id, height))
+        .collect();
     out
 }
 
@@ -1046,13 +1057,96 @@ mod tests {
     }
 
     #[test]
+    fn should_preserve_receipts_beside_recorded_and_reconstructed_sends() {
+        let own = addr(1);
+        let input = ScanDeriveInput {
+            notes: vec![
+                own_note(1, 11, 100, 7000, true),
+                own_note(2, 12, 100, 3000, false),
+                own_note_with_rho(3, 13, 100, 1900, [11; 32]),
+            ],
+            outgoing: vec![
+                outgoing(4, addr(2), 100, 5000, vec![]),
+                outgoing(3, own.clone(), 100, 1900, vec![]),
+            ],
+            own_addresses: vec![own],
+        };
+        let send_id = compute_activity_id(&[[3; 32], [4; 32]]);
+        let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+        assert_eq!(rows.len(), 3);
+        let send = rows.iter().find(|row| row.id == send_id).unwrap();
+        assert_eq!(send.kind, ShieldedActivityKind::Sent);
+        assert_eq!((send.amount, send.fee), (5000, Some(100)));
+
+        let mut existing = BTreeMap::from([([3; 32], send_id), ([4; 32], send_id)]);
+        let derived = derive_activity_from_scan_data(&input, &existing);
+        assert_eq!(derived.confirmations, [(send_id, 100)]);
+        assert_eq!(derived.new_entries.len(), 2);
+        for (receipt, note) in derived.new_entries.iter().zip(&input.notes) {
+            assert_eq!(receipt.kind, ShieldedActivityKind::Received);
+            assert_eq!(receipt.id, compute_activity_id(&[note.cmx]));
+            assert_eq!(receipt.amount, note.value);
+            assert_eq!(receipt.note_cmxs, [note.cmx]);
+            assert!(rows.contains(receipt));
+            existing.insert(note.cmx, receipt.id);
+        }
+        assert!(derive_activity_from_scan_data(&input, &existing)
+            .new_entries
+            .is_empty());
+    }
+
+    #[test]
+    fn should_exclude_padding_and_rho_linked_change_even_without_ovk_recovery() {
+        let input = ScanDeriveInput {
+            notes: vec![
+                own_note(1, 11, 100, 7000, true),
+                own_note(2, 12, 100, 0, false),
+                own_note_with_rho(3, 13, 100, 1900, [11; 32]),
+            ],
+            ..Default::default()
+        };
+        let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+        assert_eq!(rows.len(), 2);
+        assert!(rows
+            .iter()
+            .any(|row| row.kind == ShieldedActivityKind::ShieldedSpend && row.amount == 5100));
+        assert!(rows
+            .iter()
+            .any(|row| row.kind == ShieldedActivityKind::Received && row.amount == 7000));
+    }
+
+    #[test]
+    fn should_preserve_a_new_receipt_at_an_already_seen_height() {
+        let input = ScanDeriveInput {
+            notes: vec![
+                own_note(1, 11, 100, 7000, false),
+                own_note(2, 12, 100, 3000, false),
+            ],
+            ..Default::default()
+        };
+        let first = compute_activity_id(&[[1; 32]]);
+        let derived = derive_activity_from_scan_data(&input, &BTreeMap::from([([1; 32], first)]));
+        assert_eq!(derived.confirmations, [(first, 100)]);
+        assert_eq!(derived.new_entries.len(), 1);
+        assert_eq!(derived.new_entries[0].amount, 3000);
+        assert_eq!(derived.new_entries[0].id, compute_activity_id(&[[2; 32]]));
+        let existing = BTreeMap::from([([1; 32], first), ([2; 32], first)]);
+        let both = derive_activity_from_scan_data(&input, &existing);
+        assert!(both.new_entries.is_empty());
+        assert_eq!(both.confirmations, [(first, 100)]);
+    }
+
+    #[test]
     fn sent_with_own_change_in_same_cluster_excludes_change_from_amount() {
         // A send that also produced an own change note at the same height:
         // the change receipt must NOT inflate the amount, and the cluster
         // classifies as Sent (not Received).
         let input = ScanDeriveInput {
             notes: vec![own_note(0x40, 0x41, 300, 9_999, false)], // change
-            outgoing: vec![outgoing(0x42, addr(0xEE), 300, 600, vec![])], // payment
+            outgoing: vec![
+                outgoing(0x42, addr(0xEE), 300, 600, vec![]),
+                outgoing(0x40, addr(0x01), 300, 9_999, vec![]),
+            ],
             own_addresses: vec![addr(0x01)],
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
