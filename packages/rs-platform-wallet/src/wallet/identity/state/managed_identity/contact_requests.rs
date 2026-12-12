@@ -49,39 +49,21 @@ pub(crate) enum SentContactRequestOutcome {
     Superseded,
 }
 
-/// Whether `candidate` and `tracked`, requests between one pair, are the same
-/// request: the same account reference, of the same kind. The two kinds live
-/// under separate unique indexes and the reference is the sender's to choose,
-/// so a `contactRequestV2` may carry the number a classical request carried:
-/// it is then a new request, which supersedes the classical one
-/// ([`freshness`]), and never a re-read of it.
-pub(crate) fn is_same_request(candidate: &ContactRequest, tracked: &ContactRequest) -> bool {
-    candidate.account_reference == tracked.account_reference
-        && candidate.names_key_exchange() == tracked.names_key_exchange()
-}
-
 /// Whether `candidate` is older than `tracked`, a request between the same
-/// pair, as [`freshness`] orders them.
+/// pair: by its account reference's version, which a rotation bumps, then by
+/// its creation time. A replay of an older request appended again later has a
+/// newer time but an older version.
 pub(crate) fn predates(candidate: &ContactRequest, tracked: &ContactRequest) -> bool {
     freshness(candidate) < freshness(tracked)
 }
 
 /// How fresh a request between one pair is, for collapsing a sweep's requests
-/// and for passing over older ones alike.
-///
-/// First by its format: a request that names a key exchange (a
-/// `contactRequestV2`, protocol version 16) is newer than every classical
-/// one. The two kinds keep separate rotation sequences, each starting at
-/// version 0 (a reference is masked with its kind's own key and lives under
-/// its own document type's unique index), so their versions say nothing of
-/// each other, and from protocol version 16 no new public classical request
-/// can be made. Then, within a kind, by its account reference's version,
+/// and for passing over older ones alike: by its account reference's version,
 /// which a rotation bumps, then by its creation time, then by the reference
 /// itself so that equal times order deterministically. A replay of an older
 /// request appended again later has a newer time but an older version.
-pub(crate) fn freshness(request: &ContactRequest) -> (bool, u32, u64, u32) {
+pub(crate) fn freshness(request: &ContactRequest) -> (u32, u64, u32) {
     (
-        request.names_key_exchange(),
         account_reference_version(request.account_reference),
         request.created_at,
         request.account_reference,
@@ -113,35 +95,6 @@ impl ManagedIdentity {
                     .get(recipient)
                     .map(|c| c.outgoing_request.account_reference)
             })
-    }
-
-    /// [`Self::prior_sent_account_reference`] when the most recent request we
-    /// sent to `recipient` is of the kind asked for, one that names a key
-    /// exchange (`contactRequestV2`) or a classical one, and `None` when it is
-    /// of the other kind.
-    ///
-    /// The rotation version of a request follows the previous request of its
-    /// own kind. A reference of the other kind was masked with another key
-    /// (the sender recovery secret for a `contactRequestV2`, the sender's
-    /// encryption key for a classical one), so it un-masks to nothing, and it
-    /// lives under the other document type's unique index, so it cannot
-    /// collide.
-    pub fn prior_sent_account_reference_of_kind(
-        &self,
-        recipient: &Identifier,
-        names_key_exchange: bool,
-    ) -> Option<u32> {
-        self.dashpay
-            .sent_contact_requests
-            .get(recipient)
-            .or_else(|| {
-                self.dashpay
-                    .established_contacts
-                    .get(recipient)
-                    .map(|c| &c.outgoing_request)
-            })
-            .filter(|request| request.names_key_exchange() == names_key_exchange)
-            .map(|request| request.account_reference)
     }
 
     /// The contact requests this identity has sent to contacts other than
@@ -239,7 +192,8 @@ impl ManagedIdentity {
             .dashpay
             .outgoing_request(&recipient_id)
             .is_some_and(|tracked| {
-                !is_same_request(&request, tracked) && predates(&request, tracked)
+                tracked.account_reference != request.account_reference
+                    && predates(&request, tracked)
             })
         {
             return Ok(SentContactRequestOutcome::Superseded);
@@ -250,7 +204,7 @@ impl ManagedIdentity {
             // Same outgoing reference → a re-ingest of a doc we already
             // track carries no new information; re-establishing would wipe
             // user metadata, so it's a no-op.
-            if is_same_request(&request, &existing.outgoing_request) {
+            if existing.outgoing_request.account_reference == request.account_reference {
                 return Ok(SentContactRequestOutcome::AlreadyTracked);
             }
             // Different outgoing reference → a rotation re-send. Advance
@@ -295,7 +249,7 @@ impl ManagedIdentity {
         // unique index. Persist BEFORE committing to memory, same as
         // the established branch and for the same retry reason.
         if let Some(existing) = self.dashpay.sent_contact_requests.get(&recipient_id) {
-            if is_same_request(&request, existing) {
+            if existing.account_reference == request.account_reference {
                 return Ok(SentContactRequestOutcome::AlreadyTracked);
             }
             let mut cs = ContactChangeSet::default();
@@ -836,77 +790,6 @@ impl ManagedIdentity {
             };
 
         Ok(rekeyed_established)
-    }
-
-    /// Give the incoming request tracked for `request.sender_id` the key exchange id
-    /// `request` names, where the tracked one is the same request (the same account
-    /// reference and `encryptedPublicKey`), names a key exchange and lacks the id: a row a
-    /// store without the column brought back, which cannot be read until the id is known.
-    /// Nothing else of the tracked request changes, so this is no rotation: no external
-    /// account is torn down and no re-key is reported.
-    ///
-    /// Persisted before it is committed to memory, as a rotation is. Returns whether the
-    /// tracked request was repaired.
-    pub(crate) fn fill_incoming_request_key_exchange_id(
-        &mut self,
-        request: &ContactRequest,
-        persister: &WalletPersister,
-    ) -> Result<bool, crate::changeset::PersistenceError> {
-        let Some(key_exchange_id) = request.key_exchange_id else {
-            return Ok(false);
-        };
-        let owner_id = self.id();
-        let sender_id = request.sender_id;
-        let lacks_the_id = |tracked: &ContactRequest| {
-            tracked.names_key_exchange()
-                && tracked.key_exchange_id.is_none()
-                && tracked.account_reference == request.account_reference
-                && tracked.encrypted_public_key == request.encrypted_public_key
-        };
-        let mut cs = ContactChangeSet::default();
-        if let Some(contact) = self
-            .dashpay
-            .established_contacts
-            .get(&sender_id)
-            .filter(|contact| lacks_the_id(&contact.incoming_request))
-        {
-            let mut updated = contact.clone();
-            updated.incoming_request.key_exchange_id = Some(key_exchange_id);
-            cs.established.insert(
-                SentContactRequestKey {
-                    owner_id,
-                    recipient_id: sender_id,
-                },
-                updated.clone(),
-            );
-            persister.store(cs.into())?;
-            self.dashpay.established_contacts.insert(sender_id, updated);
-            return Ok(true);
-        }
-        if let Some(tracked) = self
-            .dashpay
-            .incoming_contact_requests
-            .get(&sender_id)
-            .filter(|tracked| lacks_the_id(tracked))
-        {
-            let mut updated = tracked.clone();
-            updated.key_exchange_id = Some(key_exchange_id);
-            cs.incoming_requests.insert(
-                ReceivedContactRequestKey {
-                    owner_id,
-                    sender_id,
-                },
-                ContactRequestEntry {
-                    request: updated.clone(),
-                },
-            );
-            persister.store(cs.into())?;
-            self.dashpay
-                .incoming_contact_requests
-                .insert(sender_id, updated);
-            return Ok(true);
-        }
-        Ok(false)
     }
 
     /// Remove an incoming contact request.
@@ -1698,87 +1581,6 @@ mod tests {
         )
     }
 
-    /// A `contactRequestV2` restored from a store that does not keep the key exchange id
-    /// gets it from the same request fetched again: on a pending incoming request and on an
-    /// established contact's, with nothing else changed, no re-key reported and the external
-    /// account marker left as it was. A different request, one that already has the id, or a
-    /// store that fails, changes nothing.
-    #[test]
-    fn should_fill_in_the_key_exchange_id_of_a_restored_request() {
-        use crate::wallet::identity::types::dashpay::contact_request::KEY_EXCHANGE_REQUEST_KEY_INDEX;
-
-        let our_id = Identifier::from([1u8; 32]);
-        let contact_id = Identifier::from([2u8; 32]);
-        let exchange_id = Identifier::from([9u8; 32]);
-        let v2 = |key_exchange_id: Option<Identifier>| {
-            let mut request = create_contact_request(contact_id, our_id, 1001);
-            request.sender_key_index = KEY_EXCHANGE_REQUEST_KEY_INDEX;
-            request.recipient_key_index = KEY_EXCHANGE_REQUEST_KEY_INDEX;
-            request.key_exchange_id = key_exchange_id;
-            request
-        };
-        let fetched = v2(Some(exchange_id));
-
-        // Pending.
-        let mut managed = create_test_identity([1u8; 32]);
-        managed
-            .dashpay
-            .incoming_contact_requests
-            .insert(contact_id, v2(None));
-        assert!(!managed
-            .fill_incoming_request_key_exchange_id(&fetched, &failing_persister())
-            .is_ok_and(|filled| filled));
-        assert_eq!(
-            managed.dashpay.incoming_contact_requests[&contact_id].key_exchange_id, None,
-            "a failed store changes nothing in memory"
-        );
-        assert!(managed
-            .fill_incoming_request_key_exchange_id(&fetched, &noop_persister())
-            .expect("the repair persists"));
-        assert_eq!(
-            managed.dashpay.incoming_contact_requests[&contact_id],
-            fetched
-        );
-        assert!(!managed
-            .fill_incoming_request_key_exchange_id(&fetched, &noop_persister())
-            .expect("nothing to repair"));
-
-        // Established.
-        let mut managed = create_test_identity([1u8; 32]);
-        let mut established = EstablishedContact::new(
-            contact_id,
-            create_contact_request(our_id, contact_id, 1000),
-            v2(None),
-        );
-        established.external_account_reference = Some(5);
-        managed
-            .dashpay
-            .established_contacts
-            .insert(contact_id, established);
-        assert!(managed
-            .fill_incoming_request_key_exchange_id(&fetched, &noop_persister())
-            .expect("the repair persists"));
-        let contact = &managed.dashpay.established_contacts[&contact_id];
-        assert_eq!(contact.incoming_request, fetched);
-        assert_eq!(contact.external_account_reference, Some(5));
-
-        // Another request from the same sender is not this one.
-        let mut managed = create_test_identity([1u8; 32]);
-        managed
-            .dashpay
-            .incoming_contact_requests
-            .insert(contact_id, v2(None));
-        let mut other = fetched.clone();
-        other.encrypted_public_key = vec![7u8; 96];
-        assert!(!managed
-            .fill_incoming_request_key_exchange_id(&other, &noop_persister())
-            .expect("nothing to repair"));
-        assert_eq!(
-            managed.dashpay.incoming_contact_requests[&contact_id].key_exchange_id,
-            None
-        );
-    }
-
     #[test]
     fn test_add_sent_contact_request_without_reciprocal() {
         let mut managed = create_test_identity([1u8; 32]);
@@ -2564,71 +2366,6 @@ mod tests {
             managed.dashpay.rescan_triggered.contains(&contact_id),
             "duplicate ingestion must preserve the completed-rescan guard"
         );
-    }
-
-    /// A `contactRequestV2` that carries the number a classical request to the
-    /// same contact carried is a new request, not the classical one again: it is
-    /// recorded over it, pending and established alike, and only the same request
-    /// of the same kind answers as already tracked.
-    #[test]
-    fn should_record_a_contact_request_v2_with_a_classical_requests_reference() {
-        use crate::wallet::identity::types::dashpay::contact_request::KEY_EXCHANGE_REQUEST_KEY_INDEX;
-
-        let our_id = Identifier::from([1u8; 32]);
-        let contact_id = Identifier::from([2u8; 32]);
-        let p = noop_persister();
-        let classical = || {
-            let mut request = create_contact_request(our_id, contact_id, 5);
-            request.account_reference = 101;
-            request
-        };
-        let v2 = || {
-            let mut request = classical();
-            request.sender_key_index = KEY_EXCHANGE_REQUEST_KEY_INDEX;
-            request.recipient_key_index = KEY_EXCHANGE_REQUEST_KEY_INDEX;
-            request.key_exchange_id = Some(Identifier::from([9u8; 32]));
-            request.encrypted_public_key = vec![3u8; 96];
-            request
-        };
-        assert!(!is_same_request(&v2(), &classical()));
-        assert!(is_same_request(&v2(), &v2()));
-
-        for established in [false, true] {
-            let mut managed = create_test_identity([1u8; 32]);
-            if established {
-                managed
-                    .add_incoming_contact_request(create_contact_request(contact_id, our_id, 1), &p)
-                    .expect("setup persists");
-            }
-            assert_eq!(
-                managed
-                    .track_sent_contact_request(classical(), &p)
-                    .expect("no store fails"),
-                SentContactRequestOutcome::Recorded,
-                "established: {established}"
-            );
-            assert_eq!(
-                managed
-                    .track_sent_contact_request(v2(), &p)
-                    .expect("no store fails"),
-                SentContactRequestOutcome::Recorded,
-                "the V2 is recorded over the classical one, established: {established}"
-            );
-            assert!(
-                managed
-                    .dashpay()
-                    .outgoing_request(&contact_id)
-                    .is_some_and(|tracked| tracked.names_key_exchange()),
-                "established: {established}"
-            );
-            assert_eq!(
-                managed
-                    .track_sent_contact_request(v2(), &p)
-                    .expect("no store fails"),
-                SentContactRequestOutcome::AlreadyTracked,
-                "established: {established}"
-            );
-        }
     }
 
     /// The identity keeps the order of a pair's sent requests itself: a

@@ -628,40 +628,55 @@ impl MnemonicResolverCoreSigner {
         })
     }
 
-    /// The recovery key of the key exchanges `owner_id` writes to `to_user_id`
-    /// ([`platform_encryption::key_exchange_sender_recovery_key`]), from the sender
-    /// recovery secret: the 32-byte private key at `path`. The secret opens every key
-    /// exchange its identity wrote and never leaves the signer; the key returned opens the
-    /// exchanges of this one pair.
-    ///
-    /// Scoped by defense in depth: `path` MUST be the sender recovery path of an identity
-    /// on this signer's network, `m/9'/coin_type'/5'/65538'/identity_index'`, as the SDK
-    /// defines it (`dash_sdk::platform::identity_keys::sender_recovery_path`), every level
-    /// compared, the coin type included, or this errors, so the operation cannot be pointed
-    /// at a signing or encryption key or at another network's tree.
-    pub fn key_exchange_sender_recovery_key(
+    /// The sender recovery secret of the identity at `identity_index`: the 32-byte private key
+    /// at its sender recovery path, `m/9'/coin_type'/5'/65538'/identity_index'`, built by the
+    /// SDK's one definition of the path (`dash_sdk::platform::identity_keys::sender_recovery_path`)
+    /// for this signer's network. Private: the secret opens every key exchange the identity
+    /// wrote, so it is only ever used inside this signer ([`Self::key_exchange_row`],
+    /// [`Self::open_key_exchange_recovery`]).
+    fn sender_recovery_secret(
         &self,
-        path: &DerivationPath,
-        owner_id: &[u8; 32],
-        to_user_id: &[u8; 32],
+        identity_index: u32,
     ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
-        let comps: &[ChildNumber] = path.as_ref();
-        let is_recovery_path = match comps.get(4) {
-            Some(ChildNumber::Hardened(identity)) => {
-                sender_recovery_path(self.network, identity.get())
-                    .is_ok_and(|recovery| *path == recovery)
-            }
-            _ => false,
-        };
-        if !is_recovery_path {
-            return Err(MnemonicResolverSignerError::DerivationFailed(
-                "key_exchange_sender_recovery_key: path is not a sender recovery path".to_string(),
-            ));
+        let path = sender_recovery_path(self.network, identity_index)
+            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+        self.derive_priv(&path)
+    }
+
+    /// The private row of the identity at `identity_index`, whose id is `identity_id`, in the
+    /// 16 x 16 grid of key exchange buckets: the row its exchanges are written in
+    /// (`platform_encryption::key_exchange_row`), which takes the sender recovery secret, so
+    /// only this wallet computes it. The secret never leaves the signer; the row, four bits
+    /// that are public on every entry the identity writes, does.
+    pub fn key_exchange_row(
+        &self,
+        identity_index: u32,
+        identity_id: &[u8; 32],
+    ) -> Result<u8, MnemonicResolverSignerError> {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        Ok(platform_encryption::key_exchange_row(&secret, identity_id))
+    }
+
+    /// The secret of the key exchange `entry`, opened with the sender recovery secret of the
+    /// identity at `identity_index` (`platform_encryption::open_key_exchange_recovery`):
+    /// `Some` when the identity wrote it, `None` when its recovery block does not open with
+    /// this secret (another writer's entry, or another identity's). An entry of another length
+    /// or an unknown format version is an error: it is not one this build can read, which is
+    /// not the same as not being this identity's. Only the 32-byte secret of this one
+    /// exchange crosses the boundary.
+    pub fn open_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        entry: &[u8],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, MnemonicResolverSignerError> {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        match platform_encryption::open_key_exchange_recovery(entry, &secret) {
+            Ok(shared_secret) => Ok(Some(Zeroizing::new(shared_secret))),
+            Err(platform_encryption::KeyExchangeEnvelopeError::RecoveryDoesNotOpen) => Ok(None),
+            Err(e) => Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(
+                e.to_string(),
+            )),
         }
-        let secret = self.derive_priv(path)?;
-        Ok(Zeroizing::new(
-            platform_encryption::key_exchange_sender_recovery_key(&secret, owner_id, to_user_id),
-        ))
     }
 
     /// Derive the 32-byte AES key for one DIP-15 contactInfo feature
@@ -1186,17 +1201,18 @@ mod tests {
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 
-    /// The recovery key of a pair is `platform_encryption`'s, keyed by the private key at
-    /// the sender recovery path, and differs for another pair and another identity. The path
-    /// gate is what keeps the operation from being pointed at a key that does something
-    /// else: only `m/9'/coin'/5'/65538'/identity'`, the SDK's path, is answered, and not the
-    /// ECDSA identity key at slot 65538, which a wallet exports on request.
+    /// The sender recovery secret is the private key at the SDK's one sender recovery path,
+    /// `m/9'/coin'/5'/65538'/identity'`, a sub-feature of its own and no identity key slot. The
+    /// signer derives it from an identity index only, so no caller can point it at another
+    /// path. The row it gives is `platform_encryption::key_exchange_row` of that secret, and
+    /// it opens the recovery block of an entry sealed with that secret and no other: another
+    /// identity's entry is `None`, not an error.
     #[test]
-    fn key_exchange_sender_recovery_key_gates_to_the_sender_recovery_path() {
+    fn key_exchange_recovery_uses_the_sender_recovery_path_of_the_identity_index() {
         let resolver = make_resolver(english_resolve);
         let signer =
             unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
-        let (owner, contact) = ([0xAA; 32], [0xBB; 32]);
+        let identity_id = [0xAA; 32];
 
         let recovery_path = DerivationPath::from_str("m/9'/1'/5'/65538'/2'").expect("path");
         assert_eq!(
@@ -1208,52 +1224,57 @@ mod tests {
             DerivationPath::from_str("m/9'/5'/5'/65538'/2'").expect("path")
         );
         assert!(sender_recovery_path(Network::Testnet, 1 << 31).is_err());
-        let key = signer
-            .key_exchange_sender_recovery_key(&recovery_path, &owner, &contact)
-            .expect("a sender recovery path is answered");
+        assert!(signer.key_exchange_row(1 << 31, &identity_id).is_err());
+
         let secret = signer.derive_priv(&recovery_path).expect("the secret");
         assert_eq!(
-            *key,
-            platform_encryption::key_exchange_sender_recovery_key(&secret, &owner, &contact)
+            signer.key_exchange_row(2, &identity_id).expect("a row"),
+            platform_encryption::key_exchange_row(&secret, &identity_id)
         );
+        // The ECDSA identity key at slot 65538, the old path, is not the secret
+        let old_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/65538'").expect("path");
         assert_ne!(
-            *key,
-            *signer
-                .key_exchange_sender_recovery_key(&recovery_path, &owner, &owner)
-                .expect("another pair")
-        );
-        let other_identity = DerivationPath::from_str("m/9'/1'/5'/65538'/3'").expect("path");
-        assert_ne!(
-            *key,
-            *signer
-                .key_exchange_sender_recovery_key(&other_identity, &owner, &contact)
-                .expect("another identity's secret")
+            *signer.derive_priv(&old_path).expect("a key"),
+            *secret,
+            "the secret is no identity key"
         );
 
-        for bad in [
-            "m/9'/1'/5'/0'/0'/2'/1'",     // an identity key (the encryption key)
-            "m/9'/1'/5'/0'/0'/2'/65538'", // the ECDSA identity key at slot 65538, the old path
-            "m/9'/1'/5'/0'/0'/2'/65536'", // the contactInfo child
-            "m/9'/1'/5'/65538'/2'/0'",    // a child of the secret
-            "m/9'/1'/5'/65537'/2'",       // another sub-feature
-            "m/9'/1'/5'/0'/2'",           // the authentication sub-feature
-            "m/9'/1'/15'/65538'/2'",      // another feature
-            "m/9'/1'/5'/65538'/2",        // an unhardened identity level
-            "m/9'/1'/5'/65538'",          // too short
-            "m/9'/5'/5'/65538'/2'",       // mainnet's coin type on a testnet signer
-            "m/9'/1/5'/65538'/2'",        // an unhardened coin type
-            "m/9'/7'/5'/65538'/2'",       // another coin type
-            "m/9/1'/5'/65538'/2'",        // an unhardened purpose
-        ] {
-            let path = DerivationPath::from_str(bad).expect("valid path string");
-            assert!(
-                matches!(
-                    signer.key_exchange_sender_recovery_key(&path, &owner, &contact),
-                    Err(MnemonicResolverSignerError::DerivationFailed(_))
-                ),
-                "{bad} is not a sender recovery path"
-            );
-        }
+        // An entry whose recovery block is sealed with identity 2's secret opens for it and
+        // for no other identity
+        let kem_ciphertext = [0x5A; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN];
+        let shared_secret = [0x6B; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN];
+        let recovery =
+            platform_encryption::key_exchange_recovery(&secret, &kem_ciphertext, &shared_secret);
+        let header = platform_encryption::KeyExchangeHeader {
+            exchange_id: [0x01; 32],
+            initiator_id: identity_id,
+            recipient_id: [0xBB; 32],
+            initiator_key_id: 4,
+            recipient_key_id: 5,
+            bucket: 0x6C,
+        };
+        let entry = platform_encryption::seal_key_exchange_entry(
+            &header,
+            &kem_ciphertext,
+            &recovery,
+            &shared_secret,
+            &[0x7C; platform_encryption::KEY_EXCHANGE_SIGNATURE_LEN],
+        );
+        assert_eq!(
+            signer
+                .open_key_exchange_recovery(2, &entry)
+                .expect("an answer")
+                .as_deref(),
+            Some(&shared_secret)
+        );
+        assert!(signer
+            .open_key_exchange_recovery(3, &entry)
+            .expect("an answer")
+            .is_none());
+        assert!(matches!(
+            signer.open_key_exchange_recovery(2, &entry[..100]),
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_))
+        ));
 
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }

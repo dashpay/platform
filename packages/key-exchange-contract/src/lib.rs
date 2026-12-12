@@ -44,6 +44,7 @@ pub fn load_documents_schemas(platform_version: &PlatformVersion) -> Result<Valu
 #[cfg(test)]
 mod tests {
     use base58::FromBase58;
+    use serde_json::json;
 
     use super::*;
     use v1::document_types::key_exchange;
@@ -63,72 +64,23 @@ mod tests {
         assert_eq!(schema.as_object().map(|types| types.len()), Some(1));
 
         let document_type = &schema[key_exchange::NAME];
-        let properties = document_type["properties"]
-            .as_object()
-            .expect("the type has properties");
-        // Every property, at the position it is stored in.
-        let positions: Vec<(&str, u64)> = [
-            key_exchange::properties::TO_USER_ID,
-            key_exchange::properties::RECIPIENT_KEY_INDEX,
-            key_exchange::properties::KEM_CIPHERTEXT,
-            key_exchange::properties::SENDER_RECOVERY,
-        ]
-        .into_iter()
-        .map(|name| {
-            let position = properties[name]["position"]
-                .as_u64()
-                .unwrap_or_else(|| panic!("{name} has a position"));
-            (name, position)
-        })
-        .collect();
         assert_eq!(
-            positions,
-            [
-                (key_exchange::properties::TO_USER_ID, 0),
-                (key_exchange::properties::RECIPIENT_KEY_INDEX, 1),
-                (key_exchange::properties::KEM_CIPHERTEXT, 2),
-                (key_exchange::properties::SENDER_RECOVERY, 3),
-            ]
+            document_type["private"]["entrySize"],
+            key_exchange::ENTRY_SIZE
         );
-        assert_eq!(properties.len(), 4);
-
-        // The two byte arrays have one length each.
-        for (name, length) in [
-            (
-                key_exchange::properties::KEM_CIPHERTEXT,
-                key_exchange::KEM_CIPHERTEXT_LENGTH,
-            ),
-            (
-                key_exchange::properties::SENDER_RECOVERY,
-                key_exchange::SENDER_RECOVERY_LENGTH,
-            ),
-        ] {
-            assert_eq!(properties[name]["minItems"], length, "{name}");
-            assert_eq!(properties[name]["maxItems"], length, "{name}");
-        }
-
-        let indexes: Vec<&str> = document_type["indices"]
-            .as_array()
-            .expect("the type has indexes")
-            .iter()
-            .filter_map(|index| index["name"].as_str())
-            .collect();
+        assert_eq!(document_type["private"]["buckets"], key_exchange::BUCKETS);
+        assert!(document_type.get("indices").is_none());
+        assert_eq!(document_type["requiresIdentityDecryptionBoundedKey"], 2);
+        let properties = document_type["properties"].as_object().expect("properties");
+        assert_eq!(properties.len(), 1);
+        let id = &properties[key_exchange::properties::EXCHANGE_ID];
+        assert_eq!(id["position"], 0);
+        assert_eq!(id["minItems"], 32);
+        assert_eq!(id["maxItems"], 32);
         assert_eq!(
-            indexes,
-            [
-                key_exchange::indexes::BY_OWNER,
-                key_exchange::indexes::BY_RECIPIENT,
-                key_exchange::indexes::BY_PAIR,
-            ]
+            document_type["required"],
+            json!([key_exchange::properties::EXCHANGE_ID])
         );
-        // A pair may exchange again, so no index is unique.
-        assert!(document_type["indices"]
-            .as_array()
-            .expect("the type has indexes")
-            .iter()
-            .all(|index| index.get("unique").is_none()));
-
-        // An exchange is never changed or removed.
         assert_eq!(document_type["documentsMutable"], false);
         assert_eq!(document_type["canBeDeleted"], false);
     }

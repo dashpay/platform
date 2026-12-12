@@ -133,6 +133,10 @@ impl PlatformWalletInfo {
             // and drain (signer-present) sites, and restored at load via the
             // start-state path. No changeset-replay hook in apply.
             pending_contact_crypto_added: _,
+            // The key exchange book is persistence-only here too: the sync mutates each
+            // identity's book directly as it reads the buckets, and a load restores it from
+            // the store. No changeset-replay hook in apply.
+            key_exchanges: _,
             pending_contact_crypto_cleared: _,
             // Shielded deltas are owned by `ShieldedWallet` (which
             // mutates its store directly during sync / spend); the

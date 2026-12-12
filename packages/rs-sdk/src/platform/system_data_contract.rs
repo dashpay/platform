@@ -1,13 +1,10 @@
 //! Resolving a system data contract for the helpers built on one (DPNS, DashPay, moderation
 //! charters).
 
-use crate::platform::{DataContract, Fetch, Identifier, Query, QuerySettings};
+use crate::platform::{DataContract, Fetch, Identifier};
 use crate::{Error, Sdk};
-use dapi_grpc::platform::v0::GetDataContractRequest;
-use dash_context_provider::{ContextProvider, ContextProviderError};
-use dpp::data_contract::accessors::v0::DataContractV0Getters;
+use dash_context_provider::ContextProvider;
 use dpp::version::ProtocolVersion;
-use rs_dapi_client::RequestSettings;
 use std::sync::Arc;
 
 impl Sdk {
@@ -34,45 +31,6 @@ impl Sdk {
         Ok(())
     }
 
-    /// The contract `contract_id` as this SDK's context provider resolves it at the SDK's
-    /// version, refused unless it has the document type `document_type_name`: the contract a
-    /// write of that type is signed against and its confirmation verified with.
-    ///
-    /// The proof that confirms a stored document is verified with the provider's contract. A
-    /// write whose confirmation the provider cannot verify is still stored and paid for, and
-    /// the caller is told nothing it can resume from, so a caller asks this before it signs
-    /// (or takes a nonce) and builds the write against the contract it returns. A provider that
-    /// holds no such contract, or one from before the upgrade that added the type, is given
-    /// the network's first; one that does not keep a contract it is given (the default of
-    /// [`ContextProvider::register_data_contract`]) is refused with
-    /// [`ContextProviderError::DataContractFailure`]. One read of the provider when it already
-    /// resolves the type, and one network read more when it does not.
-    pub async fn require_confirmable_document_type(
-        &self,
-        contract_id: Identifier,
-        document_type_name: &str,
-    ) -> Result<Arc<DataContract>, Error> {
-        let resolved = |sdk: &Sdk| -> Result<Option<Arc<DataContract>>, Error> {
-            Ok(sdk
-                .context_provider_arc()
-                .get_data_contract(&contract_id, sdk.version())?
-                .filter(|contract| contract.document_type_for_name(document_type_name).is_ok()))
-        };
-        if let Some(contract) = resolved(self)? {
-            return Ok(contract);
-        }
-        self.refetch_system_data_contract(contract_id).await?;
-        if let Some(contract) = resolved(self)? {
-            return Ok(contract);
-        }
-        Err(ContextProviderError::DataContractFailure(format!(
-            "this SDK's context provider cannot resolve the {document_type_name} document type \
-             of contract {contract_id}, which the proof confirming the write is verified with; \
-             configure a provider that keeps the contracts it is given before writing"
-        ))
-        .into())
-    }
-
     /// The system data contract `contract_id`, from the context provider when it holds it at
     /// the SDK's protocol version, fetched and proved otherwise. `None` when the network has no
     /// such contract. A fetched contract is registered with the context provider, so the proof
@@ -96,55 +54,7 @@ impl Sdk {
         if let Some(contract) = provider.get_data_contract(&contract_id, self.version())? {
             return Ok(Some(contract));
         }
-        self.fetch_and_register_data_contract(provider, contract_id)
-            .await
-    }
-
-    /// The system data contract `contract_id` as the network holds it now: fetched and proved
-    /// whatever the context provider holds, and registered with the provider as
-    /// [`Sdk::fetch_system_data_contract`] registers one.
-    ///
-    /// For a caller that found the provider's contract to be the one an earlier protocol
-    /// version had (the limitation [`Sdk::fetch_system_data_contract`] describes) and knows
-    /// the network has replaced it. A provider keeps a held contract of a higher version, so
-    /// registering the newer one replaces the one it served.
-    pub(crate) async fn refetch_system_data_contract(
-        &self,
-        contract_id: Identifier,
-    ) -> Result<Option<Arc<DataContract>>, Error> {
-        self.fetch_and_register_data_contract(self.context_provider_arc(), contract_id)
-            .await
-    }
-
-    /// Fetches and proves the contract `contract_id` and registers it with `provider`, the
-    /// provider the SDK held when the caller started, unless the SDK's provider was replaced
-    /// meanwhile.
-    ///
-    /// The read asks for a proof whatever this SDK's ordinary proof setting: a system contract
-    /// decides what a helper builds, so it is only taken proved. An SDK built without proofs
-    /// still verifies this one answer with its context provider's quorum keys, and the call
-    /// fails when it cannot.
-    async fn fetch_and_register_data_contract(
-        &self,
-        provider: Arc<dyn ContextProvider>,
-        contract_id: Identifier,
-    ) -> Result<Option<Arc<DataContract>>, Error> {
-        // Encoded by the contract id's own query, with a proof whatever this SDK's proof
-        // setting, as the protocol gate's probe asks for one
-        let proved_request: GetDataContractRequest = contract_id.query(&QuerySettings {
-            prove: true,
-            ..self.query_settings()
-        })?;
-        let mut settings = RequestSettings::default();
-        if !self.prove() {
-            // As for the probe and `live_start_height`: an SDK that does not ask for proofs may
-            // hold a context provider that cannot give quorum keys, and the read then fails on
-            // every node, which says nothing about the nodes. Its error still propagates.
-            settings.ban_failed_address = Some(false);
-        }
-        let contract = DataContract::fetch_with_settings(self, proved_request, settings)
-            .await?
-            .map(Arc::new);
+        let contract = DataContract::fetch(self, contract_id).await?.map(Arc::new);
         // Each `set_context_provider` installs a new `Arc`, so an unchanged pointer means the
         // fetch verified with `provider`.
         if let Some(contract) = &contract {

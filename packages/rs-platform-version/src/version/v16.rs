@@ -787,69 +787,23 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     registered at genesis from this version (`create_genesis_state` v1, behind a `>= 16`
 ///     branch) and written to state by the upgrade to it (`transition_to_version_16`), without
 ///     storage flags, as every system contract is. Below this version it does not exist.
-///     - Its one document type, `keyExchange`, is written by the identity that starts: a key
-///       encapsulation to a key of the other identity (note 23). Both derive what they need
-///       from the secret it carries, so the other identity writes nothing back. A document is
-///       never replaced or deleted, so a document of another contract can refer to it for
-///       good.
-///     - `toUserId` is the other identity and `recipientKeyIndex` the id of its key. They are
-///       a reference to an identity key (`refersTo` `identityPublicKey`): the key must exist,
-///       not be disabled, have the purpose DECRYPTION and be bound to this document type
-///       (`requiresIdentityDecryptionBoundedKey` 2, any number of keys with a pointer to the
-///       newest). `toUserId` may not be the writer (`distinctFrom`). The check is one billed
-///       read of the key when the document is created.
-///     - The contract language has no requirement on a key's type, so consensus does not hold
-///       the key to ML_KEM_768_ECDH_P384: a key of another type that a decryption key may have
-///       can be bound to the type and named. It never reads `kemCiphertext` (1,137 bytes) or
-///       `senderRecovery` (60 bytes) either, only their sizes. A document whose ciphertext
-///       its recipient cannot open is the writer's loss alone.
-///     - Three indexes, none unique: the exchanges an identity started, those addressed to
-///       it, and those one identity started with one other, each in order of `$createdAt`. A
-///       pair may exchange again.
-///     - No fee number and no limit changes.
-///
-/// 26. **A DashPay contact request refers to a key exchange, `contactRequestV2`**: DashPay
-///     contract v4 (note 22) also adds a document type, a contact request encrypted under a
-///     key from a key exchange of note 25 in place of the secp256k1 key exchange of DIP-15,
-///     and closes `contactRequest` to new documents.
-///     - `contactRequestV2` has `toUserId`, `encryptedPublicKey`, `accountReference`,
-///       `encryptedAccountLabel`, `autoAcceptProof` and `encryptedShieldedAddress` as
-///       `contactRequest` has them, with the same sizes and the same four indices, and one
-///       more required property, `keyExchangeId`: the id of a `keyExchange` document between
-///       the request's writer and its `toUserId`. It has neither `senderKeyIndex` nor
-///       `recipientKeyIndex`, since the exchange names the key, and requires no bounded key.
-///     - `keyExchangeId` is a reference into the key exchange contract (`refersTo`, an
-///       `anyOf` of two `permanentDocument` operands): the document must exist, and its
-///       `$ownerId` and `toUserId` must be the request's `$ownerId` and `toUserId`, or the
-///       reverse, so either of the two may have written it and nobody else. A request that
-///       names no such exchange is refused, paid. The check is billed reads of the exchange
-///       document when the request is created.
-///     - `contactRequest` stays in the contract and takes no new document: its
-///       `creationRestrictionMode` is 2, so a create of one is refused
-///       (`DocumentCreationNotAllowedError`, 10416): check_tx refuses it unpaid, and a block
-///       that holds one anyway refuses it paid. Nothing else of the type changes: a
-///       request stored before this version reads back as it was written, nothing stored is
-///       rewritten, and the stored requests stay queryable through the same indices. They
-///       were already neither replaceable nor deletable. Before this version a
-///       `contactRequest` is created as before, the new type does not exist, and a create of
-///       it is refused unpaid, as a create of any type a contract does not have
-///       (`InvalidDocumentTypeError`, 10406).
-///     - `encryptedPublicKey`, `encryptedAccountLabel` and `encryptedShieldedAddress` are
-///       AES-256-CBC ciphertext as in `contactRequest`, under another key. In the new type
-///       they declare no `encryptedFor`, whose one scheme is the secp256k1 exchange, so
-///       consensus checks their sizes and not that a size is an IV and whole blocks
-///       (`InvalidEncryptedPropertyShapeError`, 10420, is not raised for this type).
-///     - The unique index over the sender, the recipient and the account reference is the
-///       type's own: a `contactRequestV2` to a contact does not collide with a
-///       `contactRequest` stored to the same contact, which is how an existing contact is
-///       requested again under the new encryption.
-///     - No fee number changes.
+///     - Its only type, `keyExchange`, is private. The shielded pool pays for an append of
+///       5,120-byte entries to one of 256 buckets (note 27). The schema describes one field
+///       inside the encrypted payload, a 32-byte `exchangeId`. A Batch cannot create a public
+///       exchange. There are no indexes, owners, references, replacements or deletions.
+///     - `requiresIdentityDecryptionBoundedKey` 2 lets a recipient bind decryption keys to the
+///       type and keeps a pointer to the newest. Clients check the recipient key (note 23),
+///       the sender's authentication and the contents. Consensus sees only the opaque entry,
+///       so there is no identity-key lookup on append and the ordinary private entry fee applies.
+///     - `parse_private_document` 1 reads the optional `buckets` in the contract's JSON source
+///       and in a schema written back from a typed definition. Protocol version 15 keeps
+///       generation 0, which accepts only `entrySize`.
 ///
 /// 27. **Private document types in buckets**: a private document type may spread its entries
 ///     over up to 256 stores, its buckets (`private: { "entrySize": n, "buckets": b }`,
 ///     `max_private_document_buckets`, `SYSTEM_LIMITS_V6`), so that a reader downloads only the
 ///     buckets it needs. Which bucket an entry is for is the clients' convention: the chain
-///     never reads an entry.
+///     never reads an entry. Note 26 is reserved for DashPay's contact request.
 ///     - `buckets` is an optional keyword of the typed definition of `private`, available from
 ///       this version, the first that carries definitions; a type that leaves it out has one
 ///       bucket, bucket 0. Registration refuses 0 and more than 256 (`InvalidContractStructure`)
@@ -894,7 +848,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
@@ -903,7 +857,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: a private document create of version 1 names a bucket (note 27)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22), which adds the contact request `contactRequestV2` and takes no new `contactRequest` (note 26); the key exchange contract (note 25)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22); the key exchange contract (note 25)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27)
     ..PLATFORM_V15
 };

@@ -2117,7 +2117,6 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::IdentityAlreadyExists(..)
             | PlatformWalletError::NoPrimaryIdentity
             | PlatformWalletError::InvalidIdentityData(..)
-            | PlatformWalletError::KeyExchangeUnopenable(..)
             | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. }
             | PlatformWalletError::IdentityIndexNotSet(..)
             | PlatformWalletError::IdentityDiscoveryIncomplete { .. }
@@ -2157,7 +2156,11 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::ShieldedKeyDerivation(..)
             | PlatformWalletError::ShieldedNotBound
             | PlatformWalletError::ShieldedTooManyNotes { .. }
-            | PlatformWalletError::ShieldedProtocolVersionMismatch { .. } => {
+            | PlatformWalletError::ShieldedProtocolVersionMismatch { .. }
+            // Key exchanges: no entry point writes one yet; the class
+            // (`NotSent`) and the message carry the refusal.
+            | PlatformWalletError::KeyExchangeNoShieldedFunds { .. }
+            | PlatformWalletError::KeyExchangeSendUnsupported => {
                 PlatformWalletFFIResultCode::ErrorUnknown
             }
             // Never reach this match: the two payment-class wrappers are

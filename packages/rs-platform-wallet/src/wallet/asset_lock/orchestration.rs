@@ -838,7 +838,6 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::InputSumOverflow
         | E::AddressNotFound(..)
         | E::KeyDerivation(..)
-        | E::KeyExchangeUnopenable(..)
         | E::IdentityUpdateKeysAlreadyHeld { .. }
         | E::WalletLocked
         | E::SeedMismatch { .. }
@@ -893,7 +892,9 @@ fn refuses_resume(error: &PlatformWalletError) -> bool {
         | E::TokenShieldedInsufficientBalance { .. }
         | E::TokenShieldedPoolSpendPending { .. }
         | E::ShieldedOperationInProgress
-        | E::MasternodeVotingKeyNotInWallet { .. } => false,
+        | E::MasternodeVotingKeyNotInWallet { .. }
+        | E::KeyExchangeNoShieldedFunds { .. }
+        | E::KeyExchangeSendUnsupported => false,
     }
 }
 

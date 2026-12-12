@@ -116,6 +116,12 @@ pub use invitation::{
     Invitation, InvitationClaimStatus, MAX_INVITATION_DUFFS, MAX_INVITATION_TTL_SECS,
     MIN_INVITATION_DUFFS,
 };
+// Private key exchanges: found in the key exchange contract's buckets, kept, and opened in
+// the signer.
+mod key_exchanges;
+pub use key_exchanges::{
+    KeyExchangeCryptoProvider, KeyExchangeDecapsulation, KeyExchangeSent, KeyExchangeSyncReport,
+};
 mod payment_handler;
 pub(crate) use payment_handler::DashPayPaymentHandler;
 // Re-exported for the payments unit tests, which drive the hooks
@@ -172,9 +178,8 @@ pub use contact_info::ContactInfoPublishOutcome;
 #[cfg(test)]
 pub(crate) use contact_requests::SeedCryptoProvider;
 pub use contact_requests::{
-    sender_recovery_derivation_path, AutoAcceptProofSource, ContactCryptoProvider,
-    ContactInfoOpened, ContactInfoSealed, ContactSyncReport,
-    KEY_EXCHANGE_SENDER_RECOVERY_SUBFEATURE,
+    AutoAcceptProofSource, ContactCryptoProvider, ContactInfoOpened, ContactInfoSealed,
+    ContactSyncReport,
 };
 pub use dashpay_view::DashPayView;
 pub use discovery::IdentityDiscoveryOptions;

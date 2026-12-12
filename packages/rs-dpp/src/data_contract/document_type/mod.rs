@@ -407,8 +407,8 @@ pub(crate) mod property_names {
     /// its documents are fixed-size encrypted entries of `entrySize` bytes that an anonymous
     /// transition paid from the shielded pool appends, and the chain never reads. The type
     /// declares no index and nothing else a document type promises about its documents; its
-    /// `properties` describe the plaintext. Admitted only by the native schema check of
-    /// protocol version 15, and fixed when the document type is created. See
+    /// `properties` describe the plaintext. Admitted from protocol version 15, with optional
+    /// `buckets` from version 16, and fixed when the document type is created. See
     /// `apply_private_document` in `try_from_schema::common`.
     pub const PRIVATE: &str = "private";
     /// The key of the `private` object every declaration holds: how many bytes each entry takes.

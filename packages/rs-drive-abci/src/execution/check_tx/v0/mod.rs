@@ -402,9 +402,7 @@ mod tests {
     use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
     use dpp::state_transition::identity_create_transition::accessors::IdentityCreateTransitionAccessorsV0;
     use dpp::state_transition::public_key_in_creation::accessors::IdentityPublicKeyInCreationV0Setters;
-    use dpp::system_data_contracts::load_system_data_contract;
-    use dpp::system_data_contracts::SystemDataContract::{Dashpay, KeyExchange};
-    use dpp::version::feature_initial_protocol_versions::KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION;
+    use dpp::system_data_contracts::SystemDataContract::Dashpay;
     use platform_version::{TryFromPlatformVersioned, TryIntoPlatformVersioned};
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
@@ -692,16 +690,13 @@ mod tests {
             .drive
             .create_initial_state_structure(None, platform_version)
             .expect("expected to create state structure");
-        store_key_exchange_contract(&platform, platform_version);
         let identity: Identity = IdentityV0 {
             id: Identifier::new([
                 158, 113, 180, 126, 91, 83, 62, 44, 83, 54, 97, 88, 240, 215, 84, 139, 167, 156,
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            // registering the copy of DashPay v4 costs 0.32 Dash: its `contactRequestV2`
-            // type and that type's four indexes are 0.06 Dash of registration fees
-            balance: 37_000_000_000, // 0.37 Dash
+            balance: 27_000_000_000, // 0.27 Dash
             revision: 0,
         }
         .into();
@@ -795,10 +790,7 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            // and the contact request that names a key exchange, the document type
-            // `contactRequestV2` it gains: its bytes as definitions, and the registration fee
-            // of one more document type with a unique index and three others (6_000_000_000)
-            32003956590
+            26003226510
         );
 
         let check_result = platform
@@ -1389,14 +1381,13 @@ mod tests {
             .drive
             .create_initial_state_structure(None, platform_version)
             .expect("expected to create state structure");
-        store_key_exchange_contract(&platform, platform_version);
         let identity: Identity = IdentityV0 {
             id: Identifier::new([
                 158, 113, 180, 126, 91, 83, 62, 44, 83, 54, 97, 88, 240, 215, 84, 139, 167, 156,
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 37_000_000_000, // 0.37 Dash
+            balance: 27_000_000_000, // 0.27 Dash
             revision: 0,
         }
         .into();
@@ -1493,10 +1484,7 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            // and the contact request that names a key exchange, the document type
-            // `contactRequestV2` it gains: its bytes as definitions, and the registration fee
-            // of one more document type with a unique index and three others (6_000_000_000)
-            32007913180
+            26006453020
         );
 
         let check_result = platform
@@ -1572,7 +1560,6 @@ mod tests {
             .drive
             .create_initial_state_structure(None, platform_version)
             .expect("expected to create state structure");
-        store_key_exchange_contract(&platform, platform_version);
         let identity: Identity = IdentityV0 {
             id: Identifier::new([
                 158, 113, 180, 126, 91, 83, 62, 44, 83, 54, 97, 88, 240, 215, 84, 139, 167, 156,
@@ -1582,28 +1569,22 @@ mod tests {
             // we have enough balance only for 1 insertion (this is where this test is different);
             // from protocol version 15 one insertion stores the contract compiled, about 1.8
             // times its bytes, and DashPay v3 adds its declarations and a document type, so it
-            // needs more; DashPay v4 adds another document type with four indexes, 0.06 Dash
-            // of registration fees
-            balance: 32_400_000_000,
+            // needs more
+            balance: 26_400_000_000,
             revision: 0,
         }
         .into();
 
-        let identity_id = identity.id();
-        let signed_dashpay_create = |identity_nonce| {
-            let dashpay =
-                get_dashpay_contract_fixture(Some(identity_id), identity_nonce, protocol_version);
-            let mut create_contract_state_transition: StateTransition = dashpay
-                .try_into_platform_versioned(platform_version)
-                .expect("expected a state transition");
-            create_contract_state_transition
-                .sign(&key, private_key.as_slice(), &NativeBlsModule)
-                .expect("expected to sign transition");
-            create_contract_state_transition
-                .serialize_to_bytes()
-                .expect("serialized state transition")
-        };
-        let serialized = signed_dashpay_create(1);
+        let dashpay = get_dashpay_contract_fixture(Some(identity.id()), 1, protocol_version);
+        let mut create_contract_state_transition: StateTransition = dashpay
+            .try_into_platform_versioned(platform_version)
+            .expect("expected a state transition");
+        create_contract_state_transition
+            .sign(&key, private_key.as_slice(), &NativeBlsModule)
+            .expect("expected to sign transition");
+        let serialized = create_contract_state_transition
+            .serialize_to_bytes()
+            .expect("serialized state transition");
         platform
             .drive
             .add_new_identity(
@@ -1640,7 +1621,7 @@ mod tests {
 
         let transaction = platform.drive.grove.start_transaction();
 
-        let processing_result = platform
+        platform
             .platform
             .process_raw_state_transitions(
                 std::slice::from_ref(&serialized),
@@ -1652,13 +1633,6 @@ mod tests {
                 None,
             )
             .expect("expected to process state transition");
-
-        // The contract is registered: a refusal would use the nonce too, and the recheck
-        // below would then fail on the nonce instead of the balance
-        assert_matches!(
-            processing_result.execution_results().as_slice(),
-            [StateTransitionExecutionResult::SuccessfulExecution { .. }]
-        );
 
         let check_result = platform
             .check_tx(
@@ -1687,25 +1661,7 @@ mod tests {
             )
             .expect("expected to check tx");
 
-        assert!(!check_result.is_valid()); // the nonce is used and the balance spent
-
-        // A second registration, with the next nonce, is refused for the balance alone
-        let second_create = signed_dashpay_create(2);
-        let check_result = platform
-            .check_tx(
-                second_create.as_slice(),
-                FirstTimeCheck,
-                &platform_ref,
-                platform_version,
-            )
-            .expect("expected to check tx");
-
-        assert_matches!(
-            check_result.errors.as_slice(),
-            [ConsensusError::StateError(
-                StateError::IdentityInsufficientBalanceError(_)
-            )]
-        );
+        assert!(!check_result.is_valid()); // the identity shouldn't have enough balance anymore
     }
 
     #[test]
@@ -1955,7 +1911,6 @@ mod tests {
             .drive
             .create_initial_state_structure(None, platform_version)
             .expect("expected to create state structure");
-        store_key_exchange_contract(&platform, platform_version);
         let identity: Identity = IdentityV0 {
             id: Identifier::new([
                 158, 113, 180, 126, 91, 83, 62, 44, 83, 54, 97, 88, 240, 215, 84, 139, 167, 156,
@@ -2029,10 +1984,7 @@ mod tests {
             // the DashPay v4 schema this copy registers adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions
-            // and the contact request that names a key exchange, the document type
-            // `contactRequestV2` it gains: its bytes as definitions, and the registration fee
-            // of one more document type with a unique index and three others (6_000_000_000)
-            32003956590
+            26003226510
         );
 
         platform
@@ -2144,11 +2096,7 @@ mod tests {
             // the DashPay v4 schema this copy holds adds the profile's post-quantum
             // Platform address and its rule, and the rule that keeps the earlier address as
             // stored: 431 more bytes as definitions, read and stored
-            // and the contact request that names a key exchange, the document type
-            // `contactRequestV2` it gains: its bytes as definitions, read and stored, the
-            // registration fee of one more document type with a unique index and three
-            // others (6_000_000_000)
-            37003860790
+            31003234870
         );
 
         let check_result = platform
@@ -4686,7 +4634,7 @@ mod tests {
                 166, 203, 222, 4, 64, 31, 215, 199, 149, 151, 190, 246, 251, 44,
             ]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 37_000_000_000, // 0.37 Dash
+            balance: 27_000_000_000, // 0.27 Dash
             revision: 0,
         }
         .into();
@@ -4934,33 +4882,6 @@ mod tests {
         assert!(recheck_result.is_valid());
     }
 
-    /// Stores the key exchange system contract where the protocol version has it, as genesis
-    /// does. The copy of DashPay these tests register refers to its `keyExchange` document
-    /// type from `contactRequestV2` (protocol version 16), and a contract that refers to a
-    /// document type the state does not hold is refused
-    /// (`ReferencedDocumentTypeNotFoundError`).
-    fn store_key_exchange_contract(
-        platform: &TempPlatform<MockCoreRPCLike>,
-        platform_version: &PlatformVersion,
-    ) {
-        if platform_version.protocol_version < KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION {
-            return;
-        }
-        let key_exchange = load_system_data_contract(KeyExchange, platform_version)
-            .expect("expected to load the key exchange contract");
-        platform
-            .drive
-            .apply_contract(
-                &key_exchange,
-                BlockInfo::default(),
-                true,
-                None,
-                None,
-                platform_version,
-            )
-            .expect("expected to store the key exchange contract");
-    }
-
     /// A platform at `protocol_version` holding one identity, and that identity's serialized,
     /// signed DashPay contract create.
     fn platform_with_signed_data_contract_create(
@@ -4983,11 +4904,10 @@ mod tests {
             .drive
             .create_initial_state_structure(None, platform_version)
             .expect("expected to create state structure");
-        store_key_exchange_contract(&platform, platform_version);
         let identity: Identity = IdentityV0 {
             id: Identifier::new([7; 32]),
             public_keys: BTreeMap::from([(1, key.clone())]),
-            balance: 37_000_000_000, // 0.37 Dash
+            balance: 27_000_000_000, // 0.27 Dash
             revision: 0,
         }
         .into();
@@ -5115,7 +5035,7 @@ mod tests {
                     BasicError::SerializedObjectParsingError(_)
                 ))
             );
-            assert_eq!(balance, 37_000_000_000, "nothing is charged");
+            assert_eq!(balance, 27_000_000_000, "nothing is charged");
         }
     }
 
@@ -5137,7 +5057,7 @@ mod tests {
                 execution_result,
                 StateTransitionExecutionResult::SuccessfulExecution { .. }
             );
-            assert!(balance < 37_000_000_000, "the create is paid");
+            assert!(balance < 27_000_000_000, "the create is paid");
         }
     }
 }

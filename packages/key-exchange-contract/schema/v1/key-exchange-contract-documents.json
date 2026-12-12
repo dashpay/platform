@@ -1,98 +1,27 @@
 {
   "keyExchange": {
     "type": "object",
+    "description": "A private exchange of one secret between two identities",
+    "private": {
+      "entrySize": 5120,
+      "buckets": 256
+    },
     "documentsMutable": false,
     "canBeDeleted": false,
     "requiresIdentityDecryptionBoundedKey": 2,
-    "indices": [
-      {
-        "name": "ownerIdCreatedAt",
-        "properties": [
-          {
-            "$ownerId": "asc"
-          },
-          {
-            "$createdAt": "asc"
-          }
-        ]
-      },
-      {
-        "name": "toUserIdCreatedAt",
-        "properties": [
-          {
-            "toUserId": "asc"
-          },
-          {
-            "$createdAt": "asc"
-          }
-        ]
-      },
-      {
-        "name": "ownerIdToUserIdCreatedAt",
-        "properties": [
-          {
-            "$ownerId": "asc"
-          },
-          {
-            "toUserId": "asc"
-          },
-          {
-            "$createdAt": "asc"
-          }
-        ]
-      }
-    ],
     "properties": {
-      "toUserId": {
+      "exchangeId": {
         "type": "array",
         "byteArray": true,
         "minItems": 32,
         "maxItems": 32,
-        "contentMediaType": "application/x.dash.dpp.identifier",
-        "distinctFrom": "$ownerId",
-        "refersTo": {
-          "type": "identityPublicKey",
-          "keyIdProperty": "recipientKeyIndex",
-          "keyRequirements": {
-            "purpose": "decryption",
-            "boundTo": "keyExchange"
-          }
-        },
-        "description": "The other identity",
+        "description": "A fresh random identifier inside the encrypted exchange",
         "position": 0
-      },
-      "recipientKeyIndex": {
-        "type": "integer",
-        "minimum": 0,
-        "maximum": 4294967295,
-        "description": "The recipient's key the ciphertext is for",
-        "position": 1
-      },
-      "kemCiphertext": {
-        "type": "array",
-        "byteArray": true,
-        "minItems": 1137,
-        "maxItems": 1137,
-        "description": "ML-KEM-768 with ECDH P-384 ciphertext",
-        "position": 2
-      },
-      "senderRecovery": {
-        "type": "array",
-        "byteArray": true,
-        "minItems": 60,
-        "maxItems": 60,
-        "description": "The secret encrypted to the sender",
-        "position": 3
       }
     },
     "required": [
-      "$createdAt",
-      "toUserId",
-      "recipientKeyIndex",
-      "kemCiphertext",
-      "senderRecovery"
+      "exchangeId"
     ],
-    "additionalProperties": false,
-    "description": "One secret shared by two identities"
+    "additionalProperties": false
   }
 }

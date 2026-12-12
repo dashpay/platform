@@ -1181,56 +1181,6 @@ async fn should_ban_no_node_for_a_probe_an_sdk_without_proofs_cannot_verify() {
     }
 }
 
-/// A system contract is read with a proof whatever the SDK's proof setting
-/// (`fetch_system_data_contract`, as DashPay's contact requests read DashPay). An SDK that does
-/// not ask for proofs may have a context provider that gives no quorum keys: that read then
-/// fails on every node, which says nothing about the nodes, so it fails with its error and
-/// bans no node. An SDK that asks for proofs bans a node whose answer it cannot verify, as for
-/// any proved request.
-#[tokio::test]
-async fn should_ban_no_node_for_a_proved_system_contract_read_an_sdk_without_proofs_cannot_verify()
-{
-    for proofs in [false, true] {
-        let sdk = sdk_with_provider(V14, false, V14, proofs, NoQuorumKeys);
-        let contract_id = Identifier::new([7; 32]);
-        let request: GetDataContractRequest = contract_id
-            .query(&QuerySettings {
-                prove: true,
-                ..sdk.query_settings()
-            })
-            .unwrap();
-        let response = GetDataContractResponse {
-            version: Some(get_data_contract_response::Version::V0(
-                get_data_contract_response::GetDataContractResponseV0 {
-                    result: Some(
-                        get_data_contract_response::get_data_contract_response_v0::Result::Proof(
-                            Proof::default(),
-                        ),
-                    ),
-                    metadata: Some(ResponseMetadata {
-                        protocol_version: V14,
-                        ..Default::default()
-                    }),
-                },
-            )),
-        };
-        answer(&sdk, &request, Ok(response)).await;
-
-        let result = sdk.fetch_system_data_contract(contract_id).await;
-
-        assert!(result.is_err(), "proofs {proofs}: {result:?}");
-        assert!(
-            sent(&sdk, &request).await >= 1,
-            "proofs {proofs}: the read was sent"
-        );
-        assert_eq!(
-            sdk.address_list().is_banned(&node()),
-            proofs,
-            "proofs {proofs}: {result:?}"
-        );
-    }
-}
-
 /// When the network's version cannot be learned, the refusal says why.
 #[tokio::test]
 async fn should_refuse_with_the_cause_when_the_network_version_cannot_be_learned() {

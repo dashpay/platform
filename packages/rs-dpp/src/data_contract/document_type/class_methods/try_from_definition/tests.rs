@@ -925,6 +925,24 @@ fn should_refuse_a_private_type_of_no_buckets_or_more_than_the_limit() {
     }
 }
 
+/// A system contract starts as a schema. Its private stores must survive the same
+/// round trip through a typed definition as those of a user contract.
+#[test]
+fn should_read_private_buckets_from_a_schema_as_from_its_definition() {
+    let latest = PlatformVersion::latest();
+    for count in [None, Some(1), Some(16), Some(256)] {
+        let schema = private_note_schema(count);
+        let parsed = from_schema(&schema, latest).expect("valid schema");
+        let definition =
+            DocumentTypeDefinition::try_from_schema(&schema, latest).expect("definition");
+        let typed = from_definition(&definition, latest).expect("valid definition");
+        assert_eq!(private_buckets_of(&parsed), private_buckets_of(&typed));
+    }
+    for count in [0, 257, 65537] {
+        from_schema(&private_note_schema(Some(count)), latest).expect_err("invalid bucket count");
+    }
+}
+
 /// Buckets exist from protocol version 16: a protocol version 15 schema declaring them is
 /// refused, as one declaring any other key beside `entrySize` is, and one without them
 /// registers as before.

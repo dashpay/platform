@@ -19,7 +19,8 @@
 //! the list, as the native document validator compares them. A document schema may
 //! declare `private` (`{ "entrySize": n }`, an integer from 1 and no other key), which the
 //! meta-schema refused as an unknown key: a private document type, read by
-//! `parse_private_document` 0. Every version selecting this check parses the key (a test over
+//! `parse_private_document` 0. Generation 1 also permits `buckets` from protocol version 16.
+//! Every version selecting this check parses the key (a test over
 //! the version tables holds them to it), so a type is never registered public with a schema
 //! saying it is private. And no object of a document schema as sent, at its root or below
 //! it, or of the contract's `$defs`, names a key twice ([`refuse_a_repeated_doctype_key`]),
@@ -495,6 +496,8 @@ struct Checker<'a> {
     /// Whether a `type` may name the integer type a value is stored as, `u8` to `i64`
     /// (`integer_type_names`, from protocol version 16).
     integer_type_names: bool,
+    /// Only generation 1 of the private keyword admits `buckets` in a schema.
+    private_buckets: bool,
 }
 
 type Checked = Result<(), ProtocolError>;
@@ -517,6 +520,13 @@ impl Checker<'_> {
                     .max_document_type_requirement_condition_text_length,
             ),
             integer_type_names,
+            private_buckets: platform_version
+                .dpp
+                .contract_versions
+                .document_type_versions
+                .schema
+                .parse_private_document
+                == Some(1),
         })
     }
 
@@ -543,6 +553,7 @@ impl Checker<'_> {
             max_index_property_name_bytes: self.max_index_property_name_bytes,
             max_requirement_condition_text_length: self.max_requirement_condition_text_length,
             integer_type_names: self.integer_type_names,
+            private_buckets: self.private_buckets,
         })
     }
 

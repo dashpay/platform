@@ -202,55 +202,6 @@ pub fn validate_contact_request(
     validation
 }
 
-/// Validate the key of `identity` a key exchange was written to: the key its
-/// `recipientKeyIndex` names, which opens its ciphertext. What a wallet checks before it
-/// opens an exchange another identity wrote to it, as it does when it reads a contact request
-/// that names the exchange (a `contactRequestV2` document, protocol version 16).
-///
-/// - the key exists on the identity (an absent key is retryable: identities gain keys),
-/// - its type is `ML_KEM_768_ECDH_P384` (a hard error: no other type opens the ciphertext,
-///   and consensus does not check the type).
-///
-/// Whether the key is disabled is not read. Consensus refuses an exchange to a disabled key
-/// when it is written, so a stored exchange was written to an enabled key, and what it keyed
-/// stays readable whenever the key was disabled since: a wallet restored after its owner
-/// rotated the key reads the requests confirmed before. A disabled key is reported as a
-/// warning. Only a new write checks the key's current state
-/// (`KeyExchange::is_usable_for_new_documents_in`).
-///
-/// Its purpose and its bounds are not checked either: consensus stores an exchange only to a
-/// DECRYPTION key bound to the `keyExchange` document type.
-pub(crate) fn validate_key_exchange_key(
-    identity: &Identity,
-    key_index: u32,
-) -> ContactRequestValidation {
-    let mut validation = ContactRequestValidation::new();
-    match identity.get_public_key_by_id(key_index) {
-        Some(key) => {
-            if key.key_type() != KeyType::ML_KEM_768_ECDH_P384 {
-                validation.add_error(format!(
-                    "Key {key_index} has type {:?}, but a key exchange is written to an \
-                     ML_KEM_768_ECDH_P384 key",
-                    key.key_type(),
-                ));
-            }
-            if let Some(disabled_at) = key.disabled_at() {
-                validation.add_warning(format!(
-                    "Key {key_index} has been disabled (at timestamp {disabled_at}) since the \
-                     key exchange was written: read as history",
-                ));
-            }
-        }
-        None => {
-            validation.add_absent_key_error(format!(
-                "Key index {key_index} was not found on identity {}",
-                identity.id(),
-            ));
-        }
-    }
-    validation
-}
-
 /// The sender half of [`validate_contact_request`] — the checks that need the
 /// **counterparty's** identity.
 ///
@@ -486,60 +437,6 @@ mod tests {
             balance: 0,
             revision: 0,
         })
-    }
-
-    /// The key a key exchange was written to is an `ML_KEM_768_ECDH_P384` key, whatever
-    /// its purpose: consensus holds the purpose, and the private key opens the ciphertext.
-    #[test]
-    fn should_accept_an_enabled_ml_kem_key_for_a_key_exchange() {
-        for purpose in [Purpose::DECRYPTION, Purpose::ENCRYPTION] {
-            let identity = make_identity(vec![make_key(8, KeyType::ML_KEM_768_ECDH_P384, purpose)]);
-            let result = validate_key_exchange_key(&identity, 8);
-            assert!(result.is_valid, "errors: {:?}", result.errors);
-        }
-    }
-
-    /// A key of another type cannot open the ciphertext: permanent. A key the identity does
-    /// not have yet is not, since identities gain keys.
-    #[test]
-    fn should_refuse_a_key_exchange_written_to_a_key_that_cannot_open_it() {
-        let classical = make_identity(vec![make_key(
-            8,
-            KeyType::ECDSA_SECP256K1,
-            Purpose::DECRYPTION,
-        )]);
-        let wrong_type = validate_key_exchange_key(&classical, 8);
-        assert!(!wrong_type.is_valid);
-        assert!(wrong_type.is_permanent());
-        assert!(!wrong_type.is_purpose_only());
-
-        let ml_kem = make_identity(vec![make_key(
-            8,
-            KeyType::ML_KEM_768_ECDH_P384,
-            Purpose::DECRYPTION,
-        )]);
-        let absent = validate_key_exchange_key(&ml_kem, 9);
-        assert!(!absent.is_valid);
-        assert!(
-            !absent.is_permanent(),
-            "a key the identity may still gain is retried"
-        );
-    }
-
-    /// A stored exchange was written to an enabled key (consensus refuses one to a disabled
-    /// key), so a key disabled since, at any time, even in the block that stored the
-    /// exchange, still opens it: a wallet restored after its owner rotated the key reads the
-    /// requests confirmed before, with a warning.
-    #[test]
-    fn should_read_a_key_exchange_whose_key_was_disabled_since() {
-        let mut disabled_key = make_key(8, KeyType::ML_KEM_768_ECDH_P384, Purpose::DECRYPTION);
-        if let IdentityPublicKey::V0(key) = &mut disabled_key {
-            key.disabled_at = Some(1_700_000_000_000);
-        }
-        let identity = make_identity(vec![disabled_key]);
-        let result = validate_key_exchange_key(&identity, 8);
-        assert!(result.is_valid, "{:?}", result.errors);
-        assert_eq!(result.warnings.len(), 1);
     }
 
     #[test]

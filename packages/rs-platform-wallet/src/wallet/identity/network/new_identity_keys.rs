@@ -34,6 +34,7 @@ use key_wallet::Network;
 use zeroize::Zeroizing;
 
 use crate::error::PlatformWalletError;
+use crate::util::now_ms;
 use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::crypto::{identity_key_derivation, takes_a_derivation_breadcrumb};
 
@@ -61,17 +62,25 @@ const DASHPAY_KEYS_DOCUMENT_TYPE: &str = "contactRequest";
 /// DECRYPTION key of MEDIUM security level, bound to that contract's `keyExchange` documents,
 /// derived in the hardened tree at the slot of its key id ([`identity_key_derivation_path`]).
 ///
-/// It is the key another identity writes a key exchange to, which a DashPay contact request
-/// then names. Only an identity that wants to be reached first needs it: an identity without
-/// it still writes exchanges to others and answers over an exchange it wrote, and nobody can
-/// write one to it. An identity adds it with an identity update once it exists: an identity
-/// create takes at most six keys (`max_public_keys_in_creation`), which a new identity's four
-/// keys and the DashPay pair fill. [`IdentityWallet::key_exchange_key_slot`] picks `key_id` for
-/// an identity of the wallet and [`IdentityWallet::key_exchange_key_at`] derives the key there.
+/// It is the key another identity encapsulates a key exchange to: a private entry of the key
+/// exchange contract, whose sender the recipient learns only by opening it. Only an identity
+/// that wants to be written a new exchange needs it. Without it, an identity still opens the
+/// exchanges it wrote, through its recovery secret, and nobody can write one to it. Writing an
+/// exchange takes the writer's `ML_DSA_65_ECDSA_P384` signing key instead, not this one.
 ///
-/// The wallet opens an exchange with the key at the slot of the id the exchange names
-/// (`ContactCryptoProvider::key_exchange_shared_secret`), so the key must be registered
+/// An identity adds it with an identity update once it exists: an identity create takes at
+/// most six keys (`max_public_keys_in_creation`), which a new identity's four keys and the
+/// DashPay pair fill. [`IdentityWallet::key_exchange_key_slot`] picks `key_id` for an identity
+/// of the wallet and [`IdentityWallet::key_exchange_key_at`] derives the key there.
+///
+/// The wallet opens an exchange with the key at the slot of the key id its envelope names
+/// (`KeyExchangeCryptoProvider::key_exchange_decapsulate`), so the key must be registered
 /// under the `key_id` it was derived for.
+///
+/// The writer's signing key, an `ML_DSA_65_ECDSA_P384` (type 11) AUTHENTICATION key of HIGH
+/// or CRITICAL level, is provisioned here too once it is decided how a new identity gets it:
+/// as one of its base keys at creation, or added by an identity update like this one. Until
+/// then the wallet neither derives nor counts it.
 pub fn key_exchange_key(
     seed: &[u8; 64],
     network: Network,
@@ -108,8 +117,8 @@ fn key_exchange_public_key(key_id: KeyID, data: Vec<u8>) -> IdentityPublicKey {
 }
 
 /// Whether a network at protocol version `network_version` has the key exchange contract, read
-/// from that version's system contracts: where it does, an identity that wants to be reached
-/// first adds [`key_exchange_key`].
+/// from that version's system contracts: where it does, an identity that wants to be written
+/// key exchanges adds [`key_exchange_key`].
 fn network_has_key_exchanges_at(network_version: u32) -> Result<bool, PlatformWalletError> {
     let platform_version = PlatformVersion::get(network_version).map_err(|_| {
         PlatformWalletError::NetworkProtocolVersionUnsupported {
@@ -580,7 +589,7 @@ impl IdentityWallet {
     /// Where the identity `identity_id` of this wallet adds the key a key exchange is written
     /// to ([`key_exchange_key`]), `None` when it does not: the network has no key exchanges
     /// at the protocol version it proves now, or the identity, as the network holds it now,
-    /// already holds an enabled key an exchange can be written to (the SDK's
+    /// already holds a key an exchange can be written to, in force now (the SDK's
     /// `key_exchange_recipient_keys`). Reads no seed.
     ///
     /// The identity is read from the network and folded into the wallet's cache
@@ -632,7 +641,12 @@ impl IdentityWallet {
             .refresh_identity(identity_id)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        if key_exchange_recipient_keys(&identity).next().is_some() {
+        // Judged at this device's clock: a provisioning decision, not a check of an entry,
+        // which the SDK judges at the entry's proved append time instead
+        if key_exchange_recipient_keys(&identity, now_ms())
+            .next()
+            .is_some()
+        {
             return Ok(None);
         }
         let identity_index = identity_index.ok_or_else(|| {
@@ -734,9 +748,8 @@ impl IdentityWallet {
 
     /// Whether the identity `identity_id` of this wallet has yet to add the key a key exchange
     /// is written to: [`Self::key_exchange_key_slot`] gives a slot. Until it adds one with an
-    /// identity update, no identity can send it a first contact request there. It can still
-    /// send one, and answer over a key exchange it wrote. Errors as
-    /// [`Self::key_exchange_key_slot`] does.
+    /// identity update, no identity can write a key exchange to it there. Opening the
+    /// exchanges it wrote needs no such key. Errors as [`Self::key_exchange_key_slot`] does.
     pub async fn identity_needs_key_exchange_key(
         &self,
         identity_id: &Identifier,
@@ -1537,7 +1550,7 @@ mod tests {
             revision: 0,
         });
         assert_eq!(
-            dash_sdk::platform::key_exchange::key_exchange_recipient_keys(&holder)
+            dash_sdk::platform::key_exchange::key_exchange_recipient_keys(&holder, 0)
                 .map(|key| key.id())
                 .collect::<Vec<_>>(),
             vec![key_id]

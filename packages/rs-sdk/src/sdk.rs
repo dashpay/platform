@@ -5,7 +5,6 @@ use crate::internal_cache::NonceCache;
 use crate::mock::MockResponse;
 #[cfg(feature = "mocks")]
 use crate::mock::{provider::GrpcContextProvider, MockDashPlatformSdk};
-use crate::platform::dashpay::DashpayContactRequestV2Absence;
 use crate::platform::emergency_switches::LastSwitchesRead;
 use crate::platform::transition::put_settings::PutSettings;
 use crate::platform::types::epoch::resolve_current_epoch;
@@ -348,10 +347,6 @@ pub struct Sdk {
     /// clones.
     pub(crate) last_switches_read: Arc<LastSwitchesRead>,
 
-    /// When this SDK last read the network's DashPay and found no `contactRequestV2`, kept
-    /// for the polling of that type. Shared between clones.
-    pub(crate) dashpay_contact_request_v2_absence: Arc<DashpayContactRequestV2Absence>,
-
     /// Context provider used by the SDK. All clones share it, so
     /// [`Sdk::set_context_provider`] on any clone replaces it for every one.
     context_provider: Arc<ArcSwap<Arc<dyn ContextProvider>>>,
@@ -421,9 +416,6 @@ impl Clone for Sdk {
             proofs: self.proofs,
             nonce_cache: Arc::clone(&self.nonce_cache),
             last_switches_read: Arc::clone(&self.last_switches_read),
-            dashpay_contact_request_v2_absence: Arc::clone(
-                &self.dashpay_contact_request_v2_absence,
-            ),
             context_provider: Arc::clone(&self.context_provider),
             cancel_token: self.cancel_token.clone(),
             protocol_version: Arc::clone(&self.protocol_version),
@@ -1996,7 +1988,6 @@ impl SdkBuilder {
                     cancel_token: self.cancel_token,
                     nonce_cache: Default::default(),
                     last_switches_read: Arc::default(),
-                    dashpay_contact_request_v2_absence: Arc::default(),
                     // Seed atomic with the initial version; whether the version is
                     // pinned is controlled separately by `version_pinned`.
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
@@ -2049,7 +2040,6 @@ impl SdkBuilder {
                     proofs:self.proofs,
                     nonce_cache: Default::default(),
                     last_switches_read: Arc::default(),
-                    dashpay_contact_request_v2_absence: Arc::default(),
                     protocol_version: Arc::new(atomic::AtomicU32::new(initial_version.protocol_version)),
                     version_pinned: self.version_pinned,
                     verified_protocol_version: Arc::new(atomic::AtomicU32::new(0)),

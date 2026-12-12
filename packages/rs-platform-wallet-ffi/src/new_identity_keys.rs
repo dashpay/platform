@@ -19,7 +19,7 @@
 //! The first two return [`NewIdentityKeysFFI`], released with
 //! [`platform_wallet_new_identity_keys_free`], which wipes the private keys.
 //!
-//! An identity that wants to be reached first adds one more key after it exists, by an
+//! An identity that wants to be written key exchanges adds one more key after it exists, by an
 //! identity update: [`platform_wallet_identity_needs_key_exchange_key`] says whether it lacks
 //! it, and [`platform_wallet_key_exchange_key`] gives it, at the key id the wallet picks, with
 //! its contract bounds, in a [`KeyExchangeKeyFFI`] released with
@@ -672,7 +672,7 @@ impl KeyExchangeKeyFFI {
 /// that a key exchange can be written to it (`keyExchange` documents of the key exchange system
 /// contract, protocol version 16): an `ML_KEM_768_ECDH_P384` DECRYPTION key of MEDIUM security
 /// level, bound to that contract's `keyExchange` documents. Another identity writes a key
-/// exchange to it, which a DashPay contact request then names. The host adds it with an
+/// exchange to it, a private entry of that contract. The host adds it with an
 /// identity update: an identity create cannot carry it, as a new identity's keys and the
 /// DashPay pair already fill the six keys a create takes.
 ///
@@ -780,8 +780,8 @@ pub unsafe extern "C" fn platform_wallet_key_exchange_key_free(key: *mut KeyExch
 /// (`IdentityWallet::identity_needs_key_exchange_key`): the network proves a protocol version
 /// with key exchanges and the identity, as the wallet holds it, has no enabled
 /// `ML_KEM_768_ECDH_P384` DECRYPTION key bound to the `keyExchange` document type. Until it
-/// adds [`platform_wallet_key_exchange_key`] with an identity update, no identity can send it
-/// a first contact request there; it can still send one itself. Written to `out_needs` on
+/// adds [`platform_wallet_key_exchange_key`] with an identity update, no identity can write a
+/// key exchange to it there; opening the exchanges it wrote needs no such key. Written to `out_needs` on
 /// success; `false` where the network has no key exchanges. Reads no seed.
 ///
 /// Errors: `ErrorNullPointer` for a null pointer; `NotFound` for an unknown wallet handle;
@@ -916,8 +916,7 @@ mod tests {
         if let Some(version) = network_version {
             sdk.mock_verified_protocol_version(version)
                 .expect("a mock SDK");
-            // The network's DashPay, which says whether a contact request there names a
-            // key exchange.
+            // The network's DashPay of that version, for the wallet's DashPay reads.
             let dashpay = dpp::system_data_contracts::load_system_data_contract(
                 dpp::data_contracts::SystemDataContract::Dashpay,
                 PlatformVersion::get(version).expect("a known version"),
