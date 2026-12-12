@@ -1,7 +1,7 @@
 use crate::drive::document::paths::contract_document_type_path;
 use crate::drive::document::private_document_store::{
-    private_document_entries_page_limit, private_document_of, PrivateDocumentEntries,
-    PrivateDocumentEntry, PRIVATE_DOCUMENT_STORE_KEY,
+    ensure_private_document_bucket, private_document_entries_page_limit, private_document_of,
+    private_document_store_key, PrivateDocumentEntries, PrivateDocumentEntry,
 };
 use crate::drive::Drive;
 use crate::error::drive::DriveError;
@@ -16,15 +16,18 @@ impl Drive {
         &self,
         contract_id: [u8; 32],
         document_type: DocumentTypeRef,
+        bucket: u16,
         start_position: u64,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<PrivateDocumentEntries, Error> {
         let private_document = private_document_of(document_type)?;
+        ensure_private_document_bucket(private_document, document_type.name(), bucket)?;
         let type_path = contract_document_type_path(&contract_id, document_type.name());
         let chunk_power = self.committed_private_document_store_chunk_power(
             type_path,
             document_type.name(),
+            bucket,
             transaction,
             platform_version,
         )?;
@@ -33,7 +36,7 @@ impl Drive {
             .grove
             .private_document_store_get_range(
                 type_path.as_slice(),
-                &[PRIVATE_DOCUMENT_STORE_KEY],
+                &[private_document_store_key(bucket)?],
                 start_position,
                 limit,
                 transaction,

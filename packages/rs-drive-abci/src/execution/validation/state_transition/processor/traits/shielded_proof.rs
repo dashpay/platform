@@ -34,7 +34,7 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 };
 use dpp::shielded::{
     compute_platform_sighash, compute_private_document_create_from_shielded_pool_fee,
-    private_document_create_from_shielded_pool_extra_sighash_data, shield_extra_sighash_data, shield_from_identity_extra_sighash_data, TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE, TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE, compute_token_purchase_from_shielded_pool_fee, compute_token_shielded_transfer_with_shielded_fee_fee, compute_token_unshield_with_shielded_fee_fee, document_token_payment_extra_sighash_data, token_burn_from_pool_extra_sighash_data, token_pool_fee_bundle_extra_sighash_data, token_pool_output_only_extra_sighash_data, token_pool_paid_fee_binding_extra_sighash_data_v0, SerializedAction, token_purchase_from_shielded_pool_extra_sighash_data, token_shielded_transfer_extra_sighash_data, token_shielded_transfer_with_shielded_fee_extra_sighash_data, token_unshield_extra_sighash_data, token_unshield_with_shielded_fee_extra_sighash_data,
+    private_document_create_from_shielded_pool_extra_sighash_data, private_document_create_in_bucket_extra_sighash_data, shield_extra_sighash_data, shield_from_identity_extra_sighash_data, TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE, TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE, compute_token_purchase_from_shielded_pool_fee, compute_token_shielded_transfer_with_shielded_fee_fee, compute_token_unshield_with_shielded_fee_fee, document_token_payment_extra_sighash_data, token_burn_from_pool_extra_sighash_data, token_pool_fee_bundle_extra_sighash_data, token_pool_output_only_extra_sighash_data, token_pool_paid_fee_binding_extra_sighash_data_v0, SerializedAction, token_purchase_from_shielded_pool_extra_sighash_data, token_shielded_transfer_extra_sighash_data, token_shielded_transfer_with_shielded_fee_extra_sighash_data, token_unshield_extra_sighash_data, token_unshield_with_shielded_fee_extra_sighash_data,
 };
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
@@ -214,6 +214,7 @@ impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
             },
             StateTransition::PrivateDocumentCreateFromShieldedPool(st) => match st {
                 PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => v0.actions.len(),
+                PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => v1.actions.len(),
             },
             StateTransition::ShieldFromAssetLock(st) => match st {
                 dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition::V0(v0) => {
@@ -553,6 +554,22 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                                 entry_count: v0.entries.len(),
                                 // Basic structure caps an entry at a u32 size.
                                 entry_size: v0
+                                    .entries
+                                    .first()
+                                    .map(|entry| entry.len().min(u32::MAX as usize) as u32)
+                                    .unwrap_or(0),
+                            },
+                        ),
+                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => (
+                            v1.value_balance as i64,
+                            v1.actions.len(),
+                            0,
+                            u64::MAX,
+                            true,
+                            ShieldedMinFeeKind::PrivateDocumentCreate {
+                                entry_count: v1.entries.len(),
+                                // Basic structure caps an entry at a u32 size.
+                                entry_size: v1
                                     .entries
                                     .first()
                                     .map(|entry| entry.len().min(u32::MAX as usize) as u32)
@@ -1508,7 +1525,26 @@ fn validate_shielded_proof_v1(
                                 &v0.binding_signature,
                                 &extra_sighash_data,
                             )
-                        }
+                        },
+                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
+                            let extra_sighash_data =
+                                private_document_create_in_bucket_extra_sighash_data(
+                                    &v1.data_contract_id.to_buffer(),
+                                    &v1.document_type_name,
+                                    v1.bucket,
+                                    &v1.entries,
+                                    platform_version,
+                                )?;
+                            reconstruct_and_verify_bundle(
+                                &v1.actions,
+                                FLAGS_SPENDS_AND_OUTPUTS,
+                                v1.value_balance as i64,
+                                &v1.anchor,
+                                v1.proof.as_slice(),
+                                &v1.binding_signature,
+                                &extra_sighash_data,
+                            )
+                        },
                     },
                     StateTransition::ShieldedWithdrawal(st) => match st {
                         dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition::V0(v0) => {
@@ -1865,7 +1901,26 @@ fn validate_shielded_proof_v2(
                                 &v0.binding_signature,
                                 &extra_sighash_data,
                             )
-                        }
+                        },
+                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
+                            let extra_sighash_data =
+                                private_document_create_in_bucket_extra_sighash_data(
+                                    &v1.data_contract_id.to_buffer(),
+                                    &v1.document_type_name,
+                                    v1.bucket,
+                                    &v1.entries,
+                                    platform_version,
+                                )?;
+                            reconstruct_and_verify_bundle(
+                                &v1.actions,
+                                FLAGS_SPENDS_AND_OUTPUTS,
+                                v1.value_balance as i64,
+                                &v1.anchor,
+                                v1.proof.as_slice(),
+                                &v1.binding_signature,
+                                &extra_sighash_data,
+                            )
+                        },
                     },
                     StateTransition::ShieldedWithdrawal(st) => match st {
                         dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition::V0(v0) => {

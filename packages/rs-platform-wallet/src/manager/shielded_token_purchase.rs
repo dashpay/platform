@@ -228,6 +228,53 @@ impl ShieldedTokenPurchaser {
 }
 
 impl ShieldedTokenPurchaser {
+    /// Move `amount` of the token at `token_contract_position` of
+    /// `data_contract_id` from `account`'s notes in the token's shielded pool
+    /// into `recipient_id`'s token balance, with a batch `identity_id` signs
+    /// and pays for in credits
+    /// ([`PlatformWallet::shielded_token_unshield_from_identity`]), then
+    /// request a shielded sync when the unshield may be on the network, as
+    /// [`Self::transfer_from_identity`] does.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn unshield_from_identity<S, P>(
+        &self,
+        seed: &[u8],
+        account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        recipient_id: &Identifier,
+        amount: TokenAmount,
+        signer: &S,
+        prover: P,
+    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let result = self
+            .wallet
+            .shielded_token_unshield_from_identity(
+                &self.coordinator,
+                seed,
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                recipient_id,
+                amount,
+                signer,
+                prover,
+            )
+            .await;
+        if spend_needs_shielded_sync(&result) {
+            request_shielded_sync(&self.sync);
+        }
+        result
+    }
+}
+
+impl ShieldedTokenPurchaser {
     /// Move `amount` of `identity_id`'s balance of the token at
     /// `token_contract_position` of `data_contract_id` into the token's
     /// shielded pool, as a note to `account`'s default address

@@ -165,4 +165,5 @@ xcodebuild -project SwiftExampleApp/SwiftExampleApp.xcodeproj \
 
 ## Security & Configuration Tips
 - Do not commit secrets; prefer local env setup via `scripts/configure_dotenv.sh`.
+- Run gitleaks on the staged changes before every commit: the `gitleaks` hook from `.pre-commit-config.yaml` (`pre-commit install`), or `gitleaks git --pre-commit --staged`. Never bypass it (`--no-verify`, `SKIP=gitleaks` or similar). A false positive on a public test fixture gets an exact-match allowlist entry in `.gitleaks.toml`, not a bypass.
 - When resetting local data, use `yarn reset` or `yarn run dashmate group reset --hard` cautiously.

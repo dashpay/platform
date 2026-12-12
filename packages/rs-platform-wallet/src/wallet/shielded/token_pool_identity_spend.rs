@@ -6,7 +6,8 @@
 //! balance, a burn. The account's seed authorizes the spend of the notes; the identity signs
 //! the batch and pays its fee in credits, so no note of the credit pool is involved. The
 //! steps the kinds share live once in [`submit_identity_signed_token_pool_spend`] and each
-//! kind supplies its build. [`token_shielded_transfer_from_identity`] is the transfer.
+//! kind supplies its build: [`token_shielded_transfer_from_identity`] is the transfer and
+//! [`token_unshield_from_identity`] the unshield.
 //!
 //! # The notes a spend holds
 //!
@@ -18,7 +19,8 @@
 //! the marker its notes are held by, and the sweep leaves a hold alone while its record is
 //! there.
 //!
-//! A broadcast that delivered nothing takes its record back and releases the notes. Every
+//! A broadcast that delivered nothing takes its record back and releases the notes, unless a
+//! sync took the record to send its bytes again meanwhile. Every
 //! other ending, an accepted spend included, leaves both: the proof a spend comes back with
 //! shows its nullifiers spent, which does not bind this transition, and a result wait that
 //! fails proves nothing. A shielded sync then settles the record
@@ -40,7 +42,9 @@
 //! record and the broadcast, a connection dropped before delivery). Its notes would stay
 //! reserved for as long as nothing else writes to its pool, so a sync sends the same signed
 //! bytes again, at most [`MAX_REBROADCASTS`] times: it then executes, or is refused in a way
-//! one of the rules above reads.
+//! one of the rules above reads. A sending that proved nothing left the wallet is not one of
+//! those times. The sync claims the record before it sends, and the spend that wrote the
+//! record takes it back only unclaimed, so a spend reported as not sent is never sent after.
 //!
 //! No shielded activity entry is written for these spends, as for the deposits an identity
 //! signs ([`super::token_pool_identity`]).
@@ -50,7 +54,6 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
 use std::sync::Arc;
 
-use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::{IdentityBalance, IdentityContractNonceFetcher};
 use dpp::address_funds::OrchardAddress;
@@ -62,10 +65,14 @@ use dpp::identity::IdentityPublicKey;
 use dpp::prelude::{Identifier, IdentityNonce};
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::shielded::builder::{
-    build_token_shielded_transfer_transition, OrchardProver, SpendableNote,
+    build_token_shielded_transfer_transition, build_token_unshield_transition, OrchardProver,
+    SpendableNote,
 };
 use dpp::state_transition::batch_transition::batched_transition::token_shielded_transfer_transition::{
     TokenShieldedTransferTransition, TokenShieldedTransferTransitionV0,
+};
+use dpp::state_transition::batch_transition::batched_transition::token_unshield_transition::{
+    TokenUnshieldTransition, TokenUnshieldTransitionV0,
 };
 use dpp::state_transition::batch_transition::batched_transition::{
     BatchedTransition, TokenTransition,
@@ -85,7 +92,8 @@ use tracing::{info, warn};
 
 use super::keys::OrchardKeySet;
 use super::note_selection::{
-    ensure_positive_amount, largest_action, max_bundle_actions, token_pool_spend_token_actions,
+    ensure_positive_amount, ensure_token_unshield_amount, largest_action, max_bundle_actions,
+    token_pool_spend_token_actions,
 };
 use super::operations::{
     broadcast_shielded_spend_classified, default_orchard_address, deserialize_note,
@@ -101,12 +109,17 @@ use super::token_pool::{
 use super::token_pool_identity::{
     scan_covered_through, token_pool_batch_credit_floor, token_pool_batch_requirement,
 };
+use crate::broadcast_outcome::{broadcast_tracking_delivery, BroadcastDelivery};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 
 /// The name a token shielded transfer an identity pays for goes by in logs and in an
 /// unconfirmed outcome.
 const TOKEN_TRANSFER_OPERATION: &str = "token shielded transfer from identity";
+
+/// The name a token unshield an identity pays for goes by in logs and in an unconfirmed
+/// outcome.
+const TOKEN_UNSHIELD_OPERATION: &str = "token unshield from identity";
 
 /// The longest signature an identity key signs a batch with (BLS12-381), for the size of the
 /// largest batch a spend can be.
@@ -146,6 +159,52 @@ impl TokenPoolIdentitySpender {
     }
 }
 
+/// What the result proof of an accepted spend shows. Platform answers each kind of spend with
+/// the state it writes, and none of these binds the transition that wrote it: an accepted
+/// spend is [`ShieldedTokenSpendOutcome::Submitted`] whichever it shows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SpendEvidence {
+    /// The nullifiers of the spent notes, shown spent: a transfer inside the pool.
+    SpentNullifiers,
+    /// The token balance of the identity the spend pays: an unshield to that identity.
+    TokenBalanceOf(Identifier),
+}
+
+impl SpendEvidence {
+    /// Whether `result` is the answer an accepted spend of this kind comes back with.
+    fn shown_by(&self, result: &StateTransitionProofResult) -> bool {
+        match (self, result) {
+            (Self::SpentNullifiers, StateTransitionProofResult::VerifiedShieldedNullifiers(_)) => {
+                true
+            }
+            (
+                Self::TokenBalanceOf(recipient),
+                StateTransitionProofResult::VerifiedTokenBalance(identity, _),
+            ) => identity == recipient,
+            _ => false,
+        }
+    }
+
+    /// What was expected, for the reason of an unconfirmed outcome.
+    fn expected(&self) -> String {
+        match self {
+            Self::SpentNullifiers => "the nullifiers of the spent token notes".to_string(),
+            Self::TokenBalanceOf(recipient) => format!("the token balance of {recipient}"),
+        }
+    }
+}
+
+/// What tells one kind of spend from another in the steps they share.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IdentitySpendKind {
+    /// The name the kind goes by in logs and in an unconfirmed outcome.
+    pub operation: &'static str,
+    /// The most token notes one batch of the kind may spend at a protocol version.
+    pub max_notes: fn(&PlatformVersion) -> Result<usize, PlatformWalletError>,
+    /// What the result proof of an accepted spend of the kind shows.
+    pub evidence: SpendEvidence,
+}
+
 /// What a kind of spend builds its bundle from: the notes with their Merkle paths and the
 /// anchor the paths lead to.
 pub(crate) struct TokenPoolSpendInputs {
@@ -155,28 +214,23 @@ pub(crate) struct TokenPoolSpendInputs {
     pub anchor: Anchor,
 }
 
-/// The serialized size of a batch carrying one token shielded transfer of `actions` actions,
-/// every variable field at its largest: the actions, the proof at the canonical length
-/// Orchard gives a proof over them and the longest signature an identity key makes.
-fn transfer_batch_wire_size(actions: usize) -> Result<u64, ProtocolError> {
-    let transfer = TokenShieldedTransferTransition::V0(TokenShieldedTransferTransitionV0 {
-        base: TokenBaseTransition::V0(TokenBaseTransitionV0 {
-            identity_contract_nonce: u64::MAX,
-            token_contract_position: u16::MAX,
-            data_contract_id: Identifier::from([0xFF; 32]),
-            token_id: Identifier::from([0xFF; 32]),
-            using_group_info: None,
-        }),
-        actions: vec![largest_action(); actions],
-        anchor: [0xFF; 32],
-        proof: vec![0u8; Proof::expected_proof_size(actions)],
-        binding_signature: [0xFF; 64],
-    });
+/// A token base transition with every field at its largest, for sizing a batch.
+fn largest_base() -> TokenBaseTransition {
+    TokenBaseTransition::V0(TokenBaseTransitionV0 {
+        identity_contract_nonce: u64::MAX,
+        token_contract_position: u16::MAX,
+        data_contract_id: Identifier::from([0xFF; 32]),
+        token_id: Identifier::from([0xFF; 32]),
+        using_group_info: None,
+    })
+}
+
+/// The serialized size of a batch carrying `transition` alone, with the batch's own variable
+/// fields at their largest and the longest signature an identity key makes.
+fn batch_wire_size(transition: TokenTransition) -> Result<u64, ProtocolError> {
     let batch = StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
         owner_id: Identifier::from([0xFF; 32]),
-        transitions: vec![BatchedTransition::Token(TokenTransition::ShieldedTransfer(
-            transfer,
-        ))],
+        transitions: vec![BatchedTransition::Token(transition)],
         user_fee_increase: u16::MAX,
         signature_public_key_id: u32::MAX,
         signature: vec![0xFF; LARGEST_BATCH_SIGNATURE_BYTES].into(),
@@ -184,16 +238,48 @@ fn transfer_batch_wire_size(actions: usize) -> Result<u64, ProtocolError> {
     Ok(batch.serialize_to_bytes()?.len() as u64)
 }
 
-/// The most token notes one identity-paid transfer may spend at `platform_version`: its
-/// bundle has at most `max_shielded_transition_actions` actions, and the batch must fit
-/// `max_state_transition_size`, which every node and DAPI enforce. A spend needing more is
-/// refused before anything is reserved.
-pub(crate) fn max_transfer_notes(
+/// The serialized size of a batch carrying one token shielded transfer of `actions` actions,
+/// every variable field at its largest: the actions, the proof at the canonical length
+/// Orchard gives a proof over them and the longest signature an identity key makes.
+fn transfer_batch_wire_size(actions: usize) -> Result<u64, ProtocolError> {
+    batch_wire_size(TokenTransition::ShieldedTransfer(
+        TokenShieldedTransferTransition::V0(TokenShieldedTransferTransitionV0 {
+            base: largest_base(),
+            actions: vec![largest_action(); actions],
+            anchor: [0xFF; 32],
+            proof: vec![0u8; Proof::expected_proof_size(actions)],
+            binding_signature: [0xFF; 64],
+        }),
+    ))
+}
+
+/// [`transfer_batch_wire_size`] for one token unshield, which also carries its amount and
+/// the identity it pays.
+fn unshield_batch_wire_size(actions: usize) -> Result<u64, ProtocolError> {
+    batch_wire_size(TokenTransition::Unshield(TokenUnshieldTransition::V0(
+        TokenUnshieldTransitionV0 {
+            base: largest_base(),
+            amount: u64::MAX,
+            recipient_id: Identifier::from([0xFF; 32]),
+            actions: vec![largest_action(); actions],
+            anchor: [0xFF; 32],
+            proof: vec![0u8; Proof::expected_proof_size(actions)],
+            binding_signature: [0xFF; 64],
+        },
+    )))
+}
+
+/// The most token notes a batch may spend at `platform_version` when `wire_size` is its
+/// size for a bundle of that many actions: the bundle has at most
+/// `max_shielded_transition_actions` actions, and the batch must fit
+/// `max_state_transition_size`, which every node and DAPI enforce.
+fn max_notes_fitting(
+    wire_size: fn(usize) -> Result<u64, ProtocolError>,
     platform_version: &PlatformVersion,
 ) -> Result<usize, PlatformWalletError> {
     let mut fitting = 0;
     for notes in 1..=max_bundle_actions(platform_version) {
-        let size = transfer_batch_wire_size(token_pool_spend_token_actions(notes))
+        let size = wire_size(token_pool_spend_token_actions(notes))
             .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
         if validate_state_transition_size(size, platform_version).is_err() {
             break;
@@ -201,6 +287,22 @@ pub(crate) fn max_transfer_notes(
         fitting = notes;
     }
     Ok(fitting)
+}
+
+/// The most token notes one identity-paid transfer may spend at `platform_version`
+/// ([`max_notes_fitting`]). A spend needing more is refused before anything is reserved.
+pub(crate) fn max_transfer_notes(
+    platform_version: &PlatformVersion,
+) -> Result<usize, PlatformWalletError> {
+    max_notes_fitting(transfer_batch_wire_size, platform_version)
+}
+
+/// The most token notes one identity-paid unshield may spend at `platform_version`
+/// ([`max_notes_fitting`]). A spend needing more is refused before anything is reserved.
+pub(crate) fn max_unshield_notes(
+    platform_version: &PlatformVersion,
+) -> Result<usize, PlatformWalletError> {
+    max_notes_fitting(unshield_batch_wire_size, platform_version)
 }
 
 /// The protocol version a spend is sized and priced at: the network's, which a verified
@@ -215,6 +317,19 @@ fn spend_sizing_version(
     verified_network_version
         .and_then(|network| PlatformVersion::get(network).ok())
         .unwrap_or(sdk_version)
+}
+
+/// The most token notes one spend may take: what fits the network
+/// ([`spend_sizing_version`]) and what fits the SDK's own version, whichever is fewer. The
+/// SDK refuses to send a transition above the size limit of its own version, so a batch
+/// sized for a network ahead of a pinned SDK would be proved, written down and never sent.
+fn max_sendable_notes(
+    max_notes: fn(&PlatformVersion) -> Result<usize, PlatformWalletError>,
+    sdk_version: &'static PlatformVersion,
+    verified_network_version: Option<u32>,
+) -> Result<usize, PlatformWalletError> {
+    let network = max_notes(spend_sizing_version(sdk_version, verified_network_version))?;
+    Ok(network.min(max_notes(sdk_version)?))
 }
 
 /// A spend built and signed, with what its record keeps of it.
@@ -320,6 +435,30 @@ fn forget_spend(
     )
     .map_err(storage("forget spend"))?;
     Ok(())
+}
+
+/// Drop the record of the spend holding notes under `marker` when no sync has taken it to
+/// send its bytes again ([`claim_rebroadcast`]). `false`: the record stays, claimed or gone.
+fn forget_unclaimed_spend(
+    conn: &Connection,
+    id: SubwalletId,
+    token_id: Identifier,
+    marker: [u8; 32],
+) -> Result<bool, PlatformWalletError> {
+    let dropped = conn
+        .execute(
+            "DELETE FROM shielded_token_pool_identity_spends \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
+             AND rebroadcasts = 0",
+            params![
+                id.wallet_id.as_slice(),
+                id.account_index,
+                token_id.as_slice(),
+                marker.as_slice()
+            ],
+        )
+        .map_err(storage("forget unclaimed spend"))?;
+    Ok(dropped > 0)
 }
 
 /// Read a 32-byte column.
@@ -470,11 +609,33 @@ fn mark_anchor_gone(
     Ok(())
 }
 
-/// Count one more sending of the batch of `spend`.
-fn count_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<(), PlatformWalletError> {
+/// Claim one more sending of the batch of `spend`: counted when its record is there and has
+/// sendings left. `false` means nothing may be sent: the record is gone (the spend that
+/// wrote it took it back as never delivered) or its sendings are used up.
+fn claim_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<bool, PlatformWalletError> {
+    let claimed = conn
+        .execute(
+            "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = rebroadcasts + 1 \
+             WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
+             AND rebroadcasts < ?5",
+            params![
+                spend.id.wallet_id.as_slice(),
+                spend.id.account_index,
+                spend.token_id.as_slice(),
+                spend.marker.as_slice(),
+                to_sql_u64(MAX_REBROADCASTS, "rebroadcast bound")?
+            ],
+        )
+        .map_err(storage("claim rebroadcast"))?;
+    Ok(claimed > 0)
+}
+
+/// Give back a claimed sending of `spend` that proved nothing left the wallet.
+fn return_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<(), PlatformWalletError> {
     conn.execute(
-        "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = rebroadcasts + 1 \
-         WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4",
+        "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = rebroadcasts - 1 \
+         WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
+         AND rebroadcasts > 0",
         params![
             spend.id.wallet_id.as_slice(),
             spend.id.account_index,
@@ -482,7 +643,7 @@ fn count_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<(), Platfor
             spend.marker.as_slice()
         ],
     )
-    .map_err(storage("count rebroadcast"))?;
+    .map_err(storage("return rebroadcast"))?;
     Ok(())
 }
 
@@ -624,17 +785,23 @@ type ProvedNonce = (Option<IdentityNonce>, u64);
 /// The anchors a proof showed a pool recording, and the height it was proved at.
 type ProvedAnchors = (HashSet<[u8; 32]>, u64);
 
-/// Send the signed bytes of `spend` again, counted first so that the count bounds the
-/// sendings whatever becomes of this one. A failure tells nothing: the spend stays as it was.
+/// Send the signed bytes of `spend` again, claimed first ([`claim_rebroadcast`]) so that the
+/// count bounds the sendings whatever becomes of this one, and so that nothing is sent for a
+/// record its spend took back meanwhile. A sending that proved nothing left the wallet gives
+/// its claim back: it used up none of the tries. Any other failure tells nothing: the spend
+/// stays as it was.
 async fn rebroadcast<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     spend: &OpenSpend,
 ) -> Result<(), PlatformWalletError> {
-    store
+    let claimed = store
         .read()
         .await
-        .with_token_pool_conn(|conn| count_rebroadcast(conn, spend))?;
+        .with_token_pool_conn(|conn| claim_rebroadcast(conn, spend))?;
+    if !claimed {
+        return Ok(());
+    }
     let state_transition = match StateTransition::deserialize_from_bytes_trusted(&spend.transition)
     {
         Ok(state_transition) => state_transition,
@@ -643,12 +810,19 @@ async fn rebroadcast<S: TokenPoolConnection>(
             return Ok(());
         }
     };
-    match state_transition.broadcast(sdk, None).await {
-        Ok(()) => {
+    match broadcast_tracking_delivery(sdk, &state_transition, None).await {
+        BroadcastDelivery::Admitted => {
             info!(token = %spend.token_id, nonce = spend.nonce, "token pool spend sent again")
         }
-        Err(e) => {
+        BroadcastDelivery::MaybeDelivered(e) => {
             info!(token = %spend.token_id, nonce = spend.nonce, error = %e, "sending a token pool spend again failed")
+        }
+        BroadcastDelivery::NeverDelivered(e) => {
+            info!(token = %spend.token_id, nonce = spend.nonce, error = %e, "a token pool spend could not be sent again; a later sync tries");
+            store
+                .read()
+                .await
+                .with_token_pool_conn(|conn| return_rebroadcast(conn, spend))?;
         }
     }
     Ok(())
@@ -756,10 +930,8 @@ async fn settle_spends<S: TokenPoolConnection>(
                     .await
                     .with_token_pool_conn(|conn| mark_anchor_gone(conn, spend, height))?;
             }
-            AnchorVerdict::Recorded if spend.rebroadcasts < MAX_REBROADCASTS => {
-                rebroadcast(sdk, store, spend).await?;
-            }
-            AnchorVerdict::Recorded | AnchorVerdict::Unknown => {}
+            AnchorVerdict::Recorded => rebroadcast(sdk, store, spend).await?,
+            AnchorVerdict::Unknown => {}
         }
     }
     Ok(())
@@ -796,10 +968,11 @@ async fn reserve_spend<S: TokenPoolConnection>(
         .await
         .with_token_pool_conn(|conn| insert_watch(conn, spender.wallet_id, &watch))?;
     let token_anchors = fetch_token_pool_anchor_set(sdk, token_id).await?;
-    let max_notes = max_notes(spend_sizing_version(
+    let max_notes = max_sendable_notes(
+        max_notes,
         sdk.version(),
         sdk.protocol_version_info().verified_version,
-    ))?;
+    )?;
     let (notes, reservation) = reserve_token_notes(
         &*store.read().await,
         spender.subwallet(),
@@ -884,11 +1057,14 @@ fn ensure_anchor_recorded(
 /// Write `built` down as the spend holding `reservation`'s notes, broadcast it and wait for
 /// the state it affects.
 ///
-/// A broadcast that delivered nothing takes the record back and releases the notes. Any
+/// A broadcast that delivered nothing takes the record back and releases the notes, and
+/// only then is the spend reported as not sent: a sync that took the record to send its
+/// bytes again ([`claim_rebroadcast`]), or a record that could not be dropped, leaves the
+/// spend unconfirmed with its notes held. Any
 /// other ending leaves both for a shielded sync to settle
 /// ([`settle_identity_signed_token_spends`]): an accepted spend is
-/// [`ShieldedTokenSpendOutcome::Submitted`], whose proof shows its nullifiers spent without
-/// binding this transition, and everything else is
+/// [`ShieldedTokenSpendOutcome::Submitted`], whose proof shows what its kind writes
+/// ([`SpendEvidence`]) without binding this transition, and everything else is
 /// [`PlatformWalletError::ShieldedSpendUnconfirmed`].
 async fn dispatch_recorded_spend<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -896,8 +1072,9 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
     spender: &TokenPoolIdentitySpender,
     reservation: TokenNoteReservation,
     built: &BuiltSpend,
-    operation: &'static str,
+    kind: &IdentitySpendKind,
 ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+    let operation = kind.operation;
     let marker = reservation.marker();
     let token_id = spender.token_id();
     // Not sent unless it is written down: the sweep would hand an unrecorded spend's notes
@@ -920,32 +1097,49 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
     )
     .await
     {
-        Ok((StateTransitionProofResult::VerifiedShieldedNullifiers(_), _)) => {
+        Ok((result, _)) if kind.evidence.shown_by(&result) => {
             return Ok(ShieldedTokenSpendOutcome::Submitted);
         }
         Ok((other, _)) => {
             return Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation,
                 reason: format!(
-                    "the nullifiers of the spent token notes were expected, received {other:?}"
+                    "{} was expected, received {other:?}",
+                    kind.evidence.expected()
                 ),
             });
         }
         Err(failure) => failure,
     };
-    if failure.never_delivered {
-        let store = store.read().await;
-        match store
-            .with_token_pool_conn(|conn| forget_spend(conn, spender.subwallet(), token_id, marker))
-        {
-            Ok(()) => reservation.release(&*store),
-            // The record stays and keeps the notes held: a sync settles it.
-            Err(e) => {
-                warn!(operation, error = %e, "dropping the record of an undelivered spend failed")
-            }
-        }
+    if !failure.never_delivered {
+        return Err(failure.error);
     }
-    Err(failure.error)
+    // This broadcast sent nothing, but the bytes are written down: the spend is over only
+    // once the record is gone with no sync having taken it. Otherwise the record keeps the
+    // notes held and a sync settles it.
+    let store = store.read().await;
+    let reason = match store.with_token_pool_conn(|conn| {
+        forget_unclaimed_spend(conn, spender.subwallet(), token_id, marker)
+    }) {
+        Ok(true) => {
+            reservation.release(&*store);
+            return Err(failure.error);
+        }
+        Ok(false) => format!(
+            "its broadcast sent nothing ({}), but a shielded sync took its saved bytes to \
+             send them again",
+            failure.error
+        ),
+        Err(e) => {
+            warn!(operation, error = %e, "dropping the record of an undelivered spend failed");
+            format!(
+                "its broadcast sent nothing ({}), but its saved bytes could not be dropped \
+                 ({e}) and a shielded sync may send them",
+                failure.error
+            )
+        }
+    };
+    Err(PlatformWalletError::ShieldedSpendUnconfirmed { operation, reason })
 }
 
 /// Spend `spender`'s notes covering `amount` in its token's shielded pool with a batch its
@@ -953,7 +1147,7 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
 /// transition from the notes and the nonce it is given.
 ///
 /// In order: the protocol version, the token's pool and the wallet's watch of it, the pool's
-/// anchors, the reservation of the notes (at most `max_notes` of them), the identity's
+/// anchors, the reservation of the notes (at most `kind.max_notes` of them), the identity's
 /// credits for a bundle of that many actions, the notes' Merkle paths and their anchor, the
 /// nonce, the build, the anchor once more (proving takes long enough for the pool to forget
 /// it, and Platform charges for a bundle on an anchor it no longer records), then the
@@ -967,8 +1161,7 @@ pub(crate) async fn submit_identity_signed_token_pool_spend<S, B, Fut>(
     store: &RwLock<S>,
     spender: &TokenPoolIdentitySpender,
     amount: TokenAmount,
-    operation: &'static str,
-    max_notes: fn(&PlatformVersion) -> Result<usize, PlatformWalletError>,
+    kind: IdentitySpendKind,
     build: B,
 ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
 where
@@ -976,9 +1169,11 @@ where
     B: FnOnce(TokenPoolSpendInputs, IdentityNonce) -> Fut,
     Fut: Future<Output = Result<StateTransition, PlatformWalletError>>,
 {
-    let (notes, reservation, token_anchors) = reserve_spend(sdk, store, spender, amount, max_notes)
-        .await
-        .map_err(PlatformWalletError::before_dispatch)?;
+    let operation = kind.operation;
+    let (notes, reservation, token_anchors) =
+        reserve_spend(sdk, store, spender, amount, kind.max_notes)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
     let token_id = spender.token_id();
     let built = async {
         ensure_identity_holds_floor(sdk, spender, token_pool_spend_token_actions(notes.len()))
@@ -1013,7 +1208,7 @@ where
             return Err(e.before_dispatch());
         }
     };
-    dispatch_recorded_spend(sdk, store, spender, reservation, &built, operation).await
+    dispatch_recorded_spend(sdk, store, spender, reservation, &built, &kind).await
 }
 
 /// Send `amount` of `spender`'s token from its account's notes in the token's shielded pool
@@ -1048,8 +1243,11 @@ where
         store,
         spender,
         amount,
-        TOKEN_TRANSFER_OPERATION,
-        max_transfer_notes,
+        IdentitySpendKind {
+            operation: TOKEN_TRANSFER_OPERATION,
+            max_notes: max_transfer_notes,
+            evidence: SpendEvidence::SpentNullifiers,
+        },
         |inputs, nonce| async move {
             build_token_shielded_transfer_transition(
                 spender.token_id(),
@@ -1058,6 +1256,79 @@ where
                 spender.token_contract_position,
                 inputs.spends,
                 recipient,
+                amount,
+                &change_address,
+                &keys.full_viewing_key,
+                &keys.spend_auth_key,
+                inputs.anchor,
+                [0u8; 36],
+                signing_key,
+                nonce,
+                0, // user_fee_increase
+                signer,
+                prover,
+                sdk.version(),
+            )
+            .await
+            .map_err(map_shield_from_identity_build_error)
+        },
+    )
+    .await
+}
+
+/// Move `amount` of `spender`'s token from its account's notes in the token's shielded pool
+/// into `recipient_id`'s token balance (`TokenTransition::Unshield`). `keys` authorize the
+/// spend of the notes and take the change at the account's default address; the identity
+/// signs the batch with `signing_key` through `signer` and pays the fee in credits. No note
+/// of the credit pool is spent. The identity that pays need not be the one that receives.
+///
+/// An amount above the most one transition moves out of a token pool is refused before
+/// anything is reserved ([`ensure_token_unshield_amount`]). Whether `recipient_id` exists is
+/// Platform's to say: an unshield to an identity that does not is refused there, after the
+/// paying identity was charged.
+///
+/// An accepted unshield is [`ShieldedTokenSpendOutcome::Submitted`]: the recipient's balance
+/// its proof shows does not bind this transition, and its notes stay reserved until a
+/// shielded sync sees them spent (see the module docs).
+#[allow(clippy::too_many_arguments)]
+pub(in crate::wallet) async fn token_unshield_from_identity<S, Sig, P>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &RwLock<S>,
+    spender: &TokenPoolIdentitySpender,
+    keys: &OrchardKeySet,
+    signing_key: &IdentityPublicKey,
+    recipient_id: Identifier,
+    amount: TokenAmount,
+    signer: &Sig,
+    prover: &P,
+) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+where
+    S: TokenPoolConnection,
+    Sig: Signer<IdentityPublicKey>,
+    P: OrchardProver,
+{
+    ensure_positive_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
+    ensure_token_unshield_amount(amount).map_err(PlatformWalletError::before_dispatch)?;
+    let change_address = default_orchard_address(&keys.viewing_keys())
+        .map_err(PlatformWalletError::before_dispatch)?;
+    submit_identity_signed_token_pool_spend(
+        sdk,
+        store,
+        spender,
+        amount,
+        IdentitySpendKind {
+            operation: TOKEN_UNSHIELD_OPERATION,
+            max_notes: max_unshield_notes,
+            evidence: SpendEvidence::TokenBalanceOf(recipient_id),
+        },
+        |inputs, nonce| async move {
+            build_token_unshield_transition(
+                spender.token_id(),
+                spender.identity_id,
+                spender.data_contract_id,
+                spender.token_contract_position,
+                inputs.spends,
+                recipient_id,
                 amount,
                 &change_address,
                 &keys.full_viewing_key,

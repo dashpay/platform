@@ -8,6 +8,12 @@
 //! `total_count` tells. A reader walking the store asks for the page from its cursor, then
 //! for the page from the position after the last entry it got.
 //!
+//! A private type may spread its entries over buckets, each a store of its own (protocol
+//! version 16): a query reads one bucket, bucket 0 unless it names another
+//! ([`PrivateDocumentEntriesQuery::in_bucket`]). Bucket 0, the one store of a type without
+//! buckets, is read with request V0, which every node serving private types answers; another
+//! bucket needs request V1, which a node answers from protocol version 16.
+//!
 //! [`PrivateDocumentEntries::fetch`] verifies the page against the platform's root hash, with
 //! the contract the context provider supplies, so a node can neither leave entries out of it
 //! nor change their header times. [`FetchUnproved`] reads it without a proof. A provider that
@@ -20,7 +26,9 @@ use crate::platform::{
     Fetch, FetchUnproved, Identifier, ProtocolRequirement, Query, QuerySettings,
 };
 use crate::{Error, Sdk};
-use dapi_grpc::platform::v0::get_private_document_entries_request::GetPrivateDocumentEntriesRequestV0;
+use dapi_grpc::platform::v0::get_private_document_entries_request::{
+    GetPrivateDocumentEntriesRequestV0, GetPrivateDocumentEntriesRequestV1,
+};
 use dapi_grpc::platform::v0::{
     get_private_document_entries_request, GetPrivateDocumentEntriesRequest,
 };
@@ -40,13 +48,16 @@ pub struct PrivateDocumentEntriesQuery {
     pub data_contract_id: Identifier,
     /// The private type.
     pub document_type_name: String,
+    /// The bucket of the type whose store the page reads: 0, the one store of a type without
+    /// buckets, unless [`Self::in_bucket`] names another.
+    pub bucket: u16,
     /// The page's first position.
     pub start_position: u64,
 }
 
 impl PrivateDocumentEntriesQuery {
     /// The query for the page of the store of `document_type_name` from `start_position` to
-    /// the end of the chunk holding it.
+    /// the end of the chunk holding it, in bucket 0.
     pub fn new(
         data_contract_id: Identifier,
         document_type_name: impl Into<String>,
@@ -55,8 +66,16 @@ impl PrivateDocumentEntriesQuery {
         PrivateDocumentEntriesQuery {
             data_contract_id,
             document_type_name: document_type_name.into(),
+            bucket: 0,
             start_position,
         }
+    }
+
+    /// The same query, of the store of bucket `bucket` (protocol version 16): a node refuses
+    /// a bucket the type does not have.
+    pub fn in_bucket(mut self, bucket: u16) -> Self {
+        self.bucket = bucket;
+        self
     }
 }
 
@@ -65,15 +84,28 @@ impl Query<GetPrivateDocumentEntriesRequest> for PrivateDocumentEntriesQuery {
         &self,
         settings: &QuerySettings<'_>,
     ) -> Result<GetPrivateDocumentEntriesRequest, Error> {
-        Ok(GetPrivateDocumentEntriesRequest {
-            version: Some(get_private_document_entries_request::Version::V0(
+        // Bucket 0 keeps request V0, which nodes before protocol version 16 answer too
+        let version = match self.bucket {
+            0 => get_private_document_entries_request::Version::V0(
                 GetPrivateDocumentEntriesRequestV0 {
                     data_contract_id: self.data_contract_id.to_vec(),
                     document_type_name: self.document_type_name.clone(),
                     start_position: self.start_position,
                     prove: settings.prove,
                 },
-            )),
+            ),
+            bucket => get_private_document_entries_request::Version::V1(
+                GetPrivateDocumentEntriesRequestV1 {
+                    data_contract_id: self.data_contract_id.to_vec(),
+                    document_type_name: self.document_type_name.clone(),
+                    bucket: u32::from(bucket),
+                    start_position: self.start_position,
+                    prove: settings.prove,
+                },
+            ),
+        };
+        Ok(GetPrivateDocumentEntriesRequest {
+            version: Some(version),
         })
     }
 }
@@ -293,6 +325,38 @@ mod tests {
     use super::*;
     use crate::{Sdk, SdkBuilder};
     use dpp::version::PlatformVersion;
+    use rs_dapi_client::RequestSettings;
+
+    /// Bucket 0 is read with request V0, which nodes before protocol version 16 answer too,
+    /// and another bucket with request V1, which names it.
+    #[test]
+    fn should_request_bucket_0_with_v0_and_another_with_v1() {
+        let request_settings = RequestSettings::default();
+        let settings = QuerySettings {
+            request_settings: &request_settings,
+            protocol_version: PlatformVersion::latest(),
+            verified_protocol_version: 0,
+            prove: true,
+        };
+        let query = PrivateDocumentEntriesQuery::new(Identifier::new([4; 32]), "secret", 64);
+        assert_eq!(query.bucket, 0);
+        let Some(get_private_document_entries_request::Version::V0(v0)) =
+            query.query(&settings).expect("a request").version
+        else {
+            panic!("expected request V0 for bucket 0");
+        };
+        assert_eq!((v0.start_position, v0.prove), (64, true));
+        let Some(get_private_document_entries_request::Version::V1(v1)) = query
+            .in_bucket(9)
+            .query(&settings)
+            .expect("a request")
+            .version
+        else {
+            panic!("expected request V1 for bucket 9");
+        };
+        assert_eq!((v1.bucket, v1.start_position, v1.prove), (9, 64, true));
+        assert_eq!(v1.document_type_name, "secret");
+    }
 
     #[tokio::test]
     async fn should_fetch_a_page_of_private_entries_from_mock_expectations() {
