@@ -171,8 +171,8 @@ A unique index may not name them: a moderator's change would be refused because 
 | | |
 |---|---|
 | **Where** | Documents of a type with `permissions` |
-| **Value** | An identifier, the identity that wrote the revision |
-| **Recorded** | On a revision an identity other than the document's owner wrote; absent when the owner wrote it |
+| **Value** | An identifier: the non-owner who replaced, repriced or transferred the document in the stored owner's name |
+| **Recorded** | Set on such a write, cleared by an owner's write or a purchase, and kept by a moderator's field change |
 | **Since** | protocol version 16 |
 
 A type's permissions may let an identity other than the owner write a document in the owner's name. The revision records who did:
