@@ -1,5 +1,6 @@
 use super::super::list::test_support::{evonode, ip, masternode};
 use super::*;
+use crate::PlatformWalletError;
 use dashcore::hashes::sha256;
 use std::assert_matches;
 

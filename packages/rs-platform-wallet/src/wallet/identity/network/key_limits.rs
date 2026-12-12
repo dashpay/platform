@@ -16,7 +16,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, TimestampMillis};
 use dpp::prelude::Identifier;
 
-use super::contact_requests::{GatedSigner, SigningGate};
+use super::gated_signer::GatedSigner;
 use super::signing_key::SigningAttempts;
 use super::*;
 use crate::error::PlatformWalletError;
@@ -310,11 +310,7 @@ impl IdentityWallet {
     {
         let signing_key = identity.public_keys().get(&preview.signing_key_id);
 
-        let gated = GatedSigner {
-            signer,
-            wallet: self,
-            gate: std::sync::Mutex::new(SigningGate::Unsigned),
-        };
+        let gated = GatedSigner::new(signer, self);
         let updated_key = identity
             .update_key_limits(
                 &self.core.sdk,

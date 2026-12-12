@@ -21,7 +21,7 @@ use dpp::ProtocolError;
 use crate::changeset::{DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry};
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
 
-use super::super::contact_requests::GatedSigner;
+use super::super::gated_signer::GatedSigner;
 use super::super::signing_key::SigningAttempts;
 use super::super::{usable_signing_key, SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::{now_ms, DpnsDomainState, IdentityWallet, DPNS_DOCUMENT_TYPE};

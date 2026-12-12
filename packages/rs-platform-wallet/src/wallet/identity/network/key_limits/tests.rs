@@ -409,11 +409,7 @@ async fn should_refuse_a_signature_that_returns_after_the_wallet_was_removed() {
         reached: Arc::new(Notify::new()),
         release: Arc::new(Notify::new()),
     };
-    let gated = GatedSigner {
-        signer: &host,
-        wallet: wallet.identity(),
-        gate: std::sync::Mutex::new(SigningGate::Unsigned),
-    };
+    let gated = GatedSigner::new(&host, wallet.identity());
     let key = authentication_key(0, SecurityLevel::MASTER);
 
     let mut signing = Box::pin(gated.sign(&key, b"key limits update"));

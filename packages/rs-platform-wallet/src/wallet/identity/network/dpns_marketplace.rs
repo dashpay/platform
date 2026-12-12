@@ -2,7 +2,7 @@
 //! purchase / transfer orchestration, per-name trade history, and the
 //! local name-state bookkeeping behind them.
 
-use super::contact_requests::GatedSigner;
+use super::gated_signer::GatedSigner;
 use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
