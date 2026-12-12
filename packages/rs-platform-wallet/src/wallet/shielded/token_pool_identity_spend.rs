@@ -42,10 +42,19 @@
 //! A spend none of these settles may have reached no node at all (the app left between the
 //! record and the broadcast, a connection dropped before delivery). Its notes would stay
 //! reserved for as long as nothing else writes to its pool, so a sync sends the same signed
-//! bytes again, at most [`MAX_REBROADCASTS`] times: it then executes, or is refused in a way
+//! bytes again, [`MAX_REBROADCASTS`] times at first: it then executes, or is refused in a way
 //! one of the rules above reads. A sending that proved nothing left the wallet is not one of
 //! those times. The sync claims the record before it sends, and the spend that wrote the
 //! record takes it back only unclaimed, so a spend reported as not sent is never sent after.
+//!
+//! A node can also refuse the bytes for a reason that passes and that none of the rules
+//! reads: the identity holds the credits the wallet asks for before a spend
+//! ([`ensure_identity_holds_floor`]) but not the whole fee a node estimates, which only the
+//! node can work out. The nonce stays unused, and in a pool nobody else writes to the anchor
+//! stays recorded, so the first sendings alone would leave the notes held for good once the
+//! identity is topped up. A sync therefore goes on sending the same bytes, once per
+//! [`REBROADCAST_REFILL_BLOCKS`] blocks ([`rebroadcasts_allowed`]). They carry one nonce, so
+//! however often they are sent they execute once at most.
 //!
 //! No shielded activity entry is written for these spends, as for the deposits an identity
 //! signs ([`super::token_pool_identity`]).
@@ -136,8 +145,22 @@ const TOKEN_BURN_OPERATION: &str = "token burn from pool";
 /// largest batch a spend can be.
 const LARGEST_BATCH_SIGNATURE_BYTES: usize = 96;
 
-/// How many times a sync sends the signed bytes of a spend again while nothing settles it.
+/// How many times a sync sends the signed bytes of a spend again while nothing settles it,
+/// before it slows down to one sending per [`REBROADCAST_REFILL_BLOCKS`] blocks.
 const MAX_REBROADCASTS: u64 = 3;
+
+/// The blocks that pass between two sendings of a spend whose first [`MAX_REBROADCASTS`]
+/// are used up, counted from the height its anchor was proved at before its broadcast.
+const REBROADCAST_REFILL_BLOCKS: u64 = 100;
+
+/// How many sendings of `spend` a sync may have claimed by `proven_height`: the first
+/// [`MAX_REBROADCASTS`], and one more for every [`REBROADCAST_REFILL_BLOCKS`] blocks the
+/// chain has moved on since the spend's anchor was proved.
+fn rebroadcasts_allowed(spend: &OpenSpend, proven_height: u64) -> u64 {
+    MAX_REBROADCASTS.saturating_add(
+        proven_height.saturating_sub(spend.anchor_height) / REBROADCAST_REFILL_BLOCKS,
+    )
+}
 
 /// One account of a wallet spending its notes in one token's shielded pool, with the identity
 /// that signs the spend and pays its fee.
@@ -290,8 +313,7 @@ fn unshield_batch_wire_size(actions: usize) -> Result<u64, ProtocolError> {
 }
 
 /// [`transfer_batch_wire_size`] for one token burn from its pool, which also carries its
-/// amount. No public note: only the proposer of a group burn may set one, and this wallet
-/// proposes none.
+/// amount. This wallet takes no public note for a burn, so the estimate leaves it out.
 fn burn_batch_wire_size(actions: usize) -> Result<u64, ProtocolError> {
     batch_wire_size(TokenTransition::BurnFromPool(
         TokenBurnFromPoolTransition::V0(TokenBurnFromPoolTransitionV0 {
@@ -655,12 +677,22 @@ fn mark_anchor_gone(
 }
 
 /// Claim one more sending of the batch of `spend`: counted when its record is there and has
-/// sendings left. `false` means nothing may be sent: the record is gone (the spend that
-/// wrote it took it back as never delivered) or its sendings are used up.
-fn claim_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<bool, PlatformWalletError> {
+/// sendings left out of `allowed` ([`rebroadcasts_allowed`]). `false` means nothing may be
+/// sent: the record is gone (the spend that wrote it took it back as never delivered) or its
+/// sendings are used up.
+///
+/// The first [`MAX_REBROADCASTS`] are counted one by one. A later one takes all of
+/// `allowed`, so that a wallet that was away for many blocks sends once and not once for
+/// every stretch of blocks it missed.
+fn claim_rebroadcast(
+    conn: &Connection,
+    spend: &OpenSpend,
+    allowed: u64,
+) -> Result<bool, PlatformWalletError> {
     let claimed = conn
         .execute(
-            "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = rebroadcasts + 1 \
+            "UPDATE shielded_token_pool_identity_spends \
+             SET rebroadcasts = CASE WHEN rebroadcasts < ?6 THEN rebroadcasts + 1 ELSE ?5 END \
              WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
              AND rebroadcasts < ?5",
             params![
@@ -668,6 +700,7 @@ fn claim_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<bool, Platf
                 spend.id.account_index,
                 spend.token_id.as_slice(),
                 spend.marker.as_slice(),
+                to_sql_u64(allowed, "rebroadcast bound")?,
                 to_sql_u64(MAX_REBROADCASTS, "rebroadcast bound")?
             ],
         )
@@ -830,7 +863,8 @@ type ProvedNonce = (Option<IdentityNonce>, u64);
 /// The anchors a proof showed a pool recording, and the height it was proved at.
 type ProvedAnchors = (HashSet<[u8; 32]>, u64);
 
-/// Send the signed bytes of `spend` again, claimed first ([`claim_rebroadcast`]) so that the
+/// Send the signed bytes of `spend` again, claimed first out of `allowed`
+/// ([`claim_rebroadcast`]) so that the
 /// count bounds the sendings whatever becomes of this one, and so that nothing is sent for a
 /// record its spend took back meanwhile. A sending that proved nothing left the wallet gives
 /// its claim back: it used up none of the tries. Any other failure tells nothing: the spend
@@ -839,11 +873,12 @@ async fn rebroadcast<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     spend: &OpenSpend,
+    allowed: u64,
 ) -> Result<(), PlatformWalletError> {
     let claimed = store
         .read()
         .await
-        .with_token_pool_conn(|conn| claim_rebroadcast(conn, spend))?;
+        .with_token_pool_conn(|conn| claim_rebroadcast(conn, spend, allowed))?;
     if !claimed {
         return Ok(());
     }
@@ -975,7 +1010,10 @@ async fn settle_spends<S: TokenPoolConnection>(
                     .await
                     .with_token_pool_conn(|conn| mark_anchor_gone(conn, spend, height))?;
             }
-            AnchorVerdict::Recorded => rebroadcast(sdk, store, spend).await?,
+            AnchorVerdict::Recorded => {
+                let allowed = rebroadcasts_allowed(spend, *proven_height);
+                rebroadcast(sdk, store, spend, allowed).await?
+            }
             AnchorVerdict::Unknown => {}
         }
     }
@@ -1500,7 +1538,7 @@ where
                 &keys.spend_auth_key,
                 inputs.anchor,
                 [0u8; 36],
-                None, // public_note: only the proposer of a group burn may set one
+                None, // public_note: this wallet takes none for a burn
                 None, // using_group_info: the identity burns by itself
                 signing_key,
                 nonce,
