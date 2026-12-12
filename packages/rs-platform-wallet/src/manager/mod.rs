@@ -658,8 +658,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) {
-        let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
-        for wallet in wallets {
+        for wallet in self.wallets.load_full().values() {
             if !wallet.private_payments_held().await
                 && !coordinator.may_journal_private_payments_of(wallet.wallet_id())
             {
@@ -682,8 +681,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         coordinator: &Arc<NetworkShieldedCoordinator>,
         journaled_too: bool,
     ) {
-        let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
-        for wallet in wallets {
+        for wallet in self.wallets.load_full().values() {
             if wallet.private_payments_held().await
                 || (journaled_too
                     && coordinator.may_journal_private_payments_of(wallet.wallet_id()))
@@ -887,10 +885,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             ));
         };
 
-        let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
-
         let mut unreachable = Vec::new();
-        for wallet in wallets {
+        for wallet in self.wallets.load_full().values() {
             match wallet.platform().reset_sync_state().await {
                 Err(PlatformWalletError::WalletNotFound(_)) => {
                     let wallet_id = wallet.wallet_id();
@@ -899,7 +895,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         .load()
                         .get(&wallet_id)
                         .cloned()
-                        .filter(|current| !Arc::ptr_eq(current, &wallet));
+                        .filter(|current| !Arc::ptr_eq(current, wallet));
                     let reset = match current {
                         Some(current) => match current.platform().reset_sync_state().await {
                             Err(PlatformWalletError::WalletNotFound(_)) => false,
