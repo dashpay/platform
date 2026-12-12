@@ -159,6 +159,117 @@ class KeystoreSigner private constructor(
     }
 
     /**
+     * A private key [withAdditionalSigningKeys] holds for one scope: a copy, zeroed when the
+     * scope ends or the signer closes.
+     */
+    private class ScopedKey(publicKey: ByteArray, privateKey: ByteArray) {
+        val publicKeyHex: String = publicKey.joinToString("") { "%02x".format(it) }
+        val privateKey: ByteArray = privateKey.copyOf()
+
+        fun zero() = privateKey.fill(0)
+    }
+
+    /**
+     * The keys [withAdditionalSigningKeys] holds, by the exact public-key bytes a request
+     * names; the innermost scope's key last. Read and changed only under [scopedKeysLock],
+     * which also covers a signature with one of them, so a scope ending on another thread
+     * cannot zero a key mid-signature.
+     */
+    private val scopedKeys = HashMap<String, ArrayList<ScopedKey>>()
+    private val scopedKeysLock = Any()
+
+    /**
+     * Runs [block] with each of [keys] signable by this signer, for requests whose public-key
+     * bytes are exactly its [AdditionalSigningKey.publicKey] (the key's data as the identity
+     * holds it, for example a 20-byte HASH160) — port of Swift
+     * `KeychainSigner.withAdditionalSigningKeys(_:isolation:perform:)` (`FFI/KeychainSigner.swift`).
+     *
+     * A request for such a key is signed through [SignerNative.signWithIdentityPrivateKey] in
+     * the scheme of the key type Rust asks with, and Rust first checks the private key is that
+     * key's: one that is not completes as key unavailable. Nothing is recorded about a scoped
+     * key, neither next to a stored entry nor on any identity key's row. A key of a type Rust
+     * does not sign with a private key is refused as before, scoped or not. A platform-address
+     * request (key type `0xFF`) never reaches a scoped key: it is derived from the wallet's
+     * mnemonic as before. (Swift also signs it with a scoped key, unchecked; this SDK has no
+     * raw-key signature over JNI.)
+     *
+     * The keys are copied when the scope starts: [keys]' arrays are not kept, and zeroing them
+     * is the caller's. The copies are zeroed when [block] returns or throws, and when the signer
+     * closes. While a scope holds a key it is offered by [canSignWith] and signs before any
+     * stored entry with the same bytes; scopes nest, the innermost key for the same bytes
+     * winning until its scope ends.
+     *
+     * @throws IllegalStateException on a signer of one bound key ([forBoundKey]), which serves
+     *   no other key; and whatever [block] throws.
+     */
+    suspend fun <T> withAdditionalSigningKeys(
+        keys: List<AdditionalSigningKey>,
+        block: suspend () -> T,
+    ): T {
+        check(boundKey == null) { "a signer of one bound key cannot hold additional signing keys" }
+        val entries = keys.map { ScopedKey(it.publicKey, it.privateKey) }
+        synchronized(scopedKeysLock) {
+            for (entry in entries) scopedKeys.getOrPut(entry.publicKeyHex) { ArrayList() }.add(entry)
+        }
+        try {
+            return block()
+        } finally {
+            synchronized(scopedKeysLock) {
+                for (entry in entries.asReversed()) {
+                    val stack = scopedKeys[entry.publicKeyHex]
+                    if (stack != null) {
+                        stack.removeAll { it === entry }
+                        if (stack.isEmpty()) scopedKeys.remove(entry.publicKeyHex)
+                    }
+                    entry.zero()
+                }
+            }
+        }
+    }
+
+    private fun holdsScopedKey(pubkeyBytes: ByteArray): Boolean = synchronized(scopedKeysLock) {
+        scopedKeys.containsKey(pubkeyBytes.toLowerHex())
+    }
+
+    /**
+     * Sign [data] with the innermost scoped key held for [pubkeyBytes], as the key of
+     * [keyType], and return what the request completes with; null when no scope holds one.
+     * Looks the key up and signs inside one critical section (see [scopedKeys]).
+     */
+    private fun signWithScopedKey(pubkeyBytes: ByteArray, keyType: Int, data: ByteArray): SignCompletion? =
+        synchronized(scopedKeysLock) {
+            val entry = scopedKeys[pubkeyBytes.toLowerHex()]?.lastOrNull() ?: return null
+            try {
+                val signature = native.signWithIdentityPrivateKey(
+                    keyType,
+                    pubkeyBytes,
+                    entry.privateKey,
+                    network.ffiValue,
+                    data,
+                )
+                if (signature != null) {
+                    SignCompletion(signature, SignerNative.SIGNER_ERROR_CODE_GENERIC, null)
+                } else {
+                    SignCompletion(null, SignerNative.SIGNER_ERROR_CODE_GENERIC, "signing returned no data")
+                }
+            } catch (e: DashSDKException) {
+                // As for a stored entry: a private key that is not this key's is Rust's
+                // `NotFound`, a key this signer cannot use; anything else stays generic.
+                val code = storedKeySignErrorCodeFor(e)
+                SignCompletion(
+                    null,
+                    code,
+                    if (code == SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE) {
+                        "${DashSdkError.PlatformWallet.SigningKeyUnavailable.MESSAGE_MARKER} " +
+                            "${entry.publicKeyHex.take(16)}… held for this operation (${e.message})"
+                    } else {
+                        e.message ?: "signing failed"
+                    },
+                )
+            }
+        }
+
+    /**
      * The one key a bound signer serves: requests for exactly [pubkeyBytes] with
      * [keyType] read the `WalletStorage` entry [storageKey]. Every other request, a wallet
      * identity key or a platform address included, is refused as key unavailable.
@@ -261,6 +372,11 @@ class KeystoreSigner private constructor(
                 SignerNative.SIGNER_ERROR_CODE_GENERIC,
                 "this signer cannot sign with an identity key of type $keyType",
             )
+            return
+        }
+        // A key a [withAdditionalSigningKeys] scope holds signs before any stored entry.
+        signWithScopedKey(pubkeyBytes, keyType, data)?.let { completion ->
+            complete(completion.signature, completion.code, completion.message)
             return
         }
         signWithStoredKey(pubkeyBytes, keyType, data, complete)
@@ -654,6 +770,9 @@ class KeystoreSigner private constructor(
             // a stored private key (a scalar re-derived for a disabled key
             // another client added, an imported seed). Matches [dispatchSign].
             false
+        } else if (holdsScopedKey(pubkeyBytes)) {
+            // Held by a [withAdditionalSigningKeys] scope; Rust checks it at sign time.
+            true
         } else {
             // Ciphertext presence is not signing capability after Android
             // replaces KEYS_ALIAS: the stale blob remains in DataStore but
@@ -710,6 +829,10 @@ class KeystoreSigner private constructor(
     override fun close() {
         val h = handleRef.getAndSet(0)
         if (h != 0L) native.destroySigner(h)
+        synchronized(scopedKeysLock) {
+            for (stack in scopedKeys.values) stack.forEach { it.zero() }
+            scopedKeys.clear()
+        }
     }
 
     companion object {
@@ -761,6 +884,8 @@ class KeystoreSigner private constructor(
          * that entry ([WalletStorage.recordSignTimeRefusal]), where no row records a verdict:
          * [MasternodeVotingKeyStore.isStored] then reports it unreadable, until a voting key
          * is stored for it again, which clears the marker.
+         *
+         * @param native the Rust calls; JVM tests stand in for the library.
          */
         @JvmSynthetic
         internal fun forBoundKey(
@@ -769,6 +894,7 @@ class KeystoreSigner private constructor(
             biometricGate: BiometricGate?,
             platformAddressDao: PlatformAddressDao,
             onlyKey: BoundKey,
+            native: KeystoreSignerNative = KeystoreSignerNative.Jni,
         ): KeystoreSigner = KeystoreSigner(
             storage = storage,
             network = network,
@@ -777,7 +903,7 @@ class KeystoreSigner private constructor(
             onSigningKeyInvalidated = null,
             bookkeeping = null,
             boundKey = onlyKey,
-            native = KeystoreSignerNative.Jni,
+            native = native,
         )
 
         /**
@@ -829,6 +955,16 @@ class KeystoreSigner private constructor(
                 SignerNative.SIGNER_ERROR_CODE_GENERIC
             }
     }
+}
+
+/**
+ * A key for [KeystoreSigner.withAdditionalSigningKeys]: the key's data as the identity holds
+ * it, [publicKey] (the exact bytes a sign request names, for example a 33-byte compressed
+ * secp256k1 key or a 20-byte HASH160), and its [privateKey]. Neither array is copied here:
+ * the scope copies both when it starts, and zeroing these is the caller's.
+ */
+class AdditionalSigningKey(val publicKey: ByteArray, val privateKey: ByteArray) {
+    override fun toString(): String = "AdditionalSigningKey(${publicKey.size}-byte public key)"
 }
 
 /**
