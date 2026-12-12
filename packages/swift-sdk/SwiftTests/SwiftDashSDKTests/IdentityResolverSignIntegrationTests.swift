@@ -312,6 +312,31 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
         )
     }
 
+    /// A sign-failure line writes the key as a per-process keyed reference,
+    /// never as the plain digest of its public bytes, which anyone could
+    /// recompute from Platform's public keys.
+    func testASignFailureLineKeysTheKeyReference() throws {
+        let publicKey = Data(repeating: 0x03, count: 33)
+        let fields = KeychainSigner.identitySignFailureFields(
+            publicKey: publicKey, keyType: 0, extra: ["key_id": .integer(1)])
+        guard case .referenceString(let keyed)? = fields["key_reference"] else {
+            return XCTFail("expected a keyed reference, got \(String(describing: fields["key_reference"]))")
+        }
+        XCTAssertEqual(keyed, SDKLogFormatter.keyedReference(publicKey))
+        XCTAssertNotEqual(keyed, SDKLogFormatter.reference(publicKey))
+        guard case .integer(1)? = fields["key_id"] else {
+            return XCTFail("expected the extra field to be kept")
+        }
+    }
+
+    /// `publicKeyNotFound` does not claim that no row holds the key: the
+    /// lookup also returns it for a row with no readable Keychain entry.
+    func testPublicKeyNotFoundDoesNotClaimTheRowIsMissing() throws {
+        let description = try XCTUnwrap(KeychainSigner.Error.publicKeyNotFound.errorDescription)
+        XCTAssertFalse(description.contains("row matches"), description)
+        XCTAssertTrue(description.contains("readable Keychain entry"), description)
+    }
+
     /// A Keychain of its own, so the stored-key lookup never reads the host's.
     private func isolatedKeychain() -> KeychainManager {
         KeychainManager(serviceName: "org.dashfoundation.tests.\(UUID().uuidString)")
