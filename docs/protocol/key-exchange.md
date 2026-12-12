@@ -97,14 +97,77 @@ when a key was added or the order of registration and append within a block.
 The reader therefore checks the keys in the proved state without claiming
 that they were eligible at the instant of append.
 
-Place a format byte first in the encrypted plaintext and reject unknown
-versions. Pad inside authenticated encryption so the full entry is always
-5,120 bytes. The 1,137-byte encapsulation and 3,405-byte composite signature
-leave 578 bytes for the ID, version, key information, recovery, tags and
-padding. The [companion Rust SDK change](https://github.com/dashpay/platform/pull/6809)
-specifies the private envelope encoding and test vector. A private DashPay request
-uses a separate encrypted entry. Legacy requests remain readable, with no
-public fallback for new hybrid requests.
+A private DashPay request uses a separate encrypted entry. Legacy requests
+remain readable, with no public fallback for new hybrid requests.
+
+### Entry layout, format version 1
+
+The SDK writes and reads this layout (`platform_encryption::key_exchange`,
+`dash_sdk::platform::key_exchange`). `H` is SHA-256, `||` concatenates raw
+bytes, and every derived key is 32 bytes.
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 1 | Format version, `1`, in clear |
+| 1 | 1,137 | `kem_ciphertext`, in clear |
+| 1,138 | 48 | `recovery` = ChaCha20-Poly1305(`rk`, nonce 0, aad bytes 0..1,138, `ss`) |
+| 1,186 | 3,934 | `body` = ChaCha20-Poly1305(`ek`, nonce 0, aad bytes 0..1,186, plaintext) |
+
+```text
+rk = H("Dash/KeyExchange/v1/recovery" || recovery secret || version || kem_ciphertext)
+ek = H("Dash/KeyExchange/v1/entry" || ss || version)
+```
+
+The 3,918-byte plaintext of `body`:
+
+| Offset | Length | Field |
+| --- | --- | --- |
+| 0 | 32 | `exchangeId` |
+| 32 | 32 | Initiator identity ID |
+| 64 | 32 | Recipient identity ID |
+| 96 | 4 | Initiator key ID (type 11), u32 little endian |
+| 100 | 4 | Recipient key ID (type 13), u32 little endian |
+| 104 | 1 | Bucket |
+| 105 | 3,405 | Composite signature over `m` |
+| 3,510 | 408 | Zero padding |
+
+The initiator signs `m` as an identity key signs data:
+
+```text
+m = H("Dash/KeyExchange/v1/sign" || version || contract id || u32le(len(type)) || type
+      || bucket || exchangeId || initiator id || recipient id || u32le(initiator key id)
+      || u32le(recipient key id) || H(kem_ciphertext) || H(recovery))
+```
+
+The version is in clear so a reader knows how to parse a later layout, and it
+is bound as associated data of both seals and inside `m`. Refuse an entry of
+an unknown version, a padding that is not zero, or a body naming another
+bucket than the one the entry was read from. A zero nonce is safe because each
+key seals once: `ek` follows from `ss` and `rk` from `kem_ciphertext`, both
+fresh for every encapsulation. So the encapsulation randomness must be fresh
+for every entry, a retry included.
+
+The recipient tries each of its type-13 keys bound to `keyExchange` that was in
+force at the entry's append time. The key's metadata rules out the rest at no
+cost. Each key left costs one decapsulation (ML-KEM-768 and ECDH on P-384) and
+one ChaCha20-Poly1305 check of 3,934 bytes per entry, because a decapsulation
+with the wrong key yields a secret anyway and only the body's tag tells. An
+identity holding `n` such keys pays `n` of each for every entry in its column.
+Keep one, and disable a replaced key once its exchanges have been read. The key
+that opens the body must be the one the body names. The recipient's keys are
+found by going through every key of its proved identity, not through
+`getIdentitiesContractKeys`, which names one key per identity and purpose and
+so misses an exchange written to an older key still in force.
+
+The SDK's reader applies the checks above in this order
+(`UnverifiedKeyExchange::verify`). It takes both identities with the height of
+the block their proof is of (`Sdk::fetch_key_exchange_identities` fetches them,
+once more when a node serves a proof from an earlier block). If either was
+proved before the entry's `block_height`, it judges nothing and returns
+`KeyExchangeCheck::NotYetProvable`, for the wallet to check the entry again
+later; this never refuses the entry. Otherwise it compares each key's current
+`disabled_at` and `expires_at` with the entry's `block_time_ms`, which, as said
+above, does not establish that the key was eligible at the instant of append.
 
 ### Sender recovery
 
@@ -137,6 +200,29 @@ of each digest's first byte. For a recovery secret of 32 copies of `0x11`,
 a sender ID of 32 copies of `0x22` and a recipient ID of 32 copies of `0x33`,
 the digests begin with `0x63` and `0xc4`. Row 6 and column 12 give bucket
 108 (`0x6c`).
+
+An entry vector, every input fixed:
+
+| Input | Value |
+| --- | --- |
+| Recovery secret | 32 × `0x11` |
+| Initiator ID | 32 × `0x22` |
+| Recipient ID | 32 × `0x33` |
+| Recipient type-13 private key | 112 × `0x44` (64-byte ML-KEM seed, then the P-384 scalar), key ID 3, bound to `keyExchange` |
+| Initiator type-11 private key | 80 × `0x55` (32-byte ML-DSA-65 seed, then the P-384 scalar), key ID 2, `AUTHENTICATION` `HIGH` |
+| `exchangeId` | 32 × `0x66` |
+| Encapsulation randomness | 80 × `0x77` |
+
+Both halves of the composite signature are deterministic, so the entry is too:
+bucket 108, SHA-256 of the 5,120 bytes
+`decab115c3ea35258cbb47c9b2e18744dd8ba0a65dbc343f6621ae27cb7627ce`. Its hex is
+`packages/rs-sdk/src/platform/key_exchange_entry_v1.hex`. Opened as the
+recipient, with the key above, and as the initiator, with its recovery secret,
+it gives the same exchange: the IDs and key IDs above, bucket 108, and
+`ss` = `df890bcc4bf27de883432d92c362298276f458ce4780a33321e1fc743237450f`. The use
+key for the key exchange contract, `keyExchange` and the initiator as writer is
+`d9bcc8a8bbf6a38cfae579da647376bc1e018aa31ac4fa222d1b6a0ce884368e`. The test
+`should_reproduce_the_guide_vector` in that module rebuilds all of it.
 
 Rotating an identity key leaves these coordinates unchanged. The public
 column narrows the possible recipients. The row is visible in each bucket
