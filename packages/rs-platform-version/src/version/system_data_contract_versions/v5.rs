@@ -6,12 +6,7 @@ use crate::version::system_data_contract_versions::SystemDataContractVersions;
 // `P2sh` Platform address, the two types the `platformPaymentAddress` of DashPay v3 holds.
 // v4 adds `postQuantumPlatformPaymentAddress`, 33 bytes, a `P2pqkh` or a `P2pqsh` address in
 // storage form, and lets a profile keep or drop the `platformPaymentAddress` it already
-// holds, never set one. It also adds the document type `contactRequestV2`: a contact
-// request that names a key exchange between its two identities (`keyExchangeId`, a document
-// of the key exchange contract below) in place of two key indexes, and is encrypted under a
-// key from that exchange's secret in place of the secp256k1 key exchange. `contactRequest`
-// stays in the contract, so stored requests stay readable, and takes no new document
-// (`creationRestrictionMode` 2). `SYSTEM_DATA_CONTRACT_VERSIONS_V4` (dashpay: 3) remains for
+// holds, never set one. `SYSTEM_DATA_CONTRACT_VERSIONS_V4` (dashpay: 3) remains for
 // PROTOCOL_VERSION_15 chain replay. Every other contract is as it has it.
 //
 // The key exchange contract (key_exchange: 1) is registered at genesis from protocol version
