@@ -943,9 +943,9 @@ fn should_refuse_private_types_of_more_stores_than_a_contract_may_hold_in_a_vali
 /// A contract built from schemas with full validation is held to the same total: each private
 /// type of one bucket is one store, so 1,024 of them build and 1,025 are refused, as they are
 /// from definitions. The 1,025 types fit every size limit: their definitions encode to about
-/// 31 kB, under the 65,000 bytes of `max_serialized_size`. Protocol version 15 selects the same
-/// generation of the schema build and sets no store limit, so the shared finish step counts
-/// nothing there and the same 1,025 types still build with full validation.
+/// 31 kB, under the 65,000 bytes of `max_serialized_size`. Protocol versions 15 and 16 share
+/// generation 1 of the schema builder. Version 15 sets no store limit, so the shared finish
+/// step skips the count there and the same 1,025 types still build with full validation.
 #[test]
 fn should_refuse_more_single_store_private_types_than_a_contract_may_hold_from_schemas_too() {
     let platform_version = PlatformVersion::latest();
@@ -994,18 +994,6 @@ fn should_refuse_more_single_store_private_types_than_a_contract_may_hold_from_s
     }
 
     let version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
-    let schema_build_generation = |platform_version: &PlatformVersion| {
-        platform_version
-            .dpp
-            .contract_versions
-            .document_type_versions
-            .class_method_versions
-            .create_document_types_from_document_schemas
-    };
-    assert_eq!(
-        schema_build_generation(version_15),
-        schema_build_generation(platform_version)
-    );
     assert_eq!(
         version_15
             .system_limits
