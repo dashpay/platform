@@ -12,6 +12,7 @@
 //! the same preview, and when it is handed the preview the user reviewed it refuses to sign
 //! anything else, so a cache that moved in between cannot raise a limit further than shown.
 
+use super::signing_key::SignerRef;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::update_identity_key_limits::{
     raised_key_limits, signing_key_for_key_limits_update, UpdateIdentityKeyLimits,
@@ -28,7 +29,6 @@ use dpp::prelude::Identifier;
 
 use super::contact_requests::{GatedSigner, SigningGate};
 use super::signing_key::SigningAttempts;
-use super::update::SignerRef;
 use super::*;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::with_raised_limits;
@@ -203,7 +203,7 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
     ) -> Result<(Identity, Option<TimestampMillis>), PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         info.identity_manager
             .identity(identity_id)
@@ -375,7 +375,7 @@ impl IdentityWallet {
         };
         let updated_key = identity
             .update_key_limits(
-                &self.sdk,
+                &self.core.sdk,
                 key_id,
                 preview.new_total_budget,
                 preview.new_expires_at,
@@ -385,7 +385,9 @@ impl IdentityWallet {
             )
             .await
             .map_err(|error| match gated.removed() {
-                true => PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id)),
+                true => {
+                    PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
+                }
                 false => PlatformWalletError::from(error),
             })?;
 
@@ -394,7 +396,7 @@ impl IdentityWallet {
         // update waited for its proof, so the proved key is merged into the held one rather
         // than laid over it; the client's key row follows through the persister.
         {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             let info = self.current_wallet_info_mut(&mut wm)?;
             // The identity can have been removed from the wallet while the update waited for
             // its proof. The requested limits were proved on Platform all the same, so this is
@@ -967,8 +969,8 @@ mod tests {
         .await;
         {
             let identity_wallet = wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+            let mut wm = identity_wallet.core.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
                 .expect("wallet info")
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
@@ -1026,8 +1028,8 @@ mod tests {
             wallet_and_signer_disabling_key_2(sdk_answering_the_identity_nonce().await).await;
         {
             let identity_wallet = wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+            let mut wm = identity_wallet.core.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
                 .expect("wallet info")
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())

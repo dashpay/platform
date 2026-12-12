@@ -30,7 +30,9 @@ mod wallet_lifecycle;
 pub(crate) use persistence_load::run_blocking_load;
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::{Mutex, MutexGuard};
 use std::time::Duration;
 
 use dash_async::{ShutdownReport, ThreadRegistry, WorkerConfig, WorkerStatus, DEFAULT_JOIN_BUDGET};
@@ -181,51 +183,36 @@ const SHIELDED_BALANCE_EMITTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
 /// hold one of these instead of storing `false` manually — a panicking
 /// pass that leaves `is_syncing` latched would wedge `quiesce()`'s drain
 /// until its budget lapses on every subsequent teardown.
-pub(crate) struct SyncSlotGuard<'a>(pub(crate) &'a std::sync::atomic::AtomicBool);
+pub(crate) struct SyncSlotGuard<'a>(pub(crate) &'a AtomicBool);
 
 impl Drop for SyncSlotGuard<'_> {
     fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Release);
+        self.0.store(false, Ordering::Release);
     }
 }
 
-/// Sync-pass admission gate shared by all four coordinators.
+/// Sync-pass admission gate shared by all coordinators.
 ///
-/// A pass claims its coordinator's `is_syncing` slot and then checks this
-/// gate; when the gate is closed it releases the slot and bails without
-/// touching any state. The gate is what turns "no pass is in flight right
-/// now" into "no pass is in flight *and none can start*", which is the
-/// barrier Clear / reset / shutdown need before they mutate or free the
-/// state a pass would touch.
+/// Admission and taking a drain hold use the same lock. Either the pass
+/// has claimed the slot before the drain checks it, or the pass sees the
+/// hold and cannot start. The lock never spans a callback or an await.
 ///
 /// Four independent reasons close it, deliberately kept apart:
-/// - an active drain ([`drain_pass`]) — the drain **counts as a holder
-///   from its first instruction**, so overlapping drains keep the gate
-///   shut for each other (see the race note on [`GateBookkeeping::holds`]),
+/// - an active drain ([`drain_pass`]) counts as a holder from entry,
 /// - a live [`QuiesceGuard`] holder — a caller that drained and is still
 ///   mutating; the gate reopens when the last hold drops,
 /// - the latch — a drain that timed out leaves the gate stuck closed with
 ///   no holder, so the wedged pass cannot be followed by a fresh one; the
 ///   next *successful* drain clears it, as does a loop (re)start once the
 ///   wedged pass has released `is_syncing`
-///   ([`reopen_if_drained`](Self::reopen_if_drained)),
+///   ([`clear_latch_if_drained`](Self::clear_latch_if_drained)),
 /// - [`seal`](Self::seal) — terminal, set by
-///   [`shutdown`](PlatformWalletManager::shutdown); never reopens, so a
+///   [`shutdown`](super::PlatformWalletManager::shutdown); never reopens, so a
 ///   direct `sync_now` that was already dispatched on a host thread
 ///   cannot start a fresh pass after the drain concluded and the FFI
 ///   freed the callback context.
 #[derive(Default)]
-pub(crate) struct QuiesceGate {
-    /// The single flag every pass reads — one atomic load on the hot path
-    /// instead of taking `bookkeeping`. Only ever written while holding
-    /// that lock, so it is always consistent with the state below.
-    closed: std::sync::atomic::AtomicBool,
-    /// Serializes every transition. Without it, a guard dropping (reopen)
-    /// can interleave with another caller closing + taking a hold, and the
-    /// stale reopen wins — leaving admission open under a live holder.
-    /// Held for a handful of instructions and never across an `.await`.
-    bookkeeping: std::sync::Mutex<GateBookkeeping>,
-}
+pub(crate) struct QuiesceGate(Mutex<GateBookkeeping>);
 
 #[derive(Default)]
 struct GateBookkeeping {
@@ -252,35 +239,20 @@ impl GateBookkeeping {
 }
 
 impl QuiesceGate {
+    fn lock(&self) -> MutexGuard<'_, GateBookkeeping> {
+        self.0.lock().expect("quiesce gate mutex poisoned")
+    }
+
     /// Whether new sync passes are currently barred.
     pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    fn bookkeeping(&self) -> std::sync::MutexGuard<'_, GateBookkeeping> {
-        // The critical sections are straight-line counter updates that
-        // cannot panic, so the lock cannot actually be poisoned.
-        self.bookkeeping
-            .lock()
-            .expect("quiesce gate mutex poisoned")
-    }
-
-    /// Recompute the hot-path flag from the bookkeeping — the ONLY writer
-    /// of `closed`, always under the lock.
-    fn publish_locked(&self, bookkeeping: &GateBookkeeping) {
-        self.closed.store(
-            bookkeeping.should_close(),
-            std::sync::atomic::Ordering::Release,
-        );
+        self.lock().should_close()
     }
 
     /// Take a hold, closing the gate. Called at [`drain_pass`] entry (the
     /// drain itself is a holder) — there is no close-without-hold except
     /// the timeout latch and the seal.
-    fn hold(&self) -> QuiesceGuard<'_> {
-        let mut bookkeeping = self.bookkeeping();
-        bookkeeping.holds += 1;
-        self.publish_locked(&bookkeeping);
+    pub(crate) fn hold(&self) -> QuiesceGuard<'_> {
+        self.lock().holds += 1;
         QuiesceGuard(self)
     }
 
@@ -288,60 +260,37 @@ impl QuiesceGate {
     /// clear any latch left by a previously timed-out drain. The caller
     /// still holds its guard, so the gate stays closed until that drops.
     fn drain_succeeded(&self) {
-        let mut bookkeeping = self.bookkeeping();
-        bookkeeping.latched = false;
-        self.publish_locked(&bookkeeping);
+        self.lock().latched = false;
     }
 
     /// A drain gave up with the pass still holding `is_syncing`: latch the
     /// gate closed so dropping the drain's own hold cannot reopen it.
-    fn latch_closed(&self) {
-        let mut bookkeeping = self.bookkeeping();
-        bookkeeping.latched = true;
-        self.publish_locked(&bookkeeping);
+    pub(crate) fn latch_closed(&self) {
+        self.lock().latched = true;
     }
 
     /// Clear the timeout latch if the pass it guarded has since drained.
     ///
-    /// Called by a coordinator's `start()` and by its loop before each
-    /// pass. Without it, a `quiesce` that timed out (the host saw
-    /// `ErrorShutdownIncomplete`) leaves the latch set until *another*
-    /// drain succeeds — and a plain restart never drains, so the new loop
-    /// reports running while every pass bails on the closed gate. Called
-    /// by `start()`, by the one-shot `sync_now` / per-wallet entry points
-    /// before they claim the slot, and by the running loop after each
-    /// pass to pick its cadence, so a stale latch never outlives the pass
-    /// it guarded.
-    ///
-    /// Keeps the latch's guarantee: while `is_syncing` is still held, the
-    /// wedged pass is the only thing that can hold it (a latched gate makes
-    /// every new pass bail right after its CAS), so the gate stays closed
-    /// until that pass is gone. A live hold or the seal still closes the
-    /// gate regardless of the latch.
-    ///
-    /// Returns `true` when no latch remains after the call.
-    fn reopen_if_drained(&self, is_syncing: &std::sync::atomic::AtomicBool) -> bool {
-        let mut bookkeeping = self.bookkeeping();
-        if bookkeeping.latched && !is_syncing.load(std::sync::atomic::Ordering::Acquire) {
-            bookkeeping.latched = false;
+    /// The loop checks on restart and when choosing the next delay.
+    /// Manual admission clears the same latch only after winning the slot.
+    /// A hold or seal still wins. Returns `true` when no latch remains.
+    pub(crate) fn clear_latch_if_drained(&self, is_syncing: &AtomicBool) -> bool {
+        let mut state = self.lock();
+        if !is_syncing.load(Ordering::Acquire) {
+            state.latched = false;
         }
-        self.publish_locked(&bookkeeping);
-        !bookkeeping.latched
+        !state.latched
     }
 
     /// Drop a hold, reopening the gate only if nothing else closes it.
     fn release(&self) {
-        let mut bookkeeping = self.bookkeeping();
-        bookkeeping.holds = bookkeeping.holds.saturating_sub(1);
-        self.publish_locked(&bookkeeping);
+        self.lock().holds -= 1;
     }
 
     /// Close the gate permanently. Used by manager shutdown, after which
     /// no pass may ever start again on this manager instance.
     pub(crate) fn seal(&self) {
-        let mut bookkeeping = self.bookkeeping();
-        bookkeeping.sealed = true;
-        self.publish_locked(&bookkeeping);
+        self.lock().sealed = true;
     }
 }
 
@@ -2385,12 +2334,12 @@ mod tests {
         assert!(!gate.is_closed(), "successful drain clears the latch");
     }
 
-    /// `reopen_if_drained` is what a loop (re)start uses to clear a
+    /// `clear_latch_if_drained` is what a loop (re)start uses to clear a
     /// timeout latch: it must keep the gate closed while the wedged pass
     /// still holds `is_syncing`, clear the latch once that pass is gone,
     /// and never override a live hold or the seal.
     #[tokio::test(start_paused = true)]
-    async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after() {
+    async fn clear_latch_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after() {
         use std::sync::atomic::{AtomicBool, Ordering};
 
         let gate = QuiesceGate::default();
@@ -2406,18 +2355,18 @@ mod tests {
 
         // The wedged pass is still running: the latch must hold.
         assert!(
-            !gate.reopen_if_drained(&is_syncing),
+            !gate.clear_latch_if_drained(&is_syncing),
             "latch must survive while the wedged pass holds is_syncing"
         );
         assert!(gate.is_closed());
 
         // The wedged pass finished: a restart may clear the latch itself.
         is_syncing.store(false, Ordering::Release);
-        assert!(gate.reopen_if_drained(&is_syncing));
+        assert!(gate.clear_latch_if_drained(&is_syncing));
         assert!(!gate.is_closed(), "cleared latch reopens admission");
 
         // Idempotent on an open gate.
-        assert!(gate.reopen_if_drained(&is_syncing));
+        assert!(gate.clear_latch_if_drained(&is_syncing));
         assert!(!gate.is_closed());
 
         // A live hold still closes the gate even though the latch is clear.
@@ -2430,14 +2379,14 @@ mod tests {
         );
         is_syncing.store(false, Ordering::Release);
         let hold = gate.hold();
-        assert!(gate.reopen_if_drained(&is_syncing), "latch is cleared");
+        assert!(gate.clear_latch_if_drained(&is_syncing), "latch is cleared");
         assert!(gate.is_closed(), "but the live hold keeps the gate closed");
         drop(hold);
         assert!(!gate.is_closed());
 
         // The seal wins over everything.
         gate.seal();
-        assert!(gate.reopen_if_drained(&is_syncing));
+        assert!(gate.clear_latch_if_drained(&is_syncing));
         assert!(gate.is_closed(), "a sealed gate never reopens");
     }
 

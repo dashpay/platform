@@ -19,7 +19,7 @@ use super::prepared_payment::{
 };
 use super::*;
 use crate::broadcaster::TransactionBroadcaster;
-use crate::changeset::PlatformWalletChangeSet;
+use crate::changeset::{DurableCursor, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::core::{funds_awaiting_finality, WalletGeneration};
 use crate::wallet::persister::NotDurable;
@@ -49,8 +49,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn reconcile_incoming_payments(&self) -> Result<usize, PlatformWalletError> {
         use std::collections::BTreeMap;
 
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let mut wm = self.core.wallet_manager.write().await;
+        let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
             return Ok(0);
         };
 
@@ -158,12 +158,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // `DurableCursors`): held until this pass's store returns, so no
         // adapter commit can interleave between deciding a cursor and storing
         // it.
-        let mut durable_cursors = self.durable_cursors.lock().await;
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let mut durable_cursors = self.operations.durable_cursors.lock().await;
+        let mut wm = self.core.wallet_manager.write().await;
+        let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
             return Ok(None);
         };
-        let durable = durable_cursors.get(&self.wallet_id).copied();
+        let durable = durable_cursors.get(&self.core.wallet_id).copied();
         // A cursor owed since an in-memory lowering is paid once the host
         // has accepted a scan advance from the lowering's epoch or later: the
         // host then tracks the scan that restarted from the lowered cursor.
@@ -174,7 +174,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .settle_owed_cursor(durable.and_then(|durable| durable.advance_epoch))
         {
             tracing::debug!(
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.core.wallet_id),
                 "DashPay rescan: the host has caught up past the owed cursor; dropping the debt"
             );
         }
@@ -275,7 +275,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
         if restored_count > 0 {
             tracing::info!(
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.core.wallet_id),
                 contacts = restored_count,
                 synced_height,
                 floor = info.dashpay_backfill.floor,
@@ -302,8 +302,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // round, nothing is stored (see below); the debt waits for the
             // next launch. A prune still runs, in memory: the session's
             // coverage must stop vouching for an account that is gone.
-            let unstorable =
-                self.sync_fault.load(std::sync::atomic::Ordering::Relaxed) || record.store_refused;
+            let unstorable = self
+                .operations
+                .sync_fault
+                .load(std::sync::atomic::Ordering::Relaxed)
+                || record.store_refused;
             if !(prunes || owes) || (unstorable && !prunes) {
                 return Ok(None);
             }
@@ -327,7 +330,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let triggered = to_mark.len();
         if let Some(floor) = floor {
             tracing::info!(
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.core.wallet_id),
                 floor,
                 rewound_from = synced_height,
                 contacts = triggered,
@@ -421,12 +424,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             /// Installed for the session only, beside the debt.
             SessionOnly,
         }
-        let faulted = self.sync_fault.load(std::sync::atomic::Ordering::Relaxed);
+        let faulted = self
+            .operations
+            .sync_fault
+            .load(std::sync::atomic::Ordering::Relaxed);
         let settled = if !self.persister.persists_backfill_coverage() {
             Settled::Installed { durable: false }
         } else if faulted {
             tracing::warn!(
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.core.wallet_id),
                 "DashPay rescan: persistence fault latched; keeping this backfill's coverage \
                  for the session only — the next launch re-runs it"
             );
@@ -447,7 +453,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 Ok(()) => Settled::Installed { durable: true },
                 Err(error) if error.is_transient() => {
                     tracing::warn!(
-                        wallet_id = %hex::encode(self.wallet_id),
+                        wallet_id = %hex::encode(self.core.wallet_id),
                         error = %error,
                         "DashPay rescan: failed to persist the backfill record; the next pass \
                          retries and the next launch re-runs this backfill"
@@ -459,7 +465,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     // every later sweep rewinding to these contacts again.
                     // Stop storing for the session instead.
                     tracing::error!(
-                        wallet_id = %hex::encode(self.wallet_id),
+                        wallet_id = %hex::encode(self.core.wallet_id),
                         error = %error,
                         "DashPay rescan: the backend refused the backfill record; keeping its \
                          coverage for the session only and storing no further record round — \
@@ -476,8 +482,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 // no debt: nothing will ever be stored for it to settle.
                 info.dashpay_backfill = staged;
                 if let Some(cursor) = cursor_to_write.filter(|_| durable) {
-                    durable_cursors
-                        .insert(self.wallet_id, crate::changeset::DurableCursor::at(cursor));
+                    durable_cursors.insert(self.core.wallet_id, DurableCursor::at(cursor));
                 }
             }
             Settled::Retry => return Ok(floor),
@@ -589,8 +594,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // in steady state this pass plus one txid enumeration is the whole
         // sweep.
         let contact_digests: Vec<(Identifier, Identifier, Option<[u8; 32]>)> = {
-            let wm = self.wallet_manager.read().await;
-            let info = match wm.get_wallet_info(&self.wallet_id) {
+            let wm = self.core.wallet_manager.read().await;
+            let info = match wm.get_wallet_info(&self.core.wallet_id) {
                 Some(info) => info,
                 None => return Ok(0),
             };
@@ -653,15 +658,15 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // xpub, so the historical range walk below never mutates resident
         // wallet state and runs outside the wallet-manager lock.
         let mut windows: Vec<ContactWindow> = {
-            let wm = self.wallet_manager.read().await;
-            let info = match wm.get_wallet_info(&self.wallet_id) {
+            let wm = self.core.wallet_manager.read().await;
+            let info = match wm.get_wallet_info(&self.core.wallet_id) {
                 Some(info) => info,
                 None => return Ok(0),
             };
             // The contact xpubs live on the immutable `Account`s in
             // `wallet.accounts`; the managed collection only holds pool
             // state. Both reads sit under the same read guard.
-            let wallet = match wm.get_wallet(&self.wallet_id) {
+            let wallet = match wm.get_wallet(&self.core.wallet_id) {
                 Some(wallet) => wallet,
                 None => return Ok(0),
             };
@@ -904,8 +909,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             "reconcile_sent_payments_from_tx_history: scan complete"
         );
 
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let mut wm = self.core.wallet_manager.write().await;
+        let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
             return Ok(0);
         };
 
@@ -1022,8 +1027,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // Snapshot the pending sent (owner, txid) pairs under a read lock so
         // the persister reads below don't hold the wallet lock across I/O.
         let pending: Vec<(Identifier, String)> = {
-            let wm = self.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+            let wm = self.core.wallet_manager.read().await;
+            let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
                 return Ok(0);
             };
             let mut out = Vec::new();
@@ -1077,8 +1082,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // entry is still a `Pending` `Sent` under its own write lock,
             // so it stays correct if a live event raced this sweep).
             confirm_sent_payment_by_txid(
-                &self.wallet_manager,
-                &self.wallet_id,
+                &self.core.wallet_manager,
+                &self.core.wallet_id,
                 &self.persister,
                 &txid_str,
             )
@@ -1544,18 +1549,18 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await?;
         let _payment_guard = self.persister.lock_contact_payments().await;
         let (address, changeset) = {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             // Stored with the claim's own snapshot below.
             record_contact_addresses_paid_on_chain(
                 &mut wm,
-                self.wallet_id,
+                self.core.wallet_id,
                 None,
                 from_identity_id,
                 to_contact_id,
             )?;
             reserve_contact_payment_address(
                 &mut wm,
-                self.wallet_id,
+                self.core.wallet_id,
                 from_identity_id,
                 to_contact_id,
                 ContactAddressClaim::Used,
@@ -1676,22 +1681,24 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // wallet removed or re-created before it was taken sends nothing.
         // Taken before the contact-payment gate, in the same order.
         let lifecycle_generation = self
+            .core
             .wallet_manager
             .read()
             .await
-            .get_wallet_info(&self.wallet_id)
+            .get_wallet_info(&self.core.wallet_id)
             .map(|info| Arc::clone(&info.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
         let _lifecycle = lifecycle_generation.payment_guard().await;
         let still_current = self
+            .core
             .wallet_manager
             .read()
             .await
-            .get_wallet_info(&self.wallet_id)
+            .get_wallet_info(&self.core.wallet_id)
             .is_some_and(|info| Arc::ptr_eq(&info.generation, &lifecycle_generation));
         if !still_current {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id,
+                self.core.wallet_id,
             )));
         }
         let _payment_guard = self.persister.lock_contact_payments().await;
@@ -1706,10 +1713,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // memory and rides the contact's next stored pool snapshot. (The
         // prepared path likewise returns this store's failure, on refusal.)
         let found_paid = {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             record_contact_addresses_paid_on_chain(
                 &mut wm,
-                self.wallet_id,
+                self.core.wallet_id,
                 None,
                 from_identity_id,
                 to_contact_id,
@@ -1728,19 +1735,21 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             in_broadcast_pin,
             generation,
         ) = {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
 
             let (payment_address, reservation_changeset) = reserve_contact_payment_address(
                 &mut wm,
-                self.wallet_id,
+                self.core.wallet_id,
                 from_identity_id,
                 to_contact_id,
                 ContactAddressClaim::Reserved,
             )?;
             let key = contact_key(from_identity_id, to_contact_id);
             let (wallet, info) = wm
-                .get_wallet_and_info_mut(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+                .get_wallet_and_info_mut(&self.core.wallet_id)
+                .ok_or_else(|| {
+                    PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
+                })?;
 
             let current_height = info.core_wallet.synced_height();
 
@@ -1938,8 +1947,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
             .await;
             release_reservation_after_rejected_broadcast(
-                &self.wallet_manager,
-                &self.wallet_id,
+                &self.core.wallet_manager,
+                &self.core.wallet_id,
                 &funding_accounts,
                 &tx,
                 None,
@@ -1968,7 +1977,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // A cancellation or unwind inside `broadcast`
         // reaches neither arm and settles as pending through
         // `InBroadcastPin::drop`, which is the conservative direction.
-        let broadcast_result = match self.broadcaster.broadcast(&tx).await {
+        let broadcast_result = match self.core.broadcaster.broadcast(&tx).await {
             Err(e) if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) => {
                 // Provably nothing on the wire: free the fence alongside the
                 // reservation, so the instructed immediate retry can reselect.
@@ -2010,8 +2019,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 // after_rejected_broadcast` documents this ordering requirement
                 // for exactly this reason.
                 release_reservation_after_rejected_broadcast(
-                    &self.wallet_manager,
-                    &self.wallet_id,
+                    &self.core.wallet_manager,
+                    &self.core.wallet_id,
                     &funding_accounts,
                     &tx,
                     // This path does not thread the build's reservation token
@@ -2086,11 +2095,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             memo,
         );
         {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             // Bound to the funding generation: a wallet re-created meanwhile
             // must not receive this payment.
             let recorded = match wm
-                .get_wallet_info_mut(&self.wallet_id)
+                .get_wallet_info_mut(&self.core.wallet_id)
                 .filter(|info| Arc::ptr_eq(&info.generation, &generation))
                 .and_then(|info| info.identity_manager.managed_identity_mut(from_identity_id))
             {
@@ -2134,6 +2143,8 @@ mod tests {
     //! 3. Reconcile must be idempotent and never clobber an existing
     //!    entry for the same txid.
 
+    use crate::test_support::noop_persistence;
+    use crate::test_support::NoopTestEventHandler as NoopEventHandler;
     use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
     use key_wallet::bip32::ChildIndex;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
@@ -2150,16 +2161,18 @@ mod tests {
     use key_wallet::Network;
 
     use super::super::contact_requests::{ingest_sent_sweep, tear_down_stale_external_accounts};
+    use crate::broadcaster::{SpvBroadcaster, TransactionBroadcaster};
+    use crate::changeset::core_bridge::sent_payment_verdicts;
     use crate::changeset::{
-        ClientStartState, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
-        PlatformWalletPersistence,
+        ClientStartState, DurableCursor, PersistenceError, PersistenceErrorKind,
+        PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     use crate::error::PlatformWalletError;
-    use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::wallet::identity::{ContactRequest, EstablishedContact};
+    use crate::events::PlatformEventHandler;
+    use crate::wallet::identity::{ContactRequest, EstablishedContact, IdentityWallet};
     use crate::wallet::persister::WalletPersister;
     use crate::wallet::platform_wallet::WalletId;
-    use crate::PlatformWalletManager;
+    use crate::{CoreWallet, PlatformWalletManager};
     use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
 
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
@@ -2337,9 +2350,7 @@ mod tests {
             Ok(())
         }
 
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
     }
 
     /// Persister that answers `get_core_tx_record` from a configurable
@@ -2401,9 +2412,7 @@ mod tests {
                 Ok(())
             }
         }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
         fn get_core_tx_record(
             &self,
             _wallet_id: WalletId,
@@ -2461,10 +2470,6 @@ mod tests {
             ))
         }
     }
-
-    struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
 
     /// Seed-backed [`key_wallet::signer::Signer`] for the send-path tests.
     /// Derives every key from the test seed, so it is a faithful stand-in for
@@ -2732,7 +2737,7 @@ mod tests {
             .await
             .expect("wallet registered");
         let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
         let key = DashpayAccountKey {
             index: ChildIndex::ZERO,
@@ -2794,7 +2799,7 @@ mod tests {
             .await
             .expect("wallet registered");
         let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         let (wallet, info) = wm
             .get_wallet_mut_and_info_mut(&wallet_id)
             .expect("wallet and info");
@@ -2855,7 +2860,7 @@ mod tests {
             .await
             .expect("wallet registered");
         let iw = wallet.identity();
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("wallet info");
         info.core_wallet
             .accounts
@@ -2942,7 +2947,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -2966,7 +2971,7 @@ mod tests {
             .reconcile_dashpay_rescan()
             .await
             .expect("reconcile");
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert!(info
             .identity_manager
@@ -2995,7 +3000,7 @@ mod tests {
         {
             let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
             let iw = wallet.identity();
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -3050,7 +3055,7 @@ mod tests {
             .expect("backfill");
         {
             let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-            let wm = wallet.identity().wallet_manager.read().await;
+            let wm = wallet.identity().core.wallet_manager.read().await;
             assert_eq!(
                 wm.get_wallet_info(&wallet_id)
                     .expect("info")
@@ -3118,7 +3123,7 @@ mod tests {
             );
         }
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let wm = wallet.identity().wallet_manager.read().await;
+        let wm = wallet.identity().core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert_eq!(
             info.account_generation(),
@@ -3142,7 +3147,7 @@ mod tests {
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
         let iw = wallet.identity();
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -3191,7 +3196,7 @@ mod tests {
         assert_eq!(synced_height(&manager, wallet_id).await, 0);
 
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .managed_identity_mut(&owner)
@@ -3241,7 +3246,7 @@ mod tests {
                 .await
                 .expect("register_contact_account");
             // The owner identity must be managed for the entry to land.
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -3266,7 +3271,7 @@ mod tests {
         assert_eq!(recorded, 1, "one missing Received entry must be recorded");
 
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let managed = info
                 .identity_manager
@@ -3315,7 +3320,7 @@ mod tests {
                 )
                 .await
                 .expect("register_contact_account");
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -3337,7 +3342,7 @@ mod tests {
             contact, 123, None,
         );
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             let managed = info
                 .identity_manager
@@ -3359,7 +3364,7 @@ mod tests {
             .expect("reconcile pass");
         assert_eq!(recorded, 0, "existing txid entry must be left alone");
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         let managed = info
             .identity_manager
@@ -3393,7 +3398,7 @@ mod tests {
         let existing_txid = "aa".repeat(32);
         let fresh_txid = "bb".repeat(32);
 
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
         info.identity_manager
             .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &wp)
@@ -3457,12 +3462,7 @@ mod tests {
                 Ok(())
             }
         }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     /// **C1 (Critical) — ignore must PROPAGATE a persist failure.**
@@ -3504,7 +3504,7 @@ mod tests {
         // request to ignore.
         {
             let iw = wallet.identity();
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
             info.identity_manager
@@ -3567,7 +3567,7 @@ mod tests {
         forget_recorded_coverage(&manager, wallet_id, owner, contact).await;
 
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -3598,7 +3598,7 @@ mod tests {
             "first pass lowers to the outgoing request's height"
         );
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             assert_eq!(
                 wm.get_wallet_info(&wallet_id)
                     .unwrap()
@@ -3618,7 +3618,7 @@ mod tests {
             "already-rescanned contact must not re-trigger (no backfill thrash)"
         );
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             assert_eq!(
                 wm.get_wallet_info(&wallet_id)
                     .unwrap()
@@ -3640,7 +3640,7 @@ mod tests {
         requests: Vec<ContactRequest>,
     ) {
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
         if info.identity_manager.managed_identity(&owner).is_none() {
             let p = WalletPersister::new(wallet_id, Arc::clone(persister) as _);
@@ -3697,7 +3697,7 @@ mod tests {
         // Model the relaunch: guard gone, scan restored at its high-water, and
         // the first DashPay sync's sent sweep completed.
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             let managed = info
                 .identity_manager
@@ -3729,7 +3729,7 @@ mod tests {
         // our receiving account needs: only our outgoing request exposes it.
         {
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             wm.get_wallet_info_mut(&wallet_id)
                 .expect("info")
                 .identity_manager
@@ -3823,7 +3823,7 @@ mod tests {
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
         let iw = wallet.identity();
         let guarded = || async {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             wm.get_wallet_info(&wallet_id)
                 .expect("info")
                 .identity_manager
@@ -3847,7 +3847,7 @@ mod tests {
 
         {
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let managed = wm
                 .get_wallet_info_mut(&wallet_id)
                 .expect("info")
@@ -3984,7 +3984,7 @@ mod tests {
         set_synced_height(&manager, wallet_id, 1_000).await;
         {
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let managed = wm
                 .get_wallet_info_mut(&wallet_id)
                 .expect("info")
@@ -4056,7 +4056,7 @@ mod tests {
         owner: Identifier,
     ) {
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         wm.get_wallet_info_mut(&wallet_id)
             .expect("info")
             .identity_manager
@@ -4082,7 +4082,7 @@ mod tests {
             .register_contact_account(&owner, &contact, 0, test_receiving_xpub(&owner, &contact))
             .await
             .expect("register receival account");
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
         if info.identity_manager.managed_identity(&owner).is_none() {
             info.identity_manager
@@ -4131,12 +4131,12 @@ mod tests {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         let mut durable = manager.durable_cursors.lock().await;
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         wm.get_wallet_info_mut(&wallet_id)
             .expect("info")
             .core_wallet
             .update_synced_height(height);
-        durable.insert(wallet_id, crate::changeset::DurableCursor::at(height));
+        durable.insert(wallet_id, DurableCursor::at(height));
     }
 
     /// The wallet's [`RewindBarrier`](crate::changeset::core_bridge::RewindBarrier)
@@ -4160,7 +4160,7 @@ mod tests {
         wallet_id: WalletId,
     ) -> u32 {
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let wm = wallet.identity().wallet_manager.read().await;
+        let wm = wallet.identity().core.wallet_manager.read().await;
         wm.get_wallet_info(&wallet_id)
             .expect("info")
             .core_wallet
@@ -4310,7 +4310,7 @@ mod tests {
         // index 0, which would replace owner A in the wallet's bucket.
         {
             let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-            let mut wm = wallet.identity().wallet_manager.write().await;
+            let mut wm = wallet.identity().core.wallet_manager.write().await;
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             for (index, owner) in [(0, owner_a), (1, owner_b)] {
@@ -4341,7 +4341,7 @@ mod tests {
         );
         assert_eq!(synced_height(&manager, wallet_id).await, 300);
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let guarded = |owner: &Identifier, contact: &Identifier| {
                 info.identity_manager
@@ -4449,9 +4449,7 @@ mod tests {
             Ok(())
         }
 
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(flush);
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
             let wallet_id = self.wallet.compute_wallet_id();
@@ -5083,7 +5081,7 @@ mod tests {
         let shared_key = [0x55u8; 32];
         let encrypted = encrypted_contact_xpub(&owner, &contact, &shared_key);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
@@ -5139,7 +5137,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
@@ -5220,7 +5218,7 @@ mod tests {
             }
             assert!(
                 crate::wallet::identity::network::dashpay_view::DashPayView::<
-                    crate::broadcaster::SpvBroadcaster,
+                    SpvBroadcaster,
                 >::collect_account_build_candidates(info, &owner)
                 .is_empty(),
                 "both accounts persisted: the contact pass has nothing to build"
@@ -5325,7 +5323,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
@@ -5449,7 +5447,7 @@ mod tests {
             }
             assert!(
                 crate::wallet::identity::network::dashpay_view::DashPayView::<
-                    crate::broadcaster::SpvBroadcaster,
+                    SpvBroadcaster,
                 >::collect_account_build_candidates(info, &owner)
                 .is_empty()
             );
@@ -6219,7 +6217,7 @@ mod tests {
             .durable_cursors
             .lock()
             .await
-            .insert(wallet_id, crate::changeset::DurableCursor::at(1_000));
+            .insert(wallet_id, DurableCursor::at(1_000));
         manager
             .load_from_persistor()
             .await
@@ -6295,7 +6293,7 @@ mod tests {
             .durable_cursors
             .lock()
             .await
-            .insert(wallet_id, crate::changeset::DurableCursor::at(1_000));
+            .insert(wallet_id, DurableCursor::at(1_000));
 
         let loader = tokio::spawn({
             let manager = Arc::clone(&manager);
@@ -6564,7 +6562,7 @@ mod tests {
         let iw = wallet.identity();
         {
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
@@ -6710,7 +6708,7 @@ mod tests {
         };
         {
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
@@ -6769,7 +6767,7 @@ mod tests {
         // The contact rotates; the sweep tears the stale account down and the
         // rebuild registers it again from the rotated request.
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let (wallet, info) = wm
                 .get_wallet_mut_and_info_mut(&wallet_id)
                 .expect("wallet and info");
@@ -6824,7 +6822,7 @@ mod tests {
         let iw = wallet.identity();
         {
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
@@ -6869,7 +6867,7 @@ mod tests {
         );
         assert!(!registered(), "nothing is stored while the gate is held");
         assert!(
-            iw.wallet_manager.try_write().is_ok(),
+            iw.core.wallet_manager.try_write().is_ok(),
             "the manager lock is not held while waiting for the gate"
         );
 
@@ -6902,7 +6900,7 @@ mod tests {
         let iw = wallet.identity();
         {
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
@@ -7005,7 +7003,7 @@ mod tests {
             let persister = Arc::clone(&persister);
             async move {
                 let p = WalletPersister::new(wallet_id, persister as _);
-                let mut wm = iw.wallet_manager.write().await;
+                let mut wm = iw.core.wallet_manager.write().await;
                 let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
                 if info.identity_manager.managed_identity(&owner).is_none() {
                     info.identity_manager
@@ -7131,7 +7129,7 @@ mod tests {
             let payload = payload.clone();
             async move {
                 let p = WalletPersister::new(wallet_id, persister as _);
-                let mut wm = iw.wallet_manager.write().await;
+                let mut wm = iw.core.wallet_manager.write().await;
                 let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
                 if info.identity_manager.managed_identity(&owner).is_none() {
                     info.identity_manager
@@ -7296,7 +7294,7 @@ mod tests {
             let iw = wallet.identity();
             {
                 let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-                let mut wm = iw.wallet_manager.write().await;
+                let mut wm = iw.core.wallet_manager.write().await;
                 let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
                 info.identity_manager
                     .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
@@ -7421,7 +7419,7 @@ mod tests {
         let iw = wallet.identity();
         {
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity(owner.to_buffer()), 0, wallet_id, &p)
@@ -7745,7 +7743,7 @@ mod tests {
                 .await
                 .get(&wallet_id)
                 .copied(),
-            Some(crate::changeset::DurableCursor::at(800)),
+            Some(DurableCursor::at(800)),
             "the entry follows the committed cursor"
         );
         let wm = manager.wallet_manager.read().await;
@@ -8254,6 +8252,7 @@ mod tests {
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
         wallet
             .identity()
+            .operations
             .sync_fault
             .store(true, std::sync::atomic::Ordering::Relaxed);
         persister.stores.lock().unwrap().clear();
@@ -8421,7 +8420,7 @@ mod tests {
         // Memory advances to 1000; the host still holds 100.
         {
             let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-            let mut wm = wallet.identity().wallet_manager.write().await;
+            let mut wm = wallet.identity().core.wallet_manager.write().await;
             wm.get_wallet_info_mut(&wallet_id)
                 .expect("info")
                 .core_wallet
@@ -8867,7 +8866,7 @@ mod tests {
 
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -8885,12 +8884,12 @@ mod tests {
 
         // Read the current entry under a short-lived read lock.
         async fn read_entry(
-            iw: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
+            iw: &IdentityWallet<SpvBroadcaster>,
             wallet_id: &WalletId,
             owner: &Identifier,
             txid: &str,
         ) -> PaymentEntry {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(wallet_id).expect("info");
             info.identity_manager
                 .managed_identity(owner)
@@ -8909,7 +8908,7 @@ mod tests {
         );
 
         // A confirmed detection flips it to Confirmed, preserving fields.
-        super::confirm_sent_payment_by_txid(&iw.wallet_manager, &wallet_id, &p, &txid).await;
+        super::confirm_sent_payment_by_txid(&iw.core.wallet_manager, &wallet_id, &p, &txid).await;
         let entry = read_entry(iw, &wallet_id, &owner, &txid).await;
         assert_eq!(
             entry.status,
@@ -8921,7 +8920,7 @@ mod tests {
         assert_eq!(entry.memo.as_deref(), Some("dinner"), "memo preserved");
 
         // Idempotent: a second confirmed re-detection changes nothing.
-        super::confirm_sent_payment_by_txid(&iw.wallet_manager, &wallet_id, &p, &txid).await;
+        super::confirm_sent_payment_by_txid(&iw.core.wallet_manager, &wallet_id, &p, &txid).await;
         assert_eq!(
             read_entry(iw, &wallet_id, &owner, &txid).await.status,
             PaymentStatus::Confirmed
@@ -8985,7 +8984,7 @@ mod tests {
         let txid = tx.txid();
 
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -9039,7 +9038,7 @@ mod tests {
         // for good. Running it here first pins that separation — the entry is
         // still `Pending` afterwards.
         crate::wallet::identity::network::run_dashpay_payment_hooks(
-            &iw.wallet_manager,
+            &iw.core.wallet_manager,
             &wallet_id,
             &p,
             &event,
@@ -9053,17 +9052,17 @@ mod tests {
             "the incoming-payment handler must not confirm a sent payment"
         );
 
-        crate::changeset::core_bridge::sent_payment_verdicts(&iw.wallet_manager, &event).await;
+        sent_payment_verdicts(&iw.core.wallet_manager, &event).await;
 
         // Read the entry under a short-lived read lock so the re-fire below
         // can take the write lock.
         async fn read_status(
-            iw: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
+            iw: &IdentityWallet<SpvBroadcaster>,
             wallet_id: &WalletId,
             owner: &Identifier,
             txid: &str,
         ) -> PaymentEntry {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(wallet_id).expect("info");
             info.identity_manager
                 .managed_identity(owner)
@@ -9086,7 +9085,7 @@ mod tests {
         // Idempotent: a repeated block-processing round for the same txid
         // changes nothing (the transition table has no `Confirmed` + final
         // edge, so no row is even emitted).
-        crate::changeset::core_bridge::sent_payment_verdicts(&iw.wallet_manager, &event).await;
+        sent_payment_verdicts(&iw.core.wallet_manager, &event).await;
         assert_eq!(
             read_status(iw, &wallet_id, &owner, &txid.to_string())
                 .await
@@ -9113,7 +9112,7 @@ mod tests {
         };
         let matured_txid = matured_tx.txid();
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .managed_identity_mut(&owner)
@@ -9154,8 +9153,7 @@ mod tests {
             addresses_derived: Vec::new(),
             locked_outpoints: Vec::new(),
         };
-        crate::changeset::core_bridge::sent_payment_verdicts(&iw.wallet_manager, &matured_event)
-            .await;
+        sent_payment_verdicts(&iw.core.wallet_manager, &matured_event).await;
         assert_eq!(
             read_status(iw, &wallet_id, &owner, &matured_txid.to_string())
                 .await
@@ -9188,7 +9186,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -9211,9 +9209,9 @@ mod tests {
             balance: WalletCoreBalance::default(),
             account_balances: std::collections::BTreeMap::new(),
         };
-        crate::changeset::core_bridge::sent_payment_verdicts(&iw.wallet_manager, &event).await;
+        sent_payment_verdicts(&iw.core.wallet_manager, &event).await;
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         let entry = info
             .identity_manager
@@ -9271,7 +9269,7 @@ mod tests {
         };
         let txid = tx.txid();
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -9312,9 +9310,9 @@ mod tests {
             addresses_derived: Vec::new(),
             locked_outpoints: Vec::new(),
         };
-        crate::changeset::core_bridge::sent_payment_verdicts(&iw.wallet_manager, &event).await;
+        sent_payment_verdicts(&iw.core.wallet_manager, &event).await;
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert_eq!(
             info.identity_manager
@@ -9386,7 +9384,7 @@ mod tests {
         let mined_txid = dashcore::Txid::from([0x21; 32]);
         let mempool_txid = dashcore::Txid::from([0x22; 32]);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -9437,7 +9435,7 @@ mod tests {
         assert_eq!(n, 1, "only the mined payment is confirmed this pass");
 
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let managed = info
                 .identity_manager
@@ -9514,7 +9512,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -9549,7 +9547,7 @@ mod tests {
         );
 
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let entry = info
                 .identity_manager
@@ -9592,7 +9590,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -9659,7 +9657,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -9709,7 +9707,7 @@ mod tests {
             "expected a permanent PersisterLoad, got {err:?}"
         );
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         let payments = &info
             .identity_manager
@@ -9745,7 +9743,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -9763,7 +9761,7 @@ mod tests {
         persister.records.lock().unwrap().insert(txid, record);
 
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .managed_identity_mut(&owner)
@@ -9786,7 +9784,7 @@ mod tests {
         );
 
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let entry = info
                 .identity_manager
@@ -9827,7 +9825,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -9857,7 +9855,7 @@ mod tests {
         );
 
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let entry = info
                 .identity_manager
@@ -9899,7 +9897,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -9921,7 +9919,7 @@ mod tests {
         // dedup guard is not what is under test here.
         let received_txid = "11".repeat(32);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .managed_identity_mut(&owner)
@@ -9944,7 +9942,7 @@ mod tests {
         );
 
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let payments = &info
                 .identity_manager
@@ -9979,7 +9977,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -10004,7 +10002,7 @@ mod tests {
             1
         );
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert_eq!(
             info.identity_manager
@@ -10037,7 +10035,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -10091,7 +10089,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -10103,7 +10101,7 @@ mod tests {
         // An address a full gap limit past the materialized frontier, with
         // NOTHING paid in between — the hole a run of failed builds leaves.
         let (beyond_gap, materialized_max) = {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             let key = DashpayAccountKey {
                 index: ChildIndex::ZERO,
@@ -10150,7 +10148,7 @@ mod tests {
             "a payment past a full unused gap (materialized up to {materialized_max}) must still be found"
         );
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             assert_eq!(
                 info.identity_manager
@@ -10190,7 +10188,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -10216,7 +10214,7 @@ mod tests {
             .await
             .expect("first sweep");
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             assert!(
                 info.identity_manager
@@ -10250,7 +10248,7 @@ mod tests {
             "a changed table must re-open the contact immediately"
         );
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             assert!(info
                 .identity_manager
@@ -10294,7 +10292,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -10364,7 +10362,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -10412,7 +10410,7 @@ mod tests {
         );
 
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let payments = &info
                 .identity_manager
@@ -10460,7 +10458,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -10558,7 +10556,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -10571,7 +10569,7 @@ mod tests {
         // account was installed with, exactly like a live wallet whose sends
         // consumed the early indices before the restore.
         let (near_address, far_address, far_index) = {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let key = DashpayAccountKey {
                 index: ChildIndex::ZERO,
@@ -10626,7 +10624,7 @@ mod tests {
             2,
             "the payment at derivation index {far_index} must be found by the range walk"
         );
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert_eq!(
             info.identity_manager
@@ -10659,7 +10657,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -10691,7 +10689,7 @@ mod tests {
             "a non-wallet-funded tx must be skipped without a record read"
         );
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             assert!(
                 info.identity_manager
@@ -10740,7 +10738,7 @@ mod tests {
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
@@ -10778,7 +10776,7 @@ mod tests {
             "no record may be fetched when enumeration is unsupported"
         );
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             assert!(
                 info.identity_manager
@@ -10808,7 +10806,7 @@ mod tests {
         let owner_id = Identifier::from([0x11; 32]);
         let contact_id = Identifier::from([0x22; 32]);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -10874,7 +10872,7 @@ mod tests {
             "a fresh registration must report Built (AlreadyExisted must not stamp the marker)"
         );
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert_eq!(
             info.account_generation(),
@@ -10920,7 +10918,7 @@ mod tests {
         let outgoing = ContactRequest::new(owner_id, contact_id, 0, 0, 0, vec![0; 96], 100, 0);
         let incoming = ContactRequest::new(contact_id, owner_id, 0, 0, 0, vec![0; 96], 100, 0);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -10949,7 +10947,7 @@ mod tests {
 
         set_synced_height(&manager, wallet_id, 1_000).await;
         let generation_before = {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             wm.get_wallet_info(&wallet_id)
                 .expect("info")
                 .account_generation()
@@ -10959,7 +10957,7 @@ mod tests {
         // the sweep tears the stale external account down for a rebuild.
         {
             let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let (wallet, info) = wm
                 .get_wallet_mut_and_info_mut(&wallet_id)
                 .expect("wallet and info");
@@ -11010,7 +11008,7 @@ mod tests {
             crate::wallet::identity::network::contacts::ExternalAccountRegistration::Built
         );
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert_eq!(
             info.synced_height(),
@@ -11044,7 +11042,7 @@ mod tests {
 
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
         let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
         info.identity_manager
             .add_identity(bare_identity([0x11; 32]), 0, wallet_id, &p)
@@ -11071,7 +11069,7 @@ mod tests {
     ) -> Option<String> {
         let wallet = manager.get_wallet(wallet_id).await.expect("wallet");
         let iw = wallet.identity();
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let label = wm
             .get_wallet_info(wallet_id)
             .and_then(|info| info.identity_manager.managed_identity(owner))
@@ -11235,7 +11233,7 @@ mod tests {
         {
             let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
             let iw = wallet.identity();
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let established = wm
                 .get_wallet_info_mut(&wallet_id)
                 .expect("info")
@@ -11259,7 +11257,7 @@ mod tests {
     ) -> Option<[u8; 43]> {
         let wallet = manager.get_wallet(wallet_id).await.expect("wallet");
         let iw = wallet.identity();
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         wm.get_wallet_info(wallet_id)
             .and_then(|info| info.identity_manager.managed_identity(owner))
             .and_then(|m| m.dashpay().established_contacts().get(contact))
@@ -11538,7 +11536,7 @@ mod tests {
             .await
             .expect("register receiving account with a precomputed xpub");
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         use key_wallet::account::account_collection::DashpayAccountKey;
         let key = DashpayAccountKey {
@@ -11582,7 +11580,7 @@ mod tests {
         // Register the owner, then enqueue a RegisterReceiving op (as the
         // seedless sweep would) onto its per-identity queue.
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -11611,7 +11609,7 @@ mod tests {
             .await;
         assert_eq!(drained, 1, "the RegisterReceiving entry must be drained");
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert!(
             info.identity_manager
@@ -11654,7 +11652,7 @@ mod tests {
         let owned = Identifier::from([0x41; 32]);
         let watched = Identifier::from([0x42; 32]);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             // Owned identity with a RegisterReceiving op.
             info.identity_manager
@@ -11724,7 +11722,7 @@ mod tests {
             .to_seed("");
 
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_out_of_wallet_identity(
@@ -11754,7 +11752,7 @@ mod tests {
             "the drain must snapshot the out-of-wallet bucket and process its entry"
         );
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert!(
             info.identity_manager
@@ -11862,7 +11860,7 @@ mod tests {
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
 
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(our_identity, 0, wallet_id, &p)
@@ -11900,7 +11898,7 @@ mod tests {
             );
         }
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let managed = wm
             .get_wallet_info(&wallet_id)
             .expect("info")
@@ -11954,7 +11952,7 @@ mod tests {
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
 
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             // Wallet-owned (HD index 0) with a BLS key at index 0: the
             // referenced key exists but its type rules out ECDH permanently.
@@ -12002,7 +12000,7 @@ mod tests {
             drained, 1,
             "a hard validation fault must clear the entry rather than retry it forever"
         );
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let managed = wm
             .get_wallet_info(&wallet_id)
             .expect("info")
@@ -12043,7 +12041,6 @@ mod tests {
         use crate::wallet::identity::network::contact_requests::{
             ContactCryptoProvider, SeedCryptoProvider,
         };
-        use crate::wallet::identity::IdentityWallet;
         use key_wallet::bip32::KeyDerivationType;
 
         let (manager, _persister, wallet_id) = make_wallet().await;
@@ -12055,14 +12052,13 @@ mod tests {
         // The legacy slot: key id 3, the one dashj documents put in
         // `recipientKeyIndex` and that the mint-side policy would refuse.
         const LEGACY_KEY_ID: u32 = 3;
-        let path =
-            IdentityWallet::<crate::broadcaster::SpvBroadcaster>::identity_auth_derivation_path(
-                Network::Testnet,
-                KeyDerivationType::ECDSA,
-                0,
-                LEGACY_KEY_ID,
-            )
-            .expect("auth path at the legacy key id");
+        let path = IdentityWallet::<SpvBroadcaster>::identity_auth_derivation_path(
+            Network::Testnet,
+            KeyDerivationType::ECDSA,
+            0,
+            LEGACY_KEY_ID,
+        )
+        .expect("auth path at the legacy key id");
 
         let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
             .expect("valid mnemonic")
@@ -12225,7 +12221,7 @@ mod tests {
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
 
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(our_identity, 0, wallet_id, &p)
@@ -12263,7 +12259,7 @@ mod tests {
             "a legacy-cohort decrypt failure must leave the entry queued, not clear it"
         );
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let managed = wm
             .get_wallet_info(&wallet_id)
             .expect("info")
@@ -12302,7 +12298,7 @@ mod tests {
         // RegisterExternal drain bails before reaching the fetch, leaving the
         // entry queued.
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_out_of_wallet_identity(
@@ -12412,7 +12408,7 @@ mod tests {
             drained, 0,
             "an un-completable RegisterExternal entry must not be counted as drained"
         );
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert_eq!(
             info.identity_manager
@@ -12463,7 +12459,7 @@ mod tests {
         let iw = wallet.identity();
         let owner = Identifier::from([0x11; 32]);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -12479,7 +12475,7 @@ mod tests {
             applied, 0,
             "seedless sweep applies nothing inline — it defers"
         );
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         assert!(
             info.identity_manager
@@ -12560,7 +12556,7 @@ mod tests {
             .send_payment(&owner, &contact, 50_000, None, &signer, &provider)
             .await
             .unwrap();
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).unwrap();
         let key = DashpayAccountKey {
             index: ChildIndex::ZERO,
@@ -12825,12 +12821,7 @@ mod tests {
             self.stores.lock().unwrap().push(changeset);
             Ok(())
         }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     /// Pool snapshots are whole-pool and last-write-wins on the host. Two
@@ -12955,7 +12946,7 @@ mod tests {
             .to_seed("");
 
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -13008,7 +12999,7 @@ mod tests {
             "the send must still fail for an unbuilt external account"
         );
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         let receiving_key = DashpayAccountKey {
             index: ChildIndex::ZERO,
@@ -13052,7 +13043,7 @@ mod tests {
         let owner_id = Identifier::from([0x11; 32]);
         let contact_id = Identifier::from([0x22; 32]);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -13151,7 +13142,7 @@ mod tests {
         let owner_id = Identifier::from([0x11; 32]);
         let contact_id = Identifier::from([0x22; 32]);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -13248,7 +13239,7 @@ mod tests {
         let owner_id = Identifier::from([0x11; 32]);
         let contact_id = Identifier::from([0x22; 32]);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -13315,7 +13306,7 @@ mod tests {
             let _ = attempt;
         }
 
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         let key = DashpayAccountKey {
             index: ChildIndex::ZERO,
@@ -13449,7 +13440,7 @@ mod tests {
 
         // In-memory: the address is back in the pool.
         {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&wallet_id).expect("info");
             let key = DashpayAccountKey {
                 index: ChildIndex::ZERO,
@@ -13565,12 +13556,7 @@ mod tests {
                 }
                 Ok(())
             }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(flush, load);
         }
 
         let probe = Arc::new(LockProbePersister {
@@ -13581,12 +13567,12 @@ mod tests {
         let wallet_arc = manager.get_wallet(&wallet_id).await.expect("wallet");
         let iw = wallet_arc.identity();
         // Point the probe at the shared manager lock the send will contend on.
-        *probe.manager.lock().unwrap() = Some(Arc::downgrade(&iw.wallet_manager));
+        *probe.manager.lock().unwrap() = Some(Arc::downgrade(&iw.core.wallet_manager));
 
         let owner_id = Identifier::from([0x11; 32]);
         let contact_id = Identifier::from([0x22; 32]);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -13683,7 +13669,7 @@ mod tests {
     struct AcceptingBroadcaster;
 
     #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for AcceptingBroadcaster {
+    impl TransactionBroadcaster for AcceptingBroadcaster {
         async fn broadcast(
             &self,
             transaction: &dashcore::Transaction,
@@ -13852,7 +13838,7 @@ mod tests {
 
             // Take the manager WRITE lock and keep it: the rejection cleanup
             // below wants the READ lock, so it is pinned outside this hold.
-            let held = iw.wallet_manager.write().await;
+            let held = iw.core.wallet_manager.write().await;
 
             // Let the broadcaster return `Rejected`. The send now runs its
             // rejection arm; the cleanup blocks on the read lock.
@@ -13974,7 +13960,7 @@ mod tests {
         // 2. Take the manager WRITE lock and keep it: the rejection cleanup
         //    below needs the READ side, so it cannot complete while this is
         //    held — the await cancellation will strike inside.
-        let held = iw.wallet_manager.write().await;
+        let held = iw.core.wallet_manager.write().await;
 
         // 3. Let the broadcaster's rejection through, and drive the send into
         //    its rejection arm until it parks on the cleanup's manager-lock
@@ -14022,7 +14008,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for GatedRejectingBroadcaster {
+    impl TransactionBroadcaster for GatedRejectingBroadcaster {
         async fn broadcast(
             &self,
             _transaction: &dashcore::Transaction,
@@ -14036,27 +14022,11 @@ mod tests {
     }
 
     fn with_gated_rejecting_broadcaster(
-        real: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
+        real: &IdentityWallet<SpvBroadcaster>,
         entered: Arc<tokio::sync::Barrier>,
         release: Arc<tokio::sync::Barrier>,
-    ) -> crate::wallet::identity::IdentityWallet<GatedRejectingBroadcaster> {
-        crate::wallet::identity::IdentityWallet {
-            sdk: Arc::clone(&real.sdk),
-            wallet_manager: Arc::clone(&real.wallet_manager),
-            wallet_id: real.wallet_id,
-            asset_locks: Arc::clone(&real.asset_locks),
-            persister: real.persister.clone(),
-            sync_fault: Arc::clone(&real.sync_fault),
-            durable_cursors: Arc::clone(&real.durable_cursors),
-            generation: Arc::clone(&real.generation),
-            broadcaster: Arc::new(GatedRejectingBroadcaster { entered, release }),
-            sdk_writer: Arc::clone(&real.sdk_writer),
-            document_erase_gate: Arc::clone(&real.document_erase_gate),
-            dpns_operation_gate: Arc::clone(&real.dpns_operation_gate),
-            dpns_sync_progress: Arc::clone(&real.dpns_sync_progress),
-            #[cfg(feature = "shielded")]
-            contact_shielded_addresses: real.contact_shielded_addresses.clone(),
-        }
+    ) -> IdentityWallet<GatedRejectingBroadcaster> {
+        with_identity_broadcaster(real, GatedRejectingBroadcaster { entered, release })
     }
 
     /// Broadcaster stub that PARKS inside `broadcast` — the production
@@ -14069,7 +14039,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for GatedBroadcaster {
+    impl TransactionBroadcaster for GatedBroadcaster {
         async fn broadcast(
             &self,
             transaction: &dashcore::Transaction,
@@ -14081,36 +14051,20 @@ mod tests {
     }
 
     fn with_gated_broadcaster(
-        real: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
+        real: &IdentityWallet<SpvBroadcaster>,
         entered: Arc<tokio::sync::Barrier>,
         release: Arc<tokio::sync::Barrier>,
-    ) -> crate::wallet::identity::IdentityWallet<GatedBroadcaster> {
-        crate::wallet::identity::IdentityWallet {
-            sdk: Arc::clone(&real.sdk),
-            wallet_manager: Arc::clone(&real.wallet_manager),
-            wallet_id: real.wallet_id,
-            asset_locks: Arc::clone(&real.asset_locks),
-            persister: real.persister.clone(),
-            sync_fault: Arc::clone(&real.sync_fault),
-            durable_cursors: Arc::clone(&real.durable_cursors),
-            generation: Arc::clone(&real.generation),
-            broadcaster: Arc::new(GatedBroadcaster { entered, release }),
-            sdk_writer: Arc::clone(&real.sdk_writer),
-            document_erase_gate: Arc::clone(&real.document_erase_gate),
-            dpns_operation_gate: Arc::clone(&real.dpns_operation_gate),
-            dpns_sync_progress: Arc::clone(&real.dpns_sync_progress),
-            #[cfg(feature = "shielded")]
-            contact_shielded_addresses: real.contact_shielded_addresses.clone(),
-        }
+    ) -> IdentityWallet<GatedBroadcaster> {
+        with_identity_broadcaster(real, GatedBroadcaster { entered, release })
     }
 
     /// Re-specialize a live `IdentityWallet<SpvBroadcaster>` onto the
     /// accepting broadcaster, sharing every other Arc (wallet manager, SDK,
-    /// asset locks, persister, sdk_writer) so the two handles operate on the
+    /// asset locks, persister, operation gates) so the two handles operate on the
     /// same wallet state.
     fn with_accepting_broadcaster(
-        real: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
-    ) -> crate::wallet::identity::IdentityWallet<AcceptingBroadcaster> {
+        real: &IdentityWallet<SpvBroadcaster>,
+    ) -> IdentityWallet<AcceptingBroadcaster> {
         with_identity_broadcaster(real, AcceptingBroadcaster)
     }
 
@@ -14120,7 +14074,7 @@ mod tests {
     struct RejectingBroadcaster;
 
     #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for RejectingBroadcaster {
+    impl TransactionBroadcaster for RejectingBroadcaster {
         async fn broadcast(
             &self,
             _transaction: &dashcore::Transaction,
@@ -14134,32 +14088,21 @@ mod tests {
     /// [`with_accepting_broadcaster`], but the transport definitively
     /// rejects.
     fn with_rejecting_broadcaster(
-        real: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
-    ) -> crate::wallet::identity::IdentityWallet<RejectingBroadcaster> {
+        real: &IdentityWallet<SpvBroadcaster>,
+    ) -> IdentityWallet<RejectingBroadcaster> {
         with_identity_broadcaster(real, RejectingBroadcaster)
     }
 
     /// `real` with `broadcaster` in place of its own.
-    fn with_identity_broadcaster<B: crate::broadcaster::TransactionBroadcaster>(
-        real: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
+    fn with_identity_broadcaster<B: TransactionBroadcaster>(
+        real: &IdentityWallet<SpvBroadcaster>,
         broadcaster: B,
-    ) -> crate::wallet::identity::IdentityWallet<B> {
-        crate::wallet::identity::IdentityWallet {
-            sdk: Arc::clone(&real.sdk),
-            wallet_manager: Arc::clone(&real.wallet_manager),
-            wallet_id: real.wallet_id,
+    ) -> IdentityWallet<B> {
+        IdentityWallet {
+            core: Arc::new(core_with(&real.core, broadcaster)),
             asset_locks: Arc::clone(&real.asset_locks),
             persister: real.persister.clone(),
-            sync_fault: Arc::clone(&real.sync_fault),
-            durable_cursors: Arc::clone(&real.durable_cursors),
-            generation: Arc::clone(&real.generation),
-            broadcaster: Arc::new(broadcaster),
-            sdk_writer: Arc::clone(&real.sdk_writer),
-            document_erase_gate: Arc::clone(&real.document_erase_gate),
-            dpns_operation_gate: Arc::clone(&real.dpns_operation_gate),
-            dpns_sync_progress: Arc::clone(&real.dpns_sync_progress),
-            #[cfg(feature = "shielded")]
-            contact_shielded_addresses: real.contact_shielded_addresses.clone(),
+            operations: Arc::clone(&real.operations),
         }
     }
 
@@ -14178,7 +14121,7 @@ mod tests {
             .await
             .expect("wallet registered");
         let iw = wallet.identity();
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
         let account = info
             .core_wallet
@@ -14236,7 +14179,7 @@ mod tests {
         let owner_id = Identifier::from([0x11; 32]);
         let contact_id = Identifier::from([0x22; 32]);
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             info.identity_manager
                 .add_identity(
@@ -14360,7 +14303,7 @@ mod tests {
 
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
         let iw = with_accepting_broadcaster(wallet.identity());
-        let wallet_manager = Arc::clone(&iw.wallet_manager);
+        let wallet_manager = Arc::clone(&iw.core.wallet_manager);
         let set_finality = |is_confirmed: bool, is_instantlocked: bool| {
             let wallet_manager = Arc::clone(&wallet_manager);
             async move {
@@ -14464,15 +14407,22 @@ mod tests {
     /// The same wallet's core handle, re-specialized onto a test broadcaster:
     /// shares the manager and the generation, so the age guard and the
     /// in-broadcast fence see the real wallet.
-    fn core_with<Bc: crate::broadcaster::TransactionBroadcaster>(
-        real: &crate::CoreWallet<crate::broadcaster::SpvBroadcaster>,
+    fn core_with<Bc: TransactionBroadcaster>(
+        real: &CoreWallet<SpvBroadcaster>,
         broadcaster: Bc,
-    ) -> crate::CoreWallet<Bc> {
-        crate::CoreWallet::new(
+    ) -> CoreWallet<Bc> {
+        core_with_shared(real, Arc::new(broadcaster))
+    }
+
+    fn core_with_shared<Bc: TransactionBroadcaster>(
+        real: &CoreWallet<SpvBroadcaster>,
+        broadcaster: Arc<Bc>,
+    ) -> CoreWallet<Bc> {
+        CoreWallet::new(
             Arc::clone(&real.sdk),
             Arc::clone(&real.wallet_manager),
             real.wallet_id,
-            Arc::new(broadcaster),
+            broadcaster,
             Arc::clone(real.generation()),
         )
     }
@@ -14500,7 +14450,7 @@ mod tests {
         contact_id: Identifier,
     ) -> Vec<u32> {
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let wm = wallet.identity().wallet_manager.read().await;
+        let wm = wallet.identity().core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&wallet_id).expect("info");
         let account = info
             .core_wallet
@@ -14558,7 +14508,7 @@ mod tests {
     struct MaybeSentBroadcaster;
 
     #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for MaybeSentBroadcaster {
+    impl TransactionBroadcaster for MaybeSentBroadcaster {
         async fn broadcast(
             &self,
             _transaction: &dashcore::Transaction,
@@ -14588,7 +14538,7 @@ mod tests {
         };
 
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         let (core_wallet, info) = wm
             .get_wallet_mut_and_info_mut(&wallet_id)
             .expect("wallet and info");
@@ -14703,7 +14653,7 @@ mod tests {
             "the reservation is stored before the broadcast, the used flag after it"
         );
         let recorded = {
-            let wm = iw.wallet_manager.read().await;
+            let wm = iw.core.wallet_manager.read().await;
             wm.get_wallet_info(&wallet_id)
                 .and_then(|info| info.identity_manager.managed_identity(&owner_id))
                 .map(|identity| identity.dashpay().payments.contains_key(&txid.to_string()))
@@ -15020,7 +14970,7 @@ mod tests {
         let paid_address = dashcore::Address::from_script(&paid_script, Network::Testnet)
             .expect("a P2PKH payment output");
         {
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             let account = info
                 .core_wallet
@@ -15312,7 +15262,7 @@ mod tests {
             .expect("prepare");
         {
             use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
             let height = info.core_wallet.last_processed_height();
             info.core_wallet.update_last_processed_height(
@@ -15366,7 +15316,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for ForeignPaymentThenRejectBroadcaster {
+    impl TransactionBroadcaster for ForeignPaymentThenRejectBroadcaster {
         async fn broadcast(
             &self,
             _transaction: &dashcore::Transaction,
@@ -15395,7 +15345,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for DurabilityProbeBroadcaster {
+    impl TransactionBroadcaster for DurabilityProbeBroadcaster {
         async fn broadcast(
             &self,
             transaction: &dashcore::Transaction,
@@ -15448,13 +15398,7 @@ mod tests {
             persister: Arc::clone(&persister),
             seen: Mutex::new(None),
         });
-        let core = crate::CoreWallet::new(
-            Arc::clone(&wallet_arc.core().sdk),
-            Arc::clone(&wallet_arc.core().wallet_manager),
-            wallet_arc.core().wallet_id,
-            Arc::clone(&probe),
-            Arc::clone(wallet_arc.core().generation()),
-        );
+        let core = core_with_shared(wallet_arc.core(), Arc::clone(&probe));
 
         let prepared = iw
             .dashpay()
@@ -15503,13 +15447,7 @@ mod tests {
             persister: Arc::clone(&persister),
             seen: Mutex::new(None),
         });
-        let core = crate::CoreWallet::new(
-            Arc::clone(&wallet_arc.core().sdk),
-            Arc::clone(&wallet_arc.core().wallet_manager),
-            wallet_arc.core().wallet_id,
-            Arc::clone(&probe),
-            Arc::clone(wallet_arc.core().generation()),
-        );
+        let core = core_with_shared(wallet_arc.core(), Arc::clone(&probe));
 
         let prepared = iw
             .dashpay()
@@ -15589,13 +15527,7 @@ mod tests {
             persister: Arc::clone(&persister),
             seen: Mutex::new(None),
         });
-        let core = crate::CoreWallet::new(
-            Arc::clone(&wallet_arc.core().sdk),
-            Arc::clone(&wallet_arc.core().wallet_manager),
-            wallet_arc.core().wallet_id,
-            Arc::clone(&probe),
-            Arc::clone(wallet_arc.core().generation()),
-        );
+        let core = core_with_shared(wallet_arc.core(), Arc::clone(&probe));
 
         let prepared = iw
             .dashpay()
@@ -15689,13 +15621,7 @@ mod tests {
             persister: Arc::clone(&persister),
             seen: Mutex::new(None),
         });
-        let core = crate::CoreWallet::new(
-            Arc::clone(&wallet_arc.core().sdk),
-            Arc::clone(&wallet_arc.core().wallet_manager),
-            wallet_arc.core().wallet_id,
-            Arc::clone(&probe),
-            Arc::clone(wallet_arc.core().generation()),
-        );
+        let core = core_with_shared(wallet_arc.core(), Arc::clone(&probe));
 
         let prepared = iw
             .dashpay()
@@ -15808,7 +15734,7 @@ mod tests {
             "a flush was overtaken"
         );
         assert!(
-            sending.broadcaster.seen.lock().unwrap().is_none(),
+            sending.core.broadcaster.seen.lock().unwrap().is_none(),
             "the broadcaster never ran"
         );
         assert!(
@@ -15823,6 +15749,7 @@ mod tests {
             .expect("the failed send released the only coin");
         assert!(
             sending
+                .core
                 .broadcaster
                 .seen
                 .lock()
@@ -15845,7 +15772,7 @@ mod tests {
     }
 
     #[async_trait::async_trait]
-    impl crate::broadcaster::TransactionBroadcaster for TeardownProbeBroadcaster {
+    impl TransactionBroadcaster for TeardownProbeBroadcaster {
         async fn broadcast(
             &self,
             transaction: &dashcore::Transaction,
@@ -16235,8 +16162,8 @@ mod tests {
     /// The address `send_payment` would pay, learned from a prepare that is
     /// abandoned at once.
     async fn next_send_address(
-        iw: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
-        core: &crate::wallet::core::CoreWallet<AcceptingBroadcaster>,
+        iw: &IdentityWallet<SpvBroadcaster>,
+        core: &CoreWallet<AcceptingBroadcaster>,
         owner_id: Identifier,
         contact_id: Identifier,
     ) -> dashcore::Address {
@@ -16267,13 +16194,13 @@ mod tests {
     /// account, leaving the address available — another device's payment the
     /// pool never marked.
     async fn plant_resident_contact_payment(
-        iw: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
+        iw: &IdentityWallet<SpvBroadcaster>,
         wallet_id: WalletId,
         owner_id: Identifier,
         contact_id: Identifier,
         paid: &dashcore::Address,
     ) {
-        let mut wm = iw.wallet_manager.write().await;
+        let mut wm = iw.core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
         let account = info
             .core_wallet
@@ -16425,13 +16352,13 @@ mod tests {
 
     /// The contact external address at `index`, from the derived pool.
     async fn external_address_at(
-        iw: &crate::wallet::identity::IdentityWallet<crate::broadcaster::SpvBroadcaster>,
+        iw: &IdentityWallet<SpvBroadcaster>,
         wallet_id: WalletId,
         owner_id: Identifier,
         contact_id: Identifier,
         index: u32,
     ) -> dashcore::Address {
-        let wm = iw.wallet_manager.read().await;
+        let wm = iw.core.wallet_manager.read().await;
         wm.get_wallet_info(&wallet_id)
             .expect("info")
             .core_wallet
@@ -16862,7 +16789,7 @@ mod tests {
 
         let wallet = manager.get_wallet(&wallet_id).await.expect("wallet");
         {
-            let mut wm = wallet.identity().wallet_manager.write().await;
+            let mut wm = wallet.identity().core.wallet_manager.write().await;
             wm.check_transaction_in_all_wallets(
                 &masternode_registration(collateral),
                 TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -16885,22 +16812,11 @@ mod tests {
             sent: Mutex::new(Vec::new()),
         });
         let real = wallet.identity();
-        let iw = crate::wallet::identity::IdentityWallet {
-            sdk: Arc::clone(&real.sdk),
-            wallet_manager: Arc::clone(&real.wallet_manager),
-            wallet_id: real.wallet_id,
+        let iw = IdentityWallet {
+            core: Arc::new(core_with_shared(&real.core, Arc::clone(&broadcaster))),
             asset_locks: Arc::clone(&real.asset_locks),
             persister: real.persister.clone(),
-            sync_fault: Arc::clone(&real.sync_fault),
-            durable_cursors: Arc::clone(&real.durable_cursors),
-            generation: Arc::clone(&real.generation),
-            #[cfg(feature = "shielded")]
-            contact_shielded_addresses: real.contact_shielded_addresses.clone(),
-            broadcaster: Arc::clone(&broadcaster),
-            sdk_writer: Arc::clone(&real.sdk_writer),
-            document_erase_gate: Arc::clone(&real.document_erase_gate),
-            dpns_operation_gate: Arc::clone(&real.dpns_operation_gate),
-            dpns_sync_progress: Arc::clone(&real.dpns_sync_progress),
+            operations: Arc::clone(&real.operations),
         };
 
         let err = iw

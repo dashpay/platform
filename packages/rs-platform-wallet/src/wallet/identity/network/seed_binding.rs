@@ -211,7 +211,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             Ok((SeedBindingVerification::Verified, candidate))
         } else {
             Err(PlatformWalletError::SeedMismatch {
-                wallet_id: hex::encode(self.wallet_id),
+                wallet_id: hex::encode(self.core.wallet_id),
             })
         }
     }
@@ -242,7 +242,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             Ok(())
         } else {
             Err(PlatformWalletError::SeedMismatch {
-                wallet_id: hex::encode(self.wallet_id),
+                wallet_id: hex::encode(self.core.wallet_id),
             })
         }
     }
@@ -252,10 +252,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     async fn binding_account_xpub(
         &self,
     ) -> Result<(DerivationPath, ExtendedPubKey, Network), PlatformWalletError> {
-        let guard = self.wallet_manager.read().await;
+        let guard = self.core.wallet_manager.read().await;
         let wallet = guard
-            .get_wallet(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            .get_wallet(&self.core.wallet_id)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
         let account = wallet.get_bip44_account(ChildIndex::ZERO).ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(
                 "wallet has no BIP44 account 0 to verify the seed against".to_string(),
@@ -440,7 +440,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         C: ContactCryptoProvider + Sync,
     {
         if self.drainable_contact_crypto_count().await == 0 {
-            return Ok((0, ProviderBinding::not_established(crypto, self.wallet_id)));
+            return Ok((
+                0,
+                ProviderBinding::not_established(crypto, self.core.wallet_id),
+            ));
         }
 
         let binding = self.establish_provider_binding(crypto, deadline).await?;
@@ -495,7 +498,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         C: ContactCryptoProvider + Sync,
     {
         let crypto = binding.provider;
-        if !binding.proves(&self.wallet_id) {
+        if !binding.proves(&self.core.wallet_id) {
             self.establish_provider_binding(crypto, deadline).await?;
         }
 
@@ -540,7 +543,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         C: ContactCryptoProvider + Sync,
     {
         let unanswered = || PlatformWalletError::SeedBindingUnanswered {
-            wallet_id: hex::encode(self.wallet_id),
+            wallet_id: hex::encode(self.core.wallet_id),
         };
         let checked = match deadline {
             Some(deadline) => {
@@ -557,14 +560,14 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
         checked.inspect_err(|e| {
             tracing::error!(
-                wallet_id = %hex::encode(self.wallet_id),
+                wallet_id = %hex::encode(self.core.wallet_id),
                 error = %e,
                 "the contact-crypto provider was not shown to bind to this wallet's seed; \
                  skipping the drain rather than deriving contact addresses that could never \
                  be corrected"
             );
         })?;
-        Ok(ProviderBinding::verified(crypto, self.wallet_id))
+        Ok(ProviderBinding::verified(crypto, self.core.wallet_id))
     }
 }
 
@@ -645,6 +648,7 @@ impl PlatformWallet {
 #[cfg(test)]
 mod tests {
     use super::SeedBindingVerification;
+    use crate::test_support::{empty_manager as make_manager, NoopTestPersister as NoopPersister};
     use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
@@ -656,11 +660,8 @@ mod tests {
     use key_wallet::Network;
     use zeroize::Zeroizing;
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
     use crate::error::PlatformWalletError;
-    use crate::events::{EventHandler, PlatformEventHandler};
+
     use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
     use crate::wallet::platform_wallet::WalletId;
     use crate::PlatformWalletManager;
@@ -668,34 +669,6 @@ mod tests {
     // Canonical all-`abandon` BIP-39 test vector.
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
-
-    struct NoopPersister;
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
-    struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
-
-    fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(NoopPersister);
-        let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
-    }
 
     fn seed_for(phrase: &str) -> Zeroizing<[u8; 64]> {
         Mnemonic::from_phrase(phrase)

@@ -358,7 +358,7 @@ impl IdentityWallet {
                 // the device, so a lingering copy is the worst kind.
                 // The link carries the funding txid + islock (legacy query form), not
                 // the embedded proof; the invitee refetches the tx at claim.
-                let network = self.sdk.network;
+                let network = self.core.sdk.network;
                 let uri_result = encode_invitation_uri(&voucher_key, network, &proof, inviter);
                 voucher_key.zeroize();
                 Ok(uri_result?)
@@ -379,6 +379,7 @@ impl IdentityWallet {
         invitation: &ParsedInvitation,
     ) -> Result<Identifier, PlatformWalletError> {
         Ok(self
+            .core
             .sdk
             .invitation_prospective_identity_id(invitation)
             .await?)
@@ -390,7 +391,7 @@ impl IdentityWallet {
         &self,
         invitation: &ParsedInvitation,
     ) -> Result<InvitationClaimStatus, PlatformWalletError> {
-        Ok(self.sdk.invitation_claim_status(invitation).await?)
+        Ok(self.core.sdk.invitation_claim_status(invitation).await?)
     }
 
     /// [`Self::invitation_claim_status`], plus whether this wallet made the
@@ -457,7 +458,7 @@ impl IdentityWallet {
             PlatformWalletError::InvitationClaimedByThisWallet { .. }
                 if !self.is_current_generation().await =>
             {
-                PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
             }
             refusal => refusal,
         };
@@ -470,7 +471,7 @@ impl IdentityWallet {
 
     /// This handle's wallet is still the one the manager holds under its id.
     async fn is_current_generation(&self) -> bool {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         self.current_wallet_and_info(&wm).is_some()
     }
 
@@ -480,13 +481,13 @@ impl IdentityWallet {
     /// this handle's id since it was taken is not this wallet: its
     /// identities say nothing about this handle's claims.
     async fn holds_identity(&self, identity_id: &Identifier) -> bool {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         self.current_wallet_and_info(&wm).is_some_and(|(_, info)| {
             let manager = &info.identity_manager;
             manager.identity_index(identity_id).is_some()
                 && manager
                     .managed_identity(identity_id)
-                    .is_some_and(|managed| managed.wallet_id == Some(self.wallet_id))
+                    .is_some_and(|managed| managed.wallet_id == Some(self.core.wallet_id))
         })
     }
 
@@ -525,6 +526,7 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let identity = match self
+            .core
             .sdk
             .claim_invitation(invitation, keys_map, identity_signer, settings)
             .await
@@ -547,12 +549,12 @@ impl IdentityWallet {
         {
             // Only into the wallet this handle was taken for: one removed, or
             // re-created under its id, while the claim ran must not receive it.
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             match self.current_wallet_info_mut(&mut wm) {
                 Ok(info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
-                    self.wallet_id,
+                    self.core.wallet_id,
                     NewIdentityKeyOrigin::derived_at_key_id(),
                     "claim_invitation",
                     &self.persister,
@@ -738,22 +740,22 @@ mod tests {
 
         /// Record `identity` as this wallet's own at `identity_index`.
         async fn record(wallet: &IdentityWallet, identity: &Identity, identity_index: u32) {
-            let mut wm = wallet.wallet_manager.write().await;
+            let mut wm = wallet.core.wallet_manager.write().await;
             let info = wm
-                .get_wallet_info_mut(&wallet.wallet_id)
+                .get_wallet_info_mut(&wallet.core.wallet_id)
                 .expect("wallet info");
             info.identity_manager
                 .add_identity(
                     identity.clone(),
                     identity_index,
-                    wallet.wallet_id,
+                    wallet.core.wallet_id,
                     &wallet.persister,
                 )
                 .expect("recorded");
             info.identity_manager
                 .managed_identity_mut(&identity.id())
                 .expect("managed")
-                .wallet_id = Some(wallet.wallet_id);
+                .wallet_id = Some(wallet.core.wallet_id);
         }
 
         /// Nobody claimed it: not ours.
@@ -835,9 +837,9 @@ mod tests {
             let wallet = wallet().await;
             let observed = claimed_at(2);
             {
-                let mut wm = wallet.wallet_manager.write().await;
+                let mut wm = wallet.core.wallet_manager.write().await;
                 let info = wm
-                    .get_wallet_info_mut(&wallet.wallet_id)
+                    .get_wallet_info_mut(&wallet.core.wallet_id)
                     .expect("wallet info");
                 info.identity_manager
                     .add_out_of_wallet_identity(observed.clone(), &wallet.persister)
@@ -845,7 +847,7 @@ mod tests {
                 info.identity_manager
                     .managed_identity_mut(&observed.id())
                     .expect("managed")
-                    .wallet_id = Some(wallet.wallet_id);
+                    .wallet_id = Some(wallet.core.wallet_id);
             }
 
             assert_eq!(
@@ -906,11 +908,11 @@ mod tests {
             let (manager, old) = wallet_in_manager().await;
             let ours = claimed_at(2);
             manager
-                .remove_wallet(&old.wallet_id)
+                .remove_wallet(&old.core.wallet_id)
                 .await
                 .expect("removed");
             let replacement = recreate(&manager).await;
-            assert_eq!(replacement.wallet_id, old.wallet_id);
+            assert_eq!(replacement.core.wallet_id, old.core.wallet_id);
             record(&replacement, &ours, 2).await;
 
             assert!(matches!(
@@ -941,9 +943,10 @@ mod tests {
     // --- create_invitation: the durable-persistence precondition ---
 
     mod durability_gate {
+        use crate::test_support::NoopTestEventHandler as NoopEventHandler;
         use std::sync::Arc;
 
-        use crate::events::{EventHandler, PlatformEventHandler};
+        use crate::events::PlatformEventHandler;
         use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
         use crate::wallet::persister::NoPlatformPersistence;
         use crate::PlatformWalletError;
@@ -954,10 +957,6 @@ mod tests {
 
         const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
              abandon abandon abandon abandon abandon about";
-
-        struct NoopEventHandler;
-        impl EventHandler for NoopEventHandler {}
-        impl PlatformEventHandler for NoopEventHandler {}
 
         /// Signer that must never be reached — the durability gate fires
         /// before any key material is touched or funds move.
@@ -1059,6 +1058,8 @@ mod tests {
     // --- create_invitation: the funded voucher's record ---
 
     mod funded_record {
+        use crate::test_support::noop_persistence;
+        use crate::test_support::NoopTestEventHandler as NoopEventHandler;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{mpsc, Arc, Mutex};
         use std::time::Duration;
@@ -1069,20 +1070,16 @@ mod tests {
         use key_wallet::Network;
 
         use crate::changeset::{
-            ClientStartState, InvitationEntry, InvitationStatus, PersistenceError,
-            PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+            InvitationEntry, InvitationStatus, PersistenceError, PersistenceErrorKind,
+            PlatformWalletChangeSet, PlatformWalletPersistence,
         };
-        use crate::events::{EventHandler, PlatformEventHandler};
+        use crate::events::PlatformEventHandler;
         use crate::wallet::persister::WalletPersister;
         use crate::wallet::platform_wallet::WalletId;
         use crate::{PlatformWallet, PlatformWalletError};
 
         const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
              abandon abandon abandon abandon abandon about";
-
-        struct NoopEventHandler;
-        impl EventHandler for NoopEventHandler {}
-        impl PlatformEventHandler for NoopEventHandler {}
 
         /// A backend that buffers what is stored until a flush writes it to
         /// `durable`; a flush that fails for good drops the buffer, and one
@@ -1164,9 +1161,7 @@ mod tests {
                 Ok(())
             }
 
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(load);
         }
 
         /// A backend that buffers what is stored until a flush writes it to
@@ -1283,9 +1278,7 @@ mod tests {
                 Ok(())
             }
 
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(load);
         }
 
         async fn wallet_on<P>(persistence: Arc<P>) -> Arc<PlatformWallet>

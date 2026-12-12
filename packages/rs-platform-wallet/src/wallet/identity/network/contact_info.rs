@@ -145,7 +145,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         loop {
             let query = contact_info_docs_query(identity_id, start.clone())?;
 
-            let page = Document::fetch_many(&self.sdk, query)
+            let page = Document::fetch_many(&self.core.sdk, query)
                 .await
                 .map_err(PlatformWalletError::Sdk)?;
             let page_len = page.len();
@@ -233,10 +233,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         // Resolve the wallet HD slot once; decryption is per-doc.
         let (identity_index, wallet_snapshot) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let wm = self.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
+            })?;
             let managed = info
                 .identity_manager
                 .managed_identity(identity_id)
@@ -246,9 +246,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 // seedless drain handles its contactInfo decrypt via the signer.
                 return Ok((Vec::new(), high_water));
             };
-            let wallet = wm
-                .get_wallet(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let wallet = wm.get_wallet(&self.core.wallet_id).ok_or_else(|| {
+                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
+            })?;
             (identity_index, wallet.clone())
         };
 
@@ -256,7 +256,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         for raw in &raw_docs {
             let keys = match derive_contact_info_keys(
                 &wallet_snapshot,
-                self.sdk.network,
+                self.core.sdk.network,
                 identity_index,
                 raw.root_index,
                 raw.derivation_index,
@@ -302,8 +302,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Returns the number of contacts whose metadata was applied.
     pub async fn sync_contact_infos(&self) -> Result<u32, PlatformWalletError> {
         let (identity_ids, has_resident_keys): (Vec<Identifier>, bool) = {
-            let wm = self.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+            let wm = self.core.wallet_manager.read().await;
+            let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
                 return Ok(0);
             };
             let ids = info
@@ -317,7 +317,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // external-signable (seedless) wallet has no resident key material,
             // so it DEFERS the decrypt to the signer-backed drain.
             let has_resident_keys = wm
-                .get_wallet(&self.wallet_id)
+                .get_wallet(&self.core.wallet_id)
                 .map(|w| w.has_seed())
                 .unwrap_or(false);
             (ids, has_resident_keys)
@@ -350,8 +350,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             if infos.is_empty() {
                 continue;
             }
-            let mut wm = self.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let mut wm = self.core.wallet_manager.write().await;
+            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
                 continue;
             };
             let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) else {
@@ -395,8 +395,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             enqueued_at_ms,
         };
         // Serialize the queue write with identity removal under the same guard.
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let mut wm = self.core.wallet_manager.write().await;
+        let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
             return;
         };
         let Some(managed) = info.identity_manager.managed_identity_mut(owner_id) else {
@@ -435,8 +435,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         crypto: &C,
     ) -> Result<usize, PlatformWalletError> {
         let identity_index = {
-            let wm = self.wallet_manager.read().await;
-            wm.get_wallet_info(&self.wallet_id)
+            let wm = self.core.wallet_manager.read().await;
+            wm.get_wallet_info(&self.core.wallet_id)
                 .and_then(|info| info.identity_manager.managed_identity(owner_id))
                 .and_then(|m| m.identity_index)
                 .ok_or_else(|| {
@@ -453,7 +453,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let mut decoded: Vec<(Identifier, ContactInfoPrivateData)> = Vec::new();
         for raw in &raw_docs {
             let root_path = super::identity_auth_derivation_path_for_type(
-                self.sdk.network,
+                self.core.sdk.network,
                 key_wallet::bip32::KeyDerivationType::ECDSA,
                 identity_index,
                 raw.root_index,
@@ -476,9 +476,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let mut applied = 0usize;
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         if let Some(managed) = wm
-            .get_wallet_info_mut(&self.wallet_id)
+            .get_wallet_info_mut(&self.core.wallet_id)
             .and_then(|info| info.identity_manager.managed_identity_mut(owner_id))
         {
             for (contact_id, data) in decoded {
@@ -556,10 +556,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         // 1. Local state first — works offline and feeds SwiftData.
         let (established_count, identity_index, root_key_id) = {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             let info = wm
-                .get_wallet_info_mut(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+                .get_wallet_info_mut(&self.core.wallet_id)
+                .ok_or_else(|| {
+                    PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
+                })?;
             let managed = info
                 .identity_manager
                 .managed_identity_mut(identity_id)
@@ -625,7 +627,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 "contactInfo",
                 &[SecurityLevel::HIGH, SecurityLevel::CRITICAL],
                 &WALLET_SIGNING_KEY_TYPES,
-                &self.sdk.stopped_key_types(),
+                &self.core.sdk.stopped_key_types(),
             )?
             .cloned()
             .ok_or_else(|| {
@@ -658,7 +660,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // Each doc carries its own root index (our encryption key may have
             // rotated); build that doc's root path in Rust.
             let raw_root_path = super::identity_auth_derivation_path_for_type(
-                self.sdk.network,
+                self.core.sdk.network,
                 key_wallet::bip32::KeyDerivationType::ECDSA,
                 identity_index,
                 raw.root_index,
@@ -718,7 +720,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //    path built in Rust at the doc's own root (current key for a fresh
         //    doc; the original root for an update — see above).
         let root_path = super::identity_auth_derivation_path_for_type(
-            self.sdk.network,
+            self.core.sdk.network,
             key_wallet::bip32::KeyDerivationType::ECDSA,
             identity_index,
             write_root_id,
@@ -788,13 +790,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let (document, document_type) = (&document, &document_type);
         let (_document, owner_balance, metadata) = attempts
             .sign_with_a_usable_key_after(signing_key, select_signing_key, |signing_public_key| {
-                self.sdk_writer
-                    .put_document(super::sdk_writer::PutDocumentParams {
-                        document: document.clone(),
-                        document_type: document_type.clone(),
-                        signing_public_key,
-                        signer: &attempts as &(dyn Signer<IdentityPublicKey> + Send + Sync),
-                    })
+                self.put_document(super::sdk_writer::PutDocumentParams {
+                    document: document.clone(),
+                    document_type: document_type.clone(),
+                    signing_public_key,
+                    signer: &attempts as &(dyn Signer<IdentityPublicKey> + Send + Sync),
+                })
             })
             .await?;
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)

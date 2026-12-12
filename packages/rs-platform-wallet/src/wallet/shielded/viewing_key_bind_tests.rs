@@ -290,14 +290,14 @@ mod zero_amount_tests {
         let identity_signer = simple_signer::signer::SimpleSigner::default();
 
         // Exercise a contended sync store, a long-running shielded operation holding
-        // `shield_guard`, and empty-wallet error precedence.
+        // `ShieldedSession::funding`, and empty-wallet error precedence.
         for held in [Held::StoreLock, Held::ShieldGuard, Held::Nothing] {
             let _store_guard = match held {
                 Held::StoreLock => Some(coordinator.store().write().await),
                 _ => None,
             };
             let _shield_guard = match held {
-                Held::ShieldGuard => Some(wallet.shield_guard.lock().await),
+                Held::ShieldGuard => Some(wallet.shielded().funding.lock().await),
                 _ => None,
             };
             let result = async {
@@ -1404,7 +1404,7 @@ async fn should_refuse_a_second_coordinator_after_a_bind_dropped_once_it_registe
 
     // A reader of the key slot, as a balance read is, parks the bind at the
     // slot's write lock: the last wait of its install, after registration.
-    let reader = wallet.shielded_keys.read().await;
+    let reader = wallet.shielded().keys.read().await;
     let mut bind = Box::pin(wallet.bind_shielded(&seed, &[0], &first));
     assert!(
         futures::poll!(bind.as_mut()).is_pending(),
@@ -1835,7 +1835,7 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
     // Restored at the host's placeholder 0, but its keys are identity 5's.
     let id = Identifier::from([0x55; 32]);
     {
-        let mut wm = wallet.wallet_manager.write().await;
+        let mut wm = wallet.wallet_manager().write().await;
         wm.get_wallet_info_mut(&wallet.wallet_id())
             .unwrap()
             .identity_manager
@@ -1874,7 +1874,7 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
 
     // Rediscovery proves index 5, and the identity is stored at that slot.
     {
-        let mut wm = wallet.wallet_manager.write().await;
+        let mut wm = wallet.wallet_manager().write().await;
         let manager = &mut wm
             .get_wallet_info_mut(&wallet.wallet_id())
             .unwrap()
@@ -1947,7 +1947,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             crate::changeset::DurableCursors::default(),
         );
         {
-            let mut wm = wallet.wallet_manager.write().await;
+            let mut wm = wallet.wallet_manager().write().await;
             wm.get_wallet_info_mut(&wallet.wallet_id())
                 .unwrap()
                 .identity_manager
@@ -1965,7 +1965,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
                 .unwrap();
         }
         {
-            let mut wm = wallet.wallet_manager.write().await;
+            let mut wm = wallet.wallet_manager().write().await;
             wm.get_wallet_info_mut(&wallet.wallet_id())
                 .unwrap()
                 .identity_manager
@@ -2227,7 +2227,7 @@ pub(super) async fn tip_race_fixture(
     );
     let id = Identifier::from([0x66; 32]);
     {
-        let mut wm = wallet.wallet_manager.write().await;
+        let mut wm = wallet.wallet_manager().write().await;
         wm.get_wallet_info_mut(&wallet.wallet_id())
             .unwrap()
             .identity_manager
@@ -2539,7 +2539,7 @@ async fn should_refuse_tip_preparation_when_the_derived_key_is_not_the_master_ke
         (Identifier::from([0x72; 32]), 4, below_master),
     ] {
         {
-            let mut wm = wallet.wallet_manager.write().await;
+            let mut wm = wallet.wallet_manager().write().await;
             wm.get_wallet_info_mut(&wallet.wallet_id())
                 .unwrap()
                 .identity_manager
@@ -2643,7 +2643,7 @@ pub(super) async fn add_identity_at_slot(
 ) -> dpp::prelude::Identifier {
     use dpp::identity::{Identity, IdentityV0};
     let id = dpp::prelude::Identifier::from([id_byte; 32]);
-    let mut wm = wallet.wallet_manager.write().await;
+    let mut wm = wallet.wallet_manager().write().await;
     wm.get_wallet_info_mut(&wallet.wallet_id())
         .unwrap()
         .identity_manager
@@ -3007,7 +3007,7 @@ async fn move_identity_to_slot_three(
         .remove(&0)
         .expect("the master key derived at slot 3");
     second_master.set_id(1);
-    let mut wm = wallet.wallet_manager.write().await;
+    let mut wm = wallet.wallet_manager().write().await;
     let manager = &mut wm
         .get_wallet_info_mut(&wallet.wallet_id())
         .unwrap()
@@ -3085,7 +3085,7 @@ async fn should_not_report_a_prepared_account_for_an_identity_that_left_its_slot
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 
     wallet
-        .wallet_manager
+        .wallet_manager()
         .write()
         .await
         .get_wallet_info_mut(&wallet.wallet_id())
@@ -3155,7 +3155,7 @@ async fn add_identity_back_at_slot_two(
     public_keys: BTreeMap<dpp::identity::KeyID, dpp::identity::IdentityPublicKey>,
 ) {
     use dpp::identity::{Identity, IdentityV0};
-    let mut wm = wallet.wallet_manager.write().await;
+    let mut wm = wallet.wallet_manager().write().await;
     let manager = &mut wm
         .get_wallet_info_mut(&wallet.wallet_id())
         .unwrap()

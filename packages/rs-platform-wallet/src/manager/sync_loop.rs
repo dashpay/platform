@@ -205,7 +205,7 @@ impl SyncLoop {
         // something restarted the loop. Safe before the CAS — a false
         // `is_syncing` means no pass is in flight — and the gate check
         // after the CAS still honors a live hold or the seal.
-        self.gate.reopen_if_drained(&self.is_syncing);
+        let mut gate = self.gate.lock();
         if self
             .is_syncing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
@@ -220,7 +220,8 @@ impl SyncLoop {
         // A drain may have closed the gate between our CAS and here; if
         // so, release the slot and bail without running a pass so the
         // drain can complete and its caller gets a true barrier.
-        if self.gate.is_closed() {
+        gate.latched = false;
+        if gate.should_close() {
             return Admission::Closed;
         }
         Admission::Admitted(PassPermit { _slot: slot })
@@ -353,7 +354,7 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
     };
     // A timed-out drain latched the gate; reopen it once the wedged pass
     // has drained (now, or after each pass below).
-    if !sync.gate.reopen_if_drained(&sync.is_syncing) {
+    if !sync.gate.clear_latch_if_drained(&sync.is_syncing) {
         tracing::debug!(
             "{label} sync loop started behind a wedged pass; passes resume once it drains"
         );
@@ -385,8 +386,8 @@ pub(crate) fn start_sync_loop<C: SyncCoordinator>(
                 // pass the call above bailed, so poll the slot briskly instead of
                 // sleeping a full interval and passes resume promptly once that
                 // pass drains.
-                let gate_open = sync.gate.reopen_if_drained(&sync.is_syncing);
-                let interval = if !gate_open {
+                let latch_clear = sync.gate.clear_latch_if_drained(&sync.is_syncing);
+                let interval = if !latch_clear {
                     sync.interval().min(LATCHED_RETRY_INTERVAL)
                 } else if owed > 0 {
                     sync.interval().min(STREAM_FOLLOW_UP_DELAY)

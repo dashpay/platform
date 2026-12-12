@@ -1,5 +1,6 @@
 //! One paid erase attempt, with its eligibility and observations owned by Rust.
 
+use super::signing_key::SignerRef;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -22,7 +23,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, Purpose};
 use dpp::prelude::{DataContract, Identifier};
 
-use super::document::{document_signing_key, SignerRef};
+use super::document::document_signing_key;
 use super::signing_key::SigningAttempts;
 use super::{IdentityWallet, SigningScope, WALLET_SIGNING_KEY_TYPES};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
@@ -210,7 +211,8 @@ impl IdentityWallet {
                     *document_id,
                     *submitting_identity_id,
                 );
-                self.sdk
+                self.core
+                    .sdk
                     .document_erase(builder, &key, &SignerRef(attempts))
                     .await
                     .map(|_| ())
@@ -220,7 +222,7 @@ impl IdentityWallet {
     }
 
     async fn read_erase_history(&self, query: DocumentHistoryQuery) -> Option<DocumentHistory> {
-        match DocumentHistory::fetch(&self.sdk, query).await {
+        match DocumentHistory::fetch(&self.core.sdk, query).await {
             Ok(history) => history,
             Err(error) => {
                 tracing::warn!(%error, "Document erase lifecycle observation unavailable");
@@ -248,7 +250,10 @@ impl IdentityWallet {
         F: Fn(Arc<DataContract>, IdentityPublicKey) -> Fut,
         Fut: Future<Output = Result<(), SdkError>>,
     {
-        let _guard = self.document_erase_gate.enter(*contract_id, *document_id)?;
+        let _guard = self
+            .operations
+            .document_erase_gate
+            .enter(*contract_id, *document_id)?;
         let contract = self
             .fetch_contract_arc_for_document_op(contract_id, document_type_name)
             .await?;
@@ -307,7 +312,7 @@ impl IdentityWallet {
         // the wallet; the manager lock is released before the signer is asked.
         let select_key = || async {
             let identity = {
-                let manager = self.wallet_manager.read().await;
+                let manager = self.core.wallet_manager.read().await;
                 // This handle's wallet generation only: a wallet removed and imported again
                 // while the host signed supplies no key.
                 let info = self.current_wallet_info(&manager)?;
@@ -323,7 +328,7 @@ impl IdentityWallet {
                 &document_type,
                 *contract_id,
                 signer,
-                &self.sdk.stopped_key_types(),
+                &self.core.sdk.stopped_key_types(),
             )
         };
         let (contract, submit) = (&contract, &submit);
@@ -1557,7 +1562,7 @@ mod tests {
         use dash_sdk::query_types::IdentityContractNonceFetcher;
 
         let (wallet, contract) = erasing_wallet().await;
-        let mut sdk = (*wallet.identity().sdk).clone();
+        let mut sdk = (*wallet.identity().core.sdk).clone();
         sdk.mock()
             .expect_fetch(
                 (Identifier::default(), contract.id()),

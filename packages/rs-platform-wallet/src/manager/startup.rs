@@ -1016,6 +1016,7 @@ impl<P: PlatformWalletPersistence + Send + Sync + 'static> PlatformWalletManager
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::noop_persistence;
     use zeroize::Zeroizing;
 
     fn identity() -> Identifier {
@@ -1742,16 +1743,7 @@ mod tests {
             Ok(())
         }
 
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-
-        fn load(
-            &self,
-        ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError>
-        {
-            Ok(crate::changeset::ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     fn rounds_covering(backend: &DurableStartupBackend, contact: Identifier) -> usize {
@@ -2149,17 +2141,7 @@ mod tests {
     }
 
     impl crate::changeset::PlatformWalletPersistence for RestoredWalletPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: crate::changeset::PlatformWalletChangeSet,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, flush);
 
         fn load(
             &self,

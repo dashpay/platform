@@ -72,6 +72,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::NoopTestEventHandler as NoopEventHandler;
     use std::sync::Arc;
 
     use dash_context_provider::{ContextProvider, ContextProviderError};
@@ -84,13 +85,9 @@ mod tests {
     use dpp::prelude::{DataContract, Identifier};
     use dpp::version::PlatformVersion;
 
-    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::events::PlatformEventHandler;
     use crate::wallet::persister::NoPlatformPersistence;
     use crate::PlatformWalletManager;
-
-    struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
 
     struct NoContracts;
     impl ContractSource for NoContracts {

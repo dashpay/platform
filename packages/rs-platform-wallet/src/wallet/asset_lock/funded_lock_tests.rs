@@ -186,7 +186,7 @@ async fn track_lock_of(
     status: AssetLockStatus,
 ) -> (OutPoint, key_wallet::bip32::DerivationPath) {
     let (transaction, path) = wallet
-        .asset_locks
+        .asset_locks()
         .build_asset_lock_transaction(amount_duffs, 0, funding_type, identity_index, signer)
         .await
         .expect("build the asset lock");
@@ -764,9 +764,9 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
     let channel = Arc::new(CountingSpvChannel::default());
     let mut identity = wallet.identity().clone();
     identity.asset_locks = Arc::new(AssetLockManager::new(
-        Arc::clone(&identity.sdk),
-        Arc::clone(&identity.wallet_manager),
-        identity.wallet_id,
+        Arc::clone(&identity.core.sdk),
+        Arc::clone(&identity.core.wallet_manager),
+        identity.core.wallet_id,
         Arc::new(Notify::new()),
         Arc::new(SpvBroadcaster::from_channel(channel.clone())),
         identity.persister.clone(),
@@ -893,7 +893,7 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
     .await;
     let refused = || PlatformWalletError::Sdk(dash_sdk::Error::Protocol(key_unavailable()));
     assert_eq!(refused().payment_delivery(), PaymentDelivery::NotSent);
-    let locks = &wallet.asset_locks;
+    let locks = &wallet.asset_locks();
 
     let held = locks.funded_lock_error(refused(), Some(out_point)).await;
     assert_holds(&held, out_point);
@@ -1082,7 +1082,7 @@ async fn should_name_no_lock_for_a_handed_back_failure() {
         0,
     )
     .await;
-    assert_names_no_lock(&wallet.asset_locks.handoff_failure(out_point).await);
+    assert_names_no_lock(&wallet.asset_locks().handoff_failure(out_point).await);
 
     for status in [
         AssetLockStatus::RecoveredFromChain,
@@ -1097,7 +1097,7 @@ async fn should_name_no_lock_for_a_handed_back_failure() {
                 .expect("tracked")
                 .status = status.clone();
         }
-        let error = wallet.asset_locks.handoff_failure(out_point).await;
+        let error = wallet.asset_locks().handoff_failure(out_point).await;
         assert_eq!(
             error.payment_delivery(),
             PaymentDelivery::MaybeSent,
@@ -1131,7 +1131,7 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
         store,
     ));
     let pool_fee =
-        PlatformWallet::shield_from_asset_lock_pool_fee(2, wallet.sdk.version()).unwrap();
+        PlatformWallet::shield_from_asset_lock_pool_fee(2, wallet.core().sdk.version()).unwrap();
     let out_point = track_chain_locked_lock(
         &wallet,
         &signer,
@@ -1202,7 +1202,7 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
         store,
     ));
     let pool_fee =
-        PlatformWallet::shield_from_asset_lock_pool_fee(2, wallet.sdk.version()).unwrap();
+        PlatformWallet::shield_from_asset_lock_pool_fee(2, wallet.core().sdk.version()).unwrap();
 
     let error = wallet
         .shielded_fund_from_asset_lock(

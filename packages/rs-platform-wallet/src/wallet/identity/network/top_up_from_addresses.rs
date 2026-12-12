@@ -119,7 +119,7 @@ impl IdentityWallet {
     {
         let inputs = funding_inputs(inputs)?;
         if scope == TopUpScope::ManagedOnly {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             // Read outside the lifecycle gate: a wallet removed or
             // re-created since the liveness check is refused here, before
             // its replacement's state is read or anything is signed.
@@ -128,7 +128,7 @@ impl IdentityWallet {
                 return Err(PlatformWalletError::IdentityNotFound(*identity_id));
             }
         }
-        let identity = Identity::fetch(&self.sdk, *identity_id)
+        let identity = Identity::fetch(&self.core.sdk, *identity_id)
             .await
             .map_err(|source| PlatformWalletError::IdentityLookupFailed {
                 identity_id: *identity_id,
@@ -156,7 +156,7 @@ impl IdentityWallet {
     /// The refusal of a top-up whose wallet was removed, or re-created under
     /// its id, since this handle was taken.
     fn removed(&self) -> PlatformWalletError {
-        PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id))
+        PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
     }
 
     /// Write a confirmed top-up's proved balance (`new_balance` at the
@@ -176,7 +176,7 @@ impl IdentityWallet {
         metadata: ResponseMetadata,
         _lifecycle: &RwLockReadGuard<'_, ()>,
     ) -> Credits {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         match self
             .current_wallet_info_mut(&mut wm)
             .ok()
@@ -208,7 +208,7 @@ impl IdentityWallet {
         address_signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<SignedTopUp, PlatformWalletError> {
-        let inputs = fetch_inputs_with_nonce(&self.sdk, &inputs)
+        let inputs = fetch_inputs_with_nonce(&self.core.sdk, &inputs)
             .await
             .map_err(top_up_error)?
             .into_iter()
@@ -229,7 +229,7 @@ impl IdentityWallet {
         // removed or re-created during them asks the host for no signature.
         // The decisive check runs under the lifecycle gate once it signed.
         {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm).map_err(|_| self.removed())?;
         }
         let user_fee_increase = settings
@@ -241,14 +241,15 @@ impl IdentityWallet {
             inputs,
             address_signer,
             user_fee_increase,
-            self.sdk.version(),
+            self.core.sdk.version(),
             None,
         )
         .await
         .map_err(|e| top_up_error(e.into()))?;
-        ensure_valid_state_transition_structure(&state_transition, self.sdk.version())
+        ensure_valid_state_transition_structure(&state_transition, self.core.sdk.version())
             .map_err(|e| top_up_error(e.into()))?;
-        checked_broadcast_request(&state_transition, self.sdk.version()).map_err(top_up_error)?;
+        checked_broadcast_request(&state_transition, self.core.sdk.version())
+            .map_err(top_up_error)?;
         Ok(SignedTopUp {
             identity_id: identity.id(),
             balance_before,
@@ -294,11 +295,13 @@ impl IdentityWallet {
             state_transition,
             settings,
         } = signed;
-        let delivery = broadcast_tracking_delivery(&self.sdk, &state_transition, settings).await;
+        let delivery =
+            broadcast_tracking_delivery(&self.core.sdk, &state_transition, settings).await;
         settle_top_up(&submitted, balance_before, delivery, || async {
             let (result, metadata) = state_transition
                 .wait_for_affected_state_with_metadata::<StateTransitionProofResult>(
-                    &self.sdk, settings,
+                    &self.core.sdk,
+                    settings,
                 )
                 .await?;
             proved_top_up(identity_id, &submitted, result)

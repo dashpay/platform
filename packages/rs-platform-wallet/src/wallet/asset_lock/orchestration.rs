@@ -398,9 +398,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         refuse_uncreditable_addresses(
             &credited,
             transition_type,
-            self.sdk.version(),
+            self.core.sdk.version(),
             sends_core_lock,
-            || self.sdk.network_protocol_version_now(),
+            || self.core.sdk.network_protocol_version_now(),
         )
         .await
         .map_err(|error| funding.refused_before_funding(error))
@@ -446,8 +446,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Option<u64> {
         self.status_needing_a_send(out_point).await?;
         let amount = {
-            let wm = self.wallet_manager.read().await;
-            wm.get_wallet_info(&self.wallet_id)
+            let wm = self.core.wallet_manager.read().await;
+            wm.get_wallet_info(&self.core.wallet_id)
                 .and_then(|info| info.tracked_asset_locks.get(out_point))
                 .map(|lock| lock.amount)
         }?;
@@ -509,7 +509,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return Ok(());
         }
         let network_version =
-            verified_network_version(|| self.sdk.network_protocol_version_now()).await?;
+            verified_network_version(|| self.core.sdk.network_protocol_version_now()).await?;
         refuse_unless_valid(credits.at(network_version))
     }
 }
@@ -1870,6 +1870,7 @@ mod tests {
             assert_eq!(format!("{:?}", refused.dispatched_source()), rendered);
         }
     }
+    use crate::test_support::noop_persistence;
 
     #[test]
     fn existing_lock_role_validation_binds_identity_funding() {
@@ -2023,8 +2024,7 @@ mod tests {
     // -----------------------------------------------------------------
 
     use crate::changeset::{
-        ClientStartState, PersistenceCapabilities, PersistenceError, PersistenceErrorKind,
-        PlatformWalletChangeSet, PlatformWalletPersistence,
+        PersistenceCapabilities, PersistenceError, PersistenceErrorKind, PlatformWalletPersistence,
     };
     use crate::test_support::{
         cold_mock_sdk_on_network_at, funded_wallet_manager, pinned_mock_sdk_on_network_at,
@@ -2338,21 +2338,7 @@ mod tests {
     struct FailingLookupPersister;
 
     impl PlatformWalletPersistence for FailingLookupPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(store, flush, load);
 
         fn get_core_tx_record(
             &self,

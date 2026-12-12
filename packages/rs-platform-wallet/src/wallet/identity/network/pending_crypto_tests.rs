@@ -1,9 +1,9 @@
 use super::IdentityWallet;
 use crate::broadcaster::SpvBroadcaster;
-use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-};
-use crate::events::{EventHandler, PlatformEventHandler};
+use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
+use crate::test_support::noop_persistence;
+
+use crate::test_support::NoopTestEventHandler as NoopEvents;
 use crate::wallet::persister::WalletPersister;
 use dpp::identity::{v0::IdentityV0, Identity};
 use dpp::prelude::Identifier;
@@ -36,17 +36,8 @@ impl PlatformWalletPersistence for CheckedPersistence {
         }
         Ok(())
     }
-    fn flush(&self, _: [u8; 32]) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
+    noop_persistence!(flush, load);
 }
-
-struct NoopEvents;
-impl EventHandler for NoopEvents {}
-impl PlatformEventHandler for NoopEvents {}
 
 pub(super) async fn fixture() -> (
     IdentityWallet<SpvBroadcaster>,
@@ -71,8 +62,8 @@ pub(super) async fn fixture() -> (
     let iw = wallet.identity().clone();
     let owner = Identifier::from([0xAA; 32]);
     {
-        let mut wm = iw.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&iw.wallet_id)
+        let mut wm = iw.core.wallet_manager.write().await;
+        wm.get_wallet_info_mut(&iw.core.wallet_id)
             .unwrap()
             .identity_manager
             .add_identity(
@@ -83,12 +74,12 @@ pub(super) async fn fixture() -> (
                     revision: 0,
                 }),
                 0,
-                iw.wallet_id,
-                &WalletPersister::new(iw.wallet_id, backend.clone()),
+                iw.core.wallet_id,
+                &WalletPersister::new(iw.core.wallet_id, backend.clone()),
             )
             .unwrap();
     }
-    let wm = Arc::downgrade(&iw.wallet_manager);
+    let wm = Arc::downgrade(&iw.core.wallet_manager);
     *backend.check.lock().unwrap() = Some(Box::new(move || {
         // Removal needs this same write guard before it can persist the delete.
         assert!(
@@ -100,8 +91,8 @@ pub(super) async fn fixture() -> (
 }
 
 pub(super) async fn remove_owner(iw: &IdentityWallet<SpvBroadcaster>, owner: &Identifier) {
-    let mut wm = iw.wallet_manager.write().await;
-    wm.get_wallet_info_mut(&iw.wallet_id)
+    let mut wm = iw.core.wallet_manager.write().await;
+    wm.get_wallet_info_mut(&iw.core.wallet_id)
         .unwrap()
         .identity_manager
         .remove_identity(owner, &iw.persister)

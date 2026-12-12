@@ -31,13 +31,11 @@ use super::key_selection::{
     check_signing_key, usable_signing_key, SigningScope, PLATFORM_SIGNING_KEY_TYPES,
     WALLET_SIGNING_KEY_TYPES,
 };
+use super::signing_key::SignerRef;
 use super::signing_key::SigningAttempts;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use async_trait::async_trait;
-
-use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
@@ -51,10 +49,9 @@ use dpp::fee::Credits;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, Purpose, SecurityLevel};
-use dpp::platform_value::{BinaryData, Value};
+use dpp::platform_value::Value;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
-use dpp::ProtocolError;
 
 use dash_sdk::platform::documents::transitions::{
     DocumentDeleteResult, DocumentDeleteTransitionBuilder, DocumentEraseResult,
@@ -79,42 +76,6 @@ pub(super) enum DocumentPut {
     Create,
     /// A replace of a stored document.
     Change,
-}
-
-/// Borrowed-signer adapter — same shape as the local `SignerRef` in
-/// `contract.rs` / `dpns.rs` / `transfer.rs`. Lets the
-/// `Signer<IdentityPublicKey>` trait bound on the SDK's `PutDocument`
-/// extension be satisfied with a `&S` instead of forcing the caller to
-/// hand over ownership / wrap in an `Arc` per call.
-pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
 }
 
 /// The key that signs a document batch in `scope` whose document type requires
@@ -167,7 +128,7 @@ impl IdentityWallet {
     /// "unknown contract ... in document verification", even though the
     /// write landed on-chain.
     pub(super) fn register_contract_for_proof_verification(&self, contract: &DataContract) {
-        if let Some(provider) = self.sdk.context_provider() {
+        if let Some(provider) = self.core.sdk.context_provider() {
             provider.register_data_contract(Arc::new(contract.clone()));
         }
     }
@@ -178,7 +139,7 @@ impl IdentityWallet {
     ///
     /// The function:
     ///   1. Fetches the on-chain `DataContract` for `contract_id` via
-    ///      `self.sdk` and resolves the owned `DocumentType` for
+    ///      `self.core.sdk` and resolves the owned `DocumentType` for
     ///      `document_type_name`.
     ///   2. Parses `properties_json` into a platform `Value` map,
     ///      sanitizes it against the schema (hex/base64 byte arrays,
@@ -229,10 +190,10 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
 
         // 1. Fetch the on-chain contract + resolve the document type.
-        let data_contract = DataContract::fetch(&self.sdk, *contract_id)
+        let data_contract = DataContract::fetch(&self.core.sdk, *contract_id)
             .await
             .map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -340,14 +301,14 @@ impl IdentityWallet {
     {
         let required_level = document_type.security_level_requirement();
         let identity = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm)?
                 .identity_manager
-                .wallet_identity(&self.wallet_id, signing_identity_id)
+                .wallet_identity(&self.core.wallet_id, signing_identity_id)
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*signing_identity_id))?
         };
-        let stopped = self.sdk.stopped_key_types();
+        let stopped = self.core.sdk.stopped_key_types();
         let signing_key = document_signing_key(&identity, signer, required_level, scope, &stopped)?
             .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
                 identity_id: *signing_identity_id,
@@ -448,7 +409,7 @@ impl IdentityWallet {
     {
         let (confirmed, owner_balance, metadata) = document
             .put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
-                &self.sdk,
+                &self.core.sdk,
                 document_type,
                 entropy,
                 signing_key,
@@ -475,7 +436,7 @@ impl IdentityWallet {
         contract_id: &Identifier,
         document_type_name: &str,
     ) -> Result<Arc<DataContract>, PlatformWalletError> {
-        let data_contract = DataContract::fetch(&self.sdk, *contract_id)
+        let data_contract = DataContract::fetch(&self.core.sdk, *contract_id)
             .await
             .map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -525,7 +486,7 @@ impl IdentityWallet {
                 ))
             })?
             .with_document_id(document_id);
-        Document::fetch(&self.sdk, query)
+        Document::fetch(&self.core.sdk, query)
             .await
             .map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -567,8 +528,8 @@ impl IdentityWallet {
                 .before_dispatch()
             })?
             .security_level_requirement();
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+        let wm = self.core.wallet_manager.read().await;
+        let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
             PlatformWalletError::WalletNotFound(
                 "Wallet info not found in wallet manager".to_string(),
             )
@@ -716,7 +677,7 @@ impl IdentityWallet {
                         document.clone(),
                     )
                     .with_state_transition_creation_options(write_options);
-                    self.sdk
+                    self.core.sdk
                         .document_replace(builder, &signing_key, &SignerRef(signer))
                         .await
                         .map_err(|e| {
@@ -786,7 +747,8 @@ impl IdentityWallet {
                         *document_id,
                         *owner_identity_id,
                     );
-                    self.sdk
+                    self.core
+                        .sdk
                         .document_delete(builder, &signing_key, &SignerRef(signer))
                         .await
                         .map_err(|e| {
@@ -857,7 +819,7 @@ impl IdentityWallet {
                 *owner_identity_id,
                 values.clone(),
                 created_at,
-                self.sdk.version(),
+                self.core.sdk.version(),
             )
             .map_err(delete_preparation_error)
         };
@@ -888,7 +850,8 @@ impl IdentityWallet {
                         Some(builder) => builder,
                         None => delete_by_values()?,
                     };
-                    self.sdk
+                    self.core
+                        .sdk
                         .document_delete(builder, &signing_key, &SignerRef(signer))
                         .await
                         .map_err(|e| {
@@ -964,6 +927,7 @@ impl IdentityWallet {
             *owner_identity_id,
         );
         let DocumentEraseResult::AbsentAsOfProof(absent_id) = self
+            .core
             .sdk
             .document_erase(builder, &signing_key, &SignerRef(signer))
             .await
@@ -1080,7 +1044,7 @@ impl IdentityWallet {
                         *recipient_id,
                     )
                     .with_state_transition_creation_options(write_options);
-                    self.sdk
+                    self.core.sdk
                         .document_transfer(builder, &signing_key, &SignerRef(signer))
                         .await
                         .map_err(|e| {
@@ -1198,7 +1162,7 @@ impl IdentityWallet {
                         price as Credits,
                     )
                     .with_state_transition_creation_options(write_options);
-                    self.sdk
+                    self.core.sdk
                         .document_set_price(builder, &signing_key, &SignerRef(signer))
                         .await
                         .map_err(|e| {
@@ -1308,7 +1272,8 @@ impl IdentityWallet {
                         *purchaser_identity_id,
                         price as Credits,
                     );
-                    self.sdk
+                    self.core
+                        .sdk
                         .document_purchase(builder, &signing_key, &SignerRef(signer))
                         .await
                         .map_err(|e| {
@@ -1422,14 +1387,18 @@ mod tests {
     use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
     use crate::wallet::persister::NoPlatformPersistence;
     use crate::PlatformWallet;
+    use async_trait::async_trait;
     use dash_sdk::query_types::IdentityContractNonceFetcher;
+    use dpp::address_funds::AddressWitness;
     use dpp::data_contract::factory::DataContractFactory;
     use dpp::document::DocumentV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::v0::IdentityV0;
     use dpp::identity::Identity;
     use dpp::platform_value::platform_value;
+    use dpp::platform_value::BinaryData;
     use dpp::version::PlatformVersion;
+    use dpp::ProtocolError;
 
     /// The owner identity `wallet_with_signing_keys` holds: CRITICAL
     /// AUTHENTICATION ECDSA_SECP256K1 keys 1 and 2.
@@ -1522,7 +1491,7 @@ mod tests {
             revision: 0,
         }
         .into();
-        let mut wm = wallet.identity().wallet_manager.write().await;
+        let mut wm = wallet.identity().core.wallet_manager.write().await;
         wm.get_wallet_info_mut(&wallet.wallet_id())
             .unwrap()
             .identity_manager
@@ -2191,7 +2160,7 @@ mod tests {
     async fn should_skip_document_keys_below_the_type_requirement() {
         let wallet = wallet_with_signing_keys().await;
         {
-            let mut wm = wallet.identity().wallet_manager.write().await;
+            let mut wm = wallet.identity().core.wallet_manager.write().await;
             wm.get_wallet_info_mut(&wallet.wallet_id())
                 .unwrap()
                 .identity_manager

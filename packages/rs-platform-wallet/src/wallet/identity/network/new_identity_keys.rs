@@ -439,7 +439,7 @@ impl IdentityWallet {
         self.refuse_a_seed_of_another_wallet(seed)
             .await
             .map_err(PlatformWalletError::before_dispatch)?;
-        new_identity_keys_now(&self.sdk, seed, self.sdk.network, identity_index).await
+        new_identity_keys_now(&self.core.sdk, seed, self.core.sdk.network, identity_index).await
     }
 
     /// [`new_identity_funding_minimum_now`] on this wallet's SDK and network: the credits an
@@ -450,7 +450,12 @@ impl IdentityWallet {
         &self,
         include_dashpay_keys: bool,
     ) -> Result<Credits, PlatformWalletError> {
-        new_identity_funding_minimum_now(&self.sdk, self.sdk.network, include_dashpay_keys).await
+        new_identity_funding_minimum_now(
+            &self.core.sdk,
+            self.core.sdk.network,
+            include_dashpay_keys,
+        )
+        .await
     }
 
     /// Hands each of `keys`, in order, to `persist`, the host's store for a key's private key,
@@ -473,7 +478,7 @@ impl IdentityWallet {
         keys: Vec<NewIdentityKey>,
         mut persist: impl FnMut(&NewIdentityKey) -> Result<(), PlatformWalletError>,
     ) -> Result<Vec<PersistedNewIdentityKey>, PlatformWalletError> {
-        let _gate = self.generation.payment_guard().await;
+        let _gate = self.core.generation().payment_guard().await;
         let mut persisted = Vec::with_capacity(keys.len());
         for key in keys {
             self.refuse_if_wallet_replaced().await?;
@@ -497,9 +502,9 @@ impl IdentityWallet {
     /// its id, since the handle was taken. For a caller about to hand a new identity's keys to
     /// the host's store, which must not receive the keys of a wallet that is gone.
     pub async fn refuse_if_wallet_replaced(&self) -> Result<(), PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         self.current_wallet_info(&wm).map(|_| ()).map_err(|_| {
-            PlatformWalletError::WalletRemovedBeforeKeysStored(hex::encode(self.wallet_id))
+            PlatformWalletError::WalletRemovedBeforeKeysStored(hex::encode(self.core.wallet_id))
         })
     }
 }
@@ -625,7 +630,7 @@ impl IdentityWallet {
             );
             return BTreeSet::new();
         }
-        seed_verified_key_ids(&seed, self.sdk.network, identity_index, keys, flow)
+        seed_verified_key_ids(&seed, self.core.sdk.network, identity_index, keys, flow)
     }
 }
 
@@ -952,7 +957,7 @@ mod tests {
         )
         .await;
         let wallet = wallet.identity();
-        let network = wallet.sdk.network;
+        let network = wallet.core.sdk.network;
 
         let asked = AtomicUsize::new(0);
         let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {

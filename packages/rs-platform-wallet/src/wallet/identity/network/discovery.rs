@@ -309,12 +309,12 @@ impl IdentityWallet {
         let resident_seed: Option<Zeroizing<[u8; 64]>> = match seed {
             Some(_) => None,
             None => {
-                let wm_read = self.wallet_manager.read().await;
+                let wm_read = self.core.wallet_manager.read().await;
                 // The wallet was present for the master probe one step
                 // earlier; its absence here is a genuine error, so fail loud
                 // (consistent with every other manager lookup in this file)
                 // rather than silently leaving every key watch-only.
-                let wallet = wm_read.get_wallet(&self.wallet_id).ok_or_else(|| {
+                let wallet = wm_read.get_wallet(&self.core.wallet_id).ok_or_else(|| {
                     PlatformWalletError::WalletNotFound(
                         "Wallet not found in wallet manager".to_string(),
                     )
@@ -354,7 +354,7 @@ impl IdentityWallet {
         Ok(breadcrumb_decisions(
             identity,
             identity_index,
-            self.wallet_id,
+            self.core.wallet_id,
             network,
             &candidate_private_keys,
         ))
@@ -382,16 +382,16 @@ impl IdentityWallet {
         // pubkey hashes.
 
         let (network, cached_start_index, wallet_id) = {
-            let wm = self.wallet_manager.read().await;
-            let (wallet, info) = self
-                .current_wallet_and_info(&wm)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let wm = self.core.wallet_manager.read().await;
+            let (wallet, info) = self.current_wallet_and_info(&wm).ok_or_else(|| {
+                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
+            })?;
             // Resume one past the highest already-registered slot.
             let resume_from = info
                 .identity_manager
-                .highest_registration_index(&self.wallet_id)
+                .highest_registration_index(&self.core.wallet_id)
                 .map_or(0, |i| i + 1);
-            (wallet.network, resume_from, self.wallet_id)
+            (wallet.network, resume_from, self.core.wallet_id)
         };
 
         let start_index = opts.start_index.unwrap_or(cached_start_index);
@@ -427,10 +427,12 @@ impl IdentityWallet {
                 let hashes = match source {
                     KeyHashSource::ResidentWallet => {
                         let resident = {
-                            let wm = self.wallet_manager.read().await;
+                            let wm = self.core.wallet_manager.read().await;
                             let (wallet, _) =
                                 self.current_wallet_and_info(&wm).ok_or_else(|| {
-                                    PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
+                                    PlatformWalletError::WalletNotFound(hex::encode(
+                                        self.core.wallet_id,
+                                    ))
                                 })?;
                             ResidentMasterKeys::of(wallet, network, identity_index)?
                         };
@@ -443,7 +445,7 @@ impl IdentityWallet {
 
                 // Query Platform for an identity registered with each key
                 // hash. No locks are held during these network calls.
-                let lookup = look_up_identity_index(&self.sdk, &hashes).await;
+                let lookup = look_up_identity_index(&self.core.sdk, &hashes).await;
                 for (key_type, e) in &lookup.unanswered {
                     tracing::warn!(
                         "Failed to query identity at index {} by its {} master key: {}",
@@ -467,7 +469,7 @@ impl IdentityWallet {
                     // wallet holds there is decided against the one it holds
                     // already.
                     let holder = {
-                        let wm = self.wallet_manager.read().await;
+                        let wm = self.core.wallet_manager.read().await;
                         self.current_wallet_info(&wm)?
                             .identity_manager
                             .identity_id_at_index(&wallet_id, identity_index)
@@ -511,7 +513,7 @@ impl IdentityWallet {
 
                         // Acquire write lock to add/enrich the identity, then emit
                         // every per-key breadcrumb in one batched changeset.
-                        let mut wm_guard = self.wallet_manager.write().await;
+                        let mut wm_guard = self.core.wallet_manager.write().await;
                         let info_guard = self.current_wallet_info_mut(&mut wm_guard)?;
                         let is_new = info_guard.identity_manager.identity(&identity_id).is_none();
                         // Checked again under the write lock: a registration or
@@ -671,7 +673,7 @@ impl IdentityWallet {
             let identity_id = identity.id();
             match self.fetch_owned_dpns_names(identity_id, None).await {
                 Ok((names, fetch)) => {
-                    let mut wm_guard = self.wallet_manager.write().await;
+                    let mut wm_guard = self.core.wallet_manager.write().await;
                     let info_guard = self.current_wallet_info_mut(&mut wm_guard)?;
                     if let Some(managed) = info_guard
                         .identity_manager
@@ -733,8 +735,8 @@ impl IdentityWallet {
         &self,
         verdict: crate::changeset::IdentityScanStateEntry,
     ) -> bool {
-        let wallet_id = self.wallet_id;
-        let mut wm = self.wallet_manager.write().await;
+        let wallet_id = self.core.wallet_id;
+        let mut wm = self.core.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
@@ -1799,7 +1801,7 @@ mod tests {
             vec![post_quantum.id(), bip32.id()]
         );
 
-        let wm = wallet.identity().wallet_manager.read().await;
+        let wm = wallet.identity().core.wallet_manager.read().await;
         let manager = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
         assert_eq!(
             manager.identity_id_at_index(&wallet_id, 0),
@@ -1874,7 +1876,7 @@ mod tests {
             ),
             "{result:?}"
         );
-        let wm = wallet.identity().wallet_manager.read().await;
+        let wm = wallet.identity().core.wallet_manager.read().await;
         let verdict = wm
             .get_wallet_info(&wallet_id)
             .unwrap()
@@ -1910,7 +1912,7 @@ mod tests {
         let (wallet, _) = restored_wallet(sdk, &SEED, network).await;
         let wallet_id = wallet.wallet_id();
         {
-            let mut wm = wallet.identity().wallet_manager.write().await;
+            let mut wm = wallet.identity().core.wallet_manager.write().await;
             let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
             info.identity_manager
                 .add_identity_unstored(bip32.clone(), 0, wallet_id)
@@ -1930,7 +1932,7 @@ mod tests {
             .expect("every lookup was answered");
         assert!(discovered.is_empty(), "no identity is new: {discovered:?}");
 
-        let wm = wallet.identity().wallet_manager.read().await;
+        let wm = wallet.identity().core.wallet_manager.read().await;
         let manager = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
         assert_eq!(
             manager.identity_id_at_index(&wallet_id, 0),
@@ -1989,7 +1991,7 @@ mod tests {
             vec![bip32.id()]
         );
 
-        let wm = wallet.identity().wallet_manager.read().await;
+        let wm = wallet.identity().core.wallet_manager.read().await;
         let manager = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
         assert_eq!(
             manager.identity_id_at_index(&wallet_id, 0),
@@ -2042,7 +2044,7 @@ mod tests {
             )
         };
         let stale = create().await.unwrap().identity().clone();
-        let wallet_id = stale.wallet_id;
+        let wallet_id = stale.core.wallet_id;
         manager.remove_wallet(&wallet_id).await.unwrap();
         let replacement = create().await.unwrap();
         assert_eq!(replacement.wallet_id(), wallet_id);
@@ -2069,7 +2071,7 @@ mod tests {
             .await;
         assert!(!published);
 
-        let wm = replacement.identity().wallet_manager.read().await;
+        let wm = replacement.identity().core.wallet_manager.read().await;
         let identities = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
         assert!(identities.identity(&on_chain.id()).is_none());
         assert!(identities.identity_scan_state(&wallet_id).is_none());

@@ -966,6 +966,7 @@ fn rollback_targets(
 
 #[cfg(test)]
 mod idempotent_load_tests {
+    use crate::test_support::noop_persistence;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -978,11 +979,11 @@ mod idempotent_load_tests {
 
     use crate::changeset::{
         ClientStartState, ClientWalletStartState, IdentityManagerStartState, PersistenceError,
-        PlatformWalletChangeSet, PlatformWalletPersistence,
+        PlatformWalletPersistence,
     };
     use crate::events::PlatformEventHandler;
     use crate::test_support::NoopTestEventHandler;
-    use crate::wallet::platform_wallet::WalletId;
+
     use crate::PlatformWalletManager;
 
     /// Persister that hands back one wallet plus the outgoing sends the
@@ -995,17 +996,7 @@ mod idempotent_load_tests {
     }
 
     impl PlatformWalletPersistence for PendingSendPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, flush);
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
             let mut wallets = BTreeMap::new();
@@ -1062,17 +1053,7 @@ mod idempotent_load_tests {
     }
 
     impl PlatformWalletPersistence for SingleWalletPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, flush);
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
             let wallet_id = self.wallet.compute_wallet_id();
@@ -1107,17 +1088,7 @@ mod idempotent_load_tests {
     }
 
     impl PlatformWalletPersistence for MismatchedSecondWalletPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, flush);
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
             let entry = || ClientWalletStartState {
@@ -1928,13 +1899,14 @@ fn pool_derives_from(pool: &AddressPool, account: &key_wallet::Account) -> bool 
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::noop_persistence;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
     use dash_async::WorkerStatus;
 
     use super::*;
-    use crate::changeset::{PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet};
+    use crate::changeset::{PersistenceError, PersistenceErrorKind};
     use crate::events::PlatformEventHandler;
     use crate::manager::WalletWorker;
     use crate::test_support::NoopTestEventHandler;
@@ -1949,17 +1921,7 @@ mod tests {
     struct FailingLoadPersister;
 
     impl PlatformWalletPersistence for FailingLoadPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, flush);
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
             Err(PersistenceError::backend("simulated load failure"))
@@ -1971,17 +1933,7 @@ mod tests {
     }
 
     impl PlatformWalletPersistence for TransientOnceLoadPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, flush);
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
             if self.load_calls.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -2001,17 +1953,7 @@ mod tests {
     }
 
     impl PlatformWalletPersistence for FatalOnceLoadPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, flush);
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
             if self.load_calls.fetch_add(1, Ordering::SeqCst) == 0 {
@@ -2234,6 +2176,7 @@ mod tests {
 
 #[cfg(all(test, feature = "shielded"))]
 mod private_payment_hold_tests {
+    use crate::test_support::noop_persistence;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
@@ -2243,7 +2186,7 @@ mod private_payment_hold_tests {
 
     use crate::changeset::{
         ClientStartState, ClientWalletStartState, IdentityManagerStartState, PersistenceError,
-        PlatformWalletChangeSet, PlatformWalletPersistence, ShieldedSyncStartState,
+        PlatformWalletPersistence, ShieldedSyncStartState,
     };
     use crate::events::PlatformEventHandler;
     use crate::test_support::NoopTestEventHandler;
@@ -2272,17 +2215,7 @@ mod private_payment_hold_tests {
     }
 
     impl PlatformWalletPersistence for ShieldedTracePersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, flush);
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
             let wallets = self

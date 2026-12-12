@@ -227,7 +227,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             let _lifecycle = core.generation_payment_guard().await;
             if !core.is_current_generation().await {
                 return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                    self.wallet_id,
+                    self.core.wallet_id,
                 )));
             }
             let _contact_gate = self.persister.lock_contact_payments().await;
@@ -319,7 +319,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         if !core.is_current_generation().await {
             core.abandon_transaction(&signed).await;
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id,
+                self.core.wallet_id,
             )));
         }
 
@@ -432,7 +432,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             // the record's changeset carries the identity's whole payment map,
             // and a confirmation recorded right after the guard dropped would
             // otherwise be overwritten on disk by this older snapshot.
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             // Bound to the funding generation like every other write here: a
             // wallet re-created meanwhile must not receive this payment.
             let recorded = match self
@@ -477,8 +477,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         Bc: TransactionBroadcaster + ?Sized,
     {
-        if core.wallet_id == self.wallet_id
-            && Arc::ptr_eq(&core.wallet_manager, &self.wallet_manager)
+        if core.wallet_id == self.core.wallet_id
+            && Arc::ptr_eq(&core.wallet_manager, &self.core.wallet_manager)
         {
             Ok(())
         } else {
@@ -500,17 +500,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         from_identity_id: &Identifier,
         to_contact_id: &Identifier,
     ) -> Result<(Address, Option<PlatformWalletChangeSet>), PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let found_paid = record_contact_addresses_paid_on_chain(
             &mut wm,
-            self.wallet_id,
+            self.core.wallet_id,
             Some(generation),
             from_identity_id,
             to_contact_id,
         )?;
         let (contact_xpub, external_account) = contact_external_account(
             &mut wm,
-            self.wallet_id,
+            self.core.wallet_id,
             Some(generation),
             from_identity_id,
             to_contact_id,
@@ -534,7 +534,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         to_contact_id: &Identifier,
         payment_address: &Address,
     ) -> Result<PlatformWalletChangeSet, ReserveRefusal> {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let info = self.generation_info_mut(&mut wm, generation)?;
         // Checked here as well as at dispatch: a payment held past the bound
         // is the common way a confirmation screen goes stale, and refusing it
@@ -651,7 +651,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         outcome: AddressOutcome,
     ) {
         let settled = {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             let Ok(info) = self.generation_info_mut(&mut wm, generation) else {
                 return;
             };
@@ -752,9 +752,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         wm: &'w mut key_wallet_manager::WalletManager<PlatformWalletInfo>,
         generation: &Arc<WalletGeneration>,
     ) -> Result<&'w mut PlatformWalletInfo, PlatformWalletError> {
-        wm.get_wallet_info_mut(&self.wallet_id)
+        wm.get_wallet_info_mut(&self.core.wallet_id)
             .filter(|info| Arc::ptr_eq(&info.generation, generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 }
 

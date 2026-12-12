@@ -229,15 +229,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         sender_identity_id: &Identifier,
     ) -> Result<SenderCandidates, PlatformWalletError> {
         let (identity, identity_index) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info_by_id().await?;
             // The identities this wallet owns, not those of another wallet
             // the manager holds or the contacts it observes.
             let managed = info
                 .identity_manager
-                .wallet_managed_identities(&self.wallet_id)
+                .wallet_managed_identities(&self.core.wallet_id)
                 .find(|managed| managed.identity.id() == *sender_identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*sender_identity_id))?;
             (managed.identity.clone(), managed.identity_index)
@@ -255,7 +252,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             };
             // A key id past the hardened range names no slot.
             let Ok(path) = identity_auth_derivation_path_for_type(
-                self.sdk.network,
+                self.core.sdk.network,
                 KeyDerivationType::ECDSA,
                 identity_index,
                 *key_id,
@@ -311,6 +308,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .private_document_sender_candidates(&new.sender_identity_id)
             .await?;
         let contract = self
+            .core
             .sdk
             .fetch_private_document_contract(new.data_contract_id, &new.document_type_name)
             .await?;
@@ -329,12 +327,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     error => error,
                 },
             )?;
-        let recipient = Identity::fetch(&self.sdk, new.recipient_identity_id)
+        let recipient = Identity::fetch(&self.core.sdk, new.recipient_identity_id)
             .await?
             .ok_or(PlatformWalletError::IdentityNotFound(
                 new.recipient_identity_id,
             ))?;
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
         let request = |sender_encryption_key_id| PrivateDocumentEntryRequest {
             contract: &contract,
             document_type_name: &new.document_type_name,
@@ -439,7 +437,7 @@ mod tests {
 
     /// `wallet`'s mock answers a fetch of Bob with `bob`.
     async fn serve_bob(wallet: &PlatformWallet, bob: Identity) {
-        let mut sdk = (*wallet.identity().sdk).clone();
+        let mut sdk = (*wallet.identity().core.sdk).clone();
         sdk.mock()
             .expect_fetch(Identifier::from(BOB), Some(bob))
             .await
@@ -721,6 +719,7 @@ mod tests {
     #[cfg(feature = "shielded")]
     mod create {
         use super::*;
+        use crate::test_support::UnreachableProver;
         use crate::wallet::identity::network::private_documents::tests::wallet_keeping;
         use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
         use crate::wallet::shielded::{
@@ -728,21 +727,12 @@ mod tests {
             SubwalletId,
         };
         use crate::PlatformWalletManager;
-        use dpp::shielded::builder::OrchardProver;
-        use grovedb_commitment_tree::ProvingKey;
+
         use std::sync::Arc;
         use std::time::Duration;
 
         /// How long a spawned create gets to reach the point a test holds it at.
         const REACHED: Duration = Duration::from_secs(5);
-
-        /// A prover the refused creates here never reach.
-        struct UnreachableProver;
-        impl OrchardProver for UnreachableProver {
-            fn proving_key(&self) -> &ProvingKey {
-                panic!("nothing is proved")
-            }
-        }
 
         /// A shielded coordinator on a fresh store under `dir`.
         fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
@@ -927,7 +917,7 @@ mod tests {
             let dir = tempfile::tempdir().expect("temporary shielded store");
             let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
 
-            let keys = wallet.shielded_keys.write().await;
+            let keys = wallet.shielded().keys.write().await;
             let running = {
                 let wallet = Arc::clone(&wallet);
                 let coordinator = Arc::clone(&coordinator);
@@ -974,7 +964,7 @@ mod tests {
             assert!(!running.is_finished(), "held at the key slot");
             // Not taken: a bind of this wallet does not wait for the proof
             // and the result of the create.
-            assert!(wallet.shielded_config_lock.try_lock().is_ok());
+            assert!(wallet.shielded().config.try_lock().is_ok());
 
             drop(keys);
             let returned = tokio::time::timeout(REACHED, running)
@@ -1103,7 +1093,7 @@ mod tests {
         }
 
         /// A create does not wait for a bind of its wallet, nor for what that
-        /// bind waits for: an asset-lock funding holds `shield_guard` across
+        /// bind waits for: an asset-lock funding holds `ShieldedSession::funding` across
         /// a ChainLock wait with no deadline, and a bind that arrives then
         /// waits for the guard holding the configuration lock. The create
         /// returns all the same, with the guard still held.
@@ -1113,7 +1103,7 @@ mod tests {
             let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
 
             // As an asset-lock funding waiting for its ChainLock.
-            let funding = wallet.shield_guard.lock().await;
+            let funding = wallet.shielded().funding.lock().await;
             let bind = {
                 let wallet = Arc::clone(&wallet);
                 let coordinator = Arc::clone(&coordinator);
@@ -1125,7 +1115,7 @@ mod tests {
             };
             // The bind has the configuration lock, and waits for the guard.
             let deadline = tokio::time::Instant::now() + REACHED;
-            while wallet.shielded_config_lock.try_lock().is_ok() {
+            while wallet.shielded().config.try_lock().is_ok() {
                 assert!(
                     tokio::time::Instant::now() < deadline,
                     "the bind never took the configuration lock"

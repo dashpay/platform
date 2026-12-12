@@ -228,7 +228,7 @@ impl IdentityWallet {
                 {
                     let checked = async {
                         let network_version =
-                            refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values())
+                            refuse_keys_the_network_refuses_now(&self.core.sdk, keys_map.values())
                                 .await?;
                         refuse_a_lock_below_the_keys_minimum(
                             amount_duffs,
@@ -248,7 +248,7 @@ impl IdentityWallet {
             }
             _ => {
                 let network_version =
-                    refuse_keys_the_network_refuses_now(&self.sdk, keys_map.values()).await?;
+                    refuse_keys_the_network_refuses_now(&self.core.sdk, keys_map.values()).await?;
                 funding = refuse_funding_below_the_keys_minimum(
                     funding,
                     keys_map.values(),
@@ -332,8 +332,11 @@ impl IdentityWallet {
                 // Again before submitting, at the version the network proves now: waiting for
                 // the lock's proof may have taken it across an upgrade. A refusal here, the
                 // version not being provable included, leaves the lock held for a resume.
-                refuse_keys_the_network_refuses_now(&self.sdk, placeholder.public_keys().values())
-                    .await?;
+                refuse_keys_the_network_refuses_now(
+                    &self.core.sdk,
+                    placeholder.public_keys().values(),
+                )
+                .await?;
                 let (submit_result, effective_proof) = self
                     .asset_locks
                     .submit_with_chain_lock_fallback(
@@ -343,7 +346,7 @@ impl IdentityWallet {
                         "identity registration",
                         |proof, s| {
                             placeholder.put_to_platform_and_wait_for_response_with_signer(
-                                &self.sdk,
+                                &self.core.sdk,
                                 proof,
                                 &path,
                                 asset_lock_signer,
@@ -410,12 +413,12 @@ impl IdentityWallet {
         // re-sync; see `IdentityManager::record_new_identity`. This mirrors
         // `register_from_addresses` Step 3.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
-                    self.wallet_id,
+                    self.core.wallet_id,
                     NewIdentityKeyOrigin::DerivedAtKeyId { seed_verified },
                     "register_identity_with_funding",
                     &self.persister,
@@ -568,8 +571,8 @@ impl IdentityWallet {
     {
         // Step 1: retrieve the identity + its HD index.
         let (identity, identity_index) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+            let wm = self.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -643,7 +646,7 @@ impl IdentityWallet {
                         "identity top-up",
                         |proof, s| {
                             identity.top_up_identity_with_signer_with_metadata(
-                                &self.sdk,
+                                &self.core.sdk,
                                 proof,
                                 &path,
                                 asset_lock_signer,
@@ -675,8 +678,8 @@ impl IdentityWallet {
         // The stale local balance self-heals on the next identity
         // re-sync. Same posture as register's Step 4.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => {
                     if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                         new_balance = managed.persist_confirmed_balance(
@@ -794,8 +797,8 @@ mod tests {
         };
         let out_point = OutPoint::new(transaction.txid(), 0);
         {
-            let mut wm = wallet.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet.wallet_id).unwrap();
+            let mut wm = wallet.core.wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
             info.tracked_asset_locks.insert(
                 out_point,
                 TrackedAssetLock {
@@ -824,8 +827,8 @@ mod tests {
             .finish_accepted_registration(&identity, 1, Some(out_point), None)
             .await;
 
-        let wm = wallet.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet.wallet_id).unwrap();
+        let wm = wallet.core.wallet_manager.read().await;
+        let info = wm.get_wallet_info(&wallet.core.wallet_id).unwrap();
         assert!(info.identity_manager.identity(&identity.id()).is_some());
         assert_eq!(
             info.tracked_asset_locks[&out_point].status,
@@ -904,7 +907,7 @@ mod tests {
             let wallet = wallet.identity();
             let keys = new_identity_keys(
                 &WALLET_SEED,
-                wallet.sdk.network,
+                wallet.core.sdk.network,
                 IDENTITY_INDEX,
                 PlatformVersion::latest().protocol_version,
             )
@@ -965,7 +968,7 @@ mod tests {
         let wallet = wallet.identity();
         let keys = new_identity_keys(
             &[0x33; 64],
-            wallet.sdk.network,
+            wallet.core.sdk.network,
             IDENTITY_INDEX,
             PlatformVersion::latest().protocol_version,
         )
@@ -1009,7 +1012,7 @@ mod tests {
         let wallet = wallet.identity();
         let keys = new_identity_keys(
             &OTHER_WALLET_SEED,
-            wallet.sdk.network,
+            wallet.core.sdk.network,
             IDENTITY_INDEX,
             PlatformVersion::latest().protocol_version,
         )
@@ -1033,8 +1036,8 @@ mod tests {
             .await;
 
         {
-            let wm = wallet.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&wallet.wallet_id).unwrap();
+            let wm = wallet.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&wallet.core.wallet_id).unwrap();
             assert!(
                 info.identity_manager.identity(&identity.id()).is_some(),
                 "the accepted identity is recorded"

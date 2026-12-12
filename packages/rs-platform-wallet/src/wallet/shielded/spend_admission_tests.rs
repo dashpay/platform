@@ -4,21 +4,21 @@
 //! entry point, with the binding checked, before anything is read, signed
 //! or sent.
 
+use crate::test_support::{NoopTestEventHandler as NoopEventHandler, UnreachableProver};
 use std::sync::Arc;
 use std::time::Duration;
 
 use dashcore::Network;
 use dpp::address_funds::PlatformAddress;
 use dpp::prelude::Identifier;
-use dpp::shielded::builder::OrchardProver;
-use grovedb_commitment_tree::ProvingKey;
+
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use simple_signer::signer::SimpleSigner;
 
 use super::viewing_key_bind_tests::{coordinator_at, CapturingPersistence};
 use super::{NetworkShieldedCoordinator, OrchardKeySet};
 use crate::error::PlatformWalletError;
-use crate::events::{EventHandler, PlatformEventHandler};
+
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::PlatformWalletManager;
 
@@ -26,19 +26,6 @@ const SEED: [u8; 64] = [0x42; 64];
 
 /// How long a spawned spend gets to reach the point a test holds it at.
 const REACHED: Duration = Duration::from_secs(5);
-
-struct NoopEventHandler;
-impl EventHandler for NoopEventHandler {}
-impl PlatformEventHandler for NoopEventHandler {}
-
-/// A prover none of these spends reaches: they are refused, held, or fail
-/// on an empty wallet before anything is proved.
-struct UnreachableProver;
-impl OrchardProver for UnreachableProver {
-    fn proving_key(&self) -> &ProvingKey {
-        panic!("nothing is proved")
-    }
-}
 
 /// The spends from the credit pool, one per wallet entry point.
 #[derive(Clone, Copy, Debug)]
@@ -330,7 +317,7 @@ async fn should_hold_removal_and_clear_admission_until_a_credit_pool_spend_retur
         let manager = manager();
         let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-        let keys = wallet.shielded_keys.write().await;
+        let keys = wallet.shielded().keys.write().await;
         let running = {
             let wallet = Arc::clone(&wallet);
             let coordinator = Arc::clone(&coordinator);
@@ -346,7 +333,7 @@ async fn should_hold_removal_and_clear_admission_until_a_credit_pool_spend_retur
         // bind of this wallet, and another of its spends, do not wait for
         // the proof and the result of this one.
         assert!(
-            wallet.shielded_config_lock.try_lock().is_ok(),
+            wallet.shielded().config.try_lock().is_ok(),
             "{spend:?}: the configuration lock is free while the spend runs"
         );
 
@@ -393,7 +380,7 @@ async fn should_hold_a_wallets_removal_until_a_transfer_held_at_the_store_return
     };
     admitted(&coordinator, "transfer").await;
     // Past the key derivation, which takes and releases the key slot.
-    let keys = tokio::time::timeout(REACHED, wallet.shielded_keys.write())
+    let keys = tokio::time::timeout(REACHED, wallet.shielded().keys.write())
         .await
         .expect("the transfer released the key slot");
     drop(keys);
@@ -435,7 +422,7 @@ const SHIELD_CLASS_SPENDS: [CreditPoolSpend; 3] = [
 ];
 
 /// A shield-class spend that finds another one running, here an asset-lock
-/// funding's hold on `shield_guard`, which can last as long as a ChainLock
+/// funding's hold on `ShieldedSession::funding`, which can last as long as a ChainLock
 /// takes, gives its admission back while it waits: it has read, reserved and
 /// signed nothing, so neither a removal of the wallet nor a Clear waits for
 /// it. It is admitted when its turn comes.
@@ -447,7 +434,7 @@ async fn should_hold_nothing_while_a_shield_class_spend_waits_for_another() {
         let manager = manager();
         let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-        let in_flight = wallet.shield_guard.lock().await;
+        let in_flight = wallet.shielded().funding.lock().await;
         let queued = {
             let wallet = Arc::clone(&wallet);
             let coordinator = Arc::clone(&coordinator);
@@ -493,7 +480,7 @@ async fn should_refuse_a_queued_shield_class_spend_whose_wallet_was_removed_mean
         let wallet = add_bound_wallet(&manager, &coordinator).await;
         let wallet_id = wallet.wallet_id();
 
-        let in_flight = wallet.shield_guard.lock().await;
+        let in_flight = wallet.shielded().funding.lock().await;
         let queued = {
             let wallet = Arc::clone(&wallet);
             let coordinator = Arc::clone(&coordinator);
@@ -535,18 +522,18 @@ async fn should_hold_removal_and_clear_admission_while_a_shield_runs() {
 
         // Held at the binding check, past the liveness read, so the wallet
         // manager can be taken before the shield reads it again.
-        let config = wallet.shielded_config_lock.lock().await;
+        let config = wallet.shielded().config.lock().await;
         let running = {
             let wallet = Arc::clone(&wallet);
             let coordinator = Arc::clone(&coordinator);
             tokio::spawn(async move { spend_from_credit_pool(spend, &wallet, &coordinator).await })
         };
         admitted(&coordinator, spend).await;
-        let wallet_manager = wallet.wallet_manager.write().await;
+        let wallet_manager = wallet.wallet_manager().write().await;
         drop(config);
         // Running: it has the single-flight guard.
         let deadline = tokio::time::Instant::now() + REACHED;
-        while wallet.shield_guard.try_lock().is_ok() {
+        while wallet.shielded().funding.try_lock().is_ok() {
             assert!(
                 tokio::time::Instant::now() < deadline,
                 "{spend:?}: never took its turn"
@@ -595,7 +582,7 @@ async fn should_run_every_shield_class_spend_that_waited_for_another() {
     let manager = manager();
     let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-    let in_flight = wallet.shield_guard.lock().await;
+    let in_flight = wallet.shielded().funding.lock().await;
     let mut queued: Vec<_> = [
         CreditPoolSpend::IdentityTopUp,
         CreditPoolSpend::IdentityTopUp,
@@ -687,7 +674,7 @@ async fn should_tell_a_spend_queued_after_a_clear_that_the_wallet_is_not_bound()
     let manager = manager();
     let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-    let in_flight = wallet.shield_guard.lock().await;
+    let in_flight = wallet.shielded().funding.lock().await;
     let mut waiting = Box::pin(spend_from_credit_pool(
         CreditPoolSpend::IdentityTopUp,
         &wallet,

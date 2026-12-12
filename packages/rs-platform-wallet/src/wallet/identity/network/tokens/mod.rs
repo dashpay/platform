@@ -9,18 +9,13 @@
 //! [`IdentitySyncManager`](crate::manager::identity_sync::IdentitySyncManager)
 //! because it's wallet-scoped, not identity-scoped.
 
-mod burn;
 mod claim;
-mod destroy_frozen_funds;
-mod freeze;
+mod group_actions;
 mod helpers;
 mod mint;
-mod pause;
 mod purchase;
-mod resume;
 mod set_price;
 mod transfer;
-mod unfreeze;
 mod update_config;
 
 pub use update_config::TokenConfigUpdateOutcome;

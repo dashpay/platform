@@ -152,7 +152,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         {
             // The slot the identity holds now, and the account it selects.
             let held = {
-                let wm = self.wallet_manager.read().await;
+                let wm = self.core.wallet_manager.read().await;
                 let Some((held, _)) = self.held_identity_account(&wm, owner_id) else {
                     return Ok(None);
                 };
@@ -161,6 +161,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // Only whether the account is bound, so an unbound wallet asks the provider
             // for nothing. The keys are read again where the address is derived.
             if self
+                .operations
                 .contact_shielded_addresses
                 .account_keys(held.account)
                 .await
@@ -177,7 +178,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // Checked before the network is asked, so a send whose identity does not
             // prove its slot reads nothing from it.
             {
-                let wm = self.wallet_manager.read().await;
+                let wm = self.core.wallet_manager.read().await;
                 if self
                     .proved_identity(&wm, owner_id, held, &master_key_hash)
                     .is_none()
@@ -212,6 +213,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // account's bound key right before the request leaves
             // (`Self::check_contact_shielded_address`).
             let Some(keys) = self
+                .operations
                 .contact_shielded_addresses
                 .account_keys(held.account)
                 .await
@@ -229,7 +231,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             // wallet-manager lock is held for the proof and this copy only; the hashing
             // below needs neither.
             let others = {
-                let wm = self.wallet_manager.read().await;
+                let wm = self.core.wallet_manager.read().await;
                 let Some(managed) = self.proved_identity(&wm, owner_id, held, &master_key_hash)
                 else {
                     return Ok(None);
@@ -287,6 +289,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 return Ok(());
             };
             let still_bound = self
+                .operations
                 .contact_shielded_addresses
                 .account_keys(derived_from.account)
                 .await
@@ -314,9 +317,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         owner_id: &Identifier,
     ) -> Option<(IdentityShieldedAccount, &'a ManagedIdentity)> {
         let Some(managed) = wm
-            .get_wallet_info(&self.wallet_id)
+            .get_wallet_info(&self.core.wallet_id)
             .and_then(|info| info.identity_manager.managed_identity(owner_id))
-            .filter(|identity| identity.wallet_id == Some(self.wallet_id))
+            .filter(|identity| identity.wallet_id == Some(self.core.wallet_id))
         else {
             without_address(owner_id, "the wallet does not hold the identity");
             return None;
@@ -379,7 +382,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: ContactCryptoProvider + Sync,
     {
         let derived = match identity_auth_derivation_path_for_type(
-            self.sdk.network,
+            self.core.sdk.network,
             KeyDerivationType::ECDSA,
             slot,
             MASTER_KEY_INDEX,
@@ -409,7 +412,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// (`dashpay_contact_requests_carry_shielded_address`).
     #[cfg(feature = "shielded")]
     async fn contact_requests_carry_shielded_address(&self) -> Result<bool, PlatformWalletError> {
-        let contract = DataContract::fetch(&self.sdk, SystemDataContract::Dashpay.id())
+        let contract = DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
             .await?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(

@@ -112,6 +112,18 @@ pub struct PlatformAddressWallet {
 pub(crate) struct NotRegistered;
 
 impl PlatformAddressWallet {
+    pub(crate) fn for_locks(asset_locks: Arc<AssetLockManager<SpvBroadcaster>>) -> Self {
+        let core = &asset_locks.core;
+        Self::new(
+            Arc::clone(&core.sdk),
+            Arc::clone(&core.wallet_manager),
+            core.wallet_id,
+            Arc::clone(&asset_locks),
+            asset_locks.persister.clone(),
+            Arc::clone(core.generation()),
+        )
+    }
+
     /// Create a new PlatformAddressWallet without initializing the provider.
     ///
     /// Call [`initialize`] afterwards to build the unified provider.

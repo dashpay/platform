@@ -57,8 +57,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // pull the in-memory record out so the lookup work is
         // bounded to a single hashmap fetch.
         let in_memory_record = {
-            let mut wm = self.wallet_manager.blocking_write();
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let mut wm = self.core.wallet_manager.blocking_write();
+            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -99,8 +99,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // another caller could have raced in during phase 2 — first
         // writer wins.
         let cs = {
-            let mut wm = self.wallet_manager.blocking_write();
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let mut wm = self.core.wallet_manager.blocking_write();
+            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
                 return;
             };
             if info.tracked_asset_locks.contains_key(&out_point) {
@@ -531,7 +531,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             t.min(BROADCAST_TRANSPORT_READY_WAIT)
         });
         let started = tokio::time::Instant::now();
-        if !self.broadcaster.wait_until_ready(budget).await {
+        if !self.core.broadcaster.wait_until_ready(budget).await {
             missed.store(true, Ordering::Relaxed);
             tracing::warn!(
                 outpoint = %out_point,
@@ -557,8 +557,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
     ) -> Option<AssetLockStatus> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
+        let wm = self.core.wallet_manager.read().await;
+        wm.get_wallet_info(&self.core.wallet_id)
             .and_then(|info| info.tracked_asset_locks.get(out_point))
             .map(|lock| lock.status.clone())
             .filter(|status| matches!(status, AssetLockStatus::Built | AssetLockStatus::Broadcast))
@@ -612,6 +612,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         };
         {
             let mut deferred = self
+                .operations
                 .deferred_resumes
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
@@ -633,10 +634,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let manager = self.shared_handle();
         runtime.spawn(async move {
             let _membership = DeferredResumeMembership {
-                deferred: Arc::clone(&manager.deferred_resumes),
+                deferred: Arc::clone(&manager.operations.deferred_resumes),
                 out_point,
             };
             if !manager
+                .core
                 .broadcaster
                 .wait_until_ready(DEFERRED_RESUME_TRANSPORT_WAIT)
                 .await
@@ -739,8 +741,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return None;
         }
 
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id)?;
+        let wm = self.core.wallet_manager.read().await;
+        let info = wm.get_wallet_info(&self.core.wallet_id)?;
         let lock = info.tracked_asset_locks.get(out_point)?;
         // Finality that landed during the probe. The record can carry it
         // while the row still says `Broadcast` with no proof attached —
@@ -763,7 +765,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .last_applied_chain_lock
                 .as_ref()
                 .map(|chain_lock| chain_lock.block_height);
-            let networks_match = info.network() == self.sdk.network;
+            let networks_match = info.network() == self.core.sdk.network;
             let record_is_final = super::proof::funding_tx_record(
                 &info.core_wallet.accounts,
                 lock.account_index,
@@ -1015,10 +1017,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         // 1. Look up the tracked lock — snapshot the fields we need.
         let (tx, status, existing_proof, account_index, input_conflict, mut dispatch_claim) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info_by_id().await?;
             let tracked_count = info.tracked_asset_locks.len();
             let lock = info.tracked_asset_locks.get(out_point).ok_or_else(|| {
                 tracing::warn!(
@@ -1052,7 +1051,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // invalidate a lock the network already honoured.
             let input_conflict = match lock.status {
                 AssetLockStatus::Built | AssetLockStatus::Broadcast => {
-                    first_confirmed_input_conflict(info, lock)
+                    first_confirmed_input_conflict(&info, lock)
                 }
                 AssetLockStatus::InstantSendLocked
                 | AssetLockStatus::ChainLocked
@@ -1161,7 +1160,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         if local_finality.is_none() {
             if let Some(cap_error) = match status {
                 AssetLockStatus::Built | AssetLockStatus::Broadcast => {
-                    input_cap_violation(&tx, self.sdk.version(), true)
+                    input_cap_violation(&tx, self.core.sdk.version(), true)
                 }
                 AssetLockStatus::InstantSendLocked
                 | AssetLockStatus::ChainLocked
@@ -1273,7 +1272,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .as_mut()
                     .expect("Built resumes hold a cleanup-exclusion claim")
                     .preserve_on_drop();
-                match self.broadcaster.broadcast(&tx).await {
+                match self.core.broadcaster.broadcast(&tx).await {
                     Ok(_) => {}
                     Err(BroadcastError::MaybeSent { reason }) => {
                         tracing::warn!(
@@ -1589,7 +1588,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 // the status advance), which is precisely why the `Built` arm
                 // above reaches the same verdict from the same position.
                 let mut local_proof = None;
-                if let Err(e) = self.broadcaster.broadcast(&tx).await {
+                if let Err(e) = self.core.broadcaster.broadcast(&tx).await {
                     if matches!(e, BroadcastError::Rejected { .. }) {
                         match self.wait_for_proof(out_point, Some(Duration::ZERO)).await {
                             Ok(proof) => {
@@ -1629,8 +1628,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                                         // record can become final inside the verdict's own
                                         // persister fallback, after that probe missed it.
                                         let attached_proof = {
-                                            let wm = self.wallet_manager.read().await;
-                                            wm.get_wallet_info(&self.wallet_id)
+                                            let wm = self.core.wallet_manager.read().await;
+                                            wm.get_wallet_info(&self.core.wallet_id)
                                                 .and_then(|info| {
                                                     info.tracked_asset_locks.get(out_point)
                                                 })
@@ -1894,15 +1893,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         //    queued writer, which then waits for this guard — a deadlock
         //    that froze a host's main thread for good).
         let path = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info_by_id().await?;
             let lock = info
                 .tracked_asset_locks
                 .get(out_point)
                 .ok_or_else(|| PlatformWalletError::AssetLockNotTracked(*out_point))?;
-            self.rederive_credit_output_path(info, lock)?
+            self.rederive_credit_output_path(&info, lock)?
         };
 
         Ok((proof, path))
@@ -1961,7 +1957,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         })?;
 
         // 2. Get the address from the credit output's script_pubkey.
-        let address = DashAddress::from_script(&credit_output.script_pubkey, self.sdk.network)
+        let address = DashAddress::from_script(&credit_output.script_pubkey, self.core.sdk.network)
             .map_err(|e| {
                 PlatformWalletError::AssetLockTransaction(format!(
                     "Failed to derive address from credit output script: {}",
@@ -2014,6 +2010,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::noop_persistence;
     use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
     use std::sync::{Arc, Mutex};
@@ -2042,9 +2039,7 @@ mod tests {
     use super::{BROADCAST_TRANSPORT_READY_WAIT, DEFERRED_RESUME_TRANSPORT_WAIT};
     use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
     use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
+    use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
     use crate::error::PlatformWalletError;
     use crate::test_support::{
         cold_mock_sdk_on_network_at, funded_wallet_manager, AlwaysMaybeSentBroadcaster,
@@ -2132,16 +2127,7 @@ mod tests {
             Ok(())
         }
 
-        fn flush(
-            &self,
-            _wallet_id: crate::wallet::platform_wallet::WalletId,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     /// Persistence stub that mutates the wallet manager from inside the N-th
@@ -2190,21 +2176,7 @@ mod tests {
     }
 
     impl PlatformWalletPersistence for InterleavedPersistence {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(store, flush, load);
 
         fn get_core_tx_record(
             &self,
@@ -2690,8 +2662,8 @@ mod tests {
         let queued_writer = {
             use std::future::Future;
 
-            let wallet_manager = Arc::clone(&restored_manager.wallet_manager);
-            let guard = restored_manager.wallet_manager.read().await;
+            let wallet_manager = Arc::clone(&restored_manager.core.wallet_manager);
+            let guard = restored_manager.core.wallet_manager.read().await;
             let mut writer = Box::pin(async move {
                 let _w = wallet_manager.write().await;
             });
@@ -2739,7 +2711,7 @@ mod tests {
                 },
             );
             {
-                let mut wm = restored_manager.wallet_manager.write().await;
+                let mut wm = restored_manager.core.wallet_manager.write().await;
                 let tracked = wm
                     .get_wallet_info_mut(&wallet_id)
                     .expect("wallet info")
@@ -2752,7 +2724,7 @@ mod tests {
 
             let contend = Arc::new(std::sync::atomic::AtomicBool::new(true));
             let writer = {
-                let wallet_manager = Arc::clone(&restored_manager.wallet_manager);
+                let wallet_manager = Arc::clone(&restored_manager.core.wallet_manager);
                 let contend = Arc::clone(&contend);
                 tokio::spawn(async move {
                     while contend.load(std::sync::atomic::Ordering::Relaxed) {
@@ -3000,7 +2972,7 @@ mod tests {
         /// Prime the screen's session memory directly, the way the load
         /// seeder or a prior resume would.
         async fn remember_conflict(&self, spender: Txid, height: u32) {
-            let wm = self.manager.wallet_manager.read().await;
+            let wm = self.manager.core.wallet_manager.read().await;
             let info = wm
                 .get_wallet_info(&self.wallet_id)
                 .expect("wallet must remain registered");
@@ -3017,7 +2989,7 @@ mod tests {
         /// `apply_chain_lock`'s promotion-eviction does under the default
         /// `keep-finalized-transactions = OFF` build.
         async fn evict_record(&self, txid: Txid) {
-            let mut wm = self.manager.wallet_manager.write().await;
+            let mut wm = self.manager.core.wallet_manager.write().await;
             let info = wm
                 .get_wallet_info_mut(&self.wallet_id)
                 .expect("wallet must remain registered");
@@ -3835,7 +3807,7 @@ mod tests {
         // The load path's seeding pass, then the dispatcher's promotion
         // eviction — all before the first resume.
         {
-            let wm = fixture.manager.wallet_manager.read().await;
+            let wm = fixture.manager.core.wallet_manager.read().await;
             let info = wm
                 .get_wallet_info(&fixture.wallet_id)
                 .expect("wallet must remain registered");
@@ -4381,6 +4353,7 @@ mod tests {
         /// the lock.
         fn retry_deferred(&self) -> bool {
             self.manager
+                .operations
                 .deferred_resumes
                 .lock()
                 .expect("deferred set mutex")
@@ -4935,6 +4908,7 @@ mod tests {
         assert!(
             fixture
                 .manager
+                .operations
                 .resume_dispatch_claims
                 .lock()
                 .expect("claims mutex")

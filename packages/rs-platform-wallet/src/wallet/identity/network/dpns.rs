@@ -175,6 +175,7 @@ impl IdentityWallet {
         signer: S,
     ) -> Result<String, dash_sdk::Error> {
         let registration = self
+            .core
             .sdk
             .prepare_dpns_name_registration(name, identity.id())
             .await?;
@@ -185,6 +186,7 @@ impl IdentityWallet {
             registration.dpns_contract_id(),
         )?;
         let (result, _owner_balance, _metadata) = self
+            .core
             .sdk
             .submit_dpns_name_registration(
                 registration,
@@ -235,8 +237,8 @@ impl IdentityWallet {
         // The identity is read again for each signing key below; this refuses one the wallet
         // does not hold before anything is read from Platform.
         {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+            let wm = self.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
                 crate::error::PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -251,6 +253,7 @@ impl IdentityWallet {
         // context provider, which the post-broadcast proof of the documents needs on a host
         // that doesn't pre-seed known contracts.
         let registration = self
+            .core
             .sdk
             .prepare_dpns_name_registration(name, *identity_id)
             .await
@@ -271,7 +274,7 @@ impl IdentityWallet {
             // generation supplies it: a wallet removed and imported again while the host
             // signed supplies no key. The lock is released before the signer is asked.
             let identity = {
-                let wm = self.wallet_manager.read().await;
+                let wm = self.core.wallet_manager.read().await;
                 self.current_wallet_info(&wm)?
                     .identity_manager
                     .identity(identity_id)
@@ -283,7 +286,7 @@ impl IdentityWallet {
                 &attempts,
                 requirement,
                 registration.dpns_contract_id(),
-                &self.sdk.stopped_key_types(),
+                &self.core.sdk.stopped_key_types(),
             )?
             .cloned()
             .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
@@ -303,7 +306,8 @@ impl IdentityWallet {
             .sign_with_a_usable_key_after(auth_key, select_signing_key, |auth_key| {
                 let preorder_placed_by_callback = Arc::clone(preorder_placed_ref);
                 async move {
-                    self.sdk
+                    self.core
+                        .sdk
                         .submit_dpns_name_registration(
                             registration.clone(),
                             auth_key,
@@ -340,8 +344,8 @@ impl IdentityWallet {
             .ok();
         let label_to_store = name.to_string();
         {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
                 if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                     if !managed
                         .dpns_names
@@ -370,7 +374,7 @@ impl IdentityWallet {
         &self,
         name: &str,
     ) -> Result<Option<Identifier>, PlatformWalletError> {
-        self.sdk.resolve_dpns_name(name).await.map_err(|e| {
+        self.core.sdk.resolve_dpns_name(name).await.map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "Failed to resolve DPNS name '{}': {}",
                 name, e
@@ -390,6 +394,7 @@ impl IdentityWallet {
         acquired_at: Option<u64>,
     ) -> Result<(Vec<DpnsNameInfo>, DpnsFetch), dash_sdk::Error> {
         let (usernames, complete) = self
+            .core
             .sdk
             .get_all_dpns_usernames_by_identity(
                 identity_id,
@@ -455,8 +460,8 @@ impl IdentityWallet {
 
         let added;
         {
-            let mut wm = self.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let mut wm = self.core.wallet_manager.write().await;
+            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
                 return Ok(0);
             };
             let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
@@ -488,6 +493,7 @@ impl IdentityWallet {
         identity_id: &Identifier,
     ) -> Result<Vec<String>, PlatformWalletError> {
         let contests = self
+            .core
             .sdk
             .get_non_resolved_dpns_contests_for_identity(*identity_id, None)
             .await
@@ -504,8 +510,8 @@ impl IdentityWallet {
         // changeset emits a fresh list — resolved contests that the
         // local cache still carried get dropped on merge/apply.
         {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
                 if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                     managed.set_contested_dpns_names(labels.clone(), &self.persister);
                 }
@@ -537,6 +543,7 @@ impl IdentityWallet {
         use dpp::voting::vote_info_storage::contested_document_vote_poll_winner_info::ContestedDocumentVotePollWinnerInfo;
 
         let contests = self
+            .core
             .sdk
             .get_non_resolved_dpns_contests_for_identity(*identity_id, None)
             .await
@@ -585,7 +592,8 @@ impl IdentityWallet {
         prefix: &str,
         limit: Option<u32>,
     ) -> Result<Vec<dash_sdk::platform::dpns_usernames::DpnsUsername>, PlatformWalletError> {
-        self.sdk
+        self.core
+            .sdk
             .search_dpns_names(prefix, limit)
             .await
             .map_err(|e| {

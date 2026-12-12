@@ -171,10 +171,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signer: &impl Signer<IdentityPublicKey>,
         action: TokenTransitionActionType,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         let info = wm
-            .get_wallet_info(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            .get_wallet_info(&self.core.wallet_id)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
 
         let identity = info
             .identity_manager
@@ -183,7 +183,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
         drop(wm);
 
-        let stopped = self.sdk.stopped_key_types();
+        let stopped = self.core.sdk.stopped_key_types();
         let working_key_types: Vec<KeyType> = WALLET_SIGNING_KEY_TYPES
             .into_iter()
             .filter(|key_type| !stopped.contains(*key_type))
@@ -267,7 +267,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 ) =>
             {
                 let memberships =
-                    ContractGroupMembershipsForContract::fetch(&self.sdk, token_contract_id)
+                    ContractGroupMembershipsForContract::fetch(&self.core.sdk, token_contract_id)
                         .await
                         .map_err(|e| PlatformWalletError::Sdk(e).before_dispatch())?
                         .unwrap_or_default();
@@ -304,7 +304,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<Arc<DataContract>, PlatformWalletError> {
         use dash_sdk::platform::ContextProvider;
 
-        let contract = DataContract::fetch(&self.sdk, contract_id)
+        let contract = DataContract::fetch(&self.core.sdk, contract_id)
             .await
             .map_err(|e| PlatformWalletError::TokenError(format!("Fetch contract failed: {}", e)))?
             .ok_or_else(|| {
@@ -323,7 +323,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // `TrustedHttpContextProvider` never fetches contracts itself, so
         // without this the returned-proof verification fails with "unknown
         // contract" even though the token write already landed on-chain.
-        if let Some(provider) = self.sdk.context_provider() {
+        if let Some(provider) = self.core.sdk.context_provider() {
             provider.register_data_contract(Arc::clone(&contract));
         }
         Ok(contract)
@@ -638,9 +638,9 @@ mod signing_tests {
         let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
         {
             let identity_wallet = wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
+            let mut wm = identity_wallet.core.wallet_manager.write().await;
             let managed = wm
-                .get_wallet_info_mut(&identity_wallet.wallet_id)
+                .get_wallet_info_mut(&identity_wallet.core.wallet_id)
                 .unwrap()
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
@@ -1250,9 +1250,9 @@ mod signing_tests {
         let wallet = wallet_with_signing_keys().await;
         {
             let identity_wallet = wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
+            let mut wm = identity_wallet.core.wallet_manager.write().await;
             let managed = wm
-                .get_wallet_info_mut(&identity_wallet.wallet_id)
+                .get_wallet_info_mut(&identity_wallet.core.wallet_id)
                 .unwrap()
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
@@ -1275,7 +1275,7 @@ mod signing_tests {
             OrchardKeySet::from_seed(&[0x42; 32], key_wallet::Network::Testnet, SHIELDED_ACCOUNT)
                 .unwrap()
                 .viewing_keys();
-        *wallet.shielded_keys.write().await = Some(BTreeMap::from([(SHIELDED_ACCOUNT, keys)]));
+        *wallet.shielded().keys.write().await = Some(BTreeMap::from([(SHIELDED_ACCOUNT, keys)]));
         let only_the_bound_key = KeyFilter(|key: &IdentityPublicKey| key.id() == 3);
 
         let signing_key = wallet
@@ -1530,8 +1530,8 @@ mod signing_tests {
         let wallet = token_wallet().await;
         {
             let identity_wallet = wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+            let mut wm = identity_wallet.core.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
                 .unwrap()
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
@@ -1586,8 +1586,8 @@ mod signing_tests {
         let wallet = token_wallet().await;
         {
             let identity_wallet = wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+            let mut wm = identity_wallet.core.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
                 .unwrap()
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())

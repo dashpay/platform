@@ -22,6 +22,10 @@ use dashcore::PublicKey as AddressPublicKey;
 #[cfg(test)]
 use dashcore::Txid;
 use dashcore::{Address, Network, ScriptBuf, Transaction, TxOut};
+#[cfg(all(test, feature = "shielded"))]
+use dpp::shielded::builder::OrchardProver;
+#[cfg(all(test, feature = "shielded"))]
+use grovedb_commitment_tree::ProvingKey;
 use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::bip32::{ChildIndex, ExtendedPubKey};
 use key_wallet::managed_account::transaction_record::TransactionRecord;
@@ -71,6 +75,8 @@ use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 #[cfg(test)]
 use crate::wallet::PlatformAddressWallet;
+#[cfg(test)]
+use crate::PlatformWalletManager;
 
 /// Broadcaster whose first call fails with a definitive pre-send rejection
 /// and which succeeds afterwards, to model a transient broadcast error
@@ -1009,6 +1015,41 @@ pub mod persisters;
 
 pub use persisters::{Gate, GatedPersister, RecordingPersister, RecordingStore};
 
+#[cfg(test)]
+macro_rules! noop_persistence {
+    (store) => {
+        fn store(
+            &self,
+            _: $crate::wallet::platform_wallet::WalletId,
+            _: $crate::changeset::PlatformWalletChangeSet,
+        ) -> Result<(), $crate::changeset::PersistenceError> {
+            Ok(())
+        }
+    };
+    (flush) => {
+        fn flush(
+            &self,
+            _: $crate::wallet::platform_wallet::WalletId,
+        ) -> Result<(), $crate::changeset::PersistenceError> {
+            Ok(())
+        }
+    };
+    (load) => {
+        fn load(
+            &self,
+        ) -> Result<$crate::changeset::ClientStartState, $crate::changeset::PersistenceError> {
+            Ok(Default::default())
+        }
+    };
+    ($first:ident, $($rest:ident),+) => {
+        noop_persistence!($first);
+        noop_persistence!($($rest),+);
+    };
+}
+
+#[cfg(test)]
+pub(crate) use noop_persistence;
+
 /// No-op persister satisfying [`PlatformWalletManager`] construction for tests
 /// that need a full [`PlatformWallet`] but no real persistence pipeline.
 pub struct NoopTestPersister;
@@ -1204,6 +1245,33 @@ impl PlatformWalletPersistence for DurabilityTestPersister {
 pub(crate) struct NoopTestEventHandler;
 impl crate::events::EventHandler for NoopTestEventHandler {}
 impl crate::events::PlatformEventHandler for NoopTestEventHandler {}
+
+#[cfg(all(test, feature = "shielded"))]
+pub(crate) struct UnreachableProver;
+
+#[cfg(all(test, feature = "shielded"))]
+impl OrchardProver for UnreachableProver {
+    fn proving_key(&self) -> &ProvingKey {
+        panic!("nothing is proved")
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn empty_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
+    let sdk = Arc::new(SdkBuilder::new_mock().build().expect("mock sdk"));
+    Arc::new(PlatformWalletManager::new(
+        sdk,
+        Arc::new(NoopTestPersister),
+        Arc::new(NoopTestEventHandler),
+    ))
+}
+
+#[cfg(test)]
+pub(crate) fn empty_address_wallet() -> PlatformAddressWallet {
+    let sdk = Arc::new(SdkBuilder::new_mock().build().expect("mock sdk"));
+    let manager = WalletManager::new(sdk.network);
+    platform_address_wallet_in(sdk, Arc::new(RwLock::new(manager)), [0; 32])
+}
 
 /// Build a full [`PlatformWallet`] over a mock SDK and a no-op persister, wired
 /// through a real [`PlatformWalletManager`] so its `wallet_manager` `Arc` and

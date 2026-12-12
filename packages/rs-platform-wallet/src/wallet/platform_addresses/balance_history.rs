@@ -241,7 +241,7 @@ impl PlatformAddressWallet {
         let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
             PlatformWalletError::WalletNotFound(format!(
                 "Wallet {:?} not found in wallet manager",
-                hex::encode(self.wallet_id)
+                hex::encode(self.wallet_id())
             ))
         })?;
 

@@ -105,6 +105,7 @@ pub(crate) use withdrawal::{
 };
 
 // DashPay-contract operations, namespaced behind `IdentityWallet::dashpay()`.
+mod contact_claim;
 mod contact_info;
 mod contact_requests;
 mod contact_shielded_address;
@@ -153,7 +154,7 @@ pub use private_document_create::{
 mod profile;
 mod public_keys;
 pub use public_keys::{fetch_identity_public_keys, FetchedIdentityPublicKeys};
-pub(crate) mod sdk_writer;
+mod sdk_writer;
 mod seed_binding;
 mod signing_key;
 pub use seed_binding::SeedBindingVerification;

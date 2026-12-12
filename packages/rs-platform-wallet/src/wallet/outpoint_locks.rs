@@ -320,12 +320,12 @@ impl PlatformWallet {
     /// arrived first, or an outpoint locked before its coin, is listed and
     /// the coin arrives locked.
     pub async fn locked_outpoints(&self) -> Result<Vec<OutPoint>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.wallet_manager().read().await;
         // A wallet removed and created again under the same id is another
         // wallet: this handle neither reads nor changes its locks.
         let info = wm
             .get_wallet_info(&self.wallet_id())
-            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation()))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
         Ok(info
             .core_wallet
@@ -385,10 +385,10 @@ impl PlatformWallet {
         // The write lock is held through the store, so no transaction check
         // changes this outpoint's lock between the change and its
         // persistence.
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.wallet_manager().write().await;
         let info = wm
             .get_wallet_info_mut(&self.wallet_id())
-            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
+            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation()))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
         let changed = if locked {
             info.core_wallet.lock_outpoint(outpoint)

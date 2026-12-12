@@ -21,6 +21,37 @@ use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::Mutex;
 
+pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
+
+impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignerRef")
+    }
+}
+
+#[async_trait]
+impl<'a, K, S> Signer<K> for SignerRef<'a, S>
+where
+    K: Send + Sync,
+    S: Signer<K> + ?Sized + Send + Sync,
+{
+    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        self.0.sign(key, data).await
+    }
+
+    async fn sign_create_witness(
+        &self,
+        key: &K,
+        data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        self.0.sign_create_witness(key, data).await
+    }
+
+    fn can_sign_with(&self, key: &K) -> bool {
+        self.0.can_sign_with(key)
+    }
+}
+
 /// Preserve the signer's unavailable-key discriminator through SDK and FFI errors.
 pub(super) fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Error {
     ProtocolError::Generic(format!(
@@ -544,8 +575,8 @@ pub(super) mod tests {
                 return Ok(BinaryData::new(vec![7; 65]));
             }
             let identity_wallet = self.wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+            let mut wm = identity_wallet.core.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
                 .unwrap()
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
@@ -586,8 +617,8 @@ pub(super) mod tests {
         .await;
         {
             let identity_wallet = wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+            let mut wm = identity_wallet.core.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
                 .unwrap()
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
@@ -637,8 +668,8 @@ pub(super) mod tests {
                 return Ok(BinaryData::new(vec![7; 65]));
             }
             let identity_wallet = self.wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&identity_wallet.wallet_id)
+            let mut wm = identity_wallet.core.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
                 .unwrap()
                 .generation = std::sync::Arc::new(WalletGeneration::new());
             Err(ProtocolError::Generic(format!(
@@ -712,7 +743,7 @@ pub(super) mod tests {
     ) -> KeyFilter<impl Fn(&IdentityPublicKey) -> bool + Send + Sync + '_> {
         KeyFilter(move |_| {
             assert!(
-                wallet.wallet_manager.try_write().is_ok(),
+                wallet.core.wallet_manager.try_write().is_ok(),
                 "signer callback holds wallet manager lock"
             );
             false
@@ -1786,9 +1817,9 @@ pub(super) mod tests {
         .await;
         {
             let identity_wallet = wallet.identity();
-            let mut wm = identity_wallet.wallet_manager.write().await;
+            let mut wm = identity_wallet.core.wallet_manager.write().await;
             let managed = wm
-                .get_wallet_info_mut(&identity_wallet.wallet_id)
+                .get_wallet_info_mut(&identity_wallet.core.wallet_id)
                 .unwrap()
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())

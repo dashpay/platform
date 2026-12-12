@@ -27,10 +27,9 @@
 //!     memory unsafety.
 
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
+use super::signing_key::SignerRef;
 use super::signing_key::{CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS};
-use async_trait::async_trait;
 
-use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::config::{property as config_property, DataContractConfig};
@@ -43,7 +42,6 @@ use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, PartialIdentity, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
@@ -63,42 +61,6 @@ use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 
 use super::signing_key::{reports_key_unavailable, SigningAttempts};
 use super::*;
-
-/// Borrowed-signer adapter — same shape as the local `SignerRef`
-/// in `update.rs` / `dpns.rs` / `transfer.rs`. Lets the
-/// `Signer<IdentityPublicKey>` trait bound on the SDK's
-/// `PutContract` extension be satisfied with a `&S` instead of a
-/// `Box<S>` / `Arc<S>` per call.
-struct SignerRef<'a, S: ?Sized>(&'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
-}
 
 /// The key a data contract create or update (`transition`) of `identity` is
 /// signed with: an AUTHENTICATION key at one of `security_levels`
@@ -136,8 +98,8 @@ impl IdentityWallet {
         transition: &str,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
         let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+            let wm = self.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -152,7 +114,7 @@ impl IdentityWallet {
             signer,
             security_levels,
             transition,
-            &self.sdk.stopped_key_types(),
+            &self.core.sdk.stopped_key_types(),
         )
     }
 
@@ -242,16 +204,17 @@ impl IdentityWallet {
         feature: &'static str,
     ) -> Result<&'static PlatformVersion, PlatformWalletError> {
         let Some(required) = first_version_after_that(refused_at, admits) else {
-            return Ok(self.sdk.version());
+            return Ok(self.core.sdk.version());
         };
-        self.sdk
+        self.core
+            .sdk
             .ensure_protocol_requirement(ProtocolRequirement {
                 protocol_version: required.protocol_version,
                 method: "broadcast_state_transition",
                 feature: Some(feature),
             })
             .await?;
-        Ok(self.sdk.version())
+        Ok(self.core.sdk.version())
     }
 
     /// Create a new data contract owned by `owner_identity_id` and
@@ -351,7 +314,7 @@ impl IdentityWallet {
         // version is required of the network and the contract is built again at the network's
         // version ([`Self::version_building_a_new_contract`]); where no later version builds
         // it, the refusal stands. The network is asked once.
-        let mut platform_version = self.sdk.version();
+        let mut platform_version = self.core.sdk.version();
         let mut asked_the_network = false;
         let data_contract = loop {
             // 2. Build the V1 serialization format with a placeholder id.
@@ -525,7 +488,7 @@ impl IdentityWallet {
                 |signing_key| async move {
                     data_contract
                         .put_to_platform_and_wait_for_response(
-                            &self.sdk,
+                            &self.core.sdk,
                             signing_key,
                             &SignerRef(signer),
                             None,
@@ -655,7 +618,7 @@ impl IdentityWallet {
                 expected_current_version,
             )
             .await?;
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
 
         // 4. Build + broadcast the update transition. There's no
         //    `UpdateContract` SDK extension mirroring `PutContract`,
@@ -667,6 +630,7 @@ impl IdentityWallet {
         //    transition may have been accepted as unconfirmed, and waits
         //    for the affected state, as an update proof requires.
         let new_identity_contract_nonce = self
+            .core
             .sdk
             .get_identity_contract_nonce(*owner_identity_id, *contract_id, true, None)
             .await
@@ -728,7 +692,7 @@ impl IdentityWallet {
             .await?;
 
         let confirmed = transition
-            .broadcast_and_wait_for_affected_state::<DataContract>(&self.sdk, None)
+            .broadcast_and_wait_for_affected_state::<DataContract>(&self.core.sdk, None)
             .await
             .map_err(PlatformWalletError::Sdk)?;
 
@@ -779,7 +743,7 @@ impl IdentityWallet {
                 None,
             )
             .await?;
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
         let existing_format = contract_format_json(&draft.existing, "existing", platform_version)?;
         let updated_format = contract_format_json(&draft.updated, "updated", platform_version)?;
 
@@ -826,7 +790,7 @@ impl IdentityWallet {
         // A failed fetch (a timeout, a proof that does not verify) keeps the
         // SDK's typed error; only a contract that is not there is reported
         // as invalid input.
-        let existing = DataContract::fetch(&self.sdk, *contract_id)
+        let existing = DataContract::fetch(&self.core.sdk, *contract_id)
             .await
             .map_err(PlatformWalletError::Sdk)?
             .ok_or_else(|| {
@@ -872,7 +836,7 @@ impl IdentityWallet {
         //    gives us a base that carries every live field (config keeps
         //    its on-chain version, document/token/group sets are
         //    complete). We then overlay only what the caller supplied.
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
         let base_value = contract_format_json(&existing, "existing", platform_version)?;
 
         let merged_value = merge_contract_update_payload(
@@ -2800,7 +2764,7 @@ mod tests {
         }))
         .expect("a token configuration serializes");
         assert_eq!(
-            wallet.identity().sdk.version().protocol_version,
+            wallet.identity().core.sdk.version().protocol_version,
             started_at.protocol_version,
             "the create starts at the version the SDK started with"
         );

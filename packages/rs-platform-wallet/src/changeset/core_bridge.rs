@@ -5926,6 +5926,7 @@ mod usage_delta_tests {
 mod tests {
     use super::freeze_synced_height_if_faulted;
     use crate::changeset::changeset::CoreChangeSet;
+    use crate::test_support::noop_persistence;
 
     /// A spent UTXO must carry the real locking script of the output it
     /// spends, reconstructed from the address the input detail already
@@ -6099,7 +6100,7 @@ mod tests {
         run_wallet_event_adapter, AdapterFaultState, PaymentOverlay, ADAPTER_STORE_BATCH_LIMIT,
     };
     use crate::changeset::changeset::PlatformWalletChangeSet;
-    use crate::changeset::client_start_state::ClientStartState;
+
     use crate::changeset::traits::{PersistenceError, PlatformWalletPersistence};
     use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
     use dashcore::BlockHash;
@@ -6264,13 +6265,7 @@ mod tests {
             }
         }
 
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     fn test_manager() -> Arc<RwLock<WalletManager<PlatformWalletInfo>>> {

@@ -347,14 +347,15 @@ impl IdentityWallet {
         // Platform's admission rules for the keys at the protocol version the network proves
         // now, before the inputs are spent: a registration whose keys it refuses is charged to
         // them. From protocol version 16 it refuses a lasting classical master key.
-        refuse_keys_the_network_refuses_now(&self.sdk, identity.public_keys().values()).await?;
+        refuse_keys_the_network_refuses_now(&self.core.sdk, identity.public_keys().values())
+            .await?;
 
         // Route through the auto-fetching SDK variant so the caller
         // doesn't need to maintain its own nonce cache — Platform is
         // always the source of truth at submit time.
         let (mut registered_identity, address_infos, proof_height) = identity
             .put_with_address_funding_fetching_nonces(
-                &self.sdk,
+                &self.core.sdk,
                 inputs,
                 output,
                 identity_signer,
@@ -414,12 +415,12 @@ impl IdentityWallet {
         // by its post-quantum master key and checks its keys against the
         // seed, which gives them their breadcrumbs.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => info.identity_manager.record_new_identity(
                     identity.clone(),
                     identity_index,
-                    self.wallet_id,
+                    self.core.wallet_id,
                     NewIdentityKeyOrigin::unrecorded(),
                     "register_from_addresses",
                     &self.persister,

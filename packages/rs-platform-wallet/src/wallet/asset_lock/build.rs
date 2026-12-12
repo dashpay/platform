@@ -311,10 +311,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             ));
         }
 
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let (wallet, info) = wm
-            .get_wallet_mut_and_info_mut(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            .get_wallet_mut_and_info_mut(&self.core.wallet_id)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
 
         // 0. For a per-index identity top-up, lazily derive + insert the
         //    `IdentityTopUp { registration_index }` account (both the
@@ -1189,8 +1189,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) {
         in_broadcast_pin.settle_released_on_drop();
         crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-            &self.wallet_manager,
-            &self.wallet_id,
+            &self.core.wallet_manager,
+            &self.core.wallet_id,
             funding_accounts,
             tx,
             reservation_token,
@@ -1246,11 +1246,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
         #[cfg(test)]
         let _gate_gauge = {
-            self.build_serial_gate
+            self.operations
+                .build_serial_gate
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            GateGauge(&self.build_serial_gate)
+            GateGauge(&self.operations.build_serial_gate)
         };
-        let build_persist_guard = self.build_persist_serial.lock().await;
+        let build_persist_guard = self.operations.build_persist_serial.lock().await;
 
         // 1. Build the asset lock transaction. `funding_accounts` are the
         //    accounts that actually contributed inputs — a pooled build
@@ -1311,7 +1312,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // selection pays more than the ceiling: the user approved a fee, and
         // this build would charge a higher one.
         let abandon =
-            input_cap_violation(&tx, self.sdk.version(), false).or_else(|| match amount {
+            input_cap_violation(&tx, self.core.sdk.version(), false).or_else(|| match amount {
                 AssetLockBuildAmount::DrainAll {
                     minimum_lock_duffs: Some(minimum),
                 } if locked_amount_duffs < minimum => {
@@ -1355,8 +1356,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let mut in_broadcast_pin = in_broadcast_pin;
                 in_broadcast_pin.settle_released_on_drop();
                 crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-                    &self.wallet_manager,
-                    &self.wallet_id,
+                    &self.core.wallet_manager,
+                    &self.core.wallet_id,
                     &funding_accounts,
                     &tx,
                     reservation_token,
@@ -1367,8 +1368,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     // guard has ended: the wallet may since have been removed
                     // and re-created from the same seed, and the new generation
                     // may already have published a lock at this very index.
-                    let mut wm = self.wallet_manager.write().await;
-                    if let Some((_, info)) = wm.get_wallet_mut_and_info_mut(&self.wallet_id) {
+                    let mut wm = self.core.wallet_manager.write().await;
+                    if let Some((_, info)) = wm.get_wallet_mut_and_info_mut(&self.core.wallet_id) {
                         if in_broadcast_pin.is_on(&info.generation) {
                             Self::release_discarded_funding_index(
                                 &mut info.core_wallet,
@@ -1669,7 +1670,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         //    spend. A cancellation or unwind inside `broadcast` reaches no arm
         //    at all and settles as pending through `InBroadcastPin::drop`.
         on_dispatch(out_point);
-        let broadcast_outcome = self.broadcaster.broadcast(&tx).await;
+        let broadcast_outcome = self.core.broadcaster.broadcast(&tx).await;
         if let Err(e) = broadcast_outcome {
             if matches!(e, crate::broadcaster::BroadcastError::Rejected { .. }) {
                 // The rejection alone does NOT establish the released verdict
@@ -1735,8 +1736,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     let mut in_broadcast_pin = in_broadcast_pin;
                     in_broadcast_pin.settle_released_on_drop();
                     crate::wallet::reservations::release_reservation_after_rejected_broadcast(
-                        &self.wallet_manager,
-                        &self.wallet_id,
+                        &self.core.wallet_manager,
+                        &self.core.wallet_id,
                         &funding_accounts,
                         &tx,
                         reservation_token,
@@ -1949,6 +1950,7 @@ fn map_builder_error(e: AssetLockError, requested: u64) -> PlatformWalletError {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::noop_persistence;
     use std::sync::{mpsc, Arc, Mutex};
     use std::time::Duration;
 
@@ -2848,9 +2850,9 @@ mod tests {
             "an abandoned drain must never reach the broadcaster"
         );
         {
-            let wm = manager.wallet_manager.read().await;
+            let wm = manager.core.wallet_manager.read().await;
             let (_, info) = wm
-                .get_wallet_and_info(&manager.wallet_id)
+                .get_wallet_and_info(&manager.core.wallet_id)
                 .expect("wallet still present");
             assert!(
                 info.tracked_asset_locks.is_empty(),
@@ -2987,10 +2989,11 @@ mod tests {
         let seen = Mutex::new(Vec::new());
         let observer = |out_point: OutPoint| {
             let tracked = manager
+                .core
                 .wallet_manager
                 .try_read()
                 .expect("the build holds no wallet-manager lock while observing")
-                .get_wallet_and_info(&manager.wallet_id)
+                .get_wallet_and_info(&manager.core.wallet_id)
                 .is_some_and(|(_, info)| info.tracked_asset_locks.contains_key(&out_point));
             let stored = persistence.stored_outpoints().contains(&out_point);
             seen.lock()
@@ -3050,9 +3053,9 @@ mod tests {
         assert_eq!(seen.len(), 1);
         assert!(persistence.removed_outpoints().is_empty());
         assert!(persistence.stored_outpoints().contains(&seen[0]));
-        let wm = manager.wallet_manager.read().await;
+        let wm = manager.core.wallet_manager.read().await;
         let (_, info) = wm
-            .get_wallet_and_info(&manager.wallet_id)
+            .get_wallet_and_info(&manager.core.wallet_id)
             .expect("wallet still present");
         assert!(info.tracked_asset_locks.contains_key(&seen[0]));
     }
@@ -3373,9 +3376,9 @@ mod tests {
 
         // The Built row is gone in memory…
         {
-            let wm = manager.wallet_manager.read().await;
+            let wm = manager.core.wallet_manager.read().await;
             let (_, info) = wm
-                .get_wallet_and_info(&manager.wallet_id)
+                .get_wallet_and_info(&manager.core.wallet_id)
                 .expect("wallet still present");
             assert!(
                 info.tracked_asset_locks.is_empty(),
@@ -3439,9 +3442,9 @@ mod tests {
         // The Built row survives for a later resume; the error, an unknown
         // outcome, names no lock (the tracked list offers it)…
         {
-            let wm = manager.wallet_manager.read().await;
+            let wm = manager.core.wallet_manager.read().await;
             let (_, info) = wm
-                .get_wallet_and_info(&manager.wallet_id)
+                .get_wallet_and_info(&manager.core.wallet_id)
                 .expect("wallet still present");
             assert_eq!(info.tracked_asset_locks.len(), 1);
             let lock = info.tracked_asset_locks.values().next().expect("built row");
@@ -3571,7 +3574,7 @@ mod tests {
         {
             let wm = wallet_manager.read().await;
             let (_, info) = wm
-                .get_wallet_and_info(&manager.wallet_id)
+                .get_wallet_and_info(&manager.core.wallet_id)
                 .expect("wallet still present");
             assert_eq!(info.tracked_asset_locks.len(), 1);
             let lock = info.tracked_asset_locks.values().next().expect("row kept");
@@ -3750,13 +3753,7 @@ mod tests {
             Ok(())
         }
 
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     /// Two concurrent invitation builds must not be able to roll the durable
@@ -3854,6 +3851,7 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst)
                 >= 2;
             let serialized = manager
+                .operations
                 .build_serial_gate
                 .load(std::sync::atomic::Ordering::SeqCst)
                 >= 2;
@@ -4248,9 +4246,9 @@ mod tests {
             .next()
             .expect("the row was stored");
         {
-            let wm = manager.wallet_manager.read().await;
+            let wm = manager.core.wallet_manager.read().await;
             let (_, info) = wm
-                .get_wallet_and_info(&manager.wallet_id)
+                .get_wallet_and_info(&manager.core.wallet_id)
                 .expect("wallet still present");
             assert!(info.generation.in_broadcast_conflict(&unsent).is_some());
         }
@@ -4503,9 +4501,9 @@ mod tests {
             .expect("broadcast half should succeed");
 
         {
-            let wm = manager.wallet_manager.read().await;
+            let wm = manager.core.wallet_manager.read().await;
             let (_, info) = wm
-                .get_wallet_and_info(&manager.wallet_id)
+                .get_wallet_and_info(&manager.core.wallet_id)
                 .expect("wallet still present");
             let lock = info
                 .tracked_asset_locks
@@ -4666,7 +4664,7 @@ mod tests {
             .await
             .expect("a lock above either family's balance must pool both");
 
-        let wm = manager.wallet_manager.read().await;
+        let wm = manager.core.wallet_manager.read().await;
         let (_, info) = wm.get_wallet_and_info(&wallet_id).expect("wallet present");
         let tracked = info
             .tracked_asset_locks
@@ -4705,7 +4703,7 @@ mod tests {
             .await
             .expect("a lock above BIP44's balance must reach the contact account");
 
-        let wm = manager.wallet_manager.read().await;
+        let wm = manager.core.wallet_manager.read().await;
         let (_, info) = wm.get_wallet_and_info(&wallet_id).expect("wallet present");
         let tracked = info
             .tracked_asset_locks
@@ -4748,7 +4746,7 @@ mod tests {
             "the pooled build must have succeeded and only the broadcast failed, got {rejected:?}"
         );
         {
-            let wm = manager.wallet_manager.read().await;
+            let wm = manager.core.wallet_manager.read().await;
             let (_, info) = wm.get_wallet_and_info(&wallet_id).expect("wallet present");
             assert!(
                 info.tracked_asset_locks.is_empty(),
@@ -4887,13 +4885,7 @@ mod tests {
             Ok(())
         }
 
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
 
         fn get_core_tx_record(
             &self,
@@ -5405,8 +5397,8 @@ mod tests {
             Arc::clone(&persistence),
         )
         .await;
-        let wallet_manager = Arc::clone(&manager.wallet_manager);
-        let wallet_id = manager.wallet_id;
+        let wallet_manager = Arc::clone(&manager.core.wallet_manager);
+        let wallet_id = manager.core.wallet_id;
 
         let build = async {
             manager
@@ -5542,7 +5534,8 @@ mod tests {
                 &signer,
             )
             .await;
-        let out_point = the_only_tracked_outpoint(&manager.wallet_manager, manager.wallet_id).await;
+        let out_point =
+            the_only_tracked_outpoint(&manager.core.wallet_manager, manager.core.wallet_id).await;
 
         let first = manager.claim_resume_dispatch(out_point);
         let second = manager.claim_resume_dispatch(out_point);
@@ -5577,9 +5570,9 @@ mod tests {
              that outlived its resume would fence these inputs for the rest of \
              the session"
         );
-        let wm = manager.wallet_manager.read().await;
+        let wm = manager.core.wallet_manager.read().await;
         let (_, info) = wm
-            .get_wallet_and_info(&manager.wallet_id)
+            .get_wallet_and_info(&manager.core.wallet_id)
             .expect("wallet present");
         assert!(
             !info.tracked_asset_locks.contains_key(&out_point),
@@ -5681,7 +5674,7 @@ mod tests {
         );
         let _retry = manager.register_wallet_drain_operation(operation.clone());
         assert_eq!(manager.begin_wallet_drain(&operation).await.unwrap(), None);
-        assert_eq!(manager.broadcaster.calls(), 0);
+        assert_eq!(manager.core.broadcaster.calls(), 0);
     }
 
     #[tokio::test]
@@ -5726,7 +5719,7 @@ mod tests {
             let _registration = manager.register_wallet_drain_operation(retry.clone());
             assert_eq!(manager.begin_wallet_drain(&retry).await.unwrap(), None);
         }
-        assert_eq!(manager.broadcaster.calls(), 0);
+        assert_eq!(manager.core.broadcaster.calls(), 0);
         assert!(manager.list_tracked_locks().await.is_empty());
     }
 
@@ -5802,7 +5795,7 @@ mod tests {
             second.snapshot().state,
             super::AssetLockOperationState::NotSent
         );
-        assert_eq!(manager.broadcaster.calls(), 1);
+        assert_eq!(manager.core.broadcaster.calls(), 1);
         // Generic consumption cannot manufacture a proof-gated drain result.
         assert!(manager.consume_asset_lock(&outpoint).await.is_err());
         assert_eq!(
@@ -5899,7 +5892,7 @@ mod tests {
                     result.as_ref().unwrap_err().payment_delivery(),
                     crate::PaymentDelivery::NotSent
                 );
-                assert_eq!(manager.broadcaster.calls(), 0);
+                assert_eq!(manager.core.broadcaster.calls(), 0);
                 assert!(manager.list_tracked_locks().await.is_empty());
             } else {
                 assert!(result.is_ok(), "{result:?}");
@@ -5976,12 +5969,12 @@ mod tests {
             ),
             "{result:?}"
         );
-        assert_eq!(manager.broadcaster.calls(), 0);
+        assert_eq!(manager.core.broadcaster.calls(), 0);
         assert!(manager.list_tracked_locks().await.is_empty());
         // The refused build released its inputs: a smaller lock funds.
         let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 33).await;
         assert!(retry.is_ok(), "{retry:?}");
-        assert_eq!(manager.broadcaster.calls(), 1);
+        assert_eq!(manager.core.broadcaster.calls(), 1);
     }
 
     /// A refused build hands back the funding-key index it consumed. Refusing
@@ -6006,7 +5999,7 @@ mod tests {
 
         let retry = broadcast_exact_registration_lock(&manager, &signer, 50_000_000, 48).await;
         let (path, _) = retry.expect("a lock that fits funds after the refusals");
-        assert_eq!(manager.broadcaster.calls(), 1);
+        assert_eq!(manager.core.broadcaster.calls(), 1);
         assert_eq!(
             path.into_iter().last(),
             Some(&ChildNumber::Normal(ChildIndex::ZERO)),
@@ -6036,8 +6029,8 @@ mod tests {
         );
 
         {
-            let wm = manager.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&manager.wallet_id).expect("wallet");
+            let wm = manager.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&manager.core.wallet_id).expect("wallet");
             let account = info
                 .core_wallet
                 .accounts
@@ -6077,7 +6070,7 @@ mod tests {
         let result = broadcast_exact_registration_lock(&manager, &signer, 98_000_000, 50).await;
 
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(manager.broadcaster.calls(), 1);
+        assert_eq!(manager.core.broadcaster.calls(), 1);
         let locks = manager.list_tracked_locks().await;
         assert_eq!(locks[0].transaction.input.len(), 100);
     }
@@ -6204,7 +6197,7 @@ mod tests {
                 .load(std::sync::atomic::Ordering::SeqCst),
             2
         );
-        assert_eq!(manager.broadcaster.calls(), 0);
+        assert_eq!(manager.core.broadcaster.calls(), 0);
         drop(future);
         drop(registration);
         drop(blocker);
@@ -6235,7 +6228,7 @@ mod tests {
             "{result:?}"
         );
         assert_eq!(
-            manager.broadcaster.calls(),
+            manager.core.broadcaster.calls(),
             1,
             "resume dispatches the original checkpointed transaction"
         );
@@ -6605,10 +6598,11 @@ mod tests {
         let seen = Mutex::new(Vec::new());
         let observer = |out_point: OutPoint| {
             let tracked = manager
+                .core
                 .wallet_manager
                 .try_read()
                 .expect("the build holds no wallet-manager lock while observing")
-                .get_wallet_and_info(&manager.wallet_id)
+                .get_wallet_and_info(&manager.core.wallet_id)
                 .is_some_and(|(_, info)| info.tracked_asset_locks.contains_key(&out_point));
             let stored = persistence.stored_outpoints().contains(&out_point)
                 || !persistence.failed_lock_stores.lock().unwrap().is_empty();
@@ -7025,8 +7019,8 @@ mod tests {
             .await
             .expect("broadcast half should succeed");
         let transaction = {
-            let wm = manager.wallet_manager.read().await;
-            let (_, info) = wm.get_wallet_and_info(&manager.wallet_id).unwrap();
+            let wm = manager.core.wallet_manager.read().await;
+            let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
             info.tracked_asset_locks[&out_point].transaction.clone()
         };
         *persistence.record.lock().unwrap() = Some(TransactionRecord::new(

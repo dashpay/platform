@@ -98,10 +98,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn sync_profiles(&self) -> Result<u32, PlatformWalletError> {
         // 1. Collect all managed identity IDs under a short read lock.
         let identity_ids: Vec<Identifier> = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info_by_id().await?;
             info.identity_manager
                 .all_identities()
                 .into_iter()
@@ -137,8 +134,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // 4. Under the write guard: persist-on-change only (mirror the
         //    None-arm's is_some guard for both directions).
         let mut changed = 0u32;
-        let mut wm = self.wallet_manager.write().await;
-        let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+        let mut wm = self.core.wallet_manager.write().await;
+        let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
             return Ok(0);
         };
         for (identity_id, profile) in fetched {
@@ -200,7 +197,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .sign_with_a_usable_key(
                 || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
-                    self.sdk
+                    self.core
+                        .sdk
                         .create_profile_with_owner_balance_and_metadata(
                             dashpay_contract,
                             *identity_id,
@@ -252,7 +250,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .sign_with_a_usable_key(
                 || self.profile_signing_key_now(identity_id, dashpay_contract.id(), signer),
                 |signing_key| async move {
-                    self.sdk
+                    self.core
+                        .sdk
                         .update_profile_with_owner_balance_and_metadata(
                             dashpay_contract,
                             *identity_id,
@@ -304,10 +303,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &impl Signer<IdentityPublicKey>,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
         let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let wm = self.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+                PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id))
+            })?;
             let managed = info
                 .identity_manager
                 .managed_identity(identity_id)
@@ -318,7 +317,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             &identity,
             dashpay_contract_id,
             signer,
-            &self.sdk.stopped_key_types(),
+            &self.core.sdk.stopped_key_types(),
         )
     }
 
@@ -336,8 +335,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         self.persist_proven_owner_balance(identity_id, owner_balance, metadata)
             .await;
         let profile = cacheable_profile(document.properties());
-        let mut wm = self.wallet_manager.write().await;
-        if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+        let mut wm = self.core.wallet_manager.write().await;
+        if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
             if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                 managed.set_dashpay_profile(profile.clone(), &self.persister);
             }
@@ -519,8 +518,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         //    this sweep (established ∪ pending senders, minus own identities,
         //    minus recently-checked).
         let plan: Vec<(Identifier, Vec<Identifier>)> = {
-            let wm = self.wallet_manager.read().await;
-            let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+            let wm = self.core.wallet_manager.read().await;
+            let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
                 return Ok(0);
             };
             let own: std::collections::BTreeSet<Identifier> = info
@@ -592,8 +591,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // 3. Under the write guard: full-replace, persist-on-change.
         let mut written = 0u32;
         {
-            let mut wm = self.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let mut wm = self.core.wallet_manager.write().await;
+            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
                 return Ok(0);
             };
             for (owner_id, owner_results) in results {
@@ -664,6 +663,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ) -> Result<std::collections::BTreeMap<Identifier, Option<DashPayProfile>>, PlatformWalletError>
     {
         let docs = self
+            .core
             .sdk
             .get_profiles(dashpay_contract, owner_ids)
             .await
@@ -1154,7 +1154,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// The DashPay contract of the connected network, fetched from it: the
     /// bundled latest contract does not prove the network has activated it.
     async fn network_dashpay_contract(&self) -> Result<DataContract, PlatformWalletError> {
-        DataContract::fetch(&self.sdk, SystemDataContract::Dashpay.id())
+        DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
             .await?
             .ok_or_else(|| {
                 PlatformWalletError::InvalidIdentityData(
