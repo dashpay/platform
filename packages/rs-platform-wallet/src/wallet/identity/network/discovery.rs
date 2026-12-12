@@ -534,16 +534,19 @@ impl IdentityWallet {
                             );
                         } else {
                             if is_new {
-                                // Stored below, with its verified keys, as one
-                                // changeset.
-                                info_guard.identity_manager.add_identity_unstored(
+                                // Added and stored with its verified keys as one
+                                // changeset; a store that fails leaves the manager
+                                // without the identity, so "held" keeps meaning "on
+                                // file".
+                                info_guard.identity_manager.add_fetched_identity(
                                     identity.clone(),
                                     identity_index,
                                     wallet_id,
+                                    key_decisions,
+                                    block_time,
+                                    &self.persister,
                                 )?;
-                            }
-
-                            if let Some(managed) = info_guard
+                            } else if let Some(managed) = info_guard
                                 .identity_manager
                                 .managed_identity_mut(&identity_id)
                             {

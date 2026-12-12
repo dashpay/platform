@@ -289,15 +289,18 @@ impl IdentityWallet {
                 )));
             }
             if info.identity_manager.identity(&identity_id).is_none() {
-                // Stored below, with its verified keys, as one changeset.
-                info.identity_manager.add_identity_unstored(
+                // Added and stored with its verified keys as one changeset; a store
+                // that fails leaves the manager without the identity, so "held" keeps
+                // meaning "on file".
+                info.identity_manager.add_fetched_identity(
                     identity.clone(),
                     identity_index,
                     wallet_id,
+                    key_decisions,
+                    block_time,
+                    &self.persister,
                 )?;
-            }
-
-            if let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) {
+            } else if let Some(managed) = info.identity_manager.managed_identity_mut(&identity_id) {
                 // Fold the freshly fetched on-chain state into an
                 // already-known identity too — the add above only runs for
                 // new ones, and without this a re-load kept serving the

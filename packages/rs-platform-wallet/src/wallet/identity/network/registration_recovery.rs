@@ -18,24 +18,21 @@
 
 use dash_sdk::dapi_client::RequestSettings;
 use dash_sdk::platform::dashpay::identity_id_for_out_point;
-use dash_sdk::platform::identity_keys::MasterKeyHash;
 use dash_sdk::platform::Fetch;
 use dashcore::OutPoint;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
-use dpp::identity::Identity;
+use dpp::identity::{Identity, KeyType};
 use dpp::prelude::Identifier;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::Network;
 use zeroize::Zeroizing;
 
-use crate::changeset::{IdentityScanStateEntry, KeyWithBreadcrumb};
+use crate::changeset::{IdentityScanStateEntry, KeyWithBreadcrumb, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::BlockTime;
 
-use super::master_key_lookup::{seed_master_key_hashes, ResidentMasterKeys};
 use super::new_identity_keys::IdentityKeySeedResolver;
 use super::IdentityWallet;
 
@@ -105,18 +102,6 @@ fn check_registration_lock(
              {identity_index}"
         ))),
     }
-}
-
-/// Whether `identity`'s key 0, the MASTER key an identity is registered with, is one of the
-/// MASTER keys `hashes` name.
-fn carries_master_key(identity: &Identity, hashes: &[MasterKeyHash]) -> bool {
-    identity.public_keys().get(&0).is_some_and(|key| {
-        key.public_key_hash().is_ok_and(|hash| {
-            hashes
-                .iter()
-                .any(|master| master.key_type == key.key_type() && master.hash == hash)
-        })
-    })
 }
 
 impl IdentityWallet {
@@ -392,12 +377,12 @@ impl IdentityWallet {
     ) -> Result<LockSettlement, PlatformWalletError> {
         let identity_id = identity_id_for_out_point(out_point);
         let wallet_id = self.wallet_id;
-        let (identity, scan_owed) = {
+        let identity = {
             let mut wm = self.wallet_manager.write().await;
             let info = self.current_wallet_info_mut(&mut wm)?;
             check_registration_lock(info, &out_point, identity_index)?;
             let manager = &mut info.identity_manager;
-            let mut scan_owed = false;
+            let mut scan_owed = None;
             match manager.identity_id_at_index(&wallet_id, identity_index) {
                 Some(holder) if holder == identity_id => {}
                 Some(_) => return Ok(LockSettlement::IndexHeldByAnother),
@@ -411,7 +396,7 @@ impl IdentityWallet {
                     let Some((lock_identity, key_decisions)) = fetched else {
                         return Err(PlatformWalletError::IdentityNotFound(identity_id));
                     };
-                    scan_owed = manager.wallet_identity_ids(&wallet_id).is_empty()
+                    let first_unscanned = manager.wallet_identity_ids(&wallet_id).is_empty()
                         && manager.identity_scan_state(&wallet_id).is_none();
                     manager.add_fetched_identity(
                         lock_identity.identity,
@@ -421,6 +406,14 @@ impl IdentityWallet {
                         lock_identity.block_time,
                         &self.persister,
                     )?;
+                    if first_unscanned {
+                        // Recorded while the lock is held, so nothing sees the identity
+                        // on file without the scan owed beside it.
+                        scan_owed = Some(manager.record_identity_scan(
+                            wallet_id,
+                            IdentityScanStateEntry::incomplete(0, 0, Vec::new()),
+                        ));
+                    }
                 }
             }
             let identity = manager
@@ -431,12 +424,22 @@ impl IdentityWallet {
             // re-created under the id in between would have this lock's row stored for it.
             let changeset = self.asset_locks.consume_asset_lock_in(info, &out_point)?;
             self.asset_locks.queue_asset_lock_changeset(changeset);
-            (identity, scan_owed)
+            if let Some(recorded) = scan_owed {
+                let verdict = PlatformWalletChangeSet {
+                    identity_scan_state: Some(recorded),
+                    ..Default::default()
+                };
+                if let Err(error) = self.persister.store(verdict) {
+                    tracing::warn!(
+                        wallet_id = %hex::encode(wallet_id),
+                        %error,
+                        "the identity scan owed after recording a wallet's first identity \
+                         could not be persisted; it is owed for this session only"
+                    );
+                }
+            }
+            identity
         };
-        if scan_owed {
-            self.publish_scan_verdict(IdentityScanStateEntry::incomplete(0, 0, Vec::new()))
-                .await;
-        }
         Ok(LockSettlement::Held(identity))
     }
 
@@ -466,25 +469,40 @@ impl IdentityWallet {
         network: Network,
         seed: Option<&[u8; 64]>,
     ) -> Result<LockIdentityKeys, PlatformWalletError> {
-        let hashes = match seed {
-            Some(seed) => seed_master_key_hashes(seed, network, identity_index)?,
-            None => {
-                let keys = {
-                    let wm = self.wallet_manager.read().await;
-                    let (wallet, _) = self.current_wallet_and_info(&wm).ok_or_else(|| {
-                        PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id))
-                    })?;
-                    ResidentMasterKeys::of(wallet, network, identity_index)?
-                };
-                keys.into_hashes(network, identity_index)?
-            }
-        };
-        if !carries_master_key(identity, &hashes) {
-            return Ok(LockIdentityKeys::NotWallets);
+        let decisions = self
+            .derive_key_breadcrumbs(identity, identity_index, network, seed)
+            .await?;
+        if decisions
+            .iter()
+            .any(|decision| decision.key.id() == 0 && decision.breadcrumb.is_some())
+        {
+            return Ok(LockIdentityKeys::Wallets(decisions));
         }
-        self.derive_key_breadcrumbs(identity, identity_index, network, seed)
-            .await
-            .map(LockIdentityKeys::Wallets)
+        // No breadcrumb for key 0 shows it is not the wallet's only when the wallet could
+        // have derived a key of its type: one made from an extended private key derives
+        // the ECDSA keys alone.
+        let derives_ecdsa_only = seed.is_none() && {
+            let wm = self.wallet_manager.read().await;
+            let (wallet, _) = self
+                .current_wallet_and_info(&wm)
+                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            wallet.wallet_seed_bytes().is_none()
+        };
+        let unchecked = derives_ecdsa_only
+            && identity.public_keys().get(&0).is_some_and(|master| {
+                !matches!(
+                    master.key_type(),
+                    KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160
+                )
+            });
+        if unchecked {
+            return Err(PlatformWalletError::InvalidIdentityData(format!(
+                "identity {} has a master key of a type this wallet, which holds no seed, \
+                 cannot derive; whether it is the wallet's is not known",
+                identity.id()
+            )));
+        }
+        Ok(LockIdentityKeys::NotWallets)
     }
 
     /// The host's seed for settling a registration lock, once it is shown to be this
@@ -540,10 +558,16 @@ mod tests {
     use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
     use crate::wallet::platform_wallet::WalletId;
     use crate::{PlatformWallet, PlatformWalletManager};
+    use dash_sdk::platform::identity_keys::derive_identity_key;
     use dash_sdk::Sdk;
     use dashcore::Transaction;
     use dpp::identity::accessors::IdentitySettersV0;
+    use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+    use dpp::identity::v0::IdentityV0;
+    use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
+    use dpp::platform_value::BinaryData;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use std::collections::BTreeMap;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
 
@@ -684,6 +708,50 @@ mod tests {
             .unwrap()
             .identity_manager
             .identity_scan_is_incomplete(&wallet.wallet_id())
+    }
+
+    /// A MASTER key of a type Platform cannot be searched by (`ML_DSA_65_HASH256`) is still
+    /// the wallet's when its seed derives it: the identity is recorded, not taken for
+    /// another wallet's.
+    #[tokio::test]
+    async fn should_record_an_identity_whose_master_key_is_derived_but_not_searchable() {
+        let (_, out_point) = lock_out_point(0);
+        let derived = derive_identity_key(&SEED, NETWORK, KeyType::ML_DSA_65_HASH256, INDEX, 0)
+            .expect("derives");
+        let master: IdentityPublicKey = IdentityPublicKeyV0 {
+            id: 0,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::MASTER,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65_HASH256,
+            read_only: false,
+            data: BinaryData::new(derived.public_key_data.to_vec()),
+            disabled_at: None,
+        }
+        .into();
+        let on_chain = Identity::V0(IdentityV0 {
+            id: identity_id_for_out_point(out_point),
+            public_keys: BTreeMap::from([(0, master)]),
+            balance: 1_000_000,
+            revision: 0,
+        });
+        let (wallet, _) = wallet_on(sdk_holding(&on_chain).await).await;
+        track_registration(&wallet, AssetLockStatus::InstantSendLocked).await;
+
+        let (recovery, _) = recover(&wallet).await;
+
+        assert_eq!(
+            recovery,
+            RegistrationRecovery {
+                recovered: 1,
+                unanswered: 0
+            }
+        );
+        assert_eq!(holder_of_index(&wallet).await, Some(on_chain.id()));
+        assert_eq!(
+            lock_status(&wallet, &out_point).await,
+            AssetLockStatus::Consumed
+        );
     }
 
     /// The process died while the registration waited for Platform's answer: the identity

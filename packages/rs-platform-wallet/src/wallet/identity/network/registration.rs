@@ -522,7 +522,8 @@ impl IdentityWallet {
     /// Its keys are the ones Platform holds now, which may be more than the registration's,
     /// so each takes a derivation breadcrumb only when the wallet's seed derives it
     /// ([`Self::derive_key_breadcrumbs`]). A wallet that holds no private key in process
-    /// needs `key_seed` for that; without it nothing is adopted.
+    /// needs `key_seed` for that; without it the call fails once Platform has shown the
+    /// identity exists, since submitting again could not succeed.
     ///
     /// Only a lock tracked for a registration at `identity_index` is asked about, whatever
     /// its status on file short of consumed (a status shows what reached the store, not
@@ -551,7 +552,23 @@ impl IdentityWallet {
                 .settle_registration_lock(out_point, identity_index, None)
                 .await?
             {
-                LockSettlement::Held(identity) => Ok(Some(identity)),
+                LockSettlement::Held(identity)
+                    if identity.public_keys().get(&0).is_some_and(|key| {
+                        key.key_type() == master_key.key_type() && key.data() == master_key.data()
+                    }) =>
+                {
+                    Ok(Some(identity))
+                }
+                LockSettlement::Held(_) => {
+                    tracing::warn!(
+                        %out_point,
+                        identity_index,
+                        "the wallet holds the identity a registration lock created, with a \
+                         master key that is not the one this registration registers; it is \
+                         not this registration's result"
+                    );
+                    Ok(None)
+                }
                 LockSettlement::IndexHeldByAnother => Ok(None),
             };
         }
@@ -603,7 +620,15 @@ impl IdentityWallet {
             } else {
                 match self.resolve_recovery_seed(key_seed).await {
                     Some(seed) => Some(seed),
-                    None => return Ok(None),
+                    // Platform holds this registration's identity: submitting again
+                    // cannot succeed, so the resume stops here with the lock as it was.
+                    None => {
+                        return Err(PlatformWalletError::InvalidIdentityData(format!(
+                            "the registration lock {out_point} already created identity \
+                             {identity_id}; the wallet's seed is needed to put it on file \
+                             and was not available"
+                        )))
+                    }
                 }
             };
             self.derive_key_breadcrumbs(
@@ -1351,15 +1376,48 @@ mod tests {
         let adopted = wallet
             .identity()
             .adopt_identity_created_by_lock(out_point, 1, &master_key, None)
-            .await
-            .unwrap();
+            .await;
 
-        assert!(adopted.is_none());
+        assert!(
+            matches!(adopted, Err(PlatformWalletError::InvalidIdentityData(_))),
+            "the resume stops instead of submitting again: {adopted:?}"
+        );
         assert_eq!(
             tracked_status(&wallet, &out_point).await,
             AssetLockStatus::ChainLocked
         );
         assert!(store.take().is_empty(), "nothing is stored");
+    }
+
+    /// The identity the wallet holds for the lock was registered with another master key
+    /// than this resume registers: it is not this registration's result, as it would not
+    /// be when fetched.
+    #[tokio::test]
+    async fn should_not_return_a_held_identity_registered_with_another_master_key() {
+        let (_, out_point) = registration_lock();
+        let on_chain = identity_created_by(out_point);
+        let mut other_master = on_chain.public_keys()[&0].clone();
+        other_master.set_data(vec![7u8; 33].into());
+        let (wallet, out_point, _) = wallet_tracking_a_registration_lock(
+            dash_sdk::SdkBuilder::new_mock().build().unwrap(),
+            AssetLockStatus::Consumed,
+        )
+        .await;
+        {
+            let mut wm = wallet.identity().wallet_manager.write().await;
+            let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+            info.identity_manager
+                .add_identity_unstored(on_chain.clone(), 1, wallet.wallet_id())
+                .unwrap();
+        }
+
+        let adopted = wallet
+            .identity()
+            .adopt_identity_created_by_lock(out_point, 1, &other_master, None)
+            .await
+            .unwrap();
+
+        assert!(adopted.is_none());
     }
 
     /// A resume that lost a race with the launch pass finds its lock consumed and the
