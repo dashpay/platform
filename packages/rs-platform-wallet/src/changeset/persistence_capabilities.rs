@@ -353,13 +353,6 @@ mod tests {
         );
     }
 
-    /// Every declarable bit must be nameable. A bit missing from `KNOWN`
-    /// still gates behaviour but vanishes from every diagnostic that
-    /// reports capabilities by name, so a host debugging why its rows
-    /// never landed sees nothing about the capability that withheld them
-    /// — the shape `DASHPAY_PAYMENTS` would have had if it had shipped
-    /// without its `KNOWN` entry, which is what this test now prevents for
-    /// every bit added after it.
     #[test]
     fn every_declared_bit_has_a_stable_name() {
         // Derived from the declared set, not hardcoded: a hardcoded bound

@@ -98,12 +98,12 @@ mod tests {
     const BLOCK_TIME_MS: u64 = 1_750_000_000_000;
 
     async fn sdk_answering(id: Identifier, keys: Option<IdentityPublicKeys>) -> Sdk {
-        let mut sdk = SdkBuilder::new_mock().build().expect("mock sdk");
+        let mut sdk = SdkBuilder::new_mock().build().unwrap();
         sdk.mock()
             .set_response_time_ms(BLOCK_TIME_MS)
             .expect_fetch_many::<KeyID, IdentityPublicKey, _, IdentityPublicKeys>(id, keys)
             .await
-            .expect("identity keys expectation");
+            .unwrap();
         sdk
     }
 
@@ -118,10 +118,10 @@ mod tests {
         .collect();
         let sdk = sdk_answering(id, Some(answer)).await;
 
-        let fetched = fetch_identity_public_keys(&sdk, id).await.expect("fetch");
+        let fetched = fetch_identity_public_keys(&sdk, id).await.unwrap();
 
         assert_eq!(fetched.block_time_ms, BLOCK_TIME_MS);
-        let keys = fetched.keys.expect("identity found");
+        let keys = fetched.keys.unwrap();
         assert_eq!(keys.len(), 2);
         assert_eq!(keys[&0], key(0, None));
         assert_eq!(keys[&1], key(1, Some(1_700_000_000_000)));
@@ -132,7 +132,7 @@ mod tests {
         let id = Identifier::from([5u8; 32]);
         let sdk = sdk_answering(id, None).await;
 
-        let fetched = fetch_identity_public_keys(&sdk, id).await.expect("fetch");
+        let fetched = fetch_identity_public_keys(&sdk, id).await.unwrap();
 
         assert_eq!(fetched.keys, None);
         assert_eq!(fetched.block_time_ms, BLOCK_TIME_MS);
@@ -165,7 +165,7 @@ mod tests {
     #[tokio::test]
     async fn should_return_the_sdk_error_when_the_query_fails() {
         // No expectation: the mock transport fails the request.
-        let sdk = SdkBuilder::new_mock().build().expect("mock sdk");
+        let sdk = SdkBuilder::new_mock().build().unwrap();
 
         let result = fetch_identity_public_keys(&sdk, Identifier::from([6u8; 32])).await;
 

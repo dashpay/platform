@@ -356,17 +356,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(|root| Wallet::compute_wallet_id_from_root_extended_pub_key(&root, None))
             .unwrap_or(wallet.wallet_id);
 
-        let mut platform_info = PlatformWalletInfo {
-            observed_input_conflicts: Default::default(),
-            finalized_spends: Default::default(),
-            core_wallet: wallet_info,
-            generation: Arc::clone(&generation),
-            identity_manager: crate::wallet::identity::IdentityManager::new(),
-            tracked_asset_locks: std::collections::BTreeMap::new(),
-            dpns_name_states: std::collections::BTreeMap::new(),
-            dashpay_backfill: Default::default(),
-            rewind_barrier: Default::default(),
-        };
+        let mut platform_info = PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation));
 
         wallet.downgrade_to_external_signable();
 
@@ -688,23 +678,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return Err(PlatformWalletError::from_store_failure(&*self.persister, e));
         }
 
-        // Build the PlatformWallet handle.
-        let broadcaster = Arc::new(crate::broadcaster::SpvBroadcaster::new(Arc::clone(
-            &self.spv_manager,
-        )));
-
-        let persister_dyn: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
-        let platform_wallet = PlatformWallet::new(
-            Arc::clone(&self.sdk),
-            wallet_id,
-            Arc::clone(&self.wallet_manager),
-            generation,
-            Arc::clone(&self.lock_notify),
-            persister_dyn,
-            broadcaster,
-            Arc::clone(&self.sync_fault),
-            Arc::clone(&self.durable_cursors),
-        );
+        let platform_wallet = self.wallet_session(wallet_id, generation);
 
         // Restore the platform-address provider from the slice read above —
         // the only area wired up today. `from_persisted` skips the live
@@ -1143,10 +1117,10 @@ mod scoped_wallet_id_tests {
          abandon abandon abandon abandon abandon about";
 
     fn wallet_id_for(network: Network) -> [u8; 32] {
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
+        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
         let wallet =
             Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::Default)
-                .expect("wallet construction");
+                .unwrap();
         // This is the id the manager keys on (insert_wallet returns it,
         // the create FFI hands it to Swift) — exercises the same
         // construction path `create_wallet_from_mnemonic` uses.
@@ -1158,18 +1132,16 @@ mod scoped_wallet_id_tests {
     /// "Networks" section can group a seed's sibling-network wallets.
     /// Mirrors the `register_wallet` derivation exactly.
     fn wallet_group_id_for(network: Network) -> [u8; 32] {
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
+        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
         let wallet =
             Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::Default)
-                .expect("wallet construction");
+                .unwrap();
         wallet
             .root_extended_pub_key_cow()
             .map(|root| Wallet::compute_wallet_id_from_root_extended_pub_key(&root, None))
             .unwrap_or(wallet.wallet_id)
     }
 
-    /// The same mnemonic must yield a DISTINCT wallet id on each network.
-    /// This is the property the whole per-network persistence model now
     /// relies on (rust-dashcore #793: network-scoped id by default).
     #[test]
     fn same_mnemonic_yields_distinct_ids_per_network() {
@@ -1190,9 +1162,6 @@ mod scoped_wallet_id_tests {
         }
     }
 
-    /// Re-deriving the same (mnemonic, network) must be stable, otherwise
-    /// the watch-only restore path (which reuses the persisted id) would
-    /// drift across launches.
     #[test]
     fn same_mnemonic_same_network_is_stable() {
         for network in [
@@ -1209,12 +1178,6 @@ mod scoped_wallet_id_tests {
         }
     }
 
-    /// The group id must be network-INDEPENDENT: the same seed yields
-    /// the SAME group id on every network (this is what lets the Wallet
-    /// Info "Networks" section discover a seed's sibling-network rows
-    /// now that the scoped `walletId` differs per network). It must also
-    /// differ from the scoped id, or grouping would collapse back into
-    /// the per-network id and find nothing.
     #[test]
     fn group_id_is_network_independent_and_differs_from_scoped_id() {
         let g_main = wallet_group_id_for(Network::Mainnet);
@@ -1223,17 +1186,13 @@ mod scoped_wallet_id_tests {
         let g_reg = wallet_group_id_for(Network::Regtest);
 
         // Same seed → identical group id across every network.
-        assert_eq!(g_main, g_test, "group id must not depend on network");
-        assert_eq!(g_main, g_dev, "group id must not depend on network");
-        assert_eq!(g_main, g_reg, "group id must not depend on network");
+        assert_eq!(g_main, g_test);
+        assert_eq!(g_main, g_dev);
+        assert_eq!(g_main, g_reg);
 
         // …but the group id is NOT the scoped id (else grouping siblings
         // by it would degenerate to the per-network id and miss them).
-        assert_ne!(
-            g_main,
-            wallet_id_for(Network::Mainnet),
-            "group id must differ from the network-scoped id"
-        );
+        assert_ne!(g_main, wallet_id_for(Network::Mainnet));
     }
 }
 

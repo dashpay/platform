@@ -67,11 +67,10 @@ async fn should_reject_shielded_profile_addresses_without_shielded_support() {
             false,
         )
         .await;
-    assert!(matches!(
+    std::assert_matches!(
         result,
         Err(PlatformWalletError::InvalidIdentityData(message))
-            if message.contains("requires shielded support")
-    ));
+            if message.contains("requires shielded support"));
 }
 
 #[cfg(feature = "shielded")]
@@ -97,10 +96,7 @@ async fn should_refuse_a_shielded_profile_address_before_shielded_is_bound() {
                 create,
             )
             .await;
-        assert!(
-            matches!(result, Err(PlatformWalletError::ShieldedNotBound)),
-            "{result:?}"
-        );
+        std::assert_matches!(result, Err(PlatformWalletError::ShieldedNotBound));
     }
 }
 
@@ -108,7 +104,7 @@ async fn should_refuse_a_shielded_profile_address_before_shielded_is_bound() {
 async fn should_refuse_a_profile_write_from_a_removed_or_replaced_wallet() {
     async fn assert_profile_write_refused(wallet: &PlatformWallet) {
         for create in [true, false] {
-            assert!(matches!(
+            std::assert_matches!(
                 wallet
                     .write_dashpay_profile(
                         &Identifier::default(),
@@ -118,7 +114,7 @@ async fn should_refuse_a_profile_write_from_a_removed_or_replaced_wallet() {
                     )
                     .await,
                 Err(PlatformWalletError::WalletNotFound(_))
-            ));
+            );
         }
     }
 

@@ -35,7 +35,7 @@ async fn core<B: TransactionBroadcaster>(
     broadcaster: Arc<B>,
 ) -> (CoreWallet<B>, WalletSigner) {
     let (manager, wallet_id, balance, signer) = funded_wallet_manager(account_type).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     (
         CoreWallet::new(sdk, manager, wallet_id, broadcaster, balance),
         signer,
@@ -43,17 +43,11 @@ async fn core<B: TransactionBroadcaster>(
 }
 
 /// THE POOLED SEND (rust-dashcore#925/#929): `SEND_FUNDING_SOURCES` draws
-/// from BOTH standard families when neither alone covers the payment,
-/// records every contributing account on the ownership object, tolerates
-/// the wallet having no DashPay accounts (the `AllDashpayReceivingFunds`
-/// selector contributes nothing rather than erroring), and an abandon
-/// releases the reservation on EVERY contributing account so an immediate
-/// identical rebuild succeeds.
 #[tokio::test]
 async fn pooled_send_spans_families_and_abandon_releases_all() {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -72,15 +66,8 @@ async fn pooled_send_spans_families_and_abandon_releases_all() {
         )
         .await
         .expect("pooled finalize must fund from both standard families");
-    assert_eq!(
-        finalized.funding_accounts().len(),
-        2,
-        "both standard families must contribute (and be recorded for release)"
-    );
-    assert!(
-        finalized.transaction().input.len() >= 2,
-        "a payment above either family's balance needs inputs from both"
-    );
+    assert_eq!(finalized.funding_accounts().len(), 2);
+    assert!(finalized.transaction().input.len() >= 2);
 
     // Abandon must release BOTH accounts' reservations: an identical
     // rebuild can only succeed if every pooled input returned to the pool.
@@ -97,17 +84,12 @@ async fn pooled_send_spans_families_and_abandon_releases_all() {
     core.abandon_transaction(&rebuilt).await;
 }
 
-/// The DashPay half of `SEND_FUNDING_SOURCES`, end to end: a payment larger
-/// than BIP44 alone holds must reach into a real `DashpayReceivingFunds`
 /// contact account, sign its inputs (DIP-15 `Normal256` derivation path),
-/// and record that account for release. Without this, every lookup in the
-/// pooled path could resolve `None` for contact accounts and the feature
-/// would silently degrade to a BIP44+BIP32 send.
 #[tokio::test]
 async fn pooled_send_spends_dashpay_contact_funds() {
     let (manager, wallet_id, generation, signer, contact_account) =
         funded_wallet_manager_with_contact(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -130,14 +112,11 @@ async fn pooled_send_spends_dashpay_contact_funds() {
         "the contact account must be recorded as a contributor, got {:?}",
         finalized.funding_accounts()
     );
-    assert!(
-        finalized
-            .transaction()
-            .input
-            .iter()
-            .all(|input| !input.script_sig.is_empty()),
-        "every pooled input must be signed, including the DIP-15 contact input"
-    );
+    assert!(finalized
+        .transaction()
+        .input
+        .iter()
+        .all(|input| !input.script_sig.is_empty()));
     // BIP32 account 0 exists on the test wallet but holds nothing, so it is
     // OFFERED to selection and contributes no input. Contributors are
     // derived from the selected prevouts, so it must not be recorded —
@@ -168,9 +147,6 @@ async fn pooled_send_spends_dashpay_contact_funds() {
     core.abandon_transaction(&rebuilt).await;
 }
 
-/// A single-source call keeps the strict one-account contract: naming a
-/// family with no funded account at the index errors instead of silently
-/// funding from elsewhere.
 #[tokio::test]
 async fn single_source_missing_account_still_errors() {
     let (core, signer) = core(
@@ -186,22 +162,18 @@ async fn single_source_missing_account_still_errors() {
             &signer,
         )
         .await;
-    assert!(
-        matches!(result, Err(PlatformWalletError::WalletNotFound(_))),
+    std::assert_matches!(
+        result,
+        Err(PlatformWalletError::WalletNotFound(_)),
         "explicit single-source misses must stay strict, got {result:?}"
     );
 }
 
-/// The coupling this getter exists to enforce: the total must come from the
-/// same accounts `finalize_transaction` funds from, and the strictness rule
-/// must match too. Nothing else pins that — the two are separate code paths
-/// over the same rule, which is exactly how the host's hand-copy drifted in
-/// the first place (support ticket 32081).
 #[tokio::test]
 async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
     let (manager, wallet_id, generation, _signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -217,16 +189,15 @@ async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
     assert_eq!(
         core.pooled_spendable_balance(&crate::SEND_FUNDING_SOURCES, 0)
             .await
-            .expect("pooled balance"),
-        1_400_000,
-        "the pooled figure must be both families, and nothing else"
+            .unwrap(),
+        1_400_000
     );
 
     // A single-family selector sees only its own family.
     assert_eq!(
         core.pooled_spendable_balance(&[AccountTypePreference::BIP44], 0)
             .await
-            .expect("bip44 balance"),
+            .unwrap(),
         700_000
     );
 
@@ -237,25 +208,18 @@ async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
     let missed = core
         .pooled_spendable_balance(&[AccountTypePreference::BIP44], 7)
         .await;
-    assert!(
-        matches!(missed, Err(PlatformWalletError::WalletNotFound(_))),
+    std::assert_matches!(
+        missed,
+        Err(PlatformWalletError::WalletNotFound(_)),
         "a single-source miss must error as it does in finalize, got {missed:?}"
     );
 }
 
-/// The fee question, settled by building rather than by arithmetic: the
-/// gross figure is NOT an amount a build accepts, and the net one is.
-///
-/// This is the failure review described — a host wiring "send max" to the
-/// gross balance and passing it through verbatim relocates the shortfall
-/// from the CoinJoin edge to the max-amount edge. Asserting only that
-/// `max < gross` would not catch an estimate that is merely close; running
-/// both numbers through `finalize_transaction` does.
 #[tokio::test]
 async fn pooled_max_sendable_is_an_amount_a_build_accepts() {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -267,11 +231,11 @@ async fn pooled_max_sendable_is_an_amount_a_build_accepts() {
     let gross = core
         .pooled_spendable_balance(&crate::SEND_FUNDING_SOURCES, 0)
         .await
-        .expect("gross balance");
+        .unwrap();
     let max = core
         .pooled_max_sendable(&crate::SEND_FUNDING_SOURCES, 0, None)
         .await
-        .expect("max sendable");
+        .unwrap();
     assert!(
         max < gross,
         "the fee has to come off somewhere: gross {gross}, max {max}"
@@ -298,21 +262,13 @@ async fn pooled_max_sendable_is_an_amount_a_build_accepts() {
         .finalize_transaction(spend(max, 71), &crate::SEND_FUNDING_SOURCES, 0, &signer)
         .await
         .expect("max sendable must be an amount a build accepts");
-    assert_eq!(
-        finalized.transaction().input.len(),
-        2,
-        "spending the maximum must draw on both funded accounts"
-    );
+    assert_eq!(finalized.transaction().input.len(), 2);
     core.abandon_transaction(&finalized).await;
 }
 
-/// A UTXO that does not cover the fee its own input adds must be left out:
-/// including it would LOWER the answer, so the maximum is a selection
-/// problem, not a subtraction from the gross figure. Without this the doc's
-/// "true maximum" claim is untested.
 #[tokio::test]
 async fn pooled_max_sendable_drops_utxos_that_cost_more_than_they_bring() {
-    let sdk = || Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = || Arc::new(dash_sdk::Sdk::new_mock());
 
     let (manager, wallet_id, generation, _signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
@@ -326,7 +282,7 @@ async fn pooled_max_sendable_drops_utxos_that_cost_more_than_they_bring() {
     let baseline = plain
         .pooled_max_sendable(&crate::SEND_FUNDING_SOURCES, 0, None)
         .await
-        .expect("max sendable");
+        .unwrap();
 
     // The same wallet plus one UTXO worth far less than the ~296 duffs its
     // input costs at the default rate.
@@ -344,29 +300,18 @@ async fn pooled_max_sendable_drops_utxos_that_cost_more_than_they_bring() {
         with_dust
             .pooled_spendable_balance(&crate::SEND_FUNDING_SOURCES, 0)
             .await
-            .expect("gross balance"),
-        1_400_100,
-        "the gross figure counts every spendable UTXO, dust included"
+            .unwrap(),
+        1_400_100
     );
     assert_eq!(
         with_dust
             .pooled_max_sendable(&crate::SEND_FUNDING_SOURCES, 0, None)
             .await
-            .expect("max sendable"),
-        baseline,
-        "a UTXO that cannot pay for its own input must not move the maximum"
+            .unwrap(),
+        baseline
     );
 }
 
-/// The same cap promise at a rate that is not a whole number of duffs per
-/// byte, where the selector's per-input rounding and a single rounding over
-/// the whole transaction disagree.
-///
-/// The extra 575-duff UTXO is the trap: it survives the profitability
-/// filter, is too small to make the top-500 cut, and is therefore invisible
-/// to the estimate — but a maximum priced with whole-transaction rounding
-/// leaves the selector a few duffs short of its own acceptance test, and it
-/// closes that gap by taking this input as the 501st.
 #[tokio::test]
 async fn pooled_max_sendable_is_buildable_at_a_fractional_fee_rate() {
     let mut outputs = vec![10_000u64; MAX_STANDARD_TX_INPUTS];
@@ -377,7 +322,7 @@ async fn pooled_max_sendable_is_buildable_at_a_fractional_fee_rate() {
             &outputs,
         )
         .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -391,8 +336,8 @@ async fn pooled_max_sendable_is_buildable_at_a_fractional_fee_rate() {
     let max = core
         .pooled_max_sendable(sources, 0, Some(rate))
         .await
-        .expect("max sendable");
-    assert!(max > 0, "the pool is well above dust");
+        .unwrap();
+    assert!(max > 0);
 
     let built = core
         .finalize_transaction(
@@ -411,20 +356,6 @@ async fn pooled_max_sendable_is_buildable_at_a_fractional_fee_rate() {
     );
 }
 
-/// The input cap, and the value of `MAX_STANDARD_TX_INPUTS` itself.
-///
-/// A wallet holding one UTXO more than a transaction can carry cannot spend
-/// everything in one send, so a maximum computed from every eligible UTXO
-/// names an amount no build could reach. Both halves are asserted by
-/// building: the uncapped figure fails, the capped one succeeds with exactly
-/// the cap's worth of inputs.
-///
-/// This is also what pins the mirrored constant, in the direction that can
-/// break the API's promise: the build filled to the cap only succeeds if
-/// key-wallet's private limit is at least the mirrored value, so raising the
-/// mirror above key-wallet's reds this test (verified with 600). Lowering it
-/// does not, and cannot — every assertion here is written in terms of the
-/// mirror and moves with it — but under-reporting is safe, only stingy.
 #[tokio::test]
 async fn pooled_max_sendable_respects_the_input_cap() {
     // One more than a standard transaction can carry, each well above the
@@ -436,7 +367,7 @@ async fn pooled_max_sendable_respects_the_input_cap() {
             &outputs,
         )
         .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -446,20 +377,10 @@ async fn pooled_max_sendable_respects_the_input_cap() {
     );
 
     let sources = &[AccountTypePreference::BIP44][..];
-    let gross = core
-        .pooled_spendable_balance(sources, 0)
-        .await
-        .expect("gross balance");
-    assert_eq!(
-        gross,
-        10_000 * (MAX_STANDARD_TX_INPUTS as u64 + 1),
-        "the gross figure counts every UTXO, cap or no cap"
-    );
+    let gross = core.pooled_spendable_balance(sources, 0).await.unwrap();
+    assert_eq!(gross, 10_000 * (MAX_STANDARD_TX_INPUTS as u64 + 1));
 
-    let max = core
-        .pooled_max_sendable(sources, 0, None)
-        .await
-        .expect("max sendable");
+    let max = core.pooled_max_sendable(sources, 0, None).await.unwrap();
 
     // The capped total, minus the fee for a transaction that full.
     let capped_value = 10_000 * MAX_STANDARD_TX_INPUTS as u64;
@@ -511,22 +432,10 @@ async fn pooled_max_sendable_respects_the_input_cap() {
         .finalize_transaction(spend(max, 81), sources, 0, &signer)
         .await
         .expect("the capped maximum must be an amount a build accepts");
-    assert_eq!(
-        finalized.transaction().input.len(),
-        MAX_STANDARD_TX_INPUTS,
-        "spending the capped maximum must fill the transaction to the cap"
-    );
+    assert_eq!(finalized.transaction().input.len(), MAX_STANDARD_TX_INPUTS);
     core.abandon_transaction(&finalized).await;
 }
 
-/// A fee rate the host may pass but the fee arithmetic cannot hold.
-///
-/// key-wallet multiplies `sat_per_kb * size_bytes` unchecked, and the rate
-/// arrives as a `u64` chosen host-side and forwarded verbatim by
-/// `core_wallet_pooled_max_sendable`. The iOS profile builds with
-/// `panic = "abort"`, so an overflow inside that multiplication ends the
-/// process rather than the call — it has to be refused before it happens,
-/// and the largest representable rate must still compute.
 #[tokio::test]
 async fn pooled_max_sendable_refuses_a_fee_rate_that_would_overflow() {
     let (manager, wallet_id, generation, _signer) =
@@ -535,7 +444,7 @@ async fn pooled_max_sendable_refuses_a_fee_rate_that_would_overflow() {
             &[10_000_000],
         )
         .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -548,8 +457,9 @@ async fn pooled_max_sendable_refuses_a_fee_rate_that_would_overflow() {
     let refused = core
         .pooled_max_sendable(sources, 0, Some(FeeRate::new(u64::MAX)))
         .await;
-    assert!(
-        matches!(refused, Err(PlatformWalletError::TransactionBuild(_))),
+    std::assert_matches!(
+        refused,
+        Err(PlatformWalletError::TransactionBuild(_)),
         "an unrepresentable fee rate must be an error, not a panic: {refused:?}"
     );
 
@@ -563,14 +473,10 @@ async fn pooled_max_sendable_refuses_a_fee_rate_that_would_overflow() {
         core.pooled_max_sendable(sources, 0, Some(FeeRate::new(highest)))
             .await
             .expect("the largest representable rate must still compute"),
-        0,
-        "no UTXO can outearn its own input cost at that rate"
+        0
     );
 }
 
-/// Covering the fee is not the same as being spendable: an output under the
-/// dust threshold is refused by standard relay, so a maximum reported below
-/// it names a payment that cannot be made. Both sides of the boundary.
 #[tokio::test]
 async fn pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust() {
     let fee = FeeRate::normal().calculate_fee(estimate_tx_size(1, 1, false));
@@ -583,7 +489,7 @@ async fn pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust()
                 &[funding],
             )
             .await;
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
         CoreWallet::new(
             sdk,
             manager,
@@ -593,28 +499,18 @@ async fn pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust()
         )
         .pooled_max_sendable(&[AccountTypePreference::BIP44][..], 0, None)
         .await
-        .expect("max sendable")
+        .unwrap()
     };
 
-    assert_eq!(
-        max_for(dust + fee - 1).await,
-        0,
-        "one duff short of a relayable output must report nothing sendable"
-    );
-    assert_eq!(
-        max_for(dust + fee).await,
-        dust,
-        "exactly at the dust threshold is still sendable"
-    );
+    assert_eq!(max_for(dust + fee - 1).await, 0);
+    assert_eq!(max_for(dust + fee).await, dust);
 }
 
-/// The DashPay leg, and the exclusion the ticket turned on: contact funds
-/// count toward the pooled figure, CoinJoin does not.
 #[tokio::test]
 async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
     let (manager, wallet_id, generation, _signer, _contact) =
         funded_wallet_manager_with_contact(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -625,9 +521,8 @@ async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
     assert_eq!(
         core.pooled_spendable_balance(&crate::SEND_FUNDING_SOURCES, 0)
             .await
-            .expect("pooled balance"),
-        1_400_000,
-        "AllDashpayReceivingFunds must contribute the contact account's funds"
+            .unwrap(),
+        1_400_000
     );
 
     // A wallet whose money is ALL in CoinJoin: the wallet-level balance the
@@ -636,7 +531,7 @@ async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
     // gap, on a 94 DASH wallet, is the whole of ticket 32081.
     let (manager, wallet_id, generation, _signer) =
         crate::test_support::funded_coinjoin_wallet_manager().await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let coinjoin_only = CoreWallet::new(
         sdk,
         manager,
@@ -648,21 +543,16 @@ async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
         coinjoin_only
             .pooled_spendable_balance(&crate::SEND_FUNDING_SOURCES, 0)
             .await
-            .expect("pooled balance"),
-        0,
-        "CoinJoin is excluded from the send pool, so it must not be offered as spendable"
+            .unwrap(),
+        0
     );
 }
 
-/// A handle whose wallet was re-created under the same id since the
-/// caller last checked funds nothing: the build is refused before it
-/// reserves the new generation's inputs, which the old handle's
-/// generation-bound release could never free.
 #[tokio::test]
 async fn should_reserve_nothing_when_finalizing_from_a_recreated_generation() {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[1_200_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let broadcaster = Arc::new(AlwaysOkBroadcaster);
     let stale = CoreWallet::new(
         Arc::clone(&sdk),
@@ -674,9 +564,7 @@ async fn should_reserve_nothing_when_finalizing_from_a_recreated_generation() {
     let fresh_generation = Arc::new(crate::wallet::core::WalletGeneration::new());
     {
         let mut wm = manager.write().await;
-        let (_, info) = wm
-            .get_wallet_and_info_mut(&wallet_id)
-            .expect("wallet present in manager");
+        let (_, info) = wm.get_wallet_and_info_mut(&wallet_id).unwrap();
         info.generation = Arc::clone(&fresh_generation);
     }
 
@@ -688,11 +576,9 @@ async fn should_reserve_nothing_when_finalizing_from_a_recreated_generation() {
             &signer,
         )
         .await;
-    assert!(
-        matches!(
-            refused,
-            Err(PlatformWalletError::WalletRemovedBeforeSend(_))
-        ),
+    std::assert_matches!(
+        refused,
+        Err(PlatformWalletError::WalletRemovedBeforeSend(_)),
         "got {refused:?}"
     );
     // One coin: the re-created generation can only fund this if the
@@ -717,22 +603,6 @@ fn payment_builder(tag: u8) -> TransactionBuilder {
     )
 }
 
-/// A DRAIN THAT CARRIES A MEMO, through the production finalize path.
-///
-/// The MAYAChain deposit shape: `SelectionStrategy::All` with the vault
-/// destination plus a zero-value OP_RETURN memo. key-wallet used to accept
-/// exactly one output under `All` ("requires exactly one output"), so the
-/// memo made every whole-balance swap unbuildable — a caller had to guess
-/// the fee and send an explicit amount instead. The engine now counts
-/// value carriers and lets zero-value data outputs ride along; this pins
-/// that the rust-dashcore revision THIS workspace builds against carries
-/// that behaviour, since a pin regression leaves every other test green.
-///
-/// The amount given for the destination is 0: under `All` the engine sets
-/// it, and 0 is what the hosts pass. The assertions are the ones a host
-/// relies on: the build succeeds, the memo survives at value 0, and the
-/// sole spendable output — the deliverable amount the FFI reports —
-/// receives the entire balance minus the fee, with no change.
 #[tokio::test]
 async fn memo_bearing_drain_delivers_the_whole_balance_minus_fee() {
     let (core, signer) = core(
@@ -758,52 +628,22 @@ async fn memo_bearing_drain_delivers_the_whole_balance_minus_fee() {
         .output
         .iter()
         .partition(|out| out.script_pubkey.is_op_return());
-    assert_eq!(
-        carriers.len(),
-        1,
-        "exactly one spendable output: no change under a drain"
-    );
-    assert_eq!(memos.len(), 1, "the memo is on-chain");
-    assert_eq!(
-        memos[0].value, 0,
-        "a data carrier claims none of the drained balance"
-    );
-    assert!(
-        memos[0].script_pubkey.as_bytes().ends_with(memo),
-        "the OP_RETURN carries the caller's memo bytes"
-    );
+    assert_eq!(carriers.len(), 1);
+    assert_eq!(memos.len(), 1);
+    assert_eq!(memos[0].value, 0);
+    assert!(memos[0].script_pubkey.as_bytes().ends_with(memo));
     assert_eq!(carriers[0].script_pubkey, destination.script_pubkey());
-    assert!(
-        finalized.fee() > 0,
-        "the memo bytes are priced into a real fee"
-    );
-    assert_eq!(
-        carriers[0].value,
-        10_000_000 - finalized.fee(),
-        "the destination receives the fixture's whole balance minus the fee"
-    );
+    assert!(finalized.fee() > 0);
+    assert_eq!(carriers[0].value, 10_000_000 - finalized.fee());
 }
 
-/// `reservation_only` end to end IN THIS WORKSPACE. key-wallet covers
-/// `add_funding_reservation_only` on its own side, but only this proves
-/// the flag survives the crossing: it travels an FFI struct field, a
-/// finalizer bool, and a key-wallet call, and a refactor that drops it
-/// anywhere along that path leaves every other test in this repo green
-/// while silently readmitting the >500-input build the flag exists to
-/// prevent.
-///
-/// The account holds two UTXOs; the builder is seeded with exactly one.
-/// Under the flag the build must spend that one and nothing else — and a
-/// payment only the pair could cover must FAIL, which is the assertion that
-/// actually proves the second UTXO was never offered to selection. The
-/// unflagged control shows the same wallet funds it happily.
 #[tokio::test]
 async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
     let account_type = StandardAccountType::BIP44Account;
     let (manager, wallet_id, generation, signer) =
         crate::test_support::funded_wallet_manager_with_outputs(account_type, &[900_000, 900_000])
             .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -818,20 +658,15 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
         let wm = core.wallet_manager.read().await;
-        let (_, info) = wm
-            .get_wallet_and_info(&core.wallet_id())
-            .expect("wallet present in manager");
+        let (_, info) = wm.get_wallet_and_info(&core.wallet_id()).unwrap();
         let height = info.core_wallet.last_processed_height();
-        let account = info
-            .core_wallet
-            .first_bip44_managed_account()
-            .expect("bip44 managed account");
+        let account = info.core_wallet.first_bip44_managed_account().unwrap();
         let mut utxos: Vec<key_wallet::Utxo> = account
             .spendable_utxos(height)
             .into_iter()
             .cloned()
             .collect();
-        assert_eq!(utxos.len(), 2, "fixture must fund two separate UTXOs");
+        assert_eq!(utxos.len(), 2);
         utxos.sort_by_key(|u| u.outpoint);
         utxos.remove(0)
     };
@@ -848,8 +683,9 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
         )
         .await
         .expect_err("the account's other UTXO must not be reachable under the flag");
-    assert!(
-        matches!(err, PlatformWalletError::CoreInsufficientFunds { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::CoreInsufficientFunds { .. },
         "expected a funding shortfall, got {err:?}"
     );
 
@@ -868,11 +704,8 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
         .await
         .expect("the seeded input alone covers this payment");
     let inputs = &finalized.transaction().input;
-    assert_eq!(inputs.len(), 1, "only the seeded input may be spent");
-    assert_eq!(
-        inputs[0].previous_output, seeded.outpoint,
-        "the spent input must be the seeded one"
-    );
+    assert_eq!(inputs.len(), 1);
+    assert_eq!(inputs[0].previous_output, seeded.outpoint);
     core.abandon_transaction(&finalized).await;
 
     // Control: the same wallet, the same payment, no flag — proof the
@@ -887,11 +720,7 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
         )
         .await
         .expect("without the flag both UTXOs fund the payment");
-    assert_eq!(
-        pooled.transaction().input.len(),
-        2,
-        "the unflagged build must reach for both UTXOs"
-    );
+    assert_eq!(pooled.transaction().input.len(), 2);
     core.abandon_transaction(&pooled).await;
 }
 
@@ -974,10 +803,7 @@ async fn validation_and_signing_failures_do_not_strand_reservations() {
             &signer,
         )
         .await;
-    assert!(matches!(
-        validation,
-        Err(PlatformWalletError::TransactionBuild(_))
-    ));
+    std::assert_matches!(validation, Err(PlatformWalletError::TransactionBuild(_)));
 
     let signing = core
         .finalize_transaction(
@@ -987,10 +813,7 @@ async fn validation_and_signing_failures_do_not_strand_reservations() {
             &FailingSigner,
         )
         .await;
-    assert!(matches!(
-        signing,
-        Err(PlatformWalletError::TransactionBuild(_))
-    ));
+    std::assert_matches!(signing, Err(PlatformWalletError::TransactionBuild(_)));
 
     assert!(core
         .finalize_transaction(payment_builder(21), &[preference(account_type)], 0, &signer)
@@ -1005,19 +828,19 @@ async fn abandon_and_definitive_rejection_release_but_maybe_sent_retains() {
     let abandoned = rejection_core
         .finalize_transaction(payment_builder(30), &[preference(account_type)], 0, &signer)
         .await
-        .expect("finalize for abandon");
+        .unwrap();
     rejection_core.abandon_transaction(&abandoned).await;
 
     let rejected = rejection_core
         .finalize_transaction(payment_builder(31), &[preference(account_type)], 0, &signer)
         .await
-        .expect("reservation released by abandon");
-    assert!(matches!(
+        .unwrap();
+    std::assert_matches!(
         rejection_core
             .broadcast_finalized_transaction(&rejected)
             .await,
         Err(PlatformWalletError::TransactionBroadcast(_))
-    ));
+    );
     assert!(rejection_core
         .finalize_transaction(payment_builder(32), &[preference(account_type)], 0, &signer)
         .await
@@ -1033,14 +856,14 @@ async fn abandon_and_definitive_rejection_release_but_maybe_sent_retains() {
             &ambiguous_signer,
         )
         .await
-        .expect("finalize ambiguous send");
-    assert!(matches!(
+        .unwrap();
+    std::assert_matches!(
         ambiguous_core
             .broadcast_finalized_transaction(&ambiguous)
             .await,
         Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
-    ));
-    assert!(matches!(
+    );
+    std::assert_matches!(
         ambiguous_core
             .finalize_transaction(
                 payment_builder(34),
@@ -1050,5 +873,5 @@ async fn abandon_and_definitive_rejection_release_but_maybe_sent_retains() {
             )
             .await,
         Err(PlatformWalletError::CoreInsufficientFunds { .. })
-    ));
+    );
 }

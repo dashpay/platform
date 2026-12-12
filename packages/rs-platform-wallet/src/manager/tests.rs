@@ -50,12 +50,6 @@ impl PlatformWalletPersistence for FatalFlushPersister {
     }
 }
 
-/// The flush the manager makes itself, of the backfill record it replaces
-/// before a wallet is published, is counted where the handles of that
-/// wallet id count theirs. One that fails for good dropped what a handle
-/// of an earlier wallet under the id still had buffered, and that handle
-/// then vouches for nothing it stored: a flush of its own would succeed
-/// over an empty buffer.
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
@@ -63,7 +57,7 @@ async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
 
     let persister = Arc::new(FatalFlushPersister);
     let mgr = PlatformWalletManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk")),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         Arc::clone(&persister),
         Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
     );
@@ -86,13 +80,10 @@ async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
         5,
         5,
     );
-    assert!(settled.is_err(), "the flush failed for good");
+    assert!(settled.is_err());
 
-    assert!(
-        earlier.buffered_writes_lost(),
-        "the earlier wallet's handle learns of the flush that dropped the buffer"
-    );
-    assert!(matches!(earlier.flush_durably(), Err(NotDurable::Lost)));
+    assert!(earlier.buffered_writes_lost());
+    std::assert_matches!(earlier.flush_durably(), Err(NotDurable::Lost));
     // A handle made after it starts from what is on disk.
     let later = WalletPersister::new(
         wallet_id,
@@ -138,19 +129,13 @@ impl PlatformWalletPersistence for OvertakenPersister {
             } else {
                 ledger.flush(&TransientFlushPersister, wallet_id)
             };
-            assert!(overtaking.is_err(), "the other handle's flush fails");
+            assert!(overtaking.is_err());
         }
         Ok(())
     }
     noop_persistence!(flush, load);
 }
 
-/// The manager's own flush of the backfill record it replaces succeeding
-/// is not proof the record is on the host: a flush by a handle of an
-/// earlier wallet under the id may have taken it first and failed. The
-/// wallet is then not published, and the error says whether the record
-/// is gone (the other flush failed for good) or still buffered for a
-/// later flush (it kept what it took).
 #[tokio::test]
 async fn should_not_publish_over_a_backfill_record_another_flush_took() {
     for for_good in [true, false] {
@@ -159,7 +144,7 @@ async fn should_not_publish_over_a_backfill_record_another_flush_took() {
             for_good,
         });
         let mgr = PlatformWalletManager::new(
-            Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk")),
+            Arc::new(dash_sdk::Sdk::new_mock()),
             Arc::clone(&persister),
             Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
         );
@@ -172,7 +157,7 @@ async fn should_not_publish_over_a_backfill_record_another_flush_took() {
                 )
                 .of(wallet_id),
             )
-            .expect("set once");
+            .unwrap();
 
         // Coverage the wallet about to be published does not hold was
         // dropped, so the host's record is replaced and flushed.
@@ -187,11 +172,9 @@ async fn should_not_publish_over_a_backfill_record_another_flush_took() {
         );
 
         match settled {
-            Err(PlatformWalletError::PersisterFlush(error)) => assert_eq!(
-                error.is_transient(),
-                !for_good,
-                "to be tried again only when the record is still buffered"
-            ),
+            Err(PlatformWalletError::PersisterFlush(error)) => {
+                assert_eq!(error.is_transient(), !for_good)
+            }
             other => panic!("the wallet is not published, got {other:?}"),
         }
     }
@@ -200,7 +183,7 @@ async fn should_not_publish_over_a_backfill_record_another_flush_took() {
 #[tokio::test]
 async fn should_release_registered_wallet_and_runtime_when_manager_drops() {
     let (manager, id) = test_platform_wallet_manager().await;
-    let wallet = Arc::downgrade(&manager.get_wallet(&id).await.expect("registered wallet"));
+    let wallet = Arc::downgrade(&manager.registered_wallet(&id).await);
     let runtime = Arc::downgrade(&manager.spv_arc());
     drop(manager);
     assert!(wallet.upgrade().is_none());
@@ -210,7 +193,7 @@ async fn should_release_registered_wallet_and_runtime_when_manager_drops() {
 #[tokio::test]
 async fn should_deliver_balance_and_spends_to_a_wallet_outliving_its_manager() {
     let (manager, id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&id).await.expect("registered wallet");
+    let wallet = manager.registered_wallet(&id).await;
     let events = Arc::clone(&manager.event_manager);
     let directory = Arc::downgrade(&manager.wallets);
     let (transaction, _) = p2pkh_spend_tx();
@@ -227,13 +210,6 @@ async fn should_deliver_balance_and_spends_to_a_wallet_outliving_its_manager() {
     assert_eq!(wallet.balance().confirmed(), 0);
 }
 
-/// The constructor must register [`SpendObservationHandler`] on the event
-/// fan-out, over the LIVE wallets map: a spend-bearing wallet event
-/// dispatched through the manager's
-/// own `event_manager` must release a registered wallet's in-broadcast
-/// fence. Dropping the handler from the constructor's handler list — the
-/// accidental-omission regression this pins — fails the final assertion,
-/// because nothing else on the fan-out calls `observe_spent`.
 #[tokio::test]
 async fn constructor_wires_spend_observation_into_the_event_fanout() {
     let mgr = make_manager();
@@ -250,7 +226,7 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
         Arc::new(PlatformEventManager::new(Vec::new())),
     ));
     let wallet = Arc::new(PlatformWallet::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk")),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         wallet_id,
         wallet_manager,
         Arc::clone(&generation),
@@ -273,7 +249,7 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
         lock_time: 0,
         input: vec![dashcore::TxIn {
             previous_output: dashcore::OutPoint {
-                txid: dashcore::Txid::from_slice(&[9u8; 32]).expect("txid"),
+                txid: dashcore::Txid::from_slice(&[9u8; 32]).unwrap(),
                 vout: 0,
             },
             script_sig: dashcore::ScriptBuf::new(),
@@ -284,30 +260,16 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
         special_transaction_payload: None,
     };
     generation.pin_in_broadcast(&tx).settle_pending_spend();
-    assert!(
-        generation.in_broadcast_conflict(&tx).is_some(),
-        "the settled pin must leave the pending-spend fence up"
-    );
+    assert!(generation.in_broadcast_conflict(&tx).is_some());
 
     // The spend event, dispatched through the manager's OWN fan-out — not
     // a hand-built handler — so the assertion covers registration itself.
     mgr.event_manager
         .on_wallet_event(&observed_spend_event(wallet_id, &tx));
 
-    assert!(
-        generation.in_broadcast_conflict(&tx).is_none(),
-        "a spend event through the manager's event fan-out must release \
-         the registered wallet's fence — is SpendObservationHandler still \
-         in the constructor's handler list?"
-    );
+    assert!(generation.in_broadcast_conflict(&tx).is_none());
 }
 
-/// `shutdown()` joins every started coordinator through the shared
-/// [`ThreadRegistry`], reports each as cleanly joined, and is
-/// idempotent — a second call finds nothing running and still reports
-/// clean. This is the barrier the previous discard-the-handle `start`
-/// could not give: proof the loop OS threads have terminated before the
-/// host drops the runtime.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn shutdown_joins_started_coordinators_and_is_idempotent() {
     let mgr = make_manager();
@@ -354,14 +316,6 @@ async fn shutdown_joins_started_coordinators_and_is_idempotent() {
     assert!(again.all_clean(), "idempotent shutdown: {again:?}");
 }
 
-/// A joined `shutdown()` is the lossless drain: it keeps the manager — and
-/// with it the persister — alive while the adapter finishes, so no
-/// watermark buffered on the lossless channel is lost. A dirty `Drop`
-/// promises nothing of the sort; see this type's `Drop` rustdoc.
-///
-/// Drives the real manager and keeps NO strong `Arc<P>`: the outcome is
-/// read from state that outlives the persister, so no reference the test
-/// itself holds open can keep the drain's target alive for it.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
     use key_wallet::mnemonic::Mnemonic;
@@ -377,7 +331,7 @@ async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
     let persister = Arc::new(WatermarkPersister {
         highest_synced_height: Arc::clone(&highest_synced_height),
     });
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = PlatformWalletManager::new(
         sdk,
         persister,
@@ -386,9 +340,7 @@ async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
 
     // `Some(0)` skips the SPV-tip birth-height lookup, so nothing here
     // touches the network.
-    let seed = Mnemonic::from_phrase(TEST_MNEMONIC)
-        .expect("valid test mnemonic")
-        .to_seed("");
+    let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
     let wallet_id = manager
         .create_wallet_from_seed_bytes(
             key_wallet::Network::Testnet,
@@ -397,7 +349,7 @@ async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
             Some(0),
         )
         .await
-        .expect("register the test wallet")
+        .unwrap()
         .wallet_id();
 
     // The upstream manager is the only producer on the lossless channel;
@@ -417,19 +369,10 @@ async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
     );
     assert_eq!(
         highest_synced_height.load(std::sync::atomic::Ordering::SeqCst),
-        TIP,
-        "a joined shutdown must commit every watermark the manager emitted"
+        TIP
     );
 }
 
-/// `reset_platform_address_sync_state` must fail closed when the
-/// in-flight pass does not drain: resetting watermarks and balances
-/// under a live pass would let that pass's tail re-persist the state
-/// the reset just cleared.
-///
-/// It must also leave no lifecycle latch stuck on the failure path —
-/// the registry's clearing latch is released by its guard's `Drop`, so
-/// a later retry (or a normal `start`) is not permanently barred.
 #[tokio::test(start_paused = true)]
 async fn reset_platform_address_state_fails_closed_on_a_wedged_pass() {
     let mgr = make_manager();
@@ -445,31 +388,15 @@ async fn reset_platform_address_state_fails_closed_on_a_wedged_pass() {
     .await
     .expect("the reset must be bounded by the drain budget, not hang")
     .expect_err("a wedged pass must abort the reset");
-    assert!(
-        matches!(
-            error,
-            crate::error::PlatformWalletError::ShutdownIncomplete(_)
-        ),
+    std::assert_matches!(
+        error,
+        crate::error::PlatformWalletError::ShutdownIncomplete(_),
         "expected ShutdownIncomplete so the FFI surfaces the typed code, got {error:?}"
     );
 
-    assert!(
-        !mgr.registry.is_clearing(WalletWorker::PlatformAddressSync),
-        "the clearing latch must be released on the failure path"
-    );
+    assert!(!mgr.registry.is_clearing(WalletWorker::PlatformAddressSync));
 }
 
-/// A concurrent holder's drop must NOT reopen admission while another
-/// drain is still in flight.
-///
-/// RED against the close-then-hold-at-the-end gate: drain B closed the
-/// gate but only became a *holder* after its final `is_syncing`
-/// observation, so holder A dropping in that window stored
-/// `closed = false` — a direct `sync_now` could then claim the slot,
-/// pass the gate check, and run a full pass that B's caller (a
-/// clear/reset about to wipe state) believed was impossible. With the
-/// hold taken at drain entry, the gate is closed continuously from
-/// B's first instruction to its guard's drop.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn concurrent_drain_keeps_gate_closed_across_another_holders_drop() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -480,7 +407,7 @@ async fn concurrent_drain_keeps_gate_closed_across_another_holders_drop() {
     // Holder A: a completed drain (idle coordinator) holding its guard.
     let guard_a = drain_pass(&gate, &is_syncing, || {}, Duration::from_secs(1))
         .await
-        .expect("idle drain must succeed");
+        .unwrap();
 
     // Drain B: in flight against a wedged pass, parked in its poll
     // loop. The guard cannot cross the task boundary (it borrows the
@@ -504,10 +431,7 @@ async fn concurrent_drain_keeps_gate_closed_across_another_holders_drop() {
     // A finishes its mutation and drops. The gate must STAY closed:
     // B's drain is still deciding whether the pass has drained.
     drop(guard_a);
-    assert!(
-        gate.is_closed(),
-        "a holder's drop must not reopen admission while a drain is in flight"
-    );
+    assert!(gate.is_closed());
 
     // Release the wedge; B's drain completes and its guard keeps the
     // gate closed until B's caller is done mutating.
@@ -515,21 +439,18 @@ async fn concurrent_drain_keeps_gate_closed_across_another_holders_drop() {
     let b_drained = tokio::time::timeout(Duration::from_secs(2), b_drained_rx)
         .await
         .expect("drain B must complete once the pass drains")
-        .expect("channel");
-    assert!(b_drained, "drain B must succeed");
+        .unwrap();
+    assert!(b_drained);
     assert!(gate.is_closed());
 
-    b_release_tx.send(()).expect("drive B's guard drop");
+    b_release_tx.send(()).unwrap();
     tokio::time::timeout(Duration::from_secs(2), b)
         .await
-        .expect("B must finish")
-        .expect("join");
-    assert!(!gate.is_closed(), "last hold gone — admission restored");
+        .unwrap()
+        .unwrap();
+    assert!(!gate.is_closed());
 }
 
-/// The timeout latch composes with the entry-hold: a timed-out drain
-/// leaves the gate closed even though its own hold is gone, and only
-/// a later successful drain clears the latch.
 #[tokio::test(start_paused = true)]
 async fn timed_out_drain_latches_gate_closed_until_a_successful_drain() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -540,10 +461,9 @@ async fn timed_out_drain_latches_gate_closed_until_a_successful_drain() {
     assert!(
         drain_pass(&gate, &is_syncing, || {}, Duration::from_millis(50))
             .await
-            .is_none(),
-        "a wedged pass must time the drain out"
+            .is_none()
     );
-    assert!(gate.is_closed(), "timed-out drain leaves the gate latched");
+    assert!(gate.is_closed());
 
     // The wedge clears; the next drain succeeds, clears the latch, and
     // its guard's drop restores admission.
@@ -553,13 +473,9 @@ async fn timed_out_drain_latches_gate_closed_until_a_successful_drain() {
         .expect("drain must succeed once the pass drained");
     assert!(gate.is_closed());
     drop(guard);
-    assert!(!gate.is_closed(), "successful drain clears the latch");
+    assert!(!gate.is_closed());
 }
 
-/// `reopen_if_drained` is what a loop (re)start uses to clear a
-/// timeout latch: it must keep the gate closed while the wedged pass
-/// still holds `is_syncing`, clear the latch once that pass is gone,
-/// and never override a live hold or the seal.
 #[tokio::test(start_paused = true)]
 async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after() {
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -570,22 +486,18 @@ async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after(
     assert!(
         drain_pass(&gate, &is_syncing, || {}, Duration::from_millis(50))
             .await
-            .is_none(),
-        "a wedged pass must time the drain out"
+            .is_none()
     );
-    assert!(gate.is_closed(), "timed-out drain leaves the gate latched");
+    assert!(gate.is_closed());
 
     // The wedged pass is still running: the latch must hold.
-    assert!(
-        !gate.reopen_if_drained(&is_syncing),
-        "latch must survive while the wedged pass holds is_syncing"
-    );
+    assert!(!gate.reopen_if_drained(&is_syncing));
     assert!(gate.is_closed());
 
     // The wedged pass finished: a restart may clear the latch itself.
     is_syncing.store(false, Ordering::Release);
     assert!(gate.reopen_if_drained(&is_syncing));
-    assert!(!gate.is_closed(), "cleared latch reopens admission");
+    assert!(!gate.is_closed());
 
     // Idempotent on an open gate.
     assert!(gate.reopen_if_drained(&is_syncing));
@@ -596,28 +508,21 @@ async fn reopen_if_drained_keeps_latch_while_pass_in_flight_and_clears_it_after(
     assert!(
         drain_pass(&gate, &is_syncing, || {}, Duration::from_millis(50))
             .await
-            .is_none(),
-        "a wedged pass must time the drain out"
+            .is_none()
     );
     is_syncing.store(false, Ordering::Release);
     let hold = gate.hold();
-    assert!(gate.reopen_if_drained(&is_syncing), "latch is cleared");
-    assert!(gate.is_closed(), "but the live hold keeps the gate closed");
+    assert!(gate.reopen_if_drained(&is_syncing));
+    assert!(gate.is_closed());
     drop(hold);
     assert!(!gate.is_closed());
 
     // The seal wins over everything.
     gate.seal();
     assert!(gate.reopen_if_drained(&is_syncing));
-    assert!(gate.is_closed(), "a sealed gate never reopens");
+    assert!(gate.is_closed());
 }
 
-/// `SyncSlotGuard` must clear the `is_syncing` slot on panic unwind,
-/// not just on normal fall-through. Without this, a pass that panics
-/// leaves the flag latched and every subsequent `quiesce()` drain
-/// burns its full budget before reporting non-clean — turning one
-/// panicked pass into a permanently wedged (slow, never-clean)
-/// teardown.
 #[test]
 fn sync_slot_guard_clears_flag_on_panic_unwind() {
     let flag = std::sync::atomic::AtomicBool::new(true);
@@ -625,29 +530,10 @@ fn sync_slot_guard_clears_flag_on_panic_unwind() {
         let _slot = SyncSlotGuard(&flag);
         panic!("pass body panicked");
     }));
-    assert!(result.is_err(), "the pass body must have panicked");
-    assert!(
-        !flag.load(std::sync::atomic::Ordering::Acquire),
-        "guard must clear the slot during unwind"
-    );
+    assert!(result.is_err());
+    assert!(!flag.load(std::sync::atomic::Ordering::Acquire));
 }
 
-/// A balance snapshot delivered while a lifecycle write to the
-/// `wallets` map is in flight must still land in the wallet's
-/// lock-free balance atomics. The event bus neither retries nor
-/// coalesces, so a snapshot dropped here is gone for good: the
-/// wallet keeps displaying the superseded totals until some later
-/// event happens to carry a fresh balance, and nothing guarantees
-/// one arrives.
-///
-/// When the map was a `tokio::sync::RwLock` and the handler used
-/// `try_read()`, this exact delivery-under-contention scenario
-/// dropped the snapshot (the pre-fix form of this test held
-/// `wallets.write()` across the delivery and failed). With the map
-/// an `ArcSwap`, the closest reachable window is a lifecycle writer
-/// parked mid-`rcu`; the handler's `load()` must observe a committed
-/// map and apply the balance immediately, before that writer
-/// completes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn balance_snapshot_survives_wallets_map_write_contention() {
     use std::collections::BTreeMap;
@@ -656,10 +542,7 @@ async fn balance_snapshot_survives_wallets_map_write_contention() {
     use key_wallet::wallet::balance::WalletCoreBalance;
 
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager
-        .get_wallet(&wallet_id)
-        .await
-        .expect("fixture wallet is registered");
+    let wallet = manager.registered_wallet(&wallet_id).await;
 
     // The production unit under test, holding the same map the
     // manager registers at construction.
@@ -708,15 +591,10 @@ async fn balance_snapshot_survives_wallets_map_write_contention() {
     });
 
     // Observable immediately — before the lifecycle writer commits.
-    assert_eq!(
-        wallet.balance().confirmed(),
-        corrected.confirmed(),
-        "the balance snapshot was dropped: a lifecycle write to the wallets map \
-         was in flight during delivery, and the bus will not re-deliver it"
-    );
+    assert_eq!(wallet.balance().confirmed(), corrected.confirmed());
 
-    release_tx.send(()).expect("writer still parked");
-    writer.join().expect("writer thread completes");
+    release_tx.send(()).unwrap();
+    writer.join().unwrap();
 }
 
 /// How long a test gives a Clear to be refused. A refusal takes no wait
@@ -724,27 +602,22 @@ async fn balance_snapshot_survives_wallets_map_write_contention() {
 #[cfg(feature = "shielded")]
 const REFUSAL_WAIT: Duration = Duration::from_secs(10);
 
-/// A Clear requested while a shielded operation is admitted is refused
-/// before the manager does anything: the sync loop it would have stopped
-/// keeps running and the commitment tree keeps its leaves. Once the
-/// operation has returned the Clear goes through, stopping the loop and
-/// emptying the tree as before.
 #[cfg(feature = "shielded")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operation_is_admitted() {
     let manager = make_manager();
-    let dir = tempfile::tempdir().expect("a directory");
+    let dir = tempfile::tempdir().unwrap();
     manager
         .configure_shielded(dir.path().join("tree.sqlite"))
         .await
-        .expect("configured");
-    let coordinator = manager.shielded_coordinator().await.expect("coordinator");
+        .unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
     coordinator
         .store()
         .write()
         .await
         .append_commitment(&[7u8; 32], true)
-        .expect("a leaf");
+        .unwrap();
     // No wallet is registered, so the loop's passes have nothing to scan.
     manager.shielded_sync_arc().start();
     assert!(manager.shielded_sync().is_running());
@@ -755,43 +628,22 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
     let refused = tokio::time::timeout(REFUSAL_WAIT, manager.clear_shielded())
         .await
         .expect("a refused Clear returns without waiting for the operation");
-    assert!(
-        matches!(
-            refused,
-            Err(PlatformWalletError::ShieldedOperationInProgress)
-        ),
-        "{refused:?}"
+    std::assert_matches!(
+        refused,
+        Err(PlatformWalletError::ShieldedOperationInProgress)
     );
-    assert!(
-        manager.shielded_sync().is_running(),
-        "a refused Clear does not stop the sync loop"
-    );
-    assert_eq!(
-        coordinator.store().read().await.tree_size().expect("size"),
-        1,
-        "a refused Clear resets nothing"
-    );
+    assert!(manager.shielded_sync().is_running());
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
 
     drop(operation);
     manager
         .clear_shielded()
         .await
         .expect("clear succeeds once the operation has returned");
-    assert!(
-        !manager.shielded_sync().is_running(),
-        "the Clear that went through stopped the sync loop"
-    );
-    assert_eq!(
-        coordinator.store().read().await.tree_size().expect("size"),
-        0
-    );
+    assert!(!manager.shielded_sync().is_running());
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
 }
 
-/// A dirty drop CANCELS the wallet-event adapter; it must never `abort` it.
-/// An aborted task dies at whatever await it is parked on, taking with it
-/// the events it had already pulled off the lossless channel — the loss the
-/// channel exists to rule out. The parked sentinel below stands in for an
-/// adapter mid-batch: it can only finish if the drop left it running.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_the_manager_does_not_abort_the_adapter_task() {
     let manager = make_manager();

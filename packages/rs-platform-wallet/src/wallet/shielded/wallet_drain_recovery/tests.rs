@@ -72,11 +72,7 @@ fn should_offer_a_resume_only_for_a_pending_report_that_named_an_asset_lock() {
 #[test]
 fn should_report_not_sent_as_pending_only_while_a_host_call_is_active() {
     for state in STATES {
-        assert_eq!(
-            wallet_drain_status_during_host_call(state, false),
-            state,
-            "no call active: the wallet's answer stands"
-        );
+        assert_eq!(wallet_drain_status_during_host_call(state, false), state);
         assert_eq!(
             wallet_drain_status_during_host_call(state, true),
             if state == AssetLockOperationState::NotSent {

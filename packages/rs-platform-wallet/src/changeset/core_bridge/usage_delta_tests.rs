@@ -22,7 +22,7 @@ fn bip44_account_0() -> AccountType {
 fn in_block(height: u32) -> TransactionContext {
     TransactionContext::InBlock(BlockInfo::new(
         height,
-        BlockHash::from_slice(&[1u8; 32]).expect("valid block hash"),
+        BlockHash::from_slice(&[1u8; 32]).unwrap(),
         1_234_567_890,
     ))
 }
@@ -35,7 +35,7 @@ fn foreign_script() -> ScriptBuf {
         0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16,
         0xf8, 0x17, 0x98,
     ];
-    let pubkey = dashcore::PublicKey::from_slice(&TEST_PUBKEY_G).expect("generator point is valid");
+    let pubkey = dashcore::PublicKey::from_slice(&TEST_PUBKEY_G).unwrap();
     dashcore::Address::p2pkh(&pubkey, key_wallet::Network::Testnet).script_pubkey()
 }
 
@@ -57,9 +57,6 @@ fn spend_to(previous_output: OutPoint, script_pubkey: ScriptBuf, value: u64) -> 
     }
 }
 
-/// An output paying a monitored BIP44 receive address must surface
-/// as a marked-used entry (External pool, index 0, `used == true`)
-/// and advance the account's external highest-used watermark to 0.
 #[tokio::test]
 async fn receive_output_marks_address_used_and_advances_highest_used() {
     let TestWalletContext {
@@ -70,14 +67,14 @@ async fn receive_output_marks_address_used_and_advances_highest_used() {
     } = TestWalletContext::new_random();
 
     let funding_outpoint = OutPoint {
-        txid: Txid::from_slice(&[2u8; 32]).expect("valid txid"),
+        txid: Txid::from_slice(&[2u8; 32]).unwrap(),
         vout: 0,
     };
     let tx = spend_to(funding_outpoint, receive_address.script_pubkey(), 75_000);
     let result = managed_wallet
         .check_core_transaction(&tx, in_block(100_000), &mut wallet, true, true)
         .await;
-    assert!(result.is_relevant, "fixture tx must match the wallet");
+    assert!(result.is_relevant);
 
     let records: Vec<&TransactionRecord> = result.new_records.iter().collect();
     let (marked, highest) = collect_usage_deltas_from_accounts(&managed_wallet.accounts, &records);
@@ -89,7 +86,7 @@ async fn receive_output_marks_address_used_and_advances_highest_used() {
     assert_eq!(entry.account_type, bip44_account_0());
     assert_eq!(entry.pool_type, AddressPoolType::External);
     assert_eq!(entry.info.index, 0);
-    assert!(matches!(entry.info.state, AddressState::Used));
+    std::assert_matches!(entry.info.state, AddressState::Used);
 
     let watermarks = highest
         .get(&bip44_account_0())
@@ -97,11 +94,6 @@ async fn receive_output_marks_address_used_and_advances_highest_used() {
     assert_eq!(watermarks.external, Some(0));
 }
 
-/// Spending a wallet-owned UTXO removes it from the live account
-/// BEFORE the wallet event fires, so the replayed
-/// `check_transaction` can no longer see the input match. The
-/// spent address must still be captured — via the record's
-/// `input_details`, which key-wallet populates pre-removal.
 #[tokio::test]
 async fn spent_input_address_is_captured_after_utxo_removal() {
     let TestWalletContext {
@@ -113,7 +105,7 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
 
     // Fund the wallet at the receive address...
     let funding_outpoint = OutPoint {
-        txid: Txid::from_slice(&[2u8; 32]).expect("valid txid"),
+        txid: Txid::from_slice(&[2u8; 32]).unwrap(),
         vout: 0,
     };
     let fund_tx = spend_to(funding_outpoint, receive_address.script_pubkey(), 75_000);
@@ -136,7 +128,7 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
     let spend_result = managed_wallet
         .check_core_transaction(&spend_tx, in_block(100_001), &mut wallet, true, true)
         .await;
-    assert!(spend_result.is_relevant, "spend of our UTXO must match");
+    assert!(spend_result.is_relevant);
 
     // Derive usage deltas from the SPEND records only — the
     // funding record is deliberately excluded, so the only path to
@@ -146,7 +138,7 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
         .iter()
         .chain(spend_result.updated_records.iter())
         .collect();
-    assert!(!records.is_empty(), "spend must produce a record");
+    assert!(!records.is_empty());
     let (marked, highest) = collect_usage_deltas_from_accounts(&managed_wallet.accounts, &records);
 
     let entry = marked
@@ -154,15 +146,12 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
         .find(|d| d.info.address == receive_address)
         .expect("spent-input address must be in the marked-used delta");
     assert_eq!(entry.pool_type, AddressPoolType::External);
-    assert!(matches!(entry.info.state, AddressState::Used));
+    std::assert_matches!(entry.info.state, AddressState::Used);
     // The foreign output must NOT resolve to any pool.
-    assert!(
-        marked.iter().all(|d| d.info.address != {
-            dashcore::Address::from_script(&foreign_script(), key_wallet::Network::Testnet)
-                .expect("foreign script is a valid P2PKH")
-        }),
-        "counterparty addresses must drop out at pool resolution"
-    );
+    assert!(marked.iter().all(|d| d.info.address != {
+        dashcore::Address::from_script(&foreign_script(), key_wallet::Network::Testnet)
+            .expect("foreign script is a valid P2PKH")
+    }));
     assert_eq!(
         highest
             .get(&bip44_account_0())
@@ -172,12 +161,6 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
     );
 }
 
-/// `derive_spent_utxos`' script reconstruction must hold on the real
-/// funding-then-spend path, not just on a hand-built `InputDetail`:
-/// fund a receive address via `check_core_transaction`, spend that
-/// UTXO, and check the derived spent UTXO's script against the
-/// *original funding output's* script — the one `InputDetail.address`
-/// was independently derived from via `Address::from_script`.
 #[tokio::test]
 async fn spent_utxo_script_matches_the_real_funding_output() {
     let TestWalletContext {
@@ -189,7 +172,7 @@ async fn spent_utxo_script_matches_the_real_funding_output() {
     let funding_script = receive_address.script_pubkey();
 
     let funding_outpoint = OutPoint {
-        txid: Txid::from_slice(&[2u8; 32]).expect("valid txid"),
+        txid: Txid::from_slice(&[2u8; 32]).unwrap(),
         vout: 0,
     };
     let fund_tx = spend_to(funding_outpoint, funding_script.clone(), 75_000);
@@ -206,7 +189,7 @@ async fn spent_utxo_script_matches_the_real_funding_output() {
     let spend_result = managed_wallet
         .check_core_transaction(&spend_tx, in_block(100_001), &mut wallet, true, true)
         .await;
-    assert!(spend_result.is_relevant, "spend of our UTXO must match");
+    assert!(spend_result.is_relevant);
 
     let record = spend_result
         .new_records
@@ -220,9 +203,5 @@ async fn spent_utxo_script_matches_the_real_funding_output() {
         .iter()
         .find(|u| u.outpoint == spent_outpoint)
         .expect("derived spent UTXOs must include the funding outpoint");
-    assert_eq!(
-        spent_utxo.txout.script_pubkey, funding_script,
-        "the derived script must match the real funding output's script, \
-         not just round-trip through the address"
-    );
+    assert_eq!(spent_utxo.txout.script_pubkey, funding_script);
 }

@@ -790,12 +790,6 @@ mod tests {
         );
     }
 
-    /// `min_input_amount()` must return the constant from the wallet's own
-    /// SDK-resolved `PlatformVersion`, i.e. exactly
-    /// `version.dpp.state_transitions.address_funds.min_input_amount` — the
-    /// same floor the auto-selectors use to drop dust. Pins the getter to
-    /// the version's value rather than a hardcoded literal, so the UI gate
-    /// stays version-locked.
     #[test]
     fn min_input_amount_matches_sdk_version_constant() {
         let wallet = build_test_wallet();
@@ -810,12 +804,6 @@ mod tests {
         assert_eq!(wallet.min_input_amount(), expected);
     }
 
-    /// `min_output_amount()` must likewise return the constant from the
-    /// wallet's own SDK-resolved `PlatformVersion`, i.e. exactly
-    /// `version.dpp.state_transitions.address_funds.min_output_amount` — the
-    /// per-output floor DPP enforces on address-funds transitions. Pins the
-    /// getter to the version's value rather than a hardcoded literal so the
-    /// transfer UI gate stays version-locked.
     #[test]
     fn min_output_amount_matches_sdk_version_constant() {
         let wallet = build_test_wallet();

@@ -35,15 +35,15 @@ fn merge_preserves_omitted_sections_and_adds_supplied_document() {
         None,
         None,
     )
-    .expect("merge");
+    .unwrap();
 
     // Version bumped.
     assert_eq!(merged["version"], json!(2));
 
     // New document type added; existing one preserved (not dropped).
     let docs = merged["documentSchemas"].as_object().unwrap();
-    assert!(docs.contains_key("note"), "existing doc type preserved");
-    assert!(docs.contains_key("comment"), "new doc type added");
+    assert!(docs.contains_key("note"));
+    assert!(docs.contains_key("comment"));
     assert_eq!(docs.len(), 2);
 
     // Omitted sections kept verbatim from the fetched contract.
@@ -72,10 +72,10 @@ fn merge_replaces_existing_document_entry_by_key() {
         None,
         None,
     )
-    .expect("merge");
+    .unwrap();
 
     let docs = merged["documentSchemas"].as_object().unwrap();
-    assert_eq!(docs.len(), 1, "no extra key added");
+    assert_eq!(docs.len(), 1);
     assert_eq!(docs["note"], json!({ "type": "object", "revised": true }));
 }
 
@@ -92,7 +92,7 @@ fn merge_empty_documents_is_a_noop_overlay() {
         None,
         None,
     )
-    .expect("merge");
+    .unwrap();
 
     // Existing document type still present.
     assert!(merged["documentSchemas"]
@@ -101,8 +101,8 @@ fn merge_empty_documents_is_a_noop_overlay() {
         .contains_key("note"));
     // New token slot merged alongside the existing one.
     let tokens = merged["tokens"].as_object().unwrap();
-    assert!(tokens.contains_key("0"), "existing token slot preserved");
-    assert!(tokens.contains_key("1"), "new token slot added");
+    assert!(tokens.contains_key("0"));
+    assert!(tokens.contains_key("1"));
 }
 
 #[test]
@@ -119,7 +119,7 @@ fn merge_overrides_keywords_description_and_config_only_when_supplied() {
         // inherit the base contract's on-chain version.
         Some(json!({ "canBeDeleted": true })),
     )
-    .expect("merge");
+    .unwrap();
 
     assert_eq!(merged["keywords"], json!(["gamma"]));
     assert_eq!(merged["description"], json!("new description"));
@@ -143,7 +143,7 @@ fn should_report_added_and_changed_entries_of_each_section() {
         None,
         None,
     )
-    .expect("merge");
+    .unwrap();
 
     let preview = DataContractUpdatePreview::between(1, 2, &existing, &updated);
 
@@ -175,7 +175,7 @@ fn should_report_changed_keywords_description_and_config() {
         Some("new description"),
         Some(json!({ "canBeDeleted": true })),
     )
-    .expect("merge");
+    .unwrap();
 
     let preview = DataContractUpdatePreview::between(1, 2, &existing, &updated);
 
@@ -201,7 +201,7 @@ fn should_report_no_changes_when_every_section_is_sent_as_it_is() {
         Some("original description"),
         Some(json!({ "canBeDeleted": false })),
     )
-    .expect("merge");
+    .unwrap();
 
     let preview = DataContractUpdatePreview::between(1, 2, &existing, &updated);
 
@@ -213,15 +213,12 @@ fn should_report_no_changes_when_every_section_is_sent_as_it_is() {
 /// from serialization-format JSON.
 fn build_contract(format: serde_json::Value) -> DataContract {
     let format: DataContractInSerializationFormat =
-        serde_json::from_str(&format.to_string()).expect("format deserializes");
+        serde_json::from_str(&format.to_string()).unwrap();
     let mut errors = vec![];
     DataContract::try_from_platform_versioned(format, true, &mut errors, PlatformVersion::latest())
-        .expect("contract builds")
+        .unwrap()
 }
 
-/// The preview compares the built contracts, so it has to read a section
-/// the update did not touch as unchanged after the merged payload went
-/// through the contract parser and back.
 #[test]
 fn should_report_only_the_supplied_document_type_after_the_contract_is_rebuilt() {
     let platform_version = PlatformVersion::latest();
@@ -243,8 +240,7 @@ fn should_report_only_the_supplied_document_type_after_the_contract_is_rebuilt()
         "description": "original description",
         "config": { "$formatVersion": latest_config_version().to_string() }
     }));
-    let existing_format =
-        contract_format_json(&existing, "existing", platform_version).expect("format");
+    let existing_format = contract_format_json(&existing, "existing", platform_version).unwrap();
 
     let rebuild = |documents: serde_json::Value| {
         let merged = merge_contract_update_payload(
@@ -257,10 +253,9 @@ fn should_report_only_the_supplied_document_type_after_the_contract_is_rebuilt()
             None,
             None,
         )
-        .expect("merge");
+        .unwrap();
         let updated = build_contract(merged);
-        let updated_format =
-            contract_format_json(&updated, "updated", platform_version).expect("format");
+        let updated_format = contract_format_json(&updated, "updated", platform_version).unwrap();
         DataContractUpdatePreview::between(
             existing.version(),
             updated.version(),
@@ -298,7 +293,7 @@ fn should_merge_token_and_group_positions_in_canonical_form() {
         None,
         None,
     )
-    .expect("merge");
+    .unwrap();
 
     let tokens = merged["tokens"].as_object().unwrap();
     assert!(tokens.contains_key("0") && tokens.contains_key("1"));
@@ -412,7 +407,7 @@ async fn should_preview_the_update_of_the_fetched_contract() {
             None,
         )
         .await
-        .expect("preview");
+        .unwrap();
 
     assert_eq!(preview.current_version, contract.version());
     assert_eq!(preview.new_version, contract.version() + 1);
@@ -449,10 +444,6 @@ async fn should_refuse_a_preview_for_an_identity_that_does_not_own_the_contract(
     );
 }
 
-/// Through the public update: the stale review is refused before the
-/// draft is built and before any nonce is read. The mock answers only the
-/// contract fetch, so a nonce request or a broadcast would fail the call
-/// with another error.
 #[tokio::test]
 async fn should_refuse_a_stale_reviewed_version_through_the_public_update() {
     use super::super::signing_key::tests::available;
@@ -605,8 +596,6 @@ fn should_count_a_reordering_of_an_objects_members_as_a_change() {
     assert!(section_changes(&existing, &existing.clone(), "documentSchemas").is_empty());
 }
 
-/// Through the public preview, against a contract whose configuration
-/// appoints two moderators: the update keeps one and appoints another.
 #[tokio::test]
 async fn should_report_moderator_appointments_through_the_public_preview() {
     let platform_version = PlatformVersion::latest();
@@ -662,7 +651,7 @@ async fn should_report_moderator_appointments_through_the_public_preview() {
             Some(&config),
         )
         .await
-        .expect("preview");
+        .unwrap();
 
     assert_eq!(preview.moderators_added, vec![base58(granted)]);
     assert_eq!(preview.moderators_removed, vec![base58(revoked)]);
@@ -684,11 +673,10 @@ fn latest_config_version() -> u16 {
 #[test]
 fn build_config_object_none_emits_protocol_version_tag() {
     let version = latest_config_version();
-    let obj = build_config_object(None, version).expect("None config builds");
+    let obj = build_config_object(None, version).unwrap();
     assert_eq!(
         obj.get("$formatVersion"),
-        Some(&serde_json::Value::String(version.to_string())),
-        "absent config must still carry the protocol-required version tag"
+        Some(&serde_json::Value::String(version.to_string()))
     );
     // Nothing else should have been invented.
     assert_eq!(obj.len(), 1);
@@ -697,7 +685,7 @@ fn build_config_object_none_emits_protocol_version_tag() {
 #[test]
 fn build_config_object_empty_string_behaves_like_none() {
     let version = latest_config_version();
-    let obj = build_config_object(Some(""), version).expect("empty config builds");
+    let obj = build_config_object(Some(""), version).unwrap();
     assert_eq!(
         obj.get("$formatVersion"),
         Some(&serde_json::Value::String(version.to_string()))
@@ -708,13 +696,11 @@ fn build_config_object_empty_string_behaves_like_none() {
 #[test]
 fn build_config_object_flags_object_preserves_caller_fields() {
     let version = latest_config_version();
-    let obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), version)
-        .expect("flags-only config builds");
+    let obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), version).unwrap();
     // Caller field preserved verbatim ...
     assert_eq!(
         obj.get("canBeDeleted"),
-        Some(&serde_json::Value::Bool(true)),
-        "caller-supplied config flags must be preserved"
+        Some(&serde_json::Value::Bool(true))
     );
     // ... alongside the protocol-required version tag.
     assert_eq!(
@@ -729,12 +715,10 @@ fn build_config_object_overwrites_caller_supplied_format_version() {
     // a caller-set wire-level tag is replaced with the protocol's
     // required version so the emitted config is always acceptable.
     let version = latest_config_version();
-    let obj = build_config_object(Some(r#"{"$formatVersion":"0"}"#), version)
-        .expect("config with caller tag builds");
+    let obj = build_config_object(Some(r#"{"$formatVersion":"0"}"#), version).unwrap();
     assert_eq!(
         obj.get("$formatVersion"),
-        Some(&serde_json::Value::String(version.to_string())),
-        "caller-supplied $formatVersion must be overwritten with the protocol version"
+        Some(&serde_json::Value::String(version.to_string()))
     );
 }
 
@@ -744,30 +728,20 @@ fn build_config_object_rejects_non_object_json() {
     for bad in [r#"[]"#, r#""x""#, r#"5"#] {
         let err = build_config_object(Some(bad), version)
             .expect_err("non-object config_json must be rejected");
-        assert!(
-            matches!(err, PlatformWalletError::InvalidIdentityData(_)),
+        std::assert_matches!(
+            err,
+            PlatformWalletError::InvalidIdentityData(_),
             "expected InvalidIdentityData for {bad:?}, got {err:?}"
         );
     }
 }
 
-/// Round-trip: the bytes the helper feeds into the contract format
-/// must actually validate as a `DataContract` at the latest protocol
-/// version — this is the assertion that would have caught the original
-/// hardcoded-"0" v12 rejection at unit-test time.
-///
-/// A document type is included because `full_validation` rejects a
-/// contract carrying neither document schemas nor tokens
-/// (`DocumentTypesAreMissingError`); the config block is still the
-/// subject under test — its version tag is what makes (or breaks)
-/// validation at v12.
 #[test]
 fn build_config_object_output_validates_at_latest_version() {
     let platform_version = PlatformVersion::latest();
     let version = latest_config_version();
 
-    let config_obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), version)
-        .expect("flags-only config builds");
+    let config_obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), version).unwrap();
 
     // Minimal serialization-format payload: one trivial document type
     // plus the assembled config block under test.
@@ -806,10 +780,8 @@ fn build_config_object_output_validates_at_latest_version() {
     );
     format_value.insert("config".to_string(), serde_json::Value::Object(config_obj));
 
-    let serialized = serde_json::to_string(&serde_json::Value::Object(format_value))
-        .expect("format value serializes");
-    let format: DataContractInSerializationFormat =
-        serde_json::from_str(&serialized).expect("format deserializes");
+    let serialized = serde_json::to_string(&serde_json::Value::Object(format_value)).unwrap();
+    let format: DataContractInSerializationFormat = serde_json::from_str(&serialized).unwrap();
 
     let mut errors = vec![];
     let contract =

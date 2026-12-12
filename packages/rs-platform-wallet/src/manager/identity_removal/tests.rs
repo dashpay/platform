@@ -23,17 +23,17 @@ async fn should_remove_a_managed_identity_and_report_an_unmanaged_one() {
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         info.identity_manager
             .add_identity(identity(1), 0, wallet_id, &persister)
-            .expect("add identity");
+            .unwrap();
     }
     let id = Identifier::from([1u8; 32]);
 
     assert!(manager.remove_identity_from_device(&id).await.unwrap());
     {
         let wm = manager.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).expect("wallet info");
+        let info = wm.get_wallet_info(&wallet_id).unwrap();
         assert!(info.identity_manager.identity(&id).is_none());
     }
     // Removing again, or an identity no wallet holds, changes nothing.
@@ -69,24 +69,24 @@ async fn should_refuse_and_keep_an_identity_whose_private_payments_are_held() {
     let id = Identifier::from([1u8; 32]);
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         info.identity_manager
             .add_identity(identity(1), 0, wallet_id, &persister)
-            .expect("add identity");
+            .unwrap();
         info.identity_manager
             .managed_identity_mut(&id)
-            .expect("managed identity")
+            .unwrap()
             .hold_for_retained_private_payment_marker();
     }
 
     let refusal = manager.remove_identity_from_device(&id).await;
 
-    assert!(matches!(
+    std::assert_matches!(
         refusal,
         Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
-    ));
+    );
     let wm = manager.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet_id).expect("wallet info");
+    let info = wm.get_wallet_info(&wallet_id).unwrap();
     assert!(info.identity_manager.identity(&id).is_some());
 }
 
@@ -97,10 +97,10 @@ async fn should_refuse_and_keep_an_identity_whose_wallet_has_no_published_handle
     let id = Identifier::from([1u8; 32]);
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         info.identity_manager
             .add_identity(identity(1), 0, wallet_id, &persister)
-            .expect("add identity");
+            .unwrap();
     }
     // The wallet is registered in `wallet_manager` but not published, as
     // while it loads (or after a same-id replacement dropped its handle).
@@ -110,12 +110,9 @@ async fn should_refuse_and_keep_an_identity_whose_wallet_has_no_published_handle
     let refusal = manager.remove_identity_from_device(&id).await;
     manager.wallets.store(published);
 
-    assert!(matches!(
-        refusal,
-        Err(PlatformWalletError::WalletNotFound(_))
-    ));
+    std::assert_matches!(refusal, Err(PlatformWalletError::WalletNotFound(_)));
     let wm = manager.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet_id).expect("wallet info");
+    let info = wm.get_wallet_info(&wallet_id).unwrap();
     assert!(info.identity_manager.identity(&id).is_some());
 }
 
@@ -126,10 +123,10 @@ async fn should_refuse_and_keep_an_identity_whose_published_handle_is_another_ge
     let id = Identifier::from([1u8; 32]);
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         info.identity_manager
             .add_identity(identity(1), 0, wallet_id, &persister)
-            .expect("add identity");
+            .unwrap();
         // The info now belongs to a newer generation than the published
         // handle, as after a same-id replacement.
         info.generation = Arc::new(WalletGeneration::new());
@@ -137,11 +134,8 @@ async fn should_refuse_and_keep_an_identity_whose_published_handle_is_another_ge
 
     let refusal = manager.remove_identity_from_device(&id).await;
 
-    assert!(matches!(
-        refusal,
-        Err(PlatformWalletError::WalletNotFound(_))
-    ));
+    std::assert_matches!(refusal, Err(PlatformWalletError::WalletNotFound(_)));
     let wm = manager.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet_id).expect("wallet info");
+    let info = wm.get_wallet_info(&wallet_id).unwrap();
     assert!(info.identity_manager.identity(&id).is_some());
 }

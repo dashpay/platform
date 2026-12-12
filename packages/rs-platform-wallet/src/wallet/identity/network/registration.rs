@@ -552,42 +552,23 @@ mod tests {
     use crate::error::is_instant_lock_timeout;
     use dashcore::{OutPoint, Txid};
 
-    /// Pins the IS-timeout discriminator: only `FinalityTimeout`
-    /// matches, so the IS→CL fallback arms route exactly the cases
-    /// we expect. Companion to `is_instant_lock_proof_invalid`
-    /// (which discriminates SDK errors at the Platform-rejection
-    /// boundary).
     #[test]
     fn is_instant_lock_timeout_only_matches_finality_timeout() {
         let timeout = PlatformWalletError::FinalityTimeout(OutPoint {
             txid: Txid::from([0u8; 32]),
             vout: 0,
         });
-        assert!(
-            is_instant_lock_timeout(&timeout),
-            "FinalityTimeout must route to IS→CL fallback"
-        );
+        assert!(is_instant_lock_timeout(&timeout));
 
         // Adjacent error shapes that share the asset-lock domain but
         // are NOT timeouts — must NOT trigger the fallback.
         let expired = PlatformWalletError::AssetLockExpired("CL not yet available".to_string());
-        assert!(
-            !is_instant_lock_timeout(&expired),
-            "AssetLockExpired must NOT trigger IS→CL fallback \
-             (the lock is already past the CL grace window)"
-        );
+        assert!(!is_instant_lock_timeout(&expired));
 
         let not_cl = PlatformWalletError::AssetLockNotChainLocked("missing".to_string());
-        assert!(
-            !is_instant_lock_timeout(&not_cl),
-            "AssetLockNotChainLocked must NOT trigger IS→CL fallback"
-        );
+        assert!(!is_instant_lock_timeout(&not_cl));
 
         let wait_err = PlatformWalletError::AssetLockProofWait("not tracked".to_string());
-        assert!(
-            !is_instant_lock_timeout(&wait_err),
-            "AssetLockProofWait must NOT trigger IS→CL fallback \
-             (wallet-state mismatch is a hard failure)"
-        );
+        assert!(!is_instant_lock_timeout(&wait_err));
     }
 }

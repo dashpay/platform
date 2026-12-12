@@ -33,7 +33,7 @@ fn broadcast_shape(provided: AddressNonce, expected: AddressNonce) -> dash_sdk::
 #[test]
 fn extracts_nonce_error_from_protocol_shape() {
     let err = protocol_shape(1, 2);
-    let got = as_address_invalid_nonce(&err).expect("protocol shape must match");
+    let got = as_address_invalid_nonce(&err).unwrap();
     assert_eq!(*got.address(), PlatformAddress::P2pkh(ADDR_BYTES));
     assert_eq!(got.provided_nonce(), 1);
     assert_eq!(got.expected_nonce(), 2);
@@ -42,7 +42,7 @@ fn extracts_nonce_error_from_protocol_shape() {
 #[test]
 fn extracts_nonce_error_from_broadcast_shape() {
     let err = broadcast_shape(5, 6);
-    let got = as_address_invalid_nonce(&err).expect("broadcast shape must match");
+    let got = as_address_invalid_nonce(&err).unwrap();
     assert_eq!(*got.address(), PlatformAddress::P2pkh(ADDR_BYTES));
     assert_eq!(got.provided_nonce(), 5);
     assert_eq!(got.expected_nonce(), 6);
@@ -140,13 +140,11 @@ fn extracts_nonce_error_wrapped_in_no_available_addresses_to_retry() {
     // into it (lockstep with `carries_consensus_rejection`).
     let inner = Box::new(protocol_shape(9, 10));
     let wrapped = dash_sdk::Error::NoAvailableAddressesToRetry(inner);
-    let got = as_address_invalid_nonce(&wrapped).expect("must unwrap the retry envelope");
+    let got = as_address_invalid_nonce(&wrapped).unwrap();
     assert_eq!(got.provided_nonce(), 9);
     assert_eq!(got.expected_nonce(), 10);
 }
 
-/// The tx-height rejection is still recognised when the dapi-client wraps
-/// it in the exhausted-retry envelope.
 #[test]
 fn transaction_height_rejection_is_recognised_through_the_retry_envelope() {
     use dpp::consensus::basic::identity::InvalidAssetLockProofTransactionHeightError;
@@ -161,8 +159,6 @@ fn transaction_height_rejection_is_recognised_through_the_retry_envelope() {
     assert!(!is_instant_lock_proof_invalid(&wrapped));
 }
 
-/// The InstantSend-signature rejection is still recognised when the
-/// dapi-client wraps it in the exhausted-retry envelope.
 #[test]
 fn instant_proof_rejection_is_recognised_through_the_retry_envelope() {
     use dpp::consensus::basic::identity::InvalidInstantAssetLockProofSignatureError;

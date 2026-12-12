@@ -3,8 +3,6 @@ use super::*;
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{ContactChangeSet, PlatformWalletChangeSet, SentContactRequestKey};
 use crate::test_support::noop_persistence;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 use dpp::identity::v0::IdentityV0;
@@ -41,21 +39,11 @@ fn failing_persister() -> WalletPersister {
 }
 
 fn build_test_wallet() -> Wallet {
-    Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::None).expect("test wallet")
+    Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::None).unwrap()
 }
 
 fn empty_info(wallet: &Wallet) -> PlatformWalletInfo {
-    PlatformWalletInfo {
-        core_wallet: ManagedWalletInfo::from_wallet(wallet, 0),
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-    }
+    PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(wallet, 0))
 }
 
 fn test_identity(id_byte: u8) -> Identity {
@@ -89,18 +77,15 @@ fn info_with_established_contact(our: u8, contact: u8) -> (Wallet, PlatformWalle
     let p = noop_persister();
     info.identity_manager
         .add_identity(test_identity(our), 0, [0u8; 32], &p)
-        .expect("add identity");
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+        .unwrap();
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
     // Establish a contact via the state machine.
     managed
         .add_incoming_contact_request(test_request(contact, our, 0), &p)
-        .expect("setup persists");
+        .unwrap();
     managed
         .add_sent_contact_request(test_request(our, contact, 0), &p)
-        .expect("setup persists");
+        .unwrap();
     assert_eq!(managed.dashpay().established_contacts().len(), 1);
     (wallet, info)
 }
@@ -121,7 +106,7 @@ fn info_with_bare_identity(our: u8) -> PlatformWalletInfo {
     let mut info = empty_info(&wallet);
     info.identity_manager
         .add_identity(test_identity(our), 0, [0u8; 32], &noop_persister())
-        .expect("add identity");
+        .unwrap();
     info
 }
 
@@ -129,18 +114,12 @@ fn one_received(sender: u8, recipient: u8, reference: u32) -> BTreeMap<Identifie
     newest_received_per_sender([test_request(sender, recipient, reference)])
 }
 
-/// The control: a persister that takes the write ingests the request and
-/// reports success. Without this the failure tests below would also pass
-/// against a function that always returned `false`.
 #[test]
 fn a_received_ingest_that_persists_reports_success() {
     let our = 1u8;
     let our_id = Identifier::from([our; 32]);
     let mut info = info_with_bare_identity(our);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
 
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
@@ -153,18 +132,11 @@ fn a_received_ingest_that_persists_reports_success() {
         &mut all_requests,
     );
 
-    assert!(
-        ok,
-        "a persister that succeeds must report a complete ingest"
-    );
+    assert!(ok);
     assert_eq!(all_requests.len(), 1);
     assert_eq!(managed.dashpay().incoming_contact_requests().len(), 1);
 }
 
-/// A request older than the tracked one, by its reference's version and
-/// then its time, is passed over on both sides: one channel's sweep can
-/// replay a request the other already superseded, and a replay appended
-/// again later has a newer time but an older version.
 #[test]
 fn an_older_request_than_the_tracked_one_is_no_rotation() {
     let our = 1u8;
@@ -172,10 +144,7 @@ fn an_older_request_than_the_tracked_one_is_no_rotation() {
     let our_id = Identifier::from([our; 32]);
     let contact_id = Identifier::from([contact; 32]);
     let mut info = info_with_bare_identity(our);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
     let at = |sender: u8, recipient: u8, version: u32, account: u32, created_at: u64| {
         let mut request = test_request(
             sender,
@@ -229,11 +198,7 @@ fn an_older_request_than_the_tracked_one_is_no_rotation() {
         &mut Vec::new(),
         &mut Vec::new(),
     ));
-    assert_eq!(
-        tracked_incoming(managed),
-        Some(newer.account_reference),
-        "a newer rotation is still taken"
-    );
+    assert_eq!(tracked_incoming(managed), Some(newer.account_reference));
 
     let sent = at(our, contact, 1, 5, 100);
     assert!(ingest_sent_requests(
@@ -255,14 +220,10 @@ fn an_older_request_than_the_tracked_one_is_no_rotation() {
             .dashpay()
             .outgoing_request(&contact_id)
             .map(|request| request.account_reference),
-        Some(sent.account_reference),
-        "a replay of an older sent request does not supersede the tracked one"
+        Some(sent.account_reference)
     );
 }
 
-/// Collapsing a sweep's requests orders them by version first, as ingest
-/// passes over older ones: a rotation and a replay of the request it
-/// rotated past, appended later, collapse to the rotation, both ways.
 #[test]
 fn a_sweep_collapses_to_the_highest_version_before_the_latest_time() {
     let at = |sender: u8, recipient: u8, version: u32, account: u32, created_at: u64| {
@@ -292,19 +253,12 @@ fn a_sweep_collapses_to_the_highest_version_before_the_latest_time() {
     );
 }
 
-/// The first-ingest persist failure (`add_incoming_contact_request`).
-/// The request is not tracked and must not be reported as newly
-/// discovered — a caller that took it as real would act on a request that
-/// no longer exists anywhere after a restart.
 #[test]
 fn a_received_ingest_persist_failure_reports_the_pass_incomplete() {
     let our = 1u8;
     let our_id = Identifier::from([our; 32]);
     let mut info = info_with_bare_identity(our);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
 
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
@@ -317,20 +271,10 @@ fn a_received_ingest_persist_failure_reports_the_pass_incomplete() {
         &mut all_requests,
     );
 
-    assert!(
-        !ok,
-        "a persist failure must be reported so the cursor is held AND the pass is \
-         marked incomplete"
-    );
-    assert!(
-        all_requests.is_empty(),
-        "a request that never persisted must not be reported as newly discovered"
-    );
+    assert!(!ok);
+    assert!(all_requests.is_empty());
 }
 
-/// The rotation persist failure (`apply_rotated_incoming_request`) — the
-/// second of the three branches, reached only when the sender is already
-/// tracked under a different `accountReference`.
 #[test]
 fn a_received_rotation_persist_failure_reports_the_pass_incomplete() {
     let our = 1u8;
@@ -339,10 +283,7 @@ fn a_received_rotation_persist_failure_reports_the_pass_incomplete() {
     // Established at reference 0 by the fixture; the sweep now sees the
     // sender's rotated doc at reference 7.
     let (_wallet, mut info) = info_with_established_contact(our, contact);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
 
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
@@ -355,29 +296,16 @@ fn a_received_rotation_persist_failure_reports_the_pass_incomplete() {
         &mut all_requests,
     );
 
-    assert!(
-        !ok,
-        "a rotation whose persist failed leaves the pass incomplete"
-    );
-    assert!(
-        rotated.is_empty(),
-        "an unpersisted rotation must not tear down the external account"
-    );
+    assert!(!ok);
+    assert!(rotated.is_empty());
 }
 
-/// The sent-side persist failure (`add_sent_contact_request`) — the third
-/// branch. Its own direction's cursor is the one held back, and the
-/// identity is marked degraded rather than failed, but the pass is no more
-/// complete than in the received case.
 #[test]
 fn a_sent_ingest_persist_failure_reports_the_pass_incomplete() {
     let our = 1u8;
     let our_id = Identifier::from([our; 32]);
     let mut info = info_with_bare_identity(our);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
 
     let newest = newest_sent_per_recipient([test_request(our, 2, 0)]);
     assert!(!ingest_sent_requests(
@@ -451,164 +379,102 @@ fn store_count(backend: &Arc<CountingPersistence>) -> usize {
     backend.0.load(std::sync::atomic::Ordering::SeqCst)
 }
 
-/// Branch 1, the fresh received request (`add_incoming_contact_request`).
-/// The first sweep's persist fails; the second must re-ingest the same
-/// request and get it to disk, not skip it as already tracked.
 #[test]
 fn a_received_ingest_that_failed_to_persist_is_retried_by_the_next_sweep() {
     let our = 1u8;
     let our_id = Identifier::from([our; 32]);
     let mut info = info_with_bare_identity(our);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
 
     // Sweep 1: the write fails, so the cursor is held and the pass is
     // reported incomplete.
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
-    assert!(
-        !ingest_received_requests(
-            managed,
-            &failing_persister(),
-            our_id,
-            one_received(2, our, 0),
-            &mut rotated,
-            &mut all_requests,
-        ),
-        "precondition: the failed write must report the pass incomplete"
-    );
-    assert_eq!(
-        all_requests,
-        vec![],
-        "a request whose store failed is not reported"
-    );
-    assert!(
-        managed.dashpay().incoming_contact_requests().is_empty(),
-        "a request that never reached disk must not be tracked in memory, or the \
-         retry below is skipped as already known"
-    );
+    assert!(!ingest_received_requests(
+        managed,
+        &failing_persister(),
+        our_id,
+        one_received(2, our, 0),
+        &mut rotated,
+        &mut all_requests,
+    ));
+    assert_eq!(all_requests, vec![]);
+    assert!(managed.dashpay().incoming_contact_requests().is_empty());
 
     // Sweep 2: the held-back cursor re-fetches the SAME range against a
     // working persister.
     let (persister, backend) = counting_persister();
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
-    assert!(
-        ingest_received_requests(
-            managed,
-            &persister,
-            our_id,
-            one_received(2, our, 0),
-            &mut rotated,
-            &mut all_requests,
-        ),
-        "the retry must complete the pass"
-    );
+    assert!(ingest_received_requests(
+        managed,
+        &persister,
+        our_id,
+        one_received(2, our, 0),
+        &mut rotated,
+        &mut all_requests,
+    ));
 
-    assert_eq!(
-        store_count(&backend),
-        1,
-        "the retry must actually re-store — a no-op that reports success \
-         advances the cursor over a write the backend never received"
-    );
-    assert_eq!(
-        all_requests.len(),
-        1,
-        "the retried request must surface as newly discovered"
-    );
-    assert_eq!(
-        managed.dashpay().incoming_contact_requests().len(),
-        1,
-        "and land in memory once it is safely on disk"
-    );
+    assert_eq!(store_count(&backend), 1);
+    assert_eq!(all_requests.len(), 1);
+    assert_eq!(managed.dashpay().incoming_contact_requests().len(), 1);
 }
 
-/// Branch 2, the rotation (`apply_rotated_incoming_request`). The retry has
-/// two guards to get past: the sweep's `tracked_reference` skip and the
-/// method's own `already_applied` idempotency guard. A rotation committed
-/// to memory on a failed store trips both.
 #[test]
 fn a_received_rotation_that_failed_to_persist_is_retried_by_the_next_sweep() {
     let our = 1u8;
     let contact = 2u8;
     let our_id = Identifier::from([our; 32]);
     let (_wallet, mut info) = info_with_established_contact(our, contact);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
 
     // Sweep 1: the sender's rotated doc at reference 7 fails to persist.
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
-    assert!(
-        !ingest_received_requests(
-            managed,
-            &failing_persister(),
-            our_id,
-            one_received(contact, our, 7),
-            &mut rotated,
-            &mut all_requests,
-        ),
-        "precondition: the failed rotation must report the pass incomplete"
-    );
+    assert!(!ingest_received_requests(
+        managed,
+        &failing_persister(),
+        our_id,
+        one_received(contact, our, 7),
+        &mut rotated,
+        &mut all_requests,
+    ));
     assert_eq!(
         managed.dashpay().established_contacts()[&Identifier::from([contact; 32])]
             .incoming_request
             .account_reference,
-        0,
-        "memory must stay on the OLD reference — on the new one, both the sweep's \
-         same-reference skip and `already_applied` swallow the retry"
+        0
     );
 
     // Sweep 2: the same rotated doc, against a working persister.
     let (persister, backend) = counting_persister();
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
-    assert!(
-        ingest_received_requests(
-            managed,
-            &persister,
-            our_id,
-            one_received(contact, our, 7),
-            &mut rotated,
-            &mut all_requests,
-        ),
-        "the retry must complete the pass"
-    );
+    assert!(ingest_received_requests(
+        managed,
+        &persister,
+        our_id,
+        one_received(contact, our, 7),
+        &mut rotated,
+        &mut all_requests,
+    ));
 
-    assert_eq!(
-        store_count(&backend),
-        1,
-        "the retried rotation must actually re-store"
-    );
-    assert_eq!(
-        rotated,
-        vec![Identifier::from([contact; 32])],
-        "and re-key the contact, so the caller tears down the stale external account"
-    );
+    assert_eq!(store_count(&backend), 1);
+    assert_eq!(rotated, vec![Identifier::from([contact; 32])]);
     assert_eq!(
         managed.dashpay().established_contacts()[&Identifier::from([contact; 32])]
             .incoming_request
             .account_reference,
-        7,
-        "the new key material must be the tracked one once it is on disk"
+        7
     );
 }
 
-/// The sent ingest reports what it recorded: a new request, not one whose
-/// store failed nor one already tracked.
 #[test]
 fn should_report_only_what_a_sent_ingest_recorded() {
     let our = 1u8;
     let our_id = Identifier::from([our; 32]);
     let mut info = info_with_bare_identity(our);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
     let request = test_request(our, 2, 0);
 
     let mut recorded = Vec::new();
@@ -619,7 +485,7 @@ fn should_report_only_what_a_sent_ingest_recorded() {
         newest_sent_per_recipient([request.clone()]),
         &mut recorded,
     ));
-    assert_eq!(recorded, vec![], "a request whose store failed");
+    assert_eq!(recorded, vec![]);
 
     assert!(ingest_sent_requests(
         managed,
@@ -628,7 +494,7 @@ fn should_report_only_what_a_sent_ingest_recorded() {
         newest_sent_per_recipient([request.clone()]),
         &mut recorded,
     ));
-    assert_eq!(recorded, vec![request.clone()], "a new request");
+    assert_eq!(recorded, vec![request.clone()]);
 
     let mut again = Vec::new();
     assert!(ingest_sent_requests(
@@ -638,66 +504,42 @@ fn should_report_only_what_a_sent_ingest_recorded() {
         newest_sent_per_recipient([request]),
         &mut again,
     ));
-    assert_eq!(again, vec![], "a request already tracked");
+    assert_eq!(again, vec![]);
 }
 
-/// Branch 3, the fresh sent request (`add_sent_contact_request`). Its
-/// same-reference no-op guard returns `Ok(())`, so a memory-committed
-/// failed write makes the retry report success without storing anything.
 #[test]
 fn a_sent_ingest_that_failed_to_persist_is_retried_by_the_next_sweep() {
     let our = 1u8;
     let our_id = Identifier::from([our; 32]);
     let mut info = info_with_bare_identity(our);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
 
     // Sweep 1: the write fails.
     let newest = newest_sent_per_recipient([test_request(our, 2, 0)]);
-    assert!(
-        !ingest_sent_requests(
-            managed,
-            &failing_persister(),
-            our_id,
-            newest,
-            &mut Vec::new()
-        ),
-        "precondition: the failed write must report the pass incomplete"
-    );
-    assert!(
-        managed.dashpay().sent_contact_requests().is_empty(),
-        "an unpersisted sent request must not be tracked, or the retry hits the \
-         same-reference no-op guard"
-    );
+    assert!(!ingest_sent_requests(
+        managed,
+        &failing_persister(),
+        our_id,
+        newest,
+        &mut Vec::new()
+    ));
+    assert!(managed.dashpay().sent_contact_requests().is_empty());
 
     // Sweep 2: the same range, against a working persister.
     let (persister, backend) = counting_persister();
     let newest = newest_sent_per_recipient([test_request(our, 2, 0)]);
-    assert!(
-        ingest_sent_requests(managed, &persister, our_id, newest, &mut Vec::new()),
-        "the retry must complete the pass"
-    );
+    assert!(ingest_sent_requests(
+        managed,
+        &persister,
+        our_id,
+        newest,
+        &mut Vec::new()
+    ));
 
-    assert_eq!(
-        store_count(&backend),
-        1,
-        "the retried sent request must actually re-store"
-    );
-    assert_eq!(
-        managed.dashpay().sent_contact_requests().len(),
-        1,
-        "and land in memory once it is safely on disk"
-    );
+    assert_eq!(store_count(&backend), 1);
+    assert_eq!(managed.dashpay().sent_contact_requests().len(), 1);
 }
 
-/// The auto-establish shape, which loses the most on a failed store: it
-/// consumes the pending entry from the opposite direction's map. Committed
-/// before the store, a failure left the incoming request *removed* and the
-/// established contact tracked but unpersisted — so the retry could no
-/// longer reproduce the auto-establish, and a restart came back with
-/// neither the pending request nor the contact.
 #[test]
 fn a_failed_auto_establish_leaves_both_sides_intact_for_the_retry() {
     let our = 1u8;
@@ -705,82 +547,49 @@ fn a_failed_auto_establish_leaves_both_sides_intact_for_the_retry() {
     let our_id = Identifier::from([our; 32]);
     let contact_id = Identifier::from([contact; 32]);
     let mut info = info_with_bare_identity(our);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
 
     // We have already sent to this contact; their reciprocal now arrives.
     managed
         .add_sent_contact_request(test_request(our, contact, 0), &noop_persister())
-        .expect("the outgoing request persists");
+        .unwrap();
     assert_eq!(managed.dashpay().sent_contact_requests().len(), 1);
 
     // Sweep 1: the auto-establish write fails.
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
-    assert!(
-        !ingest_received_requests(
-            managed,
-            &failing_persister(),
-            our_id,
-            one_received(contact, our, 0),
-            &mut rotated,
-            &mut all_requests,
-        ),
-        "precondition: the failed write must report the pass incomplete"
-    );
-    assert_eq!(
-        managed.dashpay().sent_contact_requests().len(),
-        1,
-        "the outgoing request must survive the failed store — without it the retry \
-         cannot reproduce the auto-establish and silently downgrades the pair"
-    );
-    assert!(
-        managed.dashpay().established_contacts().is_empty(),
-        "and nothing may be tracked as established while it is not on disk"
-    );
+    assert!(!ingest_received_requests(
+        managed,
+        &failing_persister(),
+        our_id,
+        one_received(contact, our, 0),
+        &mut rotated,
+        &mut all_requests,
+    ));
+    assert_eq!(managed.dashpay().sent_contact_requests().len(), 1);
+    assert!(managed.dashpay().established_contacts().is_empty());
 
     // Sweep 2: the same reciprocal, against a working persister.
     let (persister, backend) = counting_persister();
     let mut rotated = Vec::new();
     let mut all_requests = Vec::new();
-    assert!(
-        ingest_received_requests(
-            managed,
-            &persister,
-            our_id,
-            one_received(contact, our, 0),
-            &mut rotated,
-            &mut all_requests,
-        ),
-        "the retry must complete the pass"
-    );
+    assert!(ingest_received_requests(
+        managed,
+        &persister,
+        our_id,
+        one_received(contact, our, 0),
+        &mut rotated,
+        &mut all_requests,
+    ));
 
-    assert_eq!(
-        store_count(&backend),
-        1,
-        "the retried auto-establish must actually re-store"
-    );
-    assert!(
-        managed
-            .dashpay()
-            .established_contacts()
-            .contains_key(&contact_id),
-        "the contact must be established on the retry"
-    );
-    assert!(
-        managed.dashpay().sent_contact_requests().is_empty(),
-        "and the pending outgoing entry consumed, now that the establish is on disk"
-    );
+    assert_eq!(store_count(&backend), 1);
+    assert!(managed
+        .dashpay()
+        .established_contacts()
+        .contains_key(&contact_id));
+    assert!(managed.dashpay().sent_contact_requests().is_empty());
 }
 
-/// **Test 3 (restore-from-seed shape):** an established contact with
-/// zero DashPay accounts must surface as an account-build candidate so
-/// the sweep rebuilds BOTH the receiving and external accounts. Before
-/// the account-building sweep only the fresh-send path created them, so
-/// restore-from-seed left the contact unpayable and incoming payments
-/// invisible.
 #[test]
 fn established_contact_missing_external_account_is_a_build_candidate() {
     let our = 1u8;
@@ -791,23 +600,18 @@ fn established_contact_missing_external_account_is_a_build_candidate() {
     let candidates =
         DashPayView::<SpvBroadcaster>::collect_account_build_candidates(&info, &our_id);
 
-    assert_eq!(
-        candidates.len(),
-        1,
-        "an established contact with no external account must be a build candidate"
-    );
+    assert_eq!(candidates.len(), 1);
     let c = &candidates[0];
     assert_eq!(c.contact_id, Identifier::from([contact; 32]));
     // The candidate carries the counterparty's encrypted xpub + the
     // ECDH key indices taken from the INCOMING request.
-    let external = c.external.as_ref().expect("reciprocal request");
+    let external = c.external.as_ref().unwrap();
     assert_eq!(external.encrypted_public_key, vec![7u8; 96]);
     // incoming request: sender=contact key_index 1, recipient(us) key_index 2
     assert_eq!(external.contact_encryption_key_index, 1);
     assert_eq!(external.our_decryption_key_index, 2);
 }
 
-/// A broken outbound channel still permits recovery of our receiving account.
 #[test]
 fn should_recover_missing_receiving_account_for_broken_payment_channel() {
     let our = 1u8;
@@ -826,28 +630,11 @@ fn should_recover_missing_receiving_account_for_broken_payment_channel() {
 
     let candidates =
         DashPayView::<SpvBroadcaster>::collect_account_build_candidates(&info, &our_id);
-    assert_eq!(
-        candidates.len(),
-        1,
-        "receiving recovery must remain available"
-    );
+    assert_eq!(candidates.len(), 1);
     assert_eq!(candidates[0].contact_id, contact_id);
-    assert!(
-        candidates[0].external.is_none(),
-        "broken external channels must not be retried"
-    );
+    assert!(candidates[0].external.is_none());
 }
 
-/// **F2 rotation self-heal predicate.** After a restart the persisted,
-/// tombstone-less account-registration row rebuilds the contact's OLD
-/// (rotated-away) external xpub while the established contact already
-/// tracks the NEW incoming reference. `external_account_needs_rebuild`
-/// must flag such a registered-but-stale account for teardown + rebuild —
-/// including the `None` marker case (a cold restore that did not carry the
-/// marker), which conservatively forces one rebuild. A registered account
-/// whose marker MATCHES the tracked reference is healthy (no churn), a
-/// missing account is not this predicate's job, and a broken channel is
-/// left alone.
 #[test]
 fn external_account_needs_rebuild_detects_stale_registered_account() {
     let contact_id = Identifier::from([2u8; 32]);
@@ -858,44 +645,26 @@ fn external_account_needs_rebuild_detects_stale_registered_account() {
 
     // Registered account still built from the OLD reference (100) — stale.
     contact.external_account_reference = Some(100);
-    assert!(
-        external_account_needs_rebuild(&contact, true),
-        "a registered account whose marker != the tracked reference is stale"
-    );
+    assert!(external_account_needs_rebuild(&contact, true));
 
     // Cold restore that did not carry the marker (`None`) — force a rebuild.
     contact.external_account_reference = None;
-    assert!(
-        external_account_needs_rebuild(&contact, true),
-        "a None marker after restart must force one rebuild"
-    );
+    assert!(external_account_needs_rebuild(&contact, true));
 
     // Healthy: marker matches the tracked reference — no rebuild (no churn).
     contact.external_account_reference = Some(200);
-    assert!(
-        !external_account_needs_rebuild(&contact, true),
-        "a registered account built from the current reference is healthy"
-    );
+    assert!(!external_account_needs_rebuild(&contact, true));
 
     // No registered account: not this predicate's job (ordinary candidate).
     contact.external_account_reference = None;
-    assert!(
-        !external_account_needs_rebuild(&contact, false),
-        "a missing external account is not a stale-rebuild case"
-    );
+    assert!(!external_account_needs_rebuild(&contact, false));
 
     // Broken channel is left alone even if the marker mismatches.
     contact.external_account_reference = Some(100);
     contact.payment_channel_broken = true;
-    assert!(
-        !external_account_needs_rebuild(&contact, true),
-        "a broken channel is never re-registered by the sweep"
-    );
+    assert!(!external_account_needs_rebuild(&contact, true));
 }
 
-/// **Test 4 (persistence):** the broken-channel flag round-trips through
-/// the changeset → apply pipeline so it survives a restart and is
-/// FFI/UI-visible — and a transient (cleared) flag round-trips too.
 #[test]
 fn broken_channel_flag_round_trips_through_apply() {
     let our = 1u8;
@@ -928,7 +697,7 @@ fn broken_channel_flag_round_trips_through_apply() {
         ..Default::default()
     };
 
-    info.apply_changeset(&mut wallet, pcs).expect("apply");
+    info.apply_changeset(&mut wallet, pcs).unwrap();
 
     assert!(
         info.identity_manager
@@ -938,15 +707,10 @@ fn broken_channel_flag_round_trips_through_apply() {
             .established_contacts()
             .get(&contact_id)
             .unwrap()
-            .payment_channel_broken,
-        "broken flag must survive the changeset apply round-trip"
+            .payment_channel_broken
     );
 }
 
-/// **Ignore persistence:** an ignored sender round-trips through the
-/// changeset → apply pipeline so a recurring re-sync after a restart
-/// still suppresses them — including a rotated (bumped-`accountReference`)
-/// request from the same sender (per-sender suppression).
 #[test]
 fn ignored_sender_round_trips_through_changeset_apply() {
     let our = 1u8;
@@ -958,13 +722,13 @@ fn ignored_sender_round_trips_through_changeset_apply() {
     let p = noop_persister();
     info.identity_manager
         .add_identity(test_identity(our), 0, [0u8; 32], &p)
-        .expect("add identity");
+        .unwrap();
 
     // Ignore the sender and capture the resulting changeset.
     let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
     managed
         .add_incoming_contact_request(test_request(sender, our, 0), &p)
-        .expect("setup persists");
+        .unwrap();
     let cs = managed.ignore_sender(&sender_id);
     let pcs = PlatformWalletChangeSet {
         contacts: Some(cs),
@@ -984,25 +748,12 @@ fn ignored_sender_round_trips_through_changeset_apply() {
         managed.apply_unignored_sender(sender);
     }
     let mut wallet = wallet;
-    info.apply_changeset(&mut wallet, pcs).expect("apply");
+    info.apply_changeset(&mut wallet, pcs).unwrap();
 
     let managed = info.identity_manager.managed_identity(&our_id).unwrap();
-    assert!(
-        managed.is_sender_ignored(&sender_id),
-        "ignored sender must be restored from the changeset"
-    );
+    assert!(managed.is_sender_ignored(&sender_id));
 }
 
-/// **Ignore suppresses original AND rotated (full sweep):** an ignored
-/// sender's ORIGINAL request and a later ROTATED (bumped-`accountReference`)
-/// request are BOTH suppressed by `sync_contact_requests`' per-sender
-/// ingest guard — neither reaches `incoming_contact_requests`. This is
-/// the key per-sender semantic difference from the old per-(sender,ref)
-/// reject (which would have let the rotation through).
-///
-/// Drives the ingest decision logic directly against the state machine
-/// (the full network fetch is exercised by the mock-SDK integration
-/// tests): collapse-newest → is_sender_ignored → skip.
 #[test]
 fn ignored_sender_suppresses_both_original_and_rotated_requests() {
     let our = 1u8;
@@ -1014,7 +765,7 @@ fn ignored_sender_suppresses_both_original_and_rotated_requests() {
     let p = noop_persister();
     info.identity_manager
         .add_identity(test_identity(our), 0, [0u8; 32], &p)
-        .expect("add identity");
+        .unwrap();
     let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
 
     // Ignore the sender first.
@@ -1027,17 +778,11 @@ fn ignored_sender_suppresses_both_original_and_rotated_requests() {
     let original = test_request_at(sender, our, 0, 100);
     let rotated = test_request_at(sender, our, 7, 200);
     let collapsed = newest_received_per_sender([original, rotated]);
-    let newest = collapsed.get(&sender_id).expect("collapsed entry");
+    let newest = collapsed.get(&sender_id).unwrap();
 
     // The per-sender ignore suppresses the rotated (newest) doc.
-    assert_eq!(
-        newest.account_reference, 7,
-        "collapse keeps the newest (rotated) doc"
-    );
-    assert!(
-        managed.is_sender_ignored(&sender_id),
-        "an ignored sender suppresses ALL their requests, including the rotation"
-    );
+    assert_eq!(newest.account_reference, 7);
+    assert!(managed.is_sender_ignored(&sender_id));
 
     // And the original ref (0) is suppressed too — per-sender, not
     // per-(sender, accountReference).
@@ -1082,10 +827,7 @@ fn sent_at_core_height(
 /// ingest) over `docs` for identity `our`.
 fn sweep_ingest_sent(info: &mut PlatformWalletInfo, our: u8, docs: Vec<ContactRequest>) {
     let our_id = Identifier::from([our; 32]);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our_id)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
     assert!(ingest_sent_sweep(
         managed,
         &noop_persister(),
@@ -1095,10 +837,6 @@ fn sweep_ingest_sent(info: &mut PlatformWalletInfo, our: u8, docs: Vec<ContactRe
     ));
 }
 
-/// Every request we send to a contact carries the same receiving xpub, so
-/// the receiving checkpoint must come from the OLDEST sent doc. A later
-/// version-0 re-send (another client's masking convention, or a device
-/// that did not know the prior request) must not raise it.
 #[test]
 fn should_base_receiving_checkpoint_on_earliest_sent_doc_ingested_by_sweep() {
     let mut info = info_with_bare_identity(1);
@@ -1116,17 +854,11 @@ fn should_base_receiving_checkpoint_on_earliest_sent_doc_ingested_by_sweep() {
         .identity_manager
         .managed_identity(&our)
         .and_then(|m| m.dashpay().sent_contact_requests().get(&recipient).cloned())
-        .expect("newest sent doc tracked");
-    assert_eq!(tracked.core_height_created_at, 500, "collapse keeps newest");
-    assert_eq!(
-        receiving_scan_checkpoint(&info, &our, &recipient),
-        100,
-        "the oldest publication of our receiving xpub bounds the rescan"
-    );
+        .unwrap();
+    assert_eq!(tracked.core_height_created_at, 500);
+    assert_eq!(receiving_scan_checkpoint(&info, &our, &recipient), 100);
 }
 
-/// A rotated relationship (version bits set on the newest request) with a
-/// known earliest publication rescans from that height, not wallet birth.
 #[test]
 fn should_use_earliest_known_height_for_rotated_relationship() {
     let mut info = info_with_bare_identity(1);
@@ -1149,8 +881,6 @@ fn should_use_earliest_known_height_for_rotated_relationship() {
     );
 }
 
-/// Without a known earliest publication (no sweep has seen the sent docs
-/// this process), a rotated request falls back to the wallet birth floor.
 #[test]
 fn should_fall_back_to_birth_for_rotated_request_without_known_earliest_height() {
     let mut info = info_with_bare_identity(1);
@@ -1158,7 +888,7 @@ fn should_fall_back_to_birth_for_rotated_request_without_known_earliest_height()
     let our = Identifier::from([1u8; 32]);
     info.identity_manager
         .managed_identity_mut(&our)
-        .expect("managed identity")
+        .unwrap()
         .apply_sent_contact_request(sent_at_core_height(
             1,
             2,
@@ -1172,10 +902,6 @@ fn should_fall_back_to_birth_for_rotated_request_without_known_earliest_height()
     );
 }
 
-/// A persist failure mid-batch still records every fetched doc's height
-/// (Platform facts, the safe direction; see
-/// `record_and_collapse_sent_requests`) but must not certify the sweep
-/// complete. A retried sweep with a working persister completes it.
 #[test]
 fn should_record_all_heights_but_not_complete_sweep_when_sent_persist_fails() {
     let mut info = info_with_bare_identity(1);
@@ -1188,10 +914,7 @@ fn should_record_all_heights_but_not_complete_sweep_when_sent_persist_fails() {
             sent_at_core_height(1, 3, 100, 200, 200),
         ]
     };
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our).unwrap();
 
     assert!(!ingest_sent_sweep(
         managed,
@@ -1208,10 +931,7 @@ fn should_record_all_heights_but_not_complete_sweep_when_sent_persist_fails() {
         managed.dashpay().earliest_sent_core_height(&second),
         Some(200)
     );
-    assert!(
-        managed.dashpay().sent_contact_requests().is_empty(),
-        "nothing reached disk, so nothing was ingested"
-    );
+    assert!(managed.dashpay().sent_contact_requests().is_empty());
     assert!(!managed.dashpay().sent_sweep_completed());
 
     assert!(ingest_sent_sweep(
@@ -1225,15 +945,11 @@ fn should_record_all_heights_but_not_complete_sweep_when_sent_persist_fails() {
     assert!(managed.dashpay().sent_sweep_completed());
 }
 
-/// A failed sent fetch ingests nothing and must not certify the sweep.
 #[test]
 fn should_not_complete_sent_sweep_when_fetch_failed() {
     let mut info = info_with_bare_identity(1);
     let our = Identifier::from([1u8; 32]);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our).unwrap();
     assert!(ingest_sent_sweep(
         managed,
         &noop_persister(),
@@ -1244,18 +960,12 @@ fn should_not_complete_sent_sweep_when_fetch_failed() {
     assert!(!managed.dashpay().sent_sweep_completed());
 }
 
-/// A sweep that learns of an older publication than the one a registration
-/// already used re-arms the rescan guard, so the next reconcile covers the
-/// gap; a sweep that learns nothing older leaves the guard alone.
 #[test]
 fn should_rearm_rescan_only_when_sweep_learns_an_older_publication() {
     let mut info = info_with_bare_identity(1);
     let our = Identifier::from([1u8; 32]);
     let recipient = Identifier::from([2u8; 32]);
-    let managed = info
-        .identity_manager
-        .managed_identity_mut(&our)
-        .expect("managed identity");
+    let managed = info.identity_manager.managed_identity_mut(&our).unwrap();
     managed.apply_sent_contact_request(sent_at_core_height(1, 2, 101, 200, 500));
     managed.dashpay_rescan_triggered_mut().insert(recipient);
 
@@ -1263,12 +973,12 @@ fn should_rearm_rescan_only_when_sweep_learns_an_older_publication() {
     let guarded = |info: &PlatformWalletInfo| {
         info.identity_manager
             .managed_identity(&our)
-            .expect("managed identity")
+            .unwrap()
             .dashpay()
             .rescan_triggered
             .contains(&recipient)
     };
-    assert!(guarded(&info), "same publication must keep the guard");
+    assert!(guarded(&info));
 
     sweep_ingest_sent(
         &mut info,
@@ -1278,22 +988,9 @@ fn should_rearm_rescan_only_when_sweep_learns_an_older_publication() {
             sent_at_core_height(1, 2, 101, 200, 500),
         ],
     );
-    assert!(
-        !guarded(&info),
-        "an older publication must re-arm the rescan"
-    );
+    assert!(!guarded(&info));
 }
 
-/// **Sweep idempotency (the multi-doc thrash fix).**
-/// `contactRequest` docs are immutable and never deleted, so a sender
-/// who rotated leaves BOTH their old (ref=0) and bumped (ref=7) docs
-/// returning on every sweep. `newest_received_per_sender` must collapse
-/// them to the single newest by (created_at, accountReference) so the
-/// stale doc can't be re-ingested as a phantom rotation each pass.
-///
-/// Without the collapse, the ingest loop processes every doc and compares
-/// each against the single tracked reference, so the non-matching doc
-/// flips the stored state every sweep; with it, only the newest survives.
 #[test]
 fn newest_received_per_sender_collapses_rotated_sender_to_latest_doc() {
     let sender = 2u8;
@@ -1309,19 +1006,17 @@ fn newest_received_per_sender_collapses_rotated_sender_to_latest_doc() {
     let collapsed =
         newest_received_per_sender([old_doc.clone(), other.clone(), rotated_doc.clone()]);
 
-    assert_eq!(collapsed.len(), 2, "one entry per distinct sender");
+    assert_eq!(collapsed.len(), 2);
     let sender_id = Identifier::from([sender; 32]);
     assert_eq!(
         collapsed.get(&sender_id).map(|r| r.account_reference),
-        Some(7),
-        "the newest (rotated) doc must win, regardless of input order"
+        Some(7)
     );
     assert_eq!(
         collapsed
             .get(&Identifier::from([3u8; 32]))
             .map(|r| r.account_reference),
-        Some(0),
-        "the unrelated sender is unaffected"
+        Some(0)
     );
 
     // And the collapse is itself a fixpoint: re-collapsing yields the same.
@@ -1329,14 +1024,6 @@ fn newest_received_per_sender_collapses_rotated_sender_to_latest_doc() {
     assert_eq!(again.get(&sender_id).map(|r| r.account_reference), Some(7));
 }
 
-/// **Sent-side restore-from-seed rotation (the frozen-outgoing bug).**
-/// A rotation re-send leaves our OWN old + bumped sent docs on-chain;
-/// `fetch_sent_contact_requests` returns them `$createdAt`-ASC. Ingesting
-/// raw would establish/track against the OLDEST (stale) outgoing
-/// reference, so the next rotation re-derives the same reference and
-/// collides on the unique index. `newest_sent_per_recipient` must
-/// collapse to the single newest doc per recipient so restore tracks the
-/// freshest outgoing reference.
 #[test]
 fn newest_sent_per_recipient_collapses_rotated_recipient_to_latest_doc() {
     let our = 1u8;
@@ -1353,19 +1040,17 @@ fn newest_sent_per_recipient_collapses_rotated_recipient_to_latest_doc() {
     let collapsed =
         newest_sent_per_recipient([old_doc.clone(), other.clone(), rotated_doc.clone()]);
 
-    assert_eq!(collapsed.len(), 2, "one entry per distinct recipient");
+    assert_eq!(collapsed.len(), 2);
     let recipient_id = Identifier::from([recipient; 32]);
     assert_eq!(
         collapsed.get(&recipient_id).map(|r| r.account_reference),
-        Some(101),
-        "the newest (rotated) sent doc must win, not the stale oldest"
+        Some(101)
     );
     assert_eq!(
         collapsed
             .get(&Identifier::from([3u8; 32]))
             .map(|r| r.account_reference),
-        Some(100),
-        "the unrelated recipient is unaffected"
+        Some(100)
     );
 
     // Fixpoint: re-collapsing yields the same.
@@ -1376,14 +1061,7 @@ fn newest_sent_per_recipient_collapses_rotated_recipient_to_latest_doc() {
     );
 }
 
-/// **Receive-side label ingest (the sweep-parser drop bug).**
-/// The recurring sweep parses received `contactRequest` docs via
 /// `parse_contact_request_doc`. It must carry the optional DIP-15
-/// `encryptedAccountLabel` onto the `ContactRequest` — otherwise the
-/// label the sender attached (and which lands on-chain) is silently
-/// dropped on ingest, so the receive-side surfacing has nothing to
-/// decrypt. Pins that the field survives the parse (red before the
-/// parser read it, green after).
 #[test]
 fn parse_contact_request_doc_carries_encrypted_account_label() {
     use dpp::document::{Document, DocumentV0};
@@ -1429,25 +1107,9 @@ fn parse_contact_request_doc_carries_encrypted_account_label() {
 
     let parsed = DashPayView::<SpvBroadcaster>::parse_contact_request_doc(&doc, sender, recipient)
         .expect("a complete contactRequest doc must parse");
-    assert_eq!(
-        parsed.encrypted_account_label,
-        Some(label_ct),
-        "the sweep parser must carry encryptedAccountLabel onto the request, \
-         else the receive-side label surfacing has nothing to decrypt"
-    );
+    assert_eq!(parsed.encrypted_account_label, Some(label_ct));
 }
 
-/// **Rotation version bump must read established contacts.**
-/// The next request's rotation version is derived by un-masking the
-/// PRIOR sent reference. Once a contact establishes, that prior request
-/// moves out of `sent_contact_requests` into
-/// `established_contacts[..].outgoing_request`, so a lookup that only
-/// consults the pending map returns `None` → version resets to 0 →
-/// reproduces the original accountReference → unique-index rejection.
-///
-/// The hazard: if `prior_sent_account_reference` consulted only
-/// `sent_contact_requests` it would return `None` for an established
-/// contact; it must fall back to the established outgoing request.
 #[test]
 fn prior_sent_account_reference_falls_back_to_established_outgoing() {
     let our = 1u8;
@@ -1458,24 +1120,20 @@ fn prior_sent_account_reference_falls_back_to_established_outgoing() {
 
     let managed = info.identity_manager.managed_identity_mut(&our_id).unwrap();
     // Precondition: the outgoing request is NOT in the pending map.
-    assert!(
-        !managed.dashpay().sent_contact_requests().contains_key(&contact_id),
-        "an established contact's outgoing request lives in established_contacts, not the pending map"
-    );
+    assert!(!managed
+        .dashpay()
+        .sent_contact_requests()
+        .contains_key(&contact_id));
     // The fix: the lookup still finds the prior reference via the
     // established contact's outgoing_request (reference 0 here).
-    assert_eq!(
-        managed.prior_sent_account_reference(&contact_id),
-        Some(0),
-        "must read the established contact's outgoing accountReference, not None"
-    );
+    assert_eq!(managed.prior_sent_account_reference(&contact_id), Some(0));
 
     // And a pending (not-yet-established) recipient still resolves via
     // the pending map; an unknown recipient is None.
     let pending = Identifier::from([9u8; 32]);
     managed
         .add_sent_contact_request(test_request(our, 9, 4), &noop_persister())
-        .expect("setup persists");
+        .unwrap();
     assert_eq!(managed.prior_sent_account_reference(&pending), Some(4));
     assert_eq!(
         managed.prior_sent_account_reference(&Identifier::from([42u8; 32])),
@@ -1483,11 +1141,6 @@ fn prior_sent_account_reference_falls_back_to_established_outgoing() {
     );
 }
 
-/// **Defense-in-depth — `apply_rotated_incoming_request` is
-/// idempotent.** Even if the dedup ever let a duplicate through, a
-/// re-apply of the byte-identical request must be a no-op: no second
-/// changeset, no re-reported re-key (which would re-tear-down the
-/// external account).
 #[test]
 fn apply_rotated_incoming_request_is_idempotent() {
     let our = 1u8;
@@ -1500,19 +1153,13 @@ fn apply_rotated_incoming_request_is_idempotent() {
     let rotated = test_request(contact, our, 7);
 
     // First apply: real re-key (returns true — caller tears down the account).
-    assert!(
-        managed
-            .apply_rotated_incoming_request(rotated.clone(), &p)
-            .expect("rotation persists in test"),
-        "first rotation must re-key the established contact"
-    );
+    assert!(managed
+        .apply_rotated_incoming_request(rotated.clone(), &p)
+        .unwrap());
     // Second apply of the SAME request: no-op (returns false).
-    assert!(
-        !managed
-            .apply_rotated_incoming_request(rotated.clone(), &p)
-            .expect("rotation persists in test"),
-        "re-applying an identical request must be a no-op (no re-key, no churn)"
-    );
+    assert!(!managed
+        .apply_rotated_incoming_request(rotated.clone(), &p)
+        .unwrap());
     let stored = info
         .identity_manager
         .managed_identity(&our_id)

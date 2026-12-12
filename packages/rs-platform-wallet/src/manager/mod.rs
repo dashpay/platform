@@ -43,6 +43,7 @@ use dpp::prelude::Identifier;
 use key_wallet::wallet::ManagedWalletInfo;
 use key_wallet_manager::WalletManager;
 
+use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     persists_backfill_coverage, spawn_wallet_event_adapter_with_durable_cursors, CoreChangeSet,
     DashPayBackfillRecord, DurableCursor, DurableCursors, PlatformWalletChangeSet,
@@ -59,7 +60,9 @@ use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
-use crate::wallet::core::{BalanceUpdateHandler, EventTargets, SpendObservationHandler};
+use crate::wallet::core::{
+    BalanceUpdateHandler, CoreWallet, EventTargets, SpendObservationHandler, WalletGeneration,
+};
 use crate::wallet::identity::network::DashPayPaymentHandler;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -370,6 +373,24 @@ pub(crate) fn retain_coverage_for_held_accounts(
 }
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
+    fn wallet_session(&self, id: WalletId, generation: Arc<WalletGeneration>) -> PlatformWallet {
+        let broadcaster = Arc::new(SpvBroadcaster::new(Arc::clone(&self.spv_manager)));
+        let core = CoreWallet::new(
+            Arc::clone(&self.sdk),
+            Arc::clone(&self.wallet_manager),
+            id,
+            broadcaster,
+            generation,
+        );
+        PlatformWallet::from_core(
+            core,
+            Arc::clone(&self.lock_notify),
+            self.persister.clone(),
+            Arc::clone(&self.sync_fault),
+            Arc::clone(&self.durable_cursors),
+        )
+    }
+
     /// Create a new PlatformWalletManager.
     ///
     /// `app_handler` receives all SPV and platform events by reference.

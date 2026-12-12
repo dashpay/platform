@@ -75,28 +75,21 @@ fn should_route_payout_fees_and_activity_by_destination() {
     assert_eq!(withdrawal.memo(), [0; 36]);
 }
 
-/// `None` = the self-shield: the default address, `Shield`/`In`,
-/// no counterparty — exactly what the pre-recipient path produced.
 #[test]
 fn no_recipient_resolves_to_the_default_address_as_shield_in() {
     let keys = keyset(0x42).viewing_keys();
 
-    let resolved = resolve_shield_recipient(&keys, None).expect("self-shield must always resolve");
+    let resolved = resolve_shield_recipient(&keys, None).unwrap();
 
     assert_eq!(
         resolved.address.to_raw_bytes(),
-        keys.default_address.to_raw_address_bytes(),
-        "the self-shield note must go to the account's default address"
+        keys.default_address.to_raw_address_bytes()
     );
     assert_eq!(resolved.counterparty, None);
     assert_eq!(resolved.kind, ShieldedActivityKind::Shield);
     assert_eq!(resolved.direction, ShieldedDirection::In);
 }
 
-/// A third-party address resolves to `Sent`/`Out` with the raw
-/// 43-byte address as counterparty — the classification the scan
-/// deriver produces for an OVK-recovered send to a non-own address,
-/// so live and restored rows agree.
 #[test]
 fn external_recipient_resolves_as_sent_out_with_raw_counterparty() {
     let keys = keyset(0x42).viewing_keys();
@@ -107,21 +100,16 @@ fn external_recipient_resolves_as_sent_out_with_raw_counterparty() {
 
     assert_eq!(
         resolved.address.to_raw_bytes(),
-        external.to_raw_address_bytes(),
-        "the note must be built for the recipient's address"
+        external.to_raw_address_bytes()
     );
     assert_eq!(
         resolved.counterparty,
-        Some(external.to_raw_address_bytes().to_vec()),
-        "the activity row must carry the recipient as raw 43 bytes"
+        Some(external.to_raw_address_bytes().to_vec())
     );
     assert_eq!(resolved.kind, ShieldedActivityKind::Sent);
     assert_eq!(resolved.direction, ShieldedDirection::Out);
 }
 
-/// The account's own default address is not a third party: a
-/// `Sent`/`Out` live row for it would diverge from the self-pay row
-/// a restore's scan derives, so it must be rejected up front.
 #[test]
 fn own_default_address_as_recipient_is_rejected() {
     let keys = keyset(0x42).viewing_keys();
@@ -137,9 +125,6 @@ fn own_default_address_as_recipient_is_rejected() {
     );
 }
 
-/// Orchard addresses are diversified, so ownership cannot be a
-/// fixed-address comparison: a non-default diversified index of the
-/// SAME account must also be recognized (via the IVK) and rejected.
 #[test]
 fn own_diversified_address_as_recipient_is_rejected() {
     let ks = keyset(0x42);
@@ -147,8 +132,7 @@ fn own_diversified_address_as_recipient_is_rejected() {
     let keys = ks.viewing_keys();
     assert_ne!(
         diversified.to_raw_address_bytes(),
-        keys.default_address.to_raw_address_bytes(),
-        "test needs a non-default diversified address"
+        keys.default_address.to_raw_address_bytes()
     );
 
     resolve_shield_recipient(&keys, Some(&diversified))

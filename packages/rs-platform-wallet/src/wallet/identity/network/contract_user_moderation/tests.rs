@@ -134,12 +134,12 @@ fn contract_of(
 ) -> DataContract {
     let platform_version = PlatformVersion::latest();
     let config = DataContractConfig::default_for_version(platform_version)
-        .expect("a default config")
+        .unwrap()
         .with_moderation(moderation);
     DataContractFactory::new(platform_version.protocol_version)
-        .expect("a factory")
+        .unwrap()
         .create(owner, 1, schemas, Some(config), None)
-        .expect("the contract")
+        .unwrap()
         .data_contract_owned()
 }
 
@@ -191,7 +191,7 @@ fn of(offer: &ContractModerationOffer, byte: u8) -> &IdentityModerationOffer {
         .identities
         .iter()
         .find(|i| i.identity_id == id(byte))
-        .expect("the identity is offered")
+        .unwrap()
 }
 
 #[test]
@@ -213,8 +213,6 @@ fn should_offer_nothing_on_a_contract_without_moderation() {
     assert_eq!(offer.contract_id, contract.id());
 }
 
-/// The owner and the appointed set moderate, each with the actions of the lists the
-/// contract keeps, and every ability the document types grant.
 #[test]
 fn should_offer_the_owner_and_the_appointed_moderators_the_kept_lists_and_type_abilities() {
     let contract = contract_of(
@@ -240,8 +238,8 @@ fn should_offer_the_owner_and_the_appointed_moderators_the_kept_lists_and_type_a
     );
     assert!(!appointed.approve_team_actions);
 
-    let post_type = contract.document_type_for_name("post").expect("post");
-    let post = appointed.document_types.get("post").expect("post offered");
+    let post_type = contract.document_type_for_name("post").unwrap();
+    let post = appointed.document_types.get("post").unwrap();
     assert!(post.delete);
     assert_eq!(post.delete_within_seconds, Some(86400));
     assert_eq!(post.restore, post_type.moderator_deletions_keep_records());
@@ -269,7 +267,7 @@ fn should_offer_the_interim_moderators_until_a_team_is_seated() {
     // The interim moderates as the declared kinds do: every list kept, every type ability,
     // and no settled deletion, which only a seated team proposes
     assert_eq!(interim.user_actions.len(), 4);
-    let post = interim.document_types.get("post").expect("post");
+    let post = interim.document_types.get("post").unwrap();
     assert!(post.delete);
     assert_eq!(post.changeable_fields, BTreeSet::from(["flag".to_string()]));
     assert_eq!(post.settled_deletion, None);
@@ -288,8 +286,6 @@ fn should_offer_the_interim_moderators_until_a_team_is_seated() {
         .is_empty());
 }
 
-/// Once a team is seated, its leader and active members moderate with the abilities the
-/// declaration gives the team, the interim (the owner among it) no longer.
 #[test]
 fn should_offer_the_seated_team_only_the_abilities_the_declaration_gives_it() {
     let contract = contract_of(
@@ -315,7 +311,7 @@ fn should_offer_the_seated_team_only_the_abilities_the_declaration_gives_it() {
             ContractUserModerationKind::Unban
         ])
     );
-    let post = member.document_types.get("post").expect("post");
+    let post = member.document_types.get("post").unwrap();
     assert!(post.delete);
     // No changeDocumentFields on the type
     assert!(post.changeable_fields.is_empty());
@@ -323,15 +319,13 @@ fn should_offer_the_seated_team_only_the_abilities_the_declaration_gives_it() {
         post.settled_deletion,
         contract
             .document_type_for_name("post")
-            .expect("post")
+            .unwrap()
             .moderator_settled_deletion()
     );
     assert!(post.settled_deletion.is_some());
     assert!(member.approve_team_actions);
 }
 
-/// A seated team that may change a type's fields but not delete its documents is offered
-/// no deletion window: the window bounds a deletion it can not make.
 #[test]
 fn should_offer_no_deletion_window_to_a_team_that_may_not_delete() {
     let contract = contract_of(
@@ -346,13 +340,13 @@ fn should_offer_no_deletion_window_to_a_team_that_may_not_delete() {
     assert_eq!(
         contract
             .document_type_for_name("post")
-            .expect("post")
+            .unwrap()
             .documents_can_be_deleted_by_moderators_for(),
         Some(86400)
     );
     let team = seated(5, &[6]);
     let offer = contract_moderation_offer(&contract, Some(&team), [id(6)]);
-    let post = of(&offer, 6).document_types.get("post").expect("post");
+    let post = of(&offer, 6).document_types.get("post").unwrap();
     assert!(!post.delete);
     assert_eq!(post.delete_within_seconds, None);
     assert!(!post.restore);
@@ -360,7 +354,6 @@ fn should_offer_no_deletion_window_to_a_team_that_may_not_delete() {
     assert_eq!(post.changeable_fields, BTreeSet::from(["flag".to_string()]));
 }
 
-/// A seated team passed for a contract that is not elected is not read.
 #[test]
 fn should_ignore_a_seated_team_for_a_contract_that_is_not_elected() {
     let contract = contract_of(
@@ -380,21 +373,21 @@ fn should_build_each_user_moderation_and_refuse_a_suspension_without_an_end() {
     assert_eq!(
         ContractUserModerationKind::Suspend
             .action(id(2), Some(1_000), reason.clone())
-            .expect("a suspension"),
+            .unwrap(),
         ContractUserModerationAction::Suspend {
             identity_id: id(2),
             until: 1_000,
             reason: reason.clone(),
         }
     );
-    assert!(matches!(
+    std::assert_matches!(
         ContractUserModerationKind::Suspend.action(id(2), None, reason.clone()),
         Err(PlatformWalletError::InvalidParameter(_))
-    ));
+    );
     assert_eq!(
         ContractUserModerationKind::ClearWarnings
             .action(id(2), Some(1_000), reason.clone())
-            .expect("a clearing"),
+            .unwrap(),
         ContractUserModerationAction::ClearWarnings { identity_id: id(2) }
     );
     for kind in ContractUserModerationKind::ALL {
@@ -409,9 +402,6 @@ fn should_build_each_user_moderation_and_refuse_a_suspension_without_an_end() {
     }
 }
 
-/// The wallet's signing identity (the `owner()` the fixture holds) is offered moderation
-/// of a contract it owns, read once through the SDK; a contract that is not elected reads
-/// no charter (the mock answers nothing else).
 #[tokio::test]
 async fn should_offer_the_wallet_identity_that_owns_the_contract() {
     let contract = contract_of(
@@ -424,14 +414,14 @@ async fn should_offer_the_wallet_identity_that_owns_the_contract() {
     sdk.mock()
         .expect_fetch(contract_id, Some(contract))
         .await
-        .expect("expects the contract read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
 
     let offer = wallet
         .identity()
         .contract_moderation_offer(&contract_id)
         .await
-        .expect("reads");
+        .unwrap();
     assert_eq!(offer.contract_id, contract_id);
     assert_eq!(offered(&offer), BTreeSet::from([owner()]));
     assert_eq!(offer.identities[0].role, ContractModeratorRole::Owner);
@@ -444,23 +434,18 @@ async fn should_report_a_contract_platform_does_not_hold() {
     sdk.mock()
         .expect_fetch(contract_id, None::<DataContract>)
         .await
-        .expect("expects the contract read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
 
     let error = wallet
         .identity()
         .contract_moderation_offer(&contract_id)
         .await
-        .expect_err("no such contract");
-    assert!(
-        matches!(error, PlatformWalletError::ContractNotFound { contract_id: missing }
-            if missing == contract_id),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::ContractNotFound { contract_id: missing }
+            if missing == contract_id);
 }
 
-/// A moderator the wallet does not hold is refused before anything is read or signed, for
-/// every operation.
 #[tokio::test]
 async fn should_refuse_a_moderator_the_wallet_does_not_hold() {
     let wallet =
@@ -537,14 +522,10 @@ async fn should_refuse_a_moderator_the_wallet_does_not_hold() {
             .map(|_| ()),
     ];
     for error in errors {
-        assert!(
-            matches!(error, Err(PlatformWalletError::IdentityNotFound(missing)) if missing == stranger),
-            "{error:?}"
-        );
+        std::assert_matches!(error, Err(PlatformWalletError::IdentityNotFound(missing)) if missing == stranger);
     }
 }
 
-/// Fields that are not a JSON object are refused before anything else.
 #[tokio::test]
 async fn should_refuse_fields_that_are_not_a_json_object() {
     let wallet =
@@ -562,16 +543,15 @@ async fn should_refuse_fields_that_are_not_a_json_object() {
                 &FixedSignatureSigner,
             )
             .await
-            .expect_err("not an object");
-        assert!(
-            matches!(error, PlatformWalletError::InvalidParameter(_)),
+            .unwrap_err();
+        std::assert_matches!(
+            error,
+            PlatformWalletError::InvalidParameter(_),
             "{fields}: {error:?}"
         );
     }
 }
 
-/// rs-sdk asks the signer for a key with the wallet manager lock released; a signer holding
-/// no CRITICAL key of the moderator stops the moderation before any request.
 #[tokio::test]
 async fn should_ask_the_signer_for_a_key_with_the_wallet_lock_released() {
     let wallet =
@@ -581,12 +561,9 @@ async fn should_ask_the_signer_for_a_key_with_the_wallet_lock_released() {
         .identity()
         .approve_contract_team_action_with_signer(&owner(), &id(0xEE), &id(4), &signer)
         .await
-        .expect_err("no key available");
-    assert!(
-        matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Generic(ref message))
-            if message.contains("CRITICAL authentication key")),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Generic(ref message))
+            if message.contains("CRITICAL authentication key"));
 }
 
 /// The broadcast of `action` on `contract_id` as rs-sdk builds it for the wallet's
@@ -597,15 +574,8 @@ async fn moderation_broadcast(
     contract_id: Identifier,
     action: ContractUserModerationAction,
 ) -> BroadcastStateTransitionRequest {
-    let moderator = identity
-        .wallet_signing_identity(&owner())
-        .await
-        .expect("the moderator");
-    let first_key_id = *moderator
-        .public_keys()
-        .keys()
-        .next()
-        .expect("the moderator's first key");
+    let moderator = identity.wallet_signing_identity(&owner()).await.unwrap();
+    let first_key_id = *moderator.public_keys().keys().next().unwrap();
     ContractUserModerationTransition::try_from_identity_with_signer(
         &moderator,
         &first_key_id,
@@ -618,9 +588,9 @@ async fn moderation_broadcast(
         None,
     )
     .await
-    .expect("the moderation")
+    .unwrap()
     .broadcast_request_for_state_transition()
-    .expect("serializes")
+    .unwrap()
 }
 
 /// [`proposals_sdk`] answering a read of `contract` when given, and of the moderator's
@@ -631,7 +601,7 @@ async fn moderation_sdk(contract_id: Identifier, contract: Option<DataContract>)
         sdk.mock()
             .expect_fetch(contract_id, Some(contract))
             .await
-            .expect("expects the contract read");
+            .unwrap();
     }
     sdk.mock()
         .expect_fetch(
@@ -639,7 +609,7 @@ async fn moderation_sdk(contract_id: Identifier, contract: Option<DataContract>)
             Some(IdentityContractNonceFetcher(STORED_NONCE)),
         )
         .await
-        .expect("expects the nonce read");
+        .unwrap();
     sdk
 }
 
@@ -669,13 +639,10 @@ fn stored_post() -> Document {
 /// The query a deletion reads the `post` [`stored_post`] names with.
 fn post_query(contract: &DataContract) -> DocumentQuery {
     DocumentQuery::new(Arc::new(contract.clone()), "post")
-        .expect("the post type")
+        .unwrap()
         .with_document_id(&id(3))
 }
 
-/// A ban reads the moderator's next contract nonce (the contract is resolved first for
-/// the proof) and broadcasts the ban signed with the moderator's first CRITICAL key. The
-/// mock answers no broadcast, so the ban fails after sending it.
 #[tokio::test]
 async fn should_broadcast_the_ban_signed_by_the_moderator() {
     let contract = owned_contract();
@@ -696,8 +663,8 @@ async fn should_broadcast_the_ban_signed_by_the_moderator() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("the mock answers no broadcast");
-    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error:?}");
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let broadcast = moderation_broadcast(
         wallet.identity(),
@@ -715,8 +682,6 @@ async fn should_broadcast_the_ban_signed_by_the_moderator() {
     );
 }
 
-/// A deletion reads the contract and the document as it stands (kept for a restore), then
-/// reads the moderator's nonce and broadcasts the deletion. The mock answers no broadcast.
 #[tokio::test]
 async fn should_read_the_document_before_deleting_it() {
     let contract = owned_contract();
@@ -726,7 +691,7 @@ async fn should_read_the_document_before_deleting_it() {
     sdk.mock()
         .expect_fetch(document_query.clone(), Some(stored_post()))
         .await
-        .expect("expects the document read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
     let reason = ContractModerationReason::from_text("spam");
 
@@ -741,11 +706,10 @@ async fn should_read_the_document_before_deleting_it() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("the mock answers no broadcast");
-    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error:?}");
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(_));
     let request: GetDocumentsRequest =
-        Query::<GetDocumentsRequest>::query(&document_query, &sdk.query_settings())
-            .expect("encodes");
+        Query::<GetDocumentsRequest>::query(&document_query, &sdk.query_settings()).unwrap();
     assert_eq!(sdk.mock().request_count(&request).await, 1);
 
     let broadcast = moderation_broadcast(
@@ -761,9 +725,6 @@ async fn should_read_the_document_before_deleting_it() {
     assert!(sdk.mock().request_count(&broadcast).await > 0);
 }
 
-/// A document the read proves absent is refused before the nonce is read or anything is
-/// signed: sent, the deletion would only be a paid refusal. The mock answers no nonce
-/// read, so reaching it would fail with an SDK error instead.
 #[tokio::test]
 async fn should_refuse_to_delete_a_document_the_read_proves_absent() {
     let contract = owned_contract();
@@ -773,11 +734,11 @@ async fn should_refuse_to_delete_a_document_the_read_proves_absent() {
     sdk.mock()
         .expect_fetch(contract_id, Some(contract))
         .await
-        .expect("expects the contract read");
+        .unwrap();
     sdk.mock()
         .expect_fetch(document_query, None::<Document>)
         .await
-        .expect("expects the document read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
 
     let error = wallet
@@ -791,9 +752,8 @@ async fn should_refuse_to_delete_a_document_the_read_proves_absent() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("no such document");
-    assert!(
-        matches!(
+        .unwrap_err();
+    std::assert_matches!(
             error,
             PlatformWalletError::DocumentNotFound {
                 contract_id: missing_contract,
@@ -801,16 +761,9 @@ async fn should_refuse_to_delete_a_document_the_read_proves_absent() {
                 document_id,
             } if missing_contract == contract_id
                 && document_type_name == "post"
-                && document_id == id(3)
-        ),
-        "{error:?}"
-    );
+                && document_id == id(3));
 }
 
-/// A field change reads its fields as a document create reads its properties, under the
-/// document type of the contract it reads: a base58 identifier and a hex byte array are
-/// coerced, a `null` kept as the removal of the field, and each value signed in its
-/// canonical form. The mock answers no broadcast.
 #[tokio::test]
 async fn should_broadcast_the_field_change_with_its_fields_read_under_the_type() {
     let contract = contract_of(
@@ -839,8 +792,8 @@ async fn should_broadcast_the_field_change_with_its_fields_read_under_the_type()
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("the mock answers no broadcast");
-    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error:?}");
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let fields = BTreeMap::from([
         ("curator".to_string(), Value::Identifier(id(7).to_buffer())),
@@ -869,26 +822,20 @@ async fn should_broadcast_the_field_change_with_its_fields_read_under_the_type()
         },
     )
     .await;
-    assert!(
-        sdk.mock().request_count(&broadcast).await > 0,
-        "the change must be broadcast with the coerced fields"
-    );
+    assert!(sdk.mock().request_count(&broadcast).await > 0);
 }
 
-/// A restore decodes the kept bytes under the document type of the contract it reads and
-/// broadcasts them, byte for byte, as the restored document. The mock answers no
-/// broadcast.
 #[tokio::test]
 async fn should_broadcast_the_restore_of_the_kept_document() {
     let contract = owned_contract();
     let contract_id = contract.id();
     let document_bytes = stored_post()
         .serialize(
-            contract.document_type_for_name("post").expect("post"),
+            contract.document_type_for_name("post").unwrap(),
             &contract,
             PlatformVersion::latest(),
         )
-        .expect("serializes");
+        .unwrap();
     let mut sdk = moderation_sdk(contract_id, Some(contract)).await;
     let wallet = wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
 
@@ -902,8 +849,8 @@ async fn should_broadcast_the_restore_of_the_kept_document() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("the mock answers no broadcast");
-    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error:?}");
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let broadcast = moderation_broadcast(
         wallet.identity(),
@@ -917,9 +864,6 @@ async fn should_broadcast_the_restore_of_the_kept_document() {
     assert!(sdk.mock().request_count(&broadcast).await > 0);
 }
 
-/// A settled deletion's proposal is verified by the signer's approval of the team action,
-/// so it reads no contract: only the moderator's nonce, then the broadcast. The mock
-/// answers no broadcast.
 #[tokio::test]
 async fn should_broadcast_the_proposal_of_a_settled_deletion() {
     let contract_id = id(0xEE);
@@ -938,8 +882,8 @@ async fn should_broadcast_the_proposal_of_a_settled_deletion() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("the mock answers no broadcast");
-    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error:?}");
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let broadcast = moderation_broadcast(
         wallet.identity(),
@@ -954,8 +898,6 @@ async fn should_broadcast_the_proposal_of_a_settled_deletion() {
     assert!(sdk.mock().request_count(&broadcast).await > 0);
 }
 
-/// An approval reads no contract either: only the moderator's nonce, then the broadcast.
-/// The mock answers no broadcast.
 #[tokio::test]
 async fn should_broadcast_the_approval_of_a_team_action() {
     let contract_id = id(0xEE);
@@ -971,8 +913,8 @@ async fn should_broadcast_the_approval_of_a_team_action() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("the mock answers no broadcast");
-    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error:?}");
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let broadcast = moderation_broadcast(
         wallet.identity(),
@@ -983,7 +925,6 @@ async fn should_broadcast_the_approval_of_a_team_action() {
     assert!(sdk.mock().request_count(&broadcast).await > 0);
 }
 
-/// A type the contract does not have is refused before anything is signed.
 #[tokio::test]
 async fn should_refuse_a_document_type_the_contract_does_not_have() {
     let contract = contract_of(
@@ -996,7 +937,7 @@ async fn should_refuse_a_document_type_the_contract_does_not_have() {
     sdk.mock()
         .expect_fetch(contract_id, Some(contract))
         .await
-        .expect("expects the contract read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let error = wallet
         .identity()
@@ -1008,15 +949,10 @@ async fn should_refuse_a_document_type_the_contract_does_not_have() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("no such type");
-    assert!(
-        matches!(error, PlatformWalletError::InvalidParameter(_)),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::InvalidParameter(_));
 }
 
-/// Platform's refusal of a ban of an identity already banned keeps its consensus error, so
-/// the FFI hands the host its code.
 #[test]
 fn should_keep_platforms_refusal_of_a_ban_of_a_banned_identity() {
     let cause = ConsensusError::StateError(StateError::ContractUserAlreadyBannedError(
@@ -1028,13 +964,10 @@ fn should_keep_platforms_refusal_of_a_ban_of_a_banned_identity() {
         cause: Some(cause),
     });
     let error = PlatformWalletError::from(refusal);
-    assert!(
-        matches!(
-            error.consensus_error(),
-            Some(ConsensusError::StateError(
-                StateError::ContractUserAlreadyBannedError(_)
-            ))
-        ),
-        "{error:?}"
+    std::assert_matches!(
+        error.consensus_error(),
+        Some(ConsensusError::StateError(
+            StateError::ContractUserAlreadyBannedError(_)
+        ))
     );
 }

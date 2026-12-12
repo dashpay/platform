@@ -1,13 +1,11 @@
 use super::*;
 
 fn split(text: &str) -> ContractUpdateSource {
-    split_contract_update_source(text).expect("split")
+    split_contract_update_source(text).unwrap()
 }
 
 fn refused(text: &str) -> String {
-    split_contract_update_source(text)
-        .expect_err("must be refused")
-        .to_string()
+    split_contract_update_source(text).unwrap_err().to_string()
 }
 
 #[test]

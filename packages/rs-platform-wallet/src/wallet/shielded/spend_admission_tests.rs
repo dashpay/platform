@@ -4,6 +4,7 @@
 //! entry point, with the binding checked, before anything is read, signed
 //! or sent.
 
+use crate::test_support::mock_testnet;
 use crate::test_support::{NoopTestEventHandler as NoopEventHandler, UnreachableProver};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,6 @@ use dashcore::Network;
 use dpp::address_funds::PlatformAddress;
 use dpp::prelude::Identifier;
 
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use simple_signer::signer::SimpleSigner;
 
 use super::viewing_key_bind_tests::{coordinator_at, CapturingPersistence};
@@ -53,10 +53,7 @@ type Manager = PlatformWalletManager<CapturingPersistence>;
 
 /// A manager on the coordinators' network, with a persister a bind accepts.
 fn manager() -> Arc<Manager> {
-    let sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
-        .build()
-        .expect("mock sdk");
+    let sdk = mock_testnet();
     Arc::new(PlatformWalletManager::new(
         Arc::new(sdk),
         Arc::new(CapturingPersistence::default()),
@@ -65,15 +62,7 @@ fn manager() -> Arc<Manager> {
 }
 
 async fn add_wallet(manager: &Manager) -> Arc<PlatformWallet> {
-    manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &SEED,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet")
+    manager.seeded_wallet(Network::Testnet, &SEED).await
 }
 
 /// A wallet of `manager` with shielded account 0 bound on `coordinator`.
@@ -85,7 +74,7 @@ async fn add_bound_wallet(
     wallet
         .bind_shielded(&SEED, &[0], coordinator)
         .await
-        .expect("bound");
+        .unwrap();
     wallet
 }
 
@@ -103,7 +92,7 @@ async fn spend_from_credit_pool(
     match spend {
         CreditPoolSpend::Transfer => {
             let recipient = OrchardKeySet::from_seed(&[0x43; 64], network, 0)
-                .expect("recipient keys")
+                .unwrap()
                 .default_address
                 .to_raw_address_bytes();
             wallet
@@ -211,71 +200,55 @@ async fn removal_waits(wallet: &PlatformWallet) -> bool {
     .is_err()
 }
 
-/// A handle to a wallet removed, or re-created under the same id, since it
-/// was taken spends nothing from the credit pool, although its shielded keys
-/// are still on it: every entry point refuses it at the liveness check,
-/// before it reads a key, reserves a note or records activity.
 #[tokio::test]
 async fn should_refuse_a_credit_pool_spend_from_a_wallet_no_longer_current() {
-    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let dir = tempfile::tempdir().unwrap();
     let coordinator = coordinator_at(dir.path());
     let manager = manager();
     let removed = add_bound_wallet(&manager, &coordinator).await;
     let wallet_id = removed.wallet_id();
-    manager.remove_wallet(&wallet_id).await.expect("removed");
+    manager.remove_wallet(&wallet_id).await.unwrap();
     for spend in CREDIT_POOL_SPENDS {
         let refused = spend_from_credit_pool(spend, &removed, &coordinator).await;
-        assert!(
-            matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
-                if *id == hex::encode(wallet_id)),
-            "{spend:?}: {refused:?}"
-        );
+        std::assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
+                if *id == hex::encode(wallet_id),
+            "{spend:?}: {refused:?}");
     }
 
     let recreated = add_wallet(&manager).await;
     assert_eq!(recreated.wallet_id(), wallet_id);
     for spend in CREDIT_POOL_SPENDS {
         let refused = spend_from_credit_pool(spend, &removed, &coordinator).await;
-        assert!(
-            matches!(
-                refused,
-                Err(PlatformWalletError::WalletRemovedBeforeSend(_))
-            ),
+        std::assert_matches!(
+            refused,
+            Err(PlatformWalletError::WalletRemovedBeforeSend(_)),
             "{spend:?}: {refused:?}"
         );
         // The re-created wallet is current, and not bound yet.
         let current = spend_from_credit_pool(spend, &recreated, &coordinator).await;
-        assert!(
-            matches!(current, Err(PlatformWalletError::ShieldedNotBound)),
+        std::assert_matches!(
+            current,
+            Err(PlatformWalletError::ShieldedNotBound),
             "{spend:?}: {current:?}"
         );
     }
-    assert!(
-        !coordinator.has_admitted_operation(),
-        "a refused spend holds no admission"
-    );
+    assert!(!coordinator.has_admitted_operation());
 }
 
-/// A Clear drops the wallet's registration but not the keys its handle
-/// holds, and a shield needs no note from the cleared store. A credit pool
-/// spend admitted after a Clear is therefore refused before it reads a key
-/// or signs, until the wallet is bound again.
 #[tokio::test]
 async fn should_refuse_a_credit_pool_spend_after_a_clear_until_the_wallet_is_bound_again() {
-    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let dir = tempfile::tempdir().unwrap();
     let coordinator = coordinator_at(dir.path());
     let manager = manager();
     let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-    coordinator.clear().await.expect("cleared");
-    assert!(
-        wallet.is_shielded_bound().await,
-        "the handle keeps its keys across a Clear"
-    );
+    coordinator.clear().await.unwrap();
+    assert!(wallet.is_shielded_bound().await);
     for spend in CREDIT_POOL_SPENDS {
         let refused = spend_from_credit_pool(spend, &wallet, &coordinator).await;
-        assert!(
-            matches!(refused, Err(PlatformWalletError::ShieldedNotBound)),
+        std::assert_matches!(
+            refused,
+            Err(PlatformWalletError::ShieldedNotBound),
             "{spend:?}: {refused:?}"
         );
     }
@@ -283,7 +256,7 @@ async fn should_refuse_a_credit_pool_spend_after_a_clear_until_the_wallet_is_bou
     wallet
         .bind_shielded(&SEED, &[0], &coordinator)
         .await
-        .expect("bound again");
+        .unwrap();
     for spend in CREDIT_POOL_SPENDS {
         let admitted = spend_from_credit_pool(spend, &wallet, &coordinator).await;
         assert!(
@@ -297,12 +270,6 @@ async fn should_refuse_a_credit_pool_spend_after_a_clear_until_the_wallet_is_bou
     }
 }
 
-/// A credit pool spend that was admitted holds the wallet generation's
-/// lifecycle gate and the coordinator's operation admission until it
-/// returns: a removal of the wallet waits for it, and a Clear finds an
-/// operation admitted. Each spend is held here at the key slot, the first
-/// wallet lock it takes after its admission. The two shields read the
-/// wallet manager first, and are held there by the test after this one.
 #[tokio::test]
 async fn should_hold_removal_and_clear_admission_until_a_credit_pool_spend_returns() {
     for spend in [
@@ -312,7 +279,7 @@ async fn should_hold_removal_and_clear_admission_until_a_credit_pool_spend_retur
         CreditPoolSpend::Withdraw,
         CreditPoolSpend::IdentityCreate,
     ] {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let coordinator = coordinator_at(dir.path());
         let manager = manager();
         let wallet = add_bound_wallet(&manager, &coordinator).await;
@@ -338,7 +305,7 @@ async fn should_hold_removal_and_clear_admission_until_a_credit_pool_spend_retur
         );
 
         drop(keys);
-        let returned = running.await.expect("spend task");
+        let returned = running.await.unwrap();
         assert!(
             !matches!(
                 returned,
@@ -358,13 +325,9 @@ async fn should_hold_removal_and_clear_admission_until_a_credit_pool_spend_retur
     }
 }
 
-/// The admission outlives the entry point's own reads: a transfer held
-/// inside the operation, at the shielded store it selects its notes from,
-/// still excludes a removal and a Clear, and a removal issued meanwhile
-/// completes only once the transfer has returned.
 #[tokio::test]
 async fn should_hold_a_wallets_removal_until_a_transfer_held_at_the_store_returns() {
-    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let dir = tempfile::tempdir().unwrap();
     let coordinator = coordinator_at(dir.path());
     let manager = manager();
     let wallet = add_bound_wallet(&manager, &coordinator).await;
@@ -389,16 +352,13 @@ async fn should_hold_a_wallets_removal_until_a_transfer_held_at_the_store_return
         tokio::spawn(async move { manager.remove_wallet(&wallet_id).await.map(|_| ()) })
     };
     tokio::time::sleep(Duration::from_millis(200)).await;
-    assert!(!transfer.is_finished(), "the transfer waits at the store");
-    assert!(
-        !removal.is_finished(),
-        "the removal waits for the transfer in flight"
-    );
+    assert!(!transfer.is_finished());
+    assert!(!removal.is_finished());
     assert!(coordinator.has_admitted_operation());
     assert!(wallet.core().is_current_generation().await);
 
     drop(store);
-    let returned = transfer.await.expect("transfer task");
+    let returned = transfer.await.unwrap();
     assert!(
         !matches!(
             returned,
@@ -407,10 +367,7 @@ async fn should_hold_a_wallets_removal_until_a_transfer_held_at_the_store_return
         ),
         "the wallet was current and bound when it was checked: {returned:?}"
     );
-    removal
-        .await
-        .expect("removal task")
-        .expect("the removal completes");
+    removal.await.unwrap().unwrap();
     assert!(!wallet.core().is_current_generation().await);
 }
 
@@ -421,15 +378,10 @@ const SHIELD_CLASS_SPENDS: [CreditPoolSpend; 3] = [
     CreditPoolSpend::ShieldFromIdentity,
 ];
 
-/// A shield-class spend that finds another one running, here an asset-lock
-/// funding's hold on `ShieldedSession::funding`, which can last as long as a ChainLock
-/// takes, gives its admission back while it waits: it has read, reserved and
-/// signed nothing, so neither a removal of the wallet nor a Clear waits for
-/// it. It is admitted when its turn comes.
 #[tokio::test]
 async fn should_hold_nothing_while_a_shield_class_spend_waits_for_another() {
     for spend in SHIELD_CLASS_SPENDS {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let coordinator = coordinator_at(dir.path());
         let manager = manager();
         let wallet = add_bound_wallet(&manager, &coordinator).await;
@@ -454,8 +406,8 @@ async fn should_hold_nothing_while_a_shield_class_spend_waits_for_another() {
         drop(in_flight);
         let returned = tokio::time::timeout(REACHED, queued)
             .await
-            .expect("the queued spend takes its turn")
-            .expect("spend task");
+            .unwrap()
+            .unwrap();
         assert!(
             !matches!(
                 returned,
@@ -468,13 +420,10 @@ async fn should_hold_nothing_while_a_shield_class_spend_waits_for_another() {
     }
 }
 
-/// A wallet removed while one of its shield-class spends waited for another
-/// operation is refused when its turn comes: the liveness check is made
-/// again under the admission the spend then takes.
 #[tokio::test]
 async fn should_refuse_a_queued_shield_class_spend_whose_wallet_was_removed_meanwhile() {
     for spend in SHIELD_CLASS_SPENDS {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let coordinator = coordinator_at(dir.path());
         let manager = manager();
         let wallet = add_bound_wallet(&manager, &coordinator).await;
@@ -491,31 +440,26 @@ async fn should_refuse_a_queued_shield_class_spend_whose_wallet_was_removed_mean
         tokio::time::timeout(REACHED, manager.remove_wallet(&wallet_id))
             .await
             .expect("the removal does not wait for the queued spend")
-            .expect("removed");
+            .unwrap();
 
         drop(in_flight);
         let refused = tokio::time::timeout(REACHED, queued)
             .await
-            .expect("the queued spend takes its turn")
-            .expect("spend task");
-        assert!(
-            matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
-                if *id == hex::encode(wallet_id)),
-            "{spend:?}: {refused:?}"
-        );
+            .unwrap()
+            .unwrap();
+        std::assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
+                if *id == hex::encode(wallet_id),
+            "{spend:?}: {refused:?}");
     }
 }
 
-/// The two shields hold their admission once they run, as the other spends
-/// do. Each is let past its admission, then held at the wallet manager,
-/// which it reads next (its inputs, or the identity it debits).
 #[tokio::test]
 async fn should_hold_removal_and_clear_admission_while_a_shield_runs() {
     for spend in [
         CreditPoolSpend::ShieldFromAccount,
         CreditPoolSpend::ShieldFromIdentity,
     ] {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let coordinator = coordinator_at(dir.path());
         let manager = manager();
         let wallet = add_bound_wallet(&manager, &coordinator).await;
@@ -556,8 +500,8 @@ async fn should_hold_removal_and_clear_admission_while_a_shield_runs() {
         drop(wallet_manager);
         let returned = tokio::time::timeout(REACHED, running)
             .await
-            .expect("the shield returns")
-            .expect("spend task");
+            .unwrap()
+            .unwrap();
         assert!(
             !matches!(
                 returned,
@@ -571,13 +515,9 @@ async fn should_hold_removal_and_clear_admission_while_a_shield_runs() {
     }
 }
 
-/// Several shield-class spends that waited for the same operation all take
-/// their turn once it finishes: one of them at a time waits for the
-/// single-flight guard, so they do not hand it to each other for ever. Each
-/// is polled until it waits before the operation in flight finishes.
 #[tokio::test]
 async fn should_run_every_shield_class_spend_that_waited_for_another() {
-    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let dir = tempfile::tempdir().unwrap();
     let coordinator = coordinator_at(dir.path());
     let manager = manager();
     let wallet = add_bound_wallet(&manager, &coordinator).await;
@@ -617,12 +557,9 @@ async fn should_run_every_shield_class_spend_that_waited_for_another() {
     assert!(!coordinator.has_admitted_operation());
 }
 
-/// A Clear issued while a credit pool spend runs is refused at once and
-/// changes nothing; it neither waits for the spend nor holds it up. Once the
-/// spend has returned, the Clear goes through.
 #[tokio::test]
 async fn should_refuse_a_clear_while_a_credit_pool_spend_runs() {
-    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let dir = tempfile::tempdir().unwrap();
     let coordinator = coordinator_at(dir.path());
     let manager = manager();
     let wallet = add_bound_wallet(&manager, &coordinator).await;
@@ -639,20 +576,17 @@ async fn should_refuse_a_clear_while_a_credit_pool_spend_runs() {
     let refused = tokio::time::timeout(REACHED, coordinator.clear())
         .await
         .expect("a Clear does not wait for the spend");
-    assert!(
-        matches!(
-            refused,
-            Err(PlatformWalletError::ShieldedOperationInProgress)
-        ),
-        "{refused:?}"
+    std::assert_matches!(
+        refused,
+        Err(PlatformWalletError::ShieldedOperationInProgress)
     );
-    assert!(!transfer.is_finished(), "the transfer waits at the store");
+    assert!(!transfer.is_finished());
 
     drop(store);
     let returned = tokio::time::timeout(REACHED, transfer)
         .await
         .expect("the refused Clear does not hold the spend up")
-        .expect("transfer task");
+        .unwrap();
     assert!(
         !matches!(returned, Err(PlatformWalletError::ShieldedNotBound)),
         "the refused Clear changed nothing: {returned:?}"
@@ -663,13 +597,9 @@ async fn should_refuse_a_clear_while_a_credit_pool_spend_runs() {
         .expect("a Clear goes through once the spend has returned");
 }
 
-/// A Clear is not refused for a shield-class spend that is only waiting its
-/// turn, and a spend that queues after that Clear is told at once that the
-/// wallet is not bound, not when the operation in flight finishes. The one
-/// that was already waiting is told when its turn comes.
 #[tokio::test]
 async fn should_tell_a_spend_queued_after_a_clear_that_the_wallet_is_not_bound() {
-    let dir = tempfile::tempdir().expect("temporary shielded store");
+    let dir = tempfile::tempdir().unwrap();
     let coordinator = coordinator_at(dir.path());
     let manager = manager();
     let wallet = add_bound_wallet(&manager, &coordinator).await;
@@ -692,17 +622,11 @@ async fn should_tell_a_spend_queued_after_a_clear_that_the_wallet_is_not_bound()
     )
     .await
     .expect("a spend queued after the Clear does not wait for its turn");
-    assert!(
-        matches!(late, Err(PlatformWalletError::ShieldedNotBound)),
-        "{late:?}"
-    );
+    std::assert_matches!(late, Err(PlatformWalletError::ShieldedNotBound));
 
     drop(in_flight);
     let waited = tokio::time::timeout(REACHED, waiting)
         .await
         .expect("the waiting spend takes its turn");
-    assert!(
-        matches!(waited, Err(PlatformWalletError::ShieldedNotBound)),
-        "{waited:?}"
-    );
+    std::assert_matches!(waited, Err(PlatformWalletError::ShieldedNotBound));
 }

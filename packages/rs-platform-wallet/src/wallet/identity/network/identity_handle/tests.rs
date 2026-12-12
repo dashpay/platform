@@ -18,7 +18,7 @@ const TEST_MNEMONIC: &str =
 /// touches — the identity-auth derivation walks the master xpriv,
 /// not the per-account collection, so no accounts are needed.
 fn mnemonic_wallet(network: Network) -> Wallet {
-    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid English test mnemonic");
+    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::None)
         .expect("from_mnemonic should build a Mnemonic wallet")
 }
@@ -28,18 +28,11 @@ fn mnemonic_wallet(network: Network) -> Wallet {
 /// (`RootExtendedPrivKey::new_master(seed).to_extended_priv_key(network)`
 /// is byte-for-byte `ExtendedPrivKey::new_master(network, seed)`).
 fn master_for(network: Network) -> ExtendedPrivKey {
-    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid English test mnemonic");
+    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     let seed = mnemonic.to_seed("");
-    ExtendedPrivKey::new_master(network, &*seed).expect("master xpriv from test seed")
+    ExtendedPrivKey::new_master(network, &*seed).unwrap()
 }
 
-/// (a) The master-based key-hash helper must produce the SAME 20-byte
-/// hash as the wallet-internal `derive_identity_auth_key_hash` on a
-/// key-resident `WalletType::Mnemonic` wallet, for every slot the
-/// rescan probes. This is the core correctness guarantee: a rescan
-/// driven through the resolved master derives exactly what a
-/// key-resident wallet derives — same identity, same on-chain
-/// pubkey-hash lookup.
 #[test]
 fn master_hash_matches_resident_wallet_hash() {
     for network in [Network::Mainnet, Network::Testnet] {
@@ -59,7 +52,7 @@ fn master_hash_matches_resident_wallet_hash() {
                 identity_index,
                 MASTER_KEY_INDEX,
             )
-            .expect("master derive should succeed");
+            .unwrap();
 
             assert_eq!(
                 resident, from_master,
@@ -70,28 +63,21 @@ fn master_hash_matches_resident_wallet_hash() {
 
         // Non-MASTER key indices must also agree — the helper is the
         // generic per-slot derive, not MASTER-pinned.
-        let resident = derive_identity_auth_key_hash(&wallet, network, 3, 7)
-            .expect("resident derive at (3,7)");
-        let from_master = derive_identity_auth_key_hash_from_master(&master, network, 3, 7)
-            .expect("master derive at (3,7)");
-        assert_eq!(resident, from_master, "non-MASTER slot must also agree");
+        let resident = derive_identity_auth_key_hash(&wallet, network, 3, 7).unwrap();
+        let from_master =
+            derive_identity_auth_key_hash_from_master(&master, network, 3, 7).unwrap();
+        assert_eq!(resident, from_master);
     }
 }
 
-/// (b) Pin the bug and its fix: `derive_identity_auth_key_hash` on a
-/// `WalletType::ExternalSignable` wallet ERRORS (the seed lives
-/// outside the in-process wallet — this is the exact failure the
-/// rescan UI surfaced), while the master-based helper SUCCEEDS for
-/// the same slot and yields the same hash a key-resident wallet
-/// would. Mirrors how registration derives on these wallets.
 #[test]
 fn external_signable_errors_but_master_succeeds() {
     let network = Network::Testnet;
 
     // Reference hash from a key-resident wallet at the probed slot.
     let resident_wallet = mnemonic_wallet(network);
-    let expected = derive_identity_auth_key_hash(&resident_wallet, network, 0, MASTER_KEY_INDEX)
-        .expect("resident derive should succeed");
+    let expected =
+        derive_identity_auth_key_hash(&resident_wallet, network, 0, MASTER_KEY_INDEX).unwrap();
 
     // Downgrade a clone to ExternalSignable: same wallet id, but the
     // key material is dropped — exactly the iOS Keychain-backed shape
@@ -114,19 +100,9 @@ fn external_signable_errors_but_master_succeeds() {
     let from_master =
         derive_identity_auth_key_hash_from_master(&master, network, 0, MASTER_KEY_INDEX)
             .expect("master derive must succeed where the resident derive failed");
-    assert_eq!(
-        from_master, expected,
-        "master derive on an ExternalSignable wallet must reproduce the \
-         key-resident hash for the same slot"
-    );
+    assert_eq!(from_master, expected);
 }
 
-/// (c) Parity with registration's in-creation key #0: the
-/// master-based hash at `(identity_index, MASTER_KEY_INDEX)` must
-/// equal `ripemd160_sha256` of the pubkey
-/// `derive_ecdsa_identity_auth_keypair_from_master` produces at the
-/// same slot — i.e. the rescan probes the hash of the very key
-/// registration publishes as MASTER auth key #0.
 #[test]
 fn master_hash_matches_registration_keypair_pubkey_hash() {
     let network = Network::Testnet;
@@ -199,9 +175,6 @@ fn descending() -> [u8; 32] {
 }
 
 /// The keys DIP-13 pins for these inputs (BIP-39 `abandon x11 about`,
-/// empty passphrase); a change orphans every key already registered
-/// on-chain. The public key is the compressed point of the returned
-/// scalar.
 #[test]
 fn connect_keypairs_match_the_pinned_vectors() {
     use dpp::secp256k1::{PublicKey as SecpPublicKey, SecretKey};
@@ -267,16 +240,16 @@ fn connect_keypairs_match_the_pinned_vectors() {
             "031fd0a3cfc01bebb89d43c2e12a6321c37ebdacb62c09495899e5b65a24fa5c99",
         ),
     ] {
-        let derived = derive_connect_keypair_from_master(&master_for(network), network, key)
-            .expect("connect derive");
+        let derived =
+            derive_connect_keypair_from_master(&master_for(network), network, key).unwrap();
         assert_eq!(hex::encode(derived.public_key), expected, "{key:?}");
         assert_eq!(
             derived.derivation_path,
-            key.derivation_path(network).expect("connect path")
+            key.derivation_path(network).unwrap()
         );
 
         let secret: [u8; 32] = *derived.private_key;
-        let sk = SecretKey::from_secret_bytes(secret).expect("valid scalar");
+        let sk = SecretKey::from_secret_bytes(secret).unwrap();
         assert_eq!(
             SecpPublicKey::from_secret_key(&sk).serialize(),
             derived.public_key
@@ -284,16 +257,14 @@ fn connect_keypairs_match_the_pinned_vectors() {
     }
 }
 
-/// The rotated path is the legacy path plus one hardened `rotation'`
-/// level: nine levels against eight.
 #[test]
 fn app_encryption_path_appends_a_hardened_rotation_to_the_legacy_path() {
     let legacy = legacy_encryption_key(ApplicationKeyPurpose::Decryption)
         .derivation_path(Network::Testnet)
-        .expect("legacy path");
+        .unwrap();
     let rotated = encryption_key(ApplicationKeyPurpose::Decryption, 7)
         .derivation_path(Network::Testnet)
-        .expect("rotated path");
+        .unwrap();
 
     assert_eq!(legacy.len(), 8);
     assert_eq!(rotated.len(), 9);
@@ -301,8 +272,6 @@ fn app_encryption_path_appends_a_hardened_rotation_to_the_legacy_path() {
     assert_eq!(rotated[8], ChildNumber::Hardened { index: 7 });
 }
 
-/// A rotation is a 31-bit hardened index; anything wider is refused
-/// rather than wrapped onto another key.
 #[test]
 fn app_encryption_rotation_must_fit_a_hardened_index() {
     let key = |rotation| encryption_key(ApplicationKeyPurpose::Encryption, rotation);
@@ -315,21 +284,16 @@ fn app_encryption_rotation_must_fit_a_hardened_index() {
         let err = derive_connect_keypair_from_master(&master, Network::Testnet, key(rotation))
             .err()
             .expect("rotation >= 2^31 must be refused");
-        assert!(
-            matches!(err, PlatformWalletError::InvalidParameter(_)),
-            "{err:?}"
-        );
+        std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
     }
 }
 
-/// The two halves of an encryption pair, each rotation, the legacy
-/// layout and the session key are all distinct.
 #[test]
 fn connect_keys_are_distinct_per_kind_purpose_and_rotation() {
     let master = master_for(Network::Testnet);
     let derive = |key| {
         derive_connect_keypair_from_master(&master, Network::Testnet, key)
-            .expect("connect derive")
+            .unwrap()
             .public_key
     };
     let all = [
@@ -347,31 +311,27 @@ fn connect_keys_are_distinct_per_kind_purpose_and_rotation() {
 }
 
 /// The raw-level constructors accept exactly the DIP-13 combinations
-/// and build the matching variant.
 #[test]
 fn connect_key_from_parts_builds_the_valid_combinations() {
     let identity_id = Identifier::from(CONNECT_IDENTITY);
     assert_eq!(
-        ConnectKey::from_parts(6, identity_id, CONNECT_LEAF, 0, 0).expect("session"),
+        ConnectKey::from_parts(6, identity_id, CONNECT_LEAF, 0, 0).unwrap(),
         session_key()
     );
     assert_eq!(
-        ConnectKey::from_parts(7, identity_id, CONNECT_LEAF, 1, 0).expect("encryption"),
+        ConnectKey::from_parts(7, identity_id, CONNECT_LEAF, 1, 0).unwrap(),
         encryption_key(ApplicationKeyPurpose::Encryption, 0)
     );
     assert_eq!(
-        ConnectKey::from_parts(7, identity_id, CONNECT_LEAF, 2, 0x7FFF_FFFF)
-            .expect("decryption at the top rotation"),
+        ConnectKey::from_parts(7, identity_id, CONNECT_LEAF, 2, 0x7FFF_FFFF).unwrap(),
         encryption_key(ApplicationKeyPurpose::Decryption, 0x7FFF_FFFF)
     );
     assert_eq!(
-        ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, 1)
-            .expect("legacy encryption"),
+        ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, 1).unwrap(),
         legacy_encryption_key(ApplicationKeyPurpose::Encryption)
     );
     assert_eq!(
-        ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, 2)
-            .expect("legacy decryption"),
+        ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, 2).unwrap(),
         legacy_encryption_key(ApplicationKeyPurpose::Decryption)
     );
 }
@@ -400,9 +360,6 @@ fn connect_key_from_parts_refuses_other_combinations() {
     for purpose in [0, 3] {
         let err = ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, purpose)
             .expect_err("invalid legacy purpose must be refused");
-        assert!(
-            matches!(&err, PlatformWalletError::InvalidParameter(m) if m.contains(&format!("purpose {purpose}"))),
-            "{err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::InvalidParameter(m) if m.contains(&format!("purpose {purpose}")));
     }
 }

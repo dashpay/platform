@@ -18,10 +18,6 @@ fn funds(balance: u64, nonce: u32) -> AddressFunds {
     }
 }
 
-/// An address that previously carried a cached balance and is proven
-/// absent this pass must produce a single zeroed entry (balance 0,
-/// nonce 0). Without it a stale balance is never written back to 0
-/// after a chain reset.
 #[test]
 fn absent_previously_funded_address_emits_zero_entry() {
     let mut before = BTreeMap::new();
@@ -43,9 +39,6 @@ fn absent_previously_funded_address_emits_zero_entry() {
     assert_eq!(entry.funds.nonce, 0);
 }
 
-/// An address proven absent that we never had cached funds for
-/// produces no entry — there's nothing to zero, and emitting a
-/// spurious zero would churn the persister.
 #[test]
 fn absent_never_funded_address_emits_nothing() {
     let before = BTreeMap::new();
@@ -57,10 +50,6 @@ fn absent_never_funded_address_emits_nothing() {
     assert!(entries.is_empty());
 }
 
-/// An address whose cached funds were already zero balance but still
-/// carries a non-zero nonce is treated as "had funds" and gets a
-/// zeroing entry — the absent address has no nonce in state either,
-/// so the nonce must be reset too.
 #[test]
 fn absent_zero_balance_nonzero_nonce_emits_zero_entry() {
     let mut before = BTreeMap::new();
@@ -76,8 +65,6 @@ fn absent_zero_balance_nonzero_nonce_emits_zero_entry() {
     assert_eq!(entries[0].funds.nonce, 0);
 }
 
-/// A genuinely empty cached entry (balance 0, nonce 0) that goes
-/// absent emits nothing — it's already in the zeroed state.
 #[test]
 fn absent_default_funds_emits_nothing() {
     let mut before = BTreeMap::new();
@@ -91,8 +78,6 @@ fn absent_default_funds_emits_nothing() {
     assert!(entries.is_empty());
 }
 
-/// Found-and-changed entries still flow through unchanged, and a
-/// found entry whose funds match the snapshot is skipped.
 #[test]
 fn found_changed_emitted_unchanged_skipped() {
     let mut before = BTreeMap::new();
@@ -112,12 +97,6 @@ fn found_changed_emitted_unchanged_skipped() {
     assert_eq!(entries[0].funds, funds(150, 2));
 }
 
-/// An address can be proven absent at the full-scan checkpoint and
-/// then re-found during incremental catch-up, landing in BOTH
-/// `found` and `absent`. The find reflects the chain tip, so the
-/// fresh funds must be emitted and no zeroing entry may follow it —
-/// downstream changeset application is order-sensitive and a
-/// trailing zero would clobber the real balance.
 #[test]
 fn address_in_both_found_and_absent_keeps_found_entry() {
     let mut before = BTreeMap::new();
@@ -136,9 +115,6 @@ fn address_in_both_found_and_absent_keeps_found_entry() {
     assert_eq!(entries[0].funds, funds(250, 2));
 }
 
-/// Combined pass: one address found with a new balance and a
-/// different address proven absent after being funded. Both kinds of
-/// entries appear together, disjoint addresses.
 #[test]
 fn found_and_absent_combine() {
     let mut before = BTreeMap::new();
@@ -166,10 +142,6 @@ fn found_and_absent_combine() {
     assert_eq!(entries[1].funds, funds(0, 0));
 }
 
-/// A stale-but-valid scan result (older pin) must not be emitted over
-/// a row a fresher reconcile committed: on a lagging node the scanned
-/// absolute predates the ST-attested balance, and persisting it would
-/// regress the durable row until the next pass self-heals.
 #[test]
 fn found_with_older_pin_is_not_emitted() {
     let mut before = BTreeMap::new();
@@ -193,10 +165,7 @@ fn found_with_older_pin_is_not_emitted() {
         },
     );
     let entries = compute_address_balance_diff(&before, &found, &BTreeSet::new(), 379_728);
-    assert!(
-        entries.is_empty(),
-        "a stale-pinned scan absolute must not clobber a fresher row"
-    );
+    assert!(entries.is_empty());
 
     // A genuinely newer scan (same or later pin) still emits.
     found.insert(
@@ -212,10 +181,6 @@ fn found_with_older_pin_is_not_emitted() {
     assert_eq!(entries[0].funds.balance, 5);
 }
 
-/// A stale absence proof (scan checkpoint below the committed pin)
-/// must not zero a row a fresher reconcile committed — on a lagging
-/// node an address funded seconds ago legitimately does not exist at
-/// the scan checkpoint.
 #[test]
 fn absent_with_older_checkpoint_is_not_emitted() {
     let mut before = BTreeMap::new();
@@ -232,10 +197,7 @@ fn absent_with_older_checkpoint_is_not_emitted() {
 
     // Lagging checkpoint: no zeroing entry.
     let entries = compute_address_balance_diff(&before, &BTreeMap::new(), &absent, 379_728);
-    assert!(
-        entries.is_empty(),
-        "a stale absence proof must not zero a fresher-pinned row"
-    );
+    assert!(entries.is_empty());
 
     // A checkpoint at/after the pin still zeroes (a real drain).
     let entries = compute_address_balance_diff(&before, &BTreeMap::new(), &absent, 379_731);

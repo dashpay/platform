@@ -46,7 +46,7 @@ fn summary_lifts_every_field_from_a_list_entry() {
     assert_eq!(s.operator_public_key, [9u8; 48]);
     assert_eq!(s.voting_key_id, [5u8; 20]);
     assert_eq!(s.platform_node_id, Some([3u8; 20]));
-    assert!(!s.is_valid, "PoSe-banned entry stays invalid");
+    assert!(!s.is_valid);
     assert!(s.is_evonode);
     let mut display = [7u8; 32];
     display.reverse();
@@ -87,10 +87,7 @@ fn finds_by_ip_with_or_without_port() {
         ip: ip(2),
         port: Some(19999),
     };
-    assert!(
-        find_in_summaries(&list, &wrong_port).is_empty(),
-        "a pinned port must match exactly"
-    );
+    assert!(find_in_summaries(&list, &wrong_port).is_empty());
     let unknown_ip = MasternodeListQuery::ServiceAddress {
         ip: ip(200),
         port: None,
@@ -118,7 +115,7 @@ fn finds_every_masternode_sharing_a_voting_key() {
     shared_b.voting_key_id = [0xAA; 20];
     let list = vec![shared_a, shared_b, masternode(3)];
     let hits = find_in_summaries(&list, &MasternodeListQuery::VotingKeyId([0xAA; 20]));
-    assert_eq!(hits.len(), 2, "shared voting keys return every node");
+    assert_eq!(hits.len(), 2);
 }
 
 #[test]

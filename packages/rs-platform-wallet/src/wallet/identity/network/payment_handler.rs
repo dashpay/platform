@@ -102,9 +102,6 @@ impl PaymentTaskTracker {
         true
     }
 
-    /// Unbounded drain — test-only convenience over
-    /// [`quiesce_within`](Self::quiesce_within) with an effectively
-    /// infinite budget.
     #[cfg(test)]
     async fn quiesce(&self) {
         let _ = self
@@ -186,10 +183,7 @@ impl PaymentTaskTracker {
 
     #[cfg(test)]
     fn is_accepting(&self) -> bool {
-        self.state
-            .lock()
-            .expect("payment task mutex poisoned")
-            .accepting
+        self.state.lock().unwrap().accepting
     }
 }
 

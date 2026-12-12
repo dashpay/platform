@@ -42,11 +42,11 @@ fn address(byte: u8) -> PlatformAddress {
 /// The DIP-17 base path of platform payment account `account`.
 fn platform_account_path(account: u32) -> DerivationPath {
     DerivationPath::from(vec![
-        ChildNumber::from_hardened_idx(9).expect("purpose"),
-        ChildNumber::from_hardened_idx(1).expect("coin type"),
-        ChildNumber::from_hardened_idx(17).expect("feature"),
-        ChildNumber::from_hardened_idx(0).expect("subfeature"),
-        ChildNumber::from_hardened_idx(account).expect("account"),
+        ChildNumber::from_hardened_idx(9).unwrap(),
+        ChildNumber::from_hardened_idx(1).unwrap(),
+        ChildNumber::from_hardened_idx(17).unwrap(),
+        ChildNumber::from_hardened_idx(0).unwrap(),
+        ChildNumber::from_hardened_idx(account).unwrap(),
     ])
 }
 
@@ -70,7 +70,7 @@ fn pool_entry(account: u32, byte: u8, index: u32) -> PoolAddressInfo {
         platform_account_path(account),
         Network::Testnet,
     )
-    .expect("known testnet P2PKH script")
+    .unwrap()
 }
 
 /// A testnet wallet manager holding one wallet with no accounts, and that
@@ -79,7 +79,7 @@ fn wallet_manager_with_empty_wallet() -> (WalletManager<PlatformWalletInfo>, Wal
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
-        .expect("create wallet");
+        .unwrap();
     (wm, wallet_id)
 }
 
@@ -296,7 +296,7 @@ async fn should_page_from_genesis_until_a_page_is_empty() {
         |height: u64| vec![height],
     )
     .await
-    .expect("fake pages never fail");
+    .unwrap();
 
     assert_eq!(
         zone,
@@ -306,7 +306,7 @@ async fn should_page_from_genesis_until_a_page_is_empty() {
         }
     );
     assert_eq!(*requested.borrow(), vec![0, 6, 10]);
-    assert_eq!(floor, 21, "every page raises the floor to its height");
+    assert_eq!(floor, 21);
 }
 
 #[tokio::test]
@@ -324,7 +324,7 @@ async fn should_stop_on_a_short_page_without_another_request() {
         |height: u64| vec![height],
     )
     .await
-    .expect("fake pages never fail");
+    .unwrap();
 
     assert_eq!(zone.rows, vec![3, 5]);
     assert_eq!(*requested.borrow(), vec![0]);
@@ -357,7 +357,7 @@ async fn should_advance_past_a_page_with_no_kept_rows() {
         },
     )
     .await
-    .expect("fake pages never fail");
+    .unwrap();
 
     assert_eq!(zone.rows, vec![9]);
     // The spans count the page whose items were all dropped.
@@ -382,7 +382,7 @@ async fn should_stop_paging_when_the_cursor_does_not_advance() {
         |height: u64| vec![height],
     )
     .await
-    .expect("fake pages never fail");
+    .unwrap();
 
     assert_eq!(zone.rows, vec![2, 4]);
     assert_eq!(zone.spans, vec![(2, 2), (4, 4)]);
@@ -403,7 +403,7 @@ async fn should_stop_paging_at_the_highest_block_height() {
         |height: u64| vec![height],
     )
     .await
-    .expect("fake pages never fail");
+    .unwrap();
 
     assert_eq!(zone.rows, vec![u64::MAX]);
     assert_eq!(*requested.borrow(), vec![0, u64::MAX]);
@@ -428,7 +428,7 @@ async fn should_advance_the_cursor_past_a_range_end() {
         |range: (u64, u64)| vec![range],
     )
     .await
-    .expect("fake pages never fail");
+    .unwrap();
 
     assert_eq!(zone.rows, vec![(1, 5), (6, 9)]);
     assert_eq!(zone.spans, vec![(1, 5), (6, 9)]);
@@ -448,7 +448,7 @@ async fn should_return_the_page_error() {
     )
     .await;
 
-    assert!(matches!(result, Err(PlatformWalletError::AddressSync(_))));
+    std::assert_matches!(result, Err(PlatformWalletError::AddressSync(_)));
 }
 
 #[tokio::test]
@@ -493,16 +493,16 @@ async fn should_fail_a_page_that_stays_below_the_floor() {
     )
     .await;
 
-    assert!(matches!(
+    std::assert_matches!(
         result,
         Err(PlatformWalletError::BalanceHistoryInconsistentHeights {
             attempts: BALANCE_HISTORY_PAGE_ATTEMPTS,
             required_height: 12,
             proved_height: 11,
         })
-    ));
+    );
     assert_eq!(requested.get(), BALANCE_HISTORY_PAGE_ATTEMPTS);
-    assert_eq!(floor, 12, "a refused page never lowers the floor");
+    assert_eq!(floor, 12);
 }
 
 #[test]
@@ -592,7 +592,7 @@ async fn should_show_a_top_up_in_the_compaction_block_once_in_its_range() {
         },
     )
     .await
-    .expect("consistent fake reads");
+    .unwrap();
 
     // Block 10 is covered by the range, so it shows only there.
     assert!(recent.is_empty());
@@ -643,7 +643,7 @@ async fn should_keep_a_range_below_the_recent_zone_and_recent_rows_outside_every
         },
     )
     .await
-    .expect("consistent fake reads");
+    .unwrap();
 
     assert_eq!(recent, vec![recent_row(12, 6), recent_row(10, 5)]);
     assert_eq!(compacted, vec![compacted_row(3, 9, 40)]);
@@ -748,14 +748,14 @@ async fn should_hold_the_floor_instead_of_restarting_when_both_zones_lag() {
     )
     .await;
 
-    assert!(matches!(
+    std::assert_matches!(
         result,
         Err(PlatformWalletError::BalanceHistoryInconsistentHeights {
             attempts: BALANCE_HISTORY_PAGE_ATTEMPTS,
             required_height: 12,
             proved_height: 11,
         })
-    ));
+    );
     // The recent zone is read once: the scan is never restarted.
     assert_eq!(*recent_requests.borrow(), vec![0]);
     assert_eq!(compacted_requests.get(), BALANCE_HISTORY_PAGE_ATTEMPTS);
@@ -796,7 +796,7 @@ async fn should_keep_a_shown_top_up_when_the_next_read_starts_from_its_height() 
         },
     )
     .await
-    .expect("read 1");
+    .unwrap();
     assert_eq!(first.recent, vec![recent_row(12, 6)]);
     assert_eq!(first.proved_height, 12);
 
@@ -825,7 +825,7 @@ async fn should_keep_a_shown_top_up_when_the_next_read_starts_from_its_height() 
         },
     )
     .await
-    .expect("read 2");
+    .unwrap();
 
     assert_eq!(second.recent, vec![recent_row(12, 6)]);
     assert_eq!(second.compacted, vec![compacted_row(3, 9, 40)]);
@@ -855,22 +855,21 @@ async fn should_fail_when_every_reply_is_below_the_seeded_height() {
     )
     .await;
 
-    assert!(matches!(
+    std::assert_matches!(
         result,
         Err(PlatformWalletError::BalanceHistoryInconsistentHeights {
             attempts: BALANCE_HISTORY_PAGE_ATTEMPTS,
             required_height: 50,
             proved_height: 12,
         })
-    ));
+    );
     assert_eq!(recent_requests.get(), BALANCE_HISTORY_PAGE_ATTEMPTS);
 }
 
 #[tokio::test]
 async fn should_check_the_height_of_an_empty_continuation_after_a_full_page() {
     let wallet = BTreeSet::from([address(1)]);
-    let page_limit =
-        BlockHeight::try_from(page_limits().compacted).expect("a page cap fits a height");
+    let page_limit = BlockHeight::try_from(page_limits().compacted).unwrap();
     // A full first page of single-block ranges of another wallet.
     let full_page: Vec<CompactedBlockAddressBalanceChanges> = (1..=page_limit)
         .map(|height| {
@@ -957,7 +956,7 @@ async fn should_end_the_compacted_scan_on_a_short_page_at_the_floor() {
         },
     )
     .await
-    .expect("consistent fake reads");
+    .unwrap();
 
     assert_eq!(compacted, vec![compacted_row(3, 9, 40)]);
     assert_eq!(*compacted_requests.borrow(), vec![0]);
@@ -968,7 +967,7 @@ async fn should_end_the_compacted_scan_on_a_short_page_at_the_floor() {
 fn address_wallet_with_address(sdk: dash_sdk::Sdk, byte: u8) -> PlatformAddressWallet {
     let (mut wm, wallet_id) = wallet_manager_with_empty_wallet();
     {
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         let mut account = ManagedPlatformAccount::new(0, 0, empty_pool(0), false);
         account.set_address_credit_balance(PlatformP2PKHAddress::new([byte; 20]), 1_000, None);
         info.core_wallet.accounts.insert_platform_account(account);
@@ -995,7 +994,7 @@ async fn mock_sdk_with_both_zones(
             )])),
         )
         .await
-        .expect("register the recent page");
+        .unwrap();
     sdk.mock()
         .expect_fetch(
             RecentCompactedAddressBalanceChangesQuery::new(0),
@@ -1006,7 +1005,7 @@ async fn mock_sdk_with_both_zones(
             )])),
         )
         .await
-        .expect("register the compacted page");
+        .unwrap();
     sdk.mock()
         .set_response_height_for::<RecentAddressBalanceChanges, _>(
             RecentAddressBalanceChangesQuery::new(0),
@@ -1059,16 +1058,13 @@ async fn should_refuse_through_the_sdk_a_compacted_page_proved_below_the_recent_
 
     let result = wallet.balance_history(true, 0).await;
 
-    assert!(
-        matches!(
-            result,
-            Err(PlatformWalletError::BalanceHistoryInconsistentHeights {
-                attempts: BALANCE_HISTORY_PAGE_ATTEMPTS,
-                required_height: 12,
-                proved_height: 11,
-            })
-        ),
-        "{result:?}"
+    std::assert_matches!(
+        result,
+        Err(PlatformWalletError::BalanceHistoryInconsistentHeights {
+            attempts: BALANCE_HISTORY_PAGE_ATTEMPTS,
+            required_height: 12,
+            proved_height: 11,
+        })
     );
 }
 
@@ -1110,7 +1106,7 @@ async fn should_cover_recent_rows_by_every_range_including_ranges_without_wallet
         },
     )
     .await
-    .expect("consistent fake reads");
+    .unwrap();
 
     assert!(recent.is_empty());
     assert!(compacted.is_empty());
@@ -1136,7 +1132,7 @@ async fn should_fetch_the_recent_zone_before_the_compacted_zone() {
         },
     )
     .await
-    .expect("fake pages never fail");
+    .unwrap();
 
     assert_eq!(*calls.borrow(), vec![("recent", 0), ("compacted", 0)]);
 }
@@ -1170,7 +1166,7 @@ async fn should_not_fetch_the_compacted_zone_unless_asked() {
         },
     )
     .await
-    .expect("fake pages never fail");
+    .unwrap();
 
     assert!(!compacted_fetched.get());
     assert_eq!(recent, vec![recent_row(12, 6)]);
@@ -1183,7 +1179,7 @@ async fn should_collect_derived_and_hydrated_addresses_of_every_platform_payment
     let hydrated_only_byte = 0x42u8;
     let (mut wm, wallet_id) = wallet_manager_with_empty_wallet();
     {
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
 
         // Account 0: an address only in the derived pool, no balance.
         let mut pool = empty_pool(0);
@@ -1207,10 +1203,7 @@ async fn should_collect_derived_and_hydrated_addresses_of_every_platform_payment
     }
     let wallet = address_wallet_without_network(wm, wallet_id);
 
-    let addresses = wallet
-        .all_accounts_address_set()
-        .await
-        .expect("the wallet is in the manager");
+    let addresses = wallet.all_accounts_address_set().await.unwrap();
 
     assert_eq!(
         addresses,
@@ -1224,11 +1217,10 @@ async fn should_return_empty_history_without_fetching_when_the_wallet_has_no_pla
     let (wm, wallet_id) = wallet_manager_with_empty_wallet();
     assert_eq!(
         wm.get_wallet_info(&wallet_id)
-            .expect("wallet info")
+            .unwrap()
             .core_wallet
             .platform_payment_account_count(),
-        0,
-        "test setup: the wallet must have no platform payment account"
+        0
     );
     // The mock SDK has no expectations: any fetch would return an error.
     let wallet = address_wallet_without_network(wm, wallet_id);

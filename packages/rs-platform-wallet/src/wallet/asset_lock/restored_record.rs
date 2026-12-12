@@ -132,8 +132,7 @@ mod tests {
             vout,
         };
         let output = tx.output[vout as usize].clone();
-        let address = Address::from_script(&output.script_pubkey, account.network())
-            .expect("a test coin pays an address");
+        let address = Address::from_script(&output.script_pubkey, account.network()).unwrap();
         account
             .utxos
             .insert(outpoint, Utxo::new(outpoint, output, address, 0, false));
@@ -147,8 +146,6 @@ mod tests {
             .count()
     }
 
-    /// A held output on an address the match does not name is left out with
-    /// a warning; the change next to it is still named.
     #[test]
     fn should_warn_and_leave_out_a_held_output_the_match_does_not_classify() {
         let mut ctx = TestWalletContext::new_random();
@@ -156,10 +153,8 @@ mod tests {
         let account = ctx
             .managed_wallet
             .first_bip44_managed_account_mut()
-            .expect("bip44 managed account");
-        let change = account
-            .next_change_address(Some(&ctx.xpub), true)
-            .expect("bip44 change address");
+            .unwrap();
+        let change = account.next_change_address(Some(&ctx.xpub), true).unwrap();
         let mut tx = Transaction::dummy(&change, 0..1, &[2_000]);
         tx.output.push(TxOut {
             value: 1_000,
@@ -186,8 +181,6 @@ mod tests {
         );
     }
 
-    /// A transaction the account does not match names no coin, and a coin of
-    /// it the account holds is reported.
     #[test]
     fn should_warn_and_name_nothing_when_the_account_does_not_match_a_held_coins_transaction() {
         let mut ctx = TestWalletContext::new_random();
@@ -196,7 +189,7 @@ mod tests {
         let account = ctx
             .managed_wallet
             .first_bip44_managed_account_mut()
-            .expect("bip44 managed account");
+            .unwrap();
         hold(account, &tx, 0);
 
         let recorder = RecordedEvents::default();

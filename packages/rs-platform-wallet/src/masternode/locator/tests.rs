@@ -28,8 +28,7 @@ fn empty_and_garbage_are_rejected() {
     );
     assert_eq!(
         parse_locator_input("abcd", Network::Mainnet).unwrap_err(),
-        LocatorParseError::Unrecognized,
-        "short hex is not a proTxHash or a key"
+        LocatorParseError::Unrecognized
     );
 }
 
@@ -108,7 +107,7 @@ fn out_of_range_secp_scalar_drops_the_ecdsa_reading() {
         c,
         MasternodeLocatorInput::Secret(LocatorSecret::Ecdsa { .. })
     )));
-    assert!(parsed.has_secret(), "ed25519 still accepts any 32 bytes");
+    assert!(parsed.has_secret());
     assert!(parsed
         .candidates
         .iter()
@@ -146,7 +145,7 @@ fn should_accept_unpadded_base64_secrets_and_node_keys() {
     for bytes in [seed.as_slice(), node_key.as_slice()] {
         let unpadded = dashcore::base64::engine::general_purpose::STANDARD_NO_PAD.encode(bytes);
         let padded = dashcore::base64::engine::general_purpose::STANDARD.encode(bytes);
-        let parsed = parse_locator_input(&unpadded, Network::Mainnet).expect("unpadded key");
+        let parsed = parse_locator_input(&unpadded, Network::Mainnet).unwrap();
         assert_eq!(
             parsed.candidates.len(),
             parse_locator_input(&padded, Network::Mainnet)
@@ -168,16 +167,15 @@ fn dashmate_node_key_parses_when_consistent() {
 
     let parsed = parse_locator_input(&b64, Network::Mainnet).unwrap();
     assert_eq!(parsed.candidates.len(), 1);
-    assert!(matches!(
+    std::assert_matches!(
         &parsed.candidates[0],
-        MasternodeLocatorInput::Secret(LocatorSecret::Ed25519(s)) if **s == seed
-    ));
+        MasternodeLocatorInput::Secret(LocatorSecret::Ed25519(s)) if **s == seed);
     // Same key as 128 hex chars.
     let parsed = parse_locator_input(&hex::encode(&node_key), Network::Mainnet).unwrap();
-    assert!(matches!(
+    std::assert_matches!(
         &parsed.candidates[0],
         MasternodeLocatorInput::Secret(LocatorSecret::Ed25519(_))
-    ));
+    );
 
     // A corrupted public half is rejected, not silently accepted.
     node_key[40] ^= 0x01;
@@ -198,18 +196,14 @@ fn ecdsa_key_id_matches_dashcore_address_hash() {
     let key = PrivateKey::from_byte_array(&SECP_SECRET, Network::Mainnet).unwrap();
     let expected: [u8; 20] = key.public_key().pubkey_hash().to_byte_array();
     assert_eq!(secp_key_id(), expected);
-    assert_ne!(
-        ecdsa_key_id(&SECP_SECRET, false).unwrap(),
-        expected,
-        "uncompressed keys hash differently"
-    );
+    assert_ne!(ecdsa_key_id(&SECP_SECRET, false).unwrap(), expected);
 }
 
 #[test]
 fn bls_keys_have_distinct_basic_and_legacy_forms() {
     let (basic, legacy) = bls_public_keys(&[0x33u8; 32]).unwrap();
     assert_ne!(basic, legacy);
-    assert_eq!(basic[0] & 0x80, 0x80, "compressed flag set in both");
+    assert_eq!(basic[0] & 0x80, 0x80);
     assert_eq!(legacy[0] & 0x80, 0x80);
 }
 
@@ -409,10 +403,6 @@ fn operator_identity_yields_operator_payout_role() {
     );
 }
 
-/// Platform keeps the operator key bytes it stored when the key was set, so a masternode
-/// registered with a legacy-scheme operator key keeps the operator identity derived from the
-/// legacy bytes after Dash Core re-encodes the key in the basic scheme, while the list then
-/// shows the basic bytes.
 #[test]
 fn operator_identity_of_a_re_encoded_legacy_key_yields_operator_payout_role() {
     let (legacy, basic) = CORE_RE_ENCODINGS[1];
@@ -449,11 +439,6 @@ fn key_bytes(hex: &str) -> [u8; 48] {
     hex::decode(hex).unwrap().try_into().unwrap()
 }
 
-/// A basic-scheme key Core re-encoded yields the id from its bytes first,
-/// then the id from the legacy bytes Core printed before. Legacy bytes with
-/// the sign bit clear read as no basic-scheme key and yield only their own
-/// id; with the sign bit set they also read as one (of the negated point)
-/// and yield a second id.
 #[test]
 fn operator_identity_ids_add_the_legacy_encoding_of_a_basic_key() {
     let pro_tx_hash = [0x5Au8; 32];
@@ -507,8 +492,7 @@ fn verifies_each_role_against_its_reference() {
     assert_eq!(
         verify_masternode_key_text(&reference, MasternodeKeyRole::OwnerPayout, &owner, net)
             .unwrap(),
-        KeyVerification::Unverifiable,
-        "no payout reference ⇒ unverifiable, never a pass"
+        KeyVerification::Unverifiable
     );
     // Legacy-serialized operator key still matches from the secret.
     assert_eq!(

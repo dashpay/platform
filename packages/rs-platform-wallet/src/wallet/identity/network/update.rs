@@ -473,10 +473,10 @@ mod update_revision_tests {
     #[test]
     fn should_refuse_an_identity_at_the_last_revision() {
         let id = Identifier::from([7u8; 32]);
-        assert!(matches!(
+        std::assert_matches!(
             update_revision(&id, u64::MAX),
             Err(PlatformWalletError::InvalidIdentityData(_))
-        ));
+        );
     }
 }
 

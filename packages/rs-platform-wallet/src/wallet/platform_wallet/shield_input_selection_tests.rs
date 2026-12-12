@@ -53,10 +53,7 @@ fn skips_leading_dust_address_below_reserve() {
     let candidates = vec![(addr(1), reserve()), (addr(2), 5 * reserve())];
     let plan = plan(candidates).unwrap();
     let chosen = plan.select_inputs(2 * reserve()).unwrap();
-    assert!(
-        !chosen.contains_key(&addr(1)),
-        "dust leading address must be skipped"
-    );
+    assert!(!chosen.contains_key(&addr(1)));
     assert_eq!(chosen.get(&addr(2)), Some(&(2 * reserve())));
 }
 
@@ -79,11 +76,10 @@ fn balance_exactly_at_reserve_is_not_viable_input_0() {
     );
     assert!(plan.preflight.reason.is_some());
     let err = plan.select_inputs(1).unwrap_err();
-    assert!(matches!(
+    std::assert_matches!(
         err,
         PlatformWalletError::PlatformShieldCapacityExceeded { available, required }
-            if available == reserve() && required == 1 + reserve()
-    ));
+            if available == reserve() && required == 1 + reserve());
 }
 
 #[test]
@@ -118,10 +114,10 @@ fn insufficient_usable_balance_errors() {
     let candidates = vec![(addr(1), 2 * reserve())];
     let plan = plan(candidates).unwrap();
     let err = plan.select_inputs(4 * reserve()).unwrap_err();
-    assert!(matches!(
+    std::assert_matches!(
         err,
         PlatformWalletError::PlatformShieldCapacityExceeded { .. }
-    ));
+    );
 }
 
 #[test]
@@ -156,11 +152,10 @@ fn regression_reports_max_from_usable_suffix_not_total_account_balance() {
     // `available` reports the usable suffix, never the account total —
     // the whole point of the regression.
     let err = plan.select_inputs(expected_max + 1).unwrap_err();
-    assert!(matches!(
+    std::assert_matches!(
         err,
         PlatformWalletError::PlatformShieldCapacityExceeded { available, required }
-            if available == usable && required == usable + 1
-    ));
+            if available == usable && required == usable + 1);
 }
 
 #[test]
@@ -209,13 +204,13 @@ fn planner_sorts_lexicographically_and_reserves_only_on_input_zero() {
 #[test]
 fn planner_rejects_credit_sum_overflow() {
     let err = plan(vec![(addr(1), u64::MAX), (addr(2), 1)]).unwrap_err();
-    assert!(matches!(err, PlatformWalletError::InputSumOverflow));
+    std::assert_matches!(err, PlatformWalletError::InputSumOverflow);
 }
 
 #[test]
 fn versioned_input_cap_excludes_max_plus_one_candidate_from_capacity_and_selection() {
     let max_inputs = max_address_inputs();
-    assert!(max_inputs > 0, "latest protocol must permit shield inputs");
+    assert!(max_inputs > 0);
 
     let candidates = (1..=max_inputs + 1)
         .map(|index| (indexed_addr(index), 2 * reserve()))
@@ -241,12 +236,11 @@ fn versioned_input_cap_excludes_max_plus_one_candidate_from_capacity_and_selecti
     assert!(!selected.contains_key(&indexed_addr(max_inputs + 1)));
 
     let err = plan.select_inputs(expected_max + 1).unwrap_err();
-    assert!(matches!(
+    std::assert_matches!(
         err,
         PlatformWalletError::PlatformShieldCapacityExceeded { available, required }
             if available == expected_usable_balance
-                && required == expected_usable_balance + 1
-    ));
+                && required == expected_usable_balance + 1);
 }
 
 #[test]
@@ -263,11 +257,10 @@ fn excludes_later_address_below_versioned_minimum_from_max() {
     assert!(!chosen.contains_key(&addr(2)));
 
     let err = plan.select_inputs(reserve() + 1).unwrap_err();
-    assert!(matches!(
+    std::assert_matches!(
         err,
         PlatformWalletError::PlatformShieldCapacityExceeded { available, required }
-            if available == 2 * reserve() && required == 2 * reserve() + 1
-    ));
+            if available == 2 * reserve() && required == 2 * reserve() + 1);
 }
 
 #[test]

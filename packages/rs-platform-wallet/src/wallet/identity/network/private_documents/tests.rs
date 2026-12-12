@@ -72,14 +72,14 @@ impl ContextProvider for HeldContract {
         Ok(self
             .held
             .lock()
-            .expect("the lock")
+            .unwrap()
             .as_ref()
             .filter(|held| held.id() == *id)
             .cloned())
     }
 
     fn register_data_contract(&self, contract: Arc<DataContract>) {
-        *self.held.lock().expect("the lock") = Some(self.promoted.clone().unwrap_or(contract));
+        *self.held.lock().unwrap() = Some(self.promoted.clone().unwrap_or(contract));
     }
 
     fn get_token_configuration(
@@ -168,17 +168,15 @@ fn contract_at(version: u32) -> DataContract {
                 }
             }
         }))
-        .expect("the contract converts"),
+        .unwrap(),
         true,
         PlatformVersion::latest(),
     )
-    .expect("the contract registers")
+    .unwrap()
 }
 
 pub(crate) fn seed(phrase: &str) -> [u8; 64] {
-    *Mnemonic::from_phrase(phrase)
-        .expect("test mnemonic")
-        .to_seed("")
+    *Mnemonic::from_phrase(phrase).unwrap().to_seed("")
 }
 
 /// The secret key `key_id` of identity index 0 of `phrase`'s seed.
@@ -188,18 +186,16 @@ pub(crate) fn identity_secret_key(phrase: &str, key_id: KeyID) -> SecretKey {
         Network::Testnet,
         WalletAccountCreationOptions::None,
     )
-    .expect("test wallet");
+    .unwrap();
     let path = identity_auth_derivation_path_for_type(
         Network::Testnet,
         KeyDerivationType::ECDSA,
         0,
         key_id,
     )
-    .expect("identity key path");
-    let xprv = wallet
-        .derive_extended_private_key(&path)
-        .expect("identity key");
-    SecretKey::from_secret_bytes(*xprv.private_key.to_bytes()).expect("secret key")
+    .unwrap();
+    let xprv = wallet.derive_extended_private_key(&path).unwrap();
+    SecretKey::from_secret_bytes(*xprv.private_key.to_bytes()).unwrap()
 }
 
 /// The identity `id` whose keys are those of identity index 0 of
@@ -321,33 +317,23 @@ async fn wallet_on_backend<P: PlatformWalletPersistence + 'static>(
         .with_version(PlatformVersion::latest())
         .with_context_provider(provider)
         .build()
-        .expect("mock sdk");
+        .unwrap();
     if let Some(proved) = proved {
         sdk.mock()
             .expect_fetch(Identifier::from(CONTRACT_ID), Some(proved))
             .await
-            .expect("contract expectation");
+            .unwrap();
     }
     let manager =
         PlatformWalletManager::new(Arc::new(sdk), persistence, Arc::new(NoopEventHandler));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(phrase),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet");
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed(phrase)).await;
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
-        let info = wm
-            .get_wallet_info_mut(&wallet.wallet_id())
-            .expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
         info.identity_manager
             .add_identity(own.clone(), 0, wallet.wallet_id(), &iw.persister)
-            .expect("own identity");
+            .unwrap();
     }
     (manager, wallet)
 }
@@ -381,7 +367,7 @@ pub(crate) async fn serve_page(
             Some(page),
         )
         .await
-        .expect("page expectation");
+        .unwrap();
 }
 
 /// The payload of a `secret` entry holding `properties`, unchecked against
@@ -393,15 +379,13 @@ fn payload(properties: serde_json::Value) -> Vec<u8> {
 /// [`payload`], encoded as `contract`'s `secret` type writes it.
 fn payload_under(contract: &DataContract, properties: serde_json::Value) -> Vec<u8> {
     encode_private_document_payload(
-        contract
-            .document_type_for_name(TYPE_NAME)
-            .expect("the type"),
+        contract.document_type_for_name(TYPE_NAME).unwrap(),
         to_value(properties)
-            .expect("the properties convert")
+            .unwrap()
             .into_btree_string_map()
-            .expect("a map"),
+            .unwrap(),
     )
-    .expect("the payload encodes")
+    .unwrap()
 }
 
 /// An entry of the test store carrying `payload` to the key
@@ -430,16 +414,13 @@ fn seal(
         &private_document_outgoing_viewing_key(&outgoing_secret.to_secret_bytes()),
         &[seed; 32],
     )
-    .expect("the payload fits")
+    .unwrap()
 }
 
 fn other_key(byte: u8) -> SecretKey {
-    SecretKey::from_secret_bytes([byte; 32]).expect("a valid secret key")
+    SecretKey::from_secret_bytes([byte; 32]).unwrap()
 }
 
-/// A read opens what is sealed to the wallet's identity, recovers what it
-/// sealed, reads each payload against the type's schema, and passes over
-/// the rest.
 #[tokio::test]
 async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -507,7 +488,7 @@ async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
             usize::MAX,
         )
         .await
-        .expect("the store reads");
+        .unwrap();
 
     assert_eq!(read.identities, vec![Identifier::from(ALICE)]);
     assert_eq!(read.pages_read, 2);
@@ -560,7 +541,7 @@ async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
         (received.block_height, received.block_time_ms),
         (10, BLOCK_TIME_MS)
     );
-    let properties = received.properties.as_ref().expect("a valid payload");
+    let properties = received.properties.as_ref().unwrap();
     assert_eq!(
         properties.get("text"),
         Some(&Value::Text("hello Alice".to_string()))
@@ -568,7 +549,7 @@ async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
     assert_eq!(
         properties
             .get("count")
-            .map(|count| count.to_integer::<u64>().expect("an integer")),
+            .map(|count| count.to_integer::<u64>().unwrap()),
         Some(3)
     );
     assert_eq!(properties.len(), 2);
@@ -617,11 +598,9 @@ async fn read_from(
             max_pages,
         )
         .await
-        .expect("the store reads")
+        .unwrap()
 }
 
-/// A read stops at `max_pages`, short of the store's end, and a read from
-/// its cursor reaches the end.
 #[tokio::test]
 async fn should_read_on_from_the_cursor_a_bounded_read_stopped_at() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -669,9 +648,6 @@ async fn should_read_on_from_the_cursor_a_bounded_read_stopped_at() {
     assert_eq!(end.entries, vec![]);
 }
 
-/// A read from a cursor that proved a store of 5 entries, served a page
-/// from a node behind whose store ends at 4, does not take 4 for the end:
-/// the store is still known to hold position 4.
 #[tokio::test]
 async fn should_keep_a_read_incomplete_below_a_store_size_an_earlier_read_proved() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -699,12 +675,9 @@ async fn should_keep_a_read_incomplete_below_a_store_size_an_earlier_read_proved
     let behind = read_from(&wallet, Some(first.cursor), 1).await;
     assert_eq!(behind.cursor.position, 4);
     assert_eq!(behind.cursor.proved_total_count, Some(5));
-    assert!(!behind.complete, "position 4 is known to exist");
+    assert!(!behind.complete);
 }
 
-/// Once the wallet's keys differ from those a cursor was read with, the
-/// next read starts over from the store's start and says so: the
-/// positions read before may hold entries the new keys open.
 #[tokio::test]
 async fn should_read_from_the_start_again_once_the_wallet_s_keys_change() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -739,10 +712,6 @@ async fn should_read_from_the_start_again_once_the_wallet_s_keys_change() {
     assert!(read.complete);
 }
 
-/// A payload written under a newer version of the type, which gained an
-/// optional property, does not read under the contract the provider
-/// holds: the read fetches the contract and reads it under the newer one.
-/// A payload the newer schema refuses is still refused.
 #[tokio::test]
 async fn should_read_a_payload_written_under_a_newer_version_of_the_type() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -765,10 +734,7 @@ async fn should_read_a_payload_written_under_a_newer_version_of_the_type() {
 
     let read = read_from(&wallet, None, usize::MAX).await;
 
-    let properties = read.entries[0]
-        .properties
-        .as_ref()
-        .expect("read under the newer type");
+    let properties = read.entries[0].properties.as_ref().unwrap();
     assert_eq!(
         properties.get("mood"),
         Some(&Value::Text("happy".to_string()))
@@ -785,10 +751,6 @@ fn test_store() -> [u8; 32] {
     private_document_store_fingerprint(Network::Testnet, &Identifier::from(CONTRACT_ID), TYPE_NAME)
 }
 
-/// The contract is fetched on every read that reads a page, whatever the
-/// pages hold for the wallet: a read whose pages open nothing still asks
-/// for it, here failing for want of an answer, so a node cannot tell from
-/// the requests whether an entry opened.
 #[tokio::test]
 async fn should_fetch_the_contract_on_every_read_whatever_opens() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -823,8 +785,6 @@ async fn should_fetch_the_contract_on_every_read_whatever_opens() {
     assert!(read.complete);
 }
 
-/// With no contract held, the read fetches it once to verify the pages
-/// and reads under it.
 #[tokio::test]
 async fn should_read_with_no_contract_held_yet() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -844,9 +804,6 @@ async fn should_read_with_no_contract_held_yet() {
     assert!(read.complete);
 }
 
-/// A key the identity registered that its identity key slot does not
-/// derive, as a DashPay Connect application key, is not scanned with and
-/// is listed as such; the identity's other keys still open its entries.
 #[tokio::test]
 async fn should_list_a_key_its_identity_key_slot_does_not_derive_as_unscanned() {
     let mut alice = identity(ALICE_PHRASE, ALICE, true);
@@ -893,9 +850,6 @@ async fn should_list_a_key_its_identity_key_slot_does_not_derive_as_unscanned() 
     );
 }
 
-/// A key whose id names no hardened slot (`2^31` or above) has no path: it
-/// is listed as not scanned, and the read goes on with the identity's
-/// other keys, derived in one call to the provider.
 #[tokio::test]
 async fn should_list_a_key_whose_id_names_no_slot_as_unscanned_and_read_on() {
     let mut alice = identity(ALICE_PHRASE, ALICE, true);
@@ -937,7 +891,7 @@ async fn should_list_a_key_whose_id_names_no_slot_as_unscanned_and_read_on() {
             usize::MAX,
         )
         .await
-        .expect("the store reads");
+        .unwrap();
 
     assert_eq!(
         read.unscanned_keys,
@@ -954,14 +908,10 @@ async fn should_list_a_key_whose_id_names_no_slot_as_unscanned_and_read_on() {
         crypto
             .public_key_batches
             .load(std::sync::atomic::Ordering::SeqCst),
-        1,
-        "every key's public key in one call"
+        1
     );
 }
 
-/// An identity whose only key an entry can be sealed to names no slot
-/// reads nothing, without asking the signer, and the key is still listed
-/// as not scanned.
 #[tokio::test]
 async fn should_list_a_key_with_no_slot_even_when_nothing_is_read() {
     let mut alice = identity(ALICE_PHRASE, ALICE, false);
@@ -996,7 +946,7 @@ async fn should_list_a_key_with_no_slot_even_when_nothing_is_read() {
             usize::MAX,
         )
         .await
-        .expect("nothing to read");
+        .unwrap();
 
     assert_eq!(
         read.unscanned_keys,
@@ -1008,14 +958,10 @@ async fn should_list_a_key_with_no_slot_even_when_nothing_is_read() {
         crypto
             .public_key_batches
             .load(std::sync::atomic::Ordering::SeqCst),
-        0,
-        "the signer is not asked"
+        0
     );
 }
 
-/// Only the identities the read's wallet owns are read for: an identity
-/// the same identity manager holds for another wallet id, at the same
-/// registration index, contributes no key, scanned or unscanned.
 #[tokio::test]
 async fn should_read_only_for_the_identities_of_the_wallet_read() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -1027,9 +973,7 @@ async fn should_read_only_for_the_identities_of_the_wallet_read() {
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
-        let info = wm
-            .get_wallet_info_mut(&wallet.wallet_id())
-            .expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
         info.identity_manager
             .add_identity(bob.clone(), 0, [0xBB; 32], &iw.persister)
             .expect("Bob's identity under another wallet id");
@@ -1053,16 +997,13 @@ async fn should_read_only_for_the_identities_of_the_wallet_read() {
             usize::MAX,
         )
         .await
-        .expect("the store reads");
+        .unwrap();
 
     assert_eq!(read.identities, vec![Identifier::from(ALICE)]);
-    assert_eq!(read.unscanned_keys, vec![], "Bob's keys are not collected");
+    assert_eq!(read.unscanned_keys, vec![]);
     assert_eq!(read.entries.len(), 1);
 }
 
-/// Another operation gives the provider a newer contract while the read's
-/// refresh runs: the read decodes under the contract the provider then
-/// holds, the one the pages are verified against, not the one it fetched.
 #[tokio::test]
 async fn should_decode_with_the_contract_the_provider_holds_after_the_refresh() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -1097,16 +1038,10 @@ async fn should_decode_with_the_contract_the_provider_holds_after_the_refresh() 
     assert_eq!(properties.get("tag"), Some(&Value::Text("new".to_string())));
 }
 
-/// A cursor read with one key, continued after the wallet's identity gains
-/// another key an entry on the pages read is sealed to: the read starts
-/// over and finds the entry the first read could not open.
 #[tokio::test]
 async fn should_restart_a_returned_cursor_once_the_wallet_derives_another_key() {
     let mut alice = identity(ALICE_PHRASE, ALICE, true);
-    let encryption_key = alice
-        .public_keys_mut()
-        .remove(&ENCRYPTION_KEY_ID)
-        .expect("the encryption key");
+    let encryption_key = alice.public_keys_mut().remove(&ENCRYPTION_KEY_ID).unwrap();
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
     let hello = payload(json!({ "text": "hello Alice" }));
     let to_encryption_key = seal(
@@ -1135,10 +1070,10 @@ async fn should_restart_a_returned_cursor_once_the_wallet_derives_another_key() 
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
         wm.get_wallet_info_mut(&wallet.wallet_id())
-            .expect("wallet info")
+            .unwrap()
             .identity_manager
             .managed_identity_mut(&Identifier::from(ALICE))
-            .expect("Alice")
+            .unwrap()
             .identity
             .public_keys_mut()
             .insert(ENCRYPTION_KEY_ID, encryption_key);
@@ -1154,8 +1089,6 @@ async fn should_restart_a_returned_cursor_once_the_wallet_derives_another_key() 
         .any(|entry| entry.position == 1 && entry.wallet_key_id == ENCRYPTION_KEY_ID));
 }
 
-/// A cursor of another store is refused: its position and size describe
-/// that store, not this one.
 #[tokio::test]
 async fn should_refuse_a_cursor_of_another_store() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -1182,15 +1115,10 @@ async fn should_refuse_a_cursor_of_another_store() {
             usize::MAX,
         )
         .await
-        .expect_err("another store's cursor");
-    assert!(
-        matches!(error, PlatformWalletError::InvalidParameter(_)),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::InvalidParameter(_));
 }
 
-/// An entry that opens under the wallet's key but names another identity
-/// is listed as refused, not as received.
 #[tokio::test]
 async fn should_list_an_entry_replayed_to_the_wallet_s_key_as_refused() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -1216,7 +1144,7 @@ async fn should_list_an_entry_replayed_to_the_wallet_s_key_as_refused() {
             usize::MAX,
         )
         .await
-        .expect("the store reads");
+        .unwrap();
 
     assert_eq!(read.entries, vec![]);
     assert_eq!(
@@ -1230,8 +1158,6 @@ async fn should_list_an_entry_replayed_to_the_wallet_s_key_as_refused() {
     assert!(read.complete);
 }
 
-/// A provider resolving another seed is refused before any page is read:
-/// its keys would open nothing, and the store would read as empty.
 #[tokio::test]
 async fn should_refuse_a_read_with_another_wallet_s_seed() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -1250,16 +1176,10 @@ async fn should_refuse_a_read_with_another_wallet_s_seed() {
             usize::MAX,
         )
         .await
-        .expect_err("another seed");
-    assert!(
-        matches!(error, PlatformWalletError::SeedMismatch { .. }),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::SeedMismatch { .. });
 }
 
-/// A wallet whose identities hold no key an entry can be sealed to reads
-/// nothing, says it read for no identity, and hands back the cursor it was
-/// given, its size unchanged and nothing complete.
 #[tokio::test]
 async fn should_read_nothing_for_a_wallet_with_no_key_to_open_entries() {
     let alice = identity(ALICE_PHRASE, ALICE, false);
@@ -1288,7 +1208,6 @@ async fn should_read_nothing_for_a_wallet_with_no_key_to_open_entries() {
     assert!(!read.complete);
 }
 
-/// A type that is not private has no store: the read is refused.
 #[tokio::test]
 async fn should_refuse_to_read_a_type_that_is_not_private() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -1305,15 +1224,13 @@ async fn should_refuse_to_read_a_type_that_is_not_private() {
             usize::MAX,
         )
         .await
-        .expect_err("a public type");
+        .unwrap_err();
     assert!(
         error.to_string().contains("declares no private type"),
         "{error}"
     );
 }
 
-/// The paths an identity scans with: every decryption and encryption key
-/// as a recipient key, each encryption key as a sender's, and no other.
 #[test]
 fn should_scan_with_an_identity_s_decryption_and_encryption_keys() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -1321,7 +1238,7 @@ fn should_scan_with_an_identity_s_decryption_and_encryption_keys() {
     assert!(
         paths
             .add_identity(Network::Testnet, 0, &alice)
-            .expect("the paths")
+            .unwrap()
             .added
     );
     let path = |key_id| {
@@ -1331,7 +1248,7 @@ fn should_scan_with_an_identity_s_decryption_and_encryption_keys() {
             0,
             key_id,
         )
-        .expect("the path")
+        .unwrap()
     };
     assert_eq!(
         paths,
@@ -1354,7 +1271,7 @@ fn should_scan_with_an_identity_s_decryption_and_encryption_keys() {
     let mut none = PrivateDocumentKeyPaths::default();
     assert_eq!(
         none.add_identity(Network::Testnet, 0, &identity(ALICE_PHRASE, ALICE, false))
-            .expect("no path"),
+            .unwrap(),
         AddedIdentity::default()
     );
     assert_eq!(none, PrivateDocumentKeyPaths::default());

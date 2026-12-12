@@ -72,16 +72,8 @@ fn live_entry_then_scan_of_same_cluster_yields_one_entry() {
         own_addresses: vec![addr(0x01)],
     };
     let derived = derive_activity_from_scan_data(&input, &existing);
-    assert!(
-        derived.new_entries.is_empty(),
-        "scan must not re-emit a cluster a live entry already owns"
-    );
-    assert_eq!(
-        derived.confirmations,
-        vec![(live_id, 100)],
-        "...but it must report the on-chain sighting so a Pending \
-         live row can be confirmed at the observed height"
-    );
+    assert!(derived.new_entries.is_empty());
+    assert_eq!(derived.confirmations, vec![(live_id, 100)]);
 
     // With no live entry on file, the same scan DOES produce one entry,
     // and its id equals the live id (the dedupe contract).
@@ -118,10 +110,7 @@ fn same_block_merge_of_two_live_ops_confirms_both_without_new_entries() {
         own_addresses: vec![addr(0x01)],
     };
     let derived = derive_activity_from_scan_data(&input, &existing);
-    assert!(
-        derived.new_entries.is_empty(),
-        "a same-block merge of two owned ops must not synthesize an aggregate row"
-    );
+    assert!(derived.new_entries.is_empty());
     // `confirmations` carries both overlapped ids at H (BTreeSet order:
     // id_a sorts before id_b since 0xA1.. < 0xB2.. when hashed? — assert
     // membership rather than order to stay robust).
@@ -191,7 +180,7 @@ fn sent_with_own_change_in_same_cluster_excludes_change_from_amount() {
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
     assert_eq!(d[0].kind, ShieldedActivityKind::Sent);
-    assert_eq!(d[0].amount, 600, "amount is the payment, not the change");
+    assert_eq!(d[0].amount, 600);
 }
 
 #[test]
@@ -212,7 +201,7 @@ fn self_change_only_cluster_is_shielded_spend() {
     let e = d
         .iter()
         .find(|e| e.kind == ShieldedActivityKind::ShieldedSpend)
-        .expect("self-change cluster entry");
+        .unwrap();
     assert_eq!(e.direction, ShieldedDirection::SelfTransfer);
     assert!(e.fee.is_none());
 }
@@ -228,7 +217,7 @@ fn zero_memo_is_not_attached() {
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 1);
-    assert!(d[0].memo.is_none(), "an all-zero memo must surface as None");
+    assert!(d[0].memo.is_none());
 }
 
 #[test]
@@ -258,11 +247,11 @@ fn backfill_over_existing_notes_produces_one_entry_per_cluster() {
     let sent = d
         .iter()
         .find(|e| e.kind == ShieldedActivityKind::Sent)
-        .expect("send cluster entry");
+        .unwrap();
     let received = d
         .iter()
         .find(|e| e.kind == ShieldedActivityKind::Received)
-        .expect("receive cluster entry");
+        .unwrap();
     assert_eq!(sent.block_height, None);
     assert_eq!(received.block_height, None);
     assert_eq!(sent.created_at_ms, 0);
@@ -283,14 +272,7 @@ fn backfill_skips_clusters_already_recorded() {
     let d = derive_activity_from_scan_data(&input, &existing);
     assert_eq!(d.new_entries.len(), 1);
     assert_eq!(d.new_entries[0].kind, ShieldedActivityKind::Sent);
-    assert_eq!(
-        d.confirmations,
-        vec![(live_id, 10)],
-        "clusters overlapping an existing entry's cmxs must be reported \
-         as on-chain sightings with their observed height (the \
-         Pending->Confirmed promise the ambiguous post-broadcast paths \
-         rely on)"
-    );
+    assert_eq!(d.confirmations, vec![(live_id, 10)]);
 }
 
 // ── ordering ───────────────────────────────────────────────────
@@ -331,23 +313,16 @@ fn display_sort_floats_pendings_then_height_desc() {
     ];
     sort_activity_for_display(&mut v);
     assert_eq!(v[0].status, ShieldedActivityStatus::Pending);
-    assert_eq!(v[0].block_height, None, "pending floats to top");
+    assert_eq!(v[0].block_height, None);
     assert_eq!(
         (v[1].status, v[1].block_height),
-        (ShieldedActivityStatus::Confirmed, None),
-        "confirmed-without-height sorts at the top of the settled band, not as pending"
+        (ShieldedActivityStatus::Confirmed, None)
     );
     assert_eq!(v[2].block_height, Some(300));
     assert_eq!(v[3].block_height, Some(200));
     assert_eq!(v[4].block_height, Some(100));
 }
 
-/// Scan-derived restored rows (no height AND no record time) must
-/// sink below every dated/heighted row: unknown age must never read
-/// as "newest". Within the band they order by `min_note_position`
-/// descending — tree positions are exact chain order — so restored
-/// history reads newest-first like the rest of the list, and
-/// identically on every device restoring the same wallet.
 #[test]
 fn display_sort_sinks_unknown_age_scan_derived_rows_in_chain_order() {
     let mk =
@@ -378,24 +353,11 @@ fn display_sort_sinks_unknown_age_scan_derived_rows_in_chain_order() {
         mk(None, 5, None, 3),      // fresh live success, height not yet backfilled
     ];
     sort_activity_for_display(&mut v);
-    assert_eq!(
-        (v[0].block_height, v[0].created_at_ms),
-        (None, 5),
-        "fresh live success stays on top of the settled bands"
-    );
+    assert_eq!((v[0].block_height, v[0].created_at_ms), (None, 5));
     assert_eq!(v[1].block_height, Some(100));
-    assert_eq!(
-        (v[2].id[0], v[3].id[0], v[4].id[0]),
-        (2, 9, 6),
-        "unknown-age rows sink to the bottom in chain order (position \
-         desc), position-less rows last"
-    );
+    assert_eq!((v[2].id[0], v[3].id[0], v[4].id[0]), (2, 9, 6));
 }
 
-/// The restored-history determinism criterion: deriving the same
-/// wallet data twice (two devices restoring the same seed) must
-/// produce byte-identical entries — same ids, same (absent) heights,
-/// same (unknown) timestamps — with no scan-moment dependence.
 #[test]
 fn scan_derivation_is_deterministic_across_devices() {
     let input = ScanDeriveInput {
@@ -491,9 +453,6 @@ fn stored_identity(kind: &ShieldedActivityKind) -> ([u8; 32], bool) {
     }
 }
 
-/// Each kind writes the tag hosts already store for it: a kind that
-/// changed its tag, or two that swapped theirs, would hand existing rows
-/// back as another operation.
 #[test]
 fn should_write_the_stored_tag_of_every_kind() {
     for (stored_tag, kind) in stored_kinds() {
@@ -501,12 +460,6 @@ fn should_write_the_stored_tag_of_every_kind() {
     }
 }
 
-/// Every one of the 256 possible stored bytes reads as the kind it was
-/// written for. A tag the table lists reads as that kind, so a row a host
-/// hands back keeps its kind and a status change does not store the
-/// residual kind over it. A tag the table does not list reads as the
-/// residual kind instead of being dropped; a decoder that knows a tag the
-/// table does not list fails here until the table lists it.
 #[test]
 fn should_read_every_stored_tag_as_the_kind_it_was_written_for() {
     let stored = stored_kinds();
@@ -532,8 +485,6 @@ fn should_read_every_stored_tag_as_the_kind_it_was_written_for() {
     }
 }
 
-/// A token unshield stored without its identity does not take the bytes
-/// in the identity field, which a host leaves all-zero.
 #[test]
 fn should_read_a_token_unshield_without_an_identity_as_recipient_unknown() {
     assert_eq!(
@@ -584,12 +535,9 @@ fn rho_linked_change_classifies_as_spend_with_exact_amount() {
     let spend = d
         .iter()
         .find(|e| e.kind == ShieldedActivityKind::ShieldedSpend)
-        .expect("spend cluster entry");
+        .unwrap();
     assert_eq!(spend.direction, ShieldedDirection::Out);
-    assert_eq!(
-        spend.amount, 10_000_000_000,
-        "amount must be spent − change (value that left the pool)"
-    );
+    assert_eq!(spend.amount, 10_000_000_000);
     assert_eq!(spend.spent_nullifiers, vec![[7u8; 32]]);
 }
 
@@ -614,13 +562,9 @@ fn rho_linked_external_send_recovers_exact_fee() {
     let sent = d
         .iter()
         .find(|e| e.kind == ShieldedActivityKind::Sent)
-        .expect("send cluster entry");
+        .unwrap();
     assert_eq!(sent.amount, 10_000_000_000);
-    assert_eq!(
-        sent.fee,
-        Some(100_000_000),
-        "rho linkage makes the exact fee recoverable"
-    );
+    assert_eq!(sent.fee, Some(100_000_000));
     assert_eq!(sent.counterparty.as_deref(), Some(foreign.as_slice()));
 }
 
@@ -643,7 +587,7 @@ fn unlinked_self_pay_is_self_transfer_when_wallet_has_spends() {
     let e = d
         .iter()
         .find(|e| e.kind == ShieldedActivityKind::ShieldedSpend)
-        .expect("self-pay cluster entry");
+        .unwrap();
     assert_eq!(e.direction, ShieldedDirection::SelfTransfer);
     assert_eq!(e.amount, 1_000_000);
 }

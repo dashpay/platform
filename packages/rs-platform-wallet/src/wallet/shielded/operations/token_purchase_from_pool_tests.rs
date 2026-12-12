@@ -44,11 +44,7 @@ fn note(value: u64, index: u8) -> ShieldedNote {
 async fn store_with(notes: &[ShieldedNote]) -> Arc<RwLock<InMemoryShieldedStore>> {
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
     for note in notes {
-        store
-            .write()
-            .await
-            .save_note(subwallet(), note)
-            .expect("a note");
+        store.write().await.save_note(subwallet(), note).unwrap();
     }
     store
 }
@@ -61,8 +57,7 @@ fn token_contract(has_shielded_pool: bool) -> DataContract {
         version: 1,
         owner_id: Identifier::from([0x45; 32]),
         document_types: BTreeMap::new(),
-        config: DataContractConfig::default_for_version(platform_version)
-            .expect("a contract config"),
+        config: DataContractConfig::default_for_version(platform_version).unwrap(),
         schema_defs: None,
         created_at: None,
         updated_at: None,
@@ -106,22 +101,21 @@ async fn sdk_answering(
         .with_network(Network::Testnet)
         .with_version(version)
         .build()
-        .expect("mock sdk");
+        .unwrap();
     if let Some(verified) = verified_network {
-        sdk.mock_verified_protocol_version(verified)
-            .expect("a mock SDK");
+        sdk.mock_verified_protocol_version(verified).unwrap();
     }
     if let Some(contract) = contract {
         sdk.mock()
             .expect_fetch(Identifier::from(CONTRACT_ID), Some(contract))
             .await
-            .expect("contract expectation");
+            .unwrap();
     }
     if anchors {
         sdk.mock()
             .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![[0xEE; 32]])))
             .await
-            .expect("anchor set expectation");
+            .unwrap();
     }
     Arc::new(sdk)
 }
@@ -137,7 +131,7 @@ async fn purchase_count(
     token_count: TokenAmount,
     price: Credits,
 ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x42; 64], Network::Testnet, 0).expect("keys");
+    let keys = OrchardKeySet::from_seed(&[0x42; 64], Network::Testnet, 0).unwrap();
     token_purchase_from_pool(
         sdk,
         store,
@@ -167,7 +161,7 @@ async fn unspent_nullifiers(store: &Arc<RwLock<InMemoryShieldedStore>>) -> Vec<[
         .read()
         .await
         .get_unspent_notes(subwallet())
-        .expect("notes")
+        .unwrap()
         .iter()
         .map(|note| note.nullifier)
         .collect();
@@ -184,49 +178,31 @@ fn nullifiers_of(notes: &[ShieldedNote]) -> Vec<[u8; 32]> {
 /// Nothing was reserved, saved or recorded: every note is spendable and
 /// no recovery record or activity row exists.
 async fn assert_nothing_held(store: &Arc<RwLock<InMemoryShieldedStore>>, notes: &[ShieldedNote]) {
-    assert_eq!(
-        unspent_nullifiers(store).await,
-        nullifiers_of(notes),
-        "every note is spendable"
-    );
+    assert_eq!(unspent_nullifiers(store).await, nullifiers_of(notes));
     let store = store.read().await;
-    assert!(store
-        .pending_redrives(subwallet())
-        .expect("records")
-        .is_empty());
-    assert!(store
-        .get_activity(subwallet(), 0, 10)
-        .expect("activity")
-        .is_empty());
+    assert!(store.pending_redrives(subwallet()).unwrap().is_empty());
+    assert!(store.get_activity(subwallet(), 0, 10).unwrap().is_empty());
 }
 
-/// Notes one credit short of the price plus the fee the builder would
-/// charge are refused before any request, and stay spendable.
 #[tokio::test]
 async fn should_refuse_a_token_purchase_its_notes_cannot_pay_without_reserving_them() {
     let sdk = pool_sdk().await;
     let price = 1_000_000;
-    let fee = compute_token_purchase_from_pool_fee(2, sdk.version()).expect("the fee");
+    let fee = compute_token_purchase_from_pool_fee(2, sdk.version()).unwrap();
     let short = note(price + fee - 1, 0);
     let store = store_with(std::slice::from_ref(&short)).await;
 
     let err = purchase(&sdk, &store, price)
         .await
         .expect_err("the notes cannot pay price plus fee");
-    assert!(
-        matches!(
+    std::assert_matches!(
             err,
             PlatformWalletError::ShieldedInsufficientBalance { available, required }
-                if available == price + fee - 1 && required == price + fee
-        ),
-        "got {err:?}"
-    );
+                if available == price + fee - 1 && required == price + fee,
+        "got {err:?}");
     assert_nothing_held(&store, &[short]).await;
 }
 
-/// A purchase that fails before its record is saved (here no witness of
-/// the reserved note reaches a recorded anchor) releases the notes it
-/// reserved and records no activity.
 #[tokio::test]
 async fn should_release_the_notes_of_a_token_purchase_that_fails_before_its_broadcast() {
     let sdk = pool_sdk().await;
@@ -239,8 +215,6 @@ async fn should_release_the_notes_of_a_token_purchase_that_fails_before_its_broa
     assert_nothing_held(&store, &[funded]).await;
 }
 
-/// A zero price is a purchase like any other: only the fee leaves the
-/// pool, and it goes on to the anchors.
 #[tokio::test]
 async fn should_take_a_zero_price_token_purchase_to_its_build() {
     let sdk = pool_sdk().await;
@@ -257,9 +231,6 @@ async fn should_take_a_zero_price_token_purchase_to_its_build() {
     assert_nothing_held(&store, &[funded]).await;
 }
 
-/// A token count of zero, or above what basic structure accepts, is
-/// refused before the network is asked (the SDK here answers nothing)
-/// and before anything is reserved.
 #[tokio::test]
 async fn should_refuse_a_token_purchase_count_out_of_bounds_before_reserving() {
     let sdk = sdk_with(PlatformVersion::latest(), None, None).await;
@@ -269,16 +240,16 @@ async fn should_refuse_a_token_purchase_count_out_of_bounds_before_reserving() {
     for token_count in [0, MAX_DISTRIBUTION_PARAM + 1, u64::MAX] {
         let err = purchase_count(&sdk, &store, token_count, 1_000)
             .await
-            .expect_err("an out-of-bounds count");
-        assert!(
-            matches!(err, PlatformWalletError::InvalidParameter(_)),
+            .unwrap_err();
+        std::assert_matches!(
+            err,
+            PlatformWalletError::InvalidParameter(_),
             "count {token_count}: {err:?}"
         );
     }
     assert_nothing_held(&store, &[funded]).await;
 }
 
-/// Basic structure's largest count passes the local check.
 #[tokio::test]
 async fn should_take_the_largest_token_purchase_count_past_the_local_check() {
     let sdk = pool_sdk().await;
@@ -294,18 +265,12 @@ async fn should_take_the_largest_token_purchase_count_past_the_local_check() {
     );
 }
 
-/// A purchase three notes can pay goes on to the anchors; one that needs
-/// four notes is refused before anything is reserved, as the transition
-/// would not fit the size limit.
 #[tokio::test]
 async fn should_refuse_a_token_purchase_needing_more_notes_than_fit() {
     let sdk = pool_sdk().await;
     let platform_version = sdk.version();
-    assert_eq!(
-        max_token_purchase_fee_notes(platform_version).expect("the bound"),
-        3
-    );
-    let value = compute_token_purchase_from_pool_fee(4, platform_version).expect("fee") * 10;
+    assert_eq!(max_token_purchase_fee_notes(platform_version).unwrap(), 3);
+    let value = compute_token_purchase_from_pool_fee(4, platform_version).unwrap() * 10;
 
     // Three notes of `value` pay twice `value` plus the fee, two do not.
     let three: Vec<ShieldedNote> = (0..3).map(|i| note(value, i)).collect();
@@ -323,94 +288,67 @@ async fn should_refuse_a_token_purchase_needing_more_notes_than_fit() {
     // do not.
     let four: Vec<ShieldedNote> = (0..4).map(|i| note(value, i)).collect();
     let store = store_with(&four).await;
-    let err = purchase(&sdk, &store, 3 * value)
-        .await
-        .expect_err("four notes do not fit");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::ShieldedTooManyNotes {
-                required_notes: 4,
-                max_notes: 3
-            }
-        ),
+    let err = purchase(&sdk, &store, 3 * value).await.unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::ShieldedTooManyNotes {
+            required_notes: 4,
+            max_notes: 3
+        },
         "got {err:?}"
     );
     assert_nothing_held(&store, &four).await;
 }
 
-/// An SDK below the transition's activation (protocol version 14) is
-/// refused before anything is reserved.
 #[tokio::test]
 async fn should_refuse_a_token_purchase_before_its_activation_without_reserving() {
-    let v13 = PlatformVersion::get(13).expect("protocol version 13");
+    let v13 = PlatformVersion::get(13).unwrap();
     let sdk = sdk_with(v13, Some(token_contract(true)), None).await;
     let funded = note(1_000_000_000_000, 0);
     let store = store_with(std::slice::from_ref(&funded)).await;
 
-    let err = purchase(&sdk, &store, 1_000)
-        .await
-        .expect_err("not active at 13");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
-                required: 14,
-                ..
-            })
-        ),
+    let err = purchase(&sdk, &store, 1_000).await.unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required: 14, .. }),
         "got {err:?}"
     );
     assert_nothing_held(&store, &[funded]).await;
 }
 
-/// An SDK whose version is not the one a verified answer shows the
-/// network at would sign for the other fee binding: refused, either way
-/// round, before anything is reserved.
 #[tokio::test]
 async fn should_refuse_a_token_purchase_signed_for_another_network_version() {
-    let v14 = PlatformVersion::get(14).expect("protocol version 14");
-    let v15 = PlatformVersion::get(15).expect("protocol version 15");
+    let v14 = PlatformVersion::get(14).unwrap();
+    let v15 = PlatformVersion::get(15).unwrap();
     for (sdk_version, network) in [(v14, 15), (v15, 14)] {
         let sdk = sdk_with(sdk_version, Some(token_contract(true)), Some(network)).await;
         let funded = note(1_000_000_000_000, 0);
         let store = store_with(std::slice::from_ref(&funded)).await;
 
-        let err = purchase(&sdk, &store, 1_000)
-            .await
-            .expect_err("the versions differ");
-        assert!(
-            matches!(
+        let err = purchase(&sdk, &store, 1_000).await.unwrap_err();
+        std::assert_matches!(
                 err,
                 PlatformWalletError::ShieldedProtocolVersionMismatch {
                     sdk_version: s,
                     network_version: n,
-                } if s == sdk_version.protocol_version && n == network
-            ),
+                } if s == sdk_version.protocol_version && n == network,
             "sdk {}, network {network}: {err:?}",
-            sdk_version.protocol_version
-        );
+            sdk_version.protocol_version);
         assert_nothing_held(&store, &[funded]).await;
     }
 }
 
-/// Every network read comes before the signing version check, as each
-/// verified answer can raise the network version the SDK knows: with the
-/// versions apart, a purchase whose anchor read fails reports that
-/// failure, not the mismatch, and so reaches the check only after it.
-/// Either way nothing is reserved, recorded or saved.
 #[tokio::test]
 async fn should_check_the_signing_version_after_every_network_read() {
-    let v14 = PlatformVersion::get(14).expect("protocol version 14");
+    let v14 = PlatformVersion::get(14).unwrap();
     let funded = note(1_000_000_000_000, 0);
 
     let unread = sdk_answering(v14, Some(token_contract(true)), Some(15), false).await;
     let store = store_with(std::slice::from_ref(&funded)).await;
-    let err = purchase(&unread, &store, 1_000)
-        .await
-        .expect_err("the anchor set does not read");
-    assert!(
-        matches!(err, PlatformWalletError::Sdk(_)),
+    let err = purchase(&unread, &store, 1_000).await.unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::Sdk(_),
         "the anchor read runs before the version check: {err:?}"
     );
     assert_nothing_held(&store, std::slice::from_ref(&funded)).await;
@@ -420,72 +358,56 @@ async fn should_check_the_signing_version_after_every_network_read() {
     let err = purchase(&read, &store, 1_000)
         .await
         .expect_err("the versions differ after the reads");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::ShieldedProtocolVersionMismatch {
-                sdk_version: 14,
-                network_version: 15,
-            }
-        ),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::ShieldedProtocolVersionMismatch {
+            sdk_version: 14,
+            network_version: 15,
+        },
         "got {err:?}"
     );
     assert_nothing_held(&store, &[funded]).await;
 }
 
-/// The signing version is the SDK's when a verified answer shows the
-/// network at it, or when none has shown the network's (a mock).
 #[test]
 fn should_sign_a_token_pool_transition_at_the_network_version() {
-    let v15 = PlatformVersion::get(15).expect("protocol version 15");
+    let v15 = PlatformVersion::get(15).unwrap();
     for verified in [None, Some(15)] {
         assert_eq!(
             token_pool_paid_signing_version(v15, verified)
-                .expect("the versions agree")
+                .unwrap()
                 .protocol_version,
             15
         );
     }
-    assert!(matches!(
+    std::assert_matches!(
         token_pool_paid_signing_version(v15, Some(16)),
         Err(PlatformWalletError::ShieldedProtocolVersionMismatch {
             sdk_version: 15,
             network_version: 16,
         })
-    ));
+    );
 }
 
-/// A token without a shielded pool is refused with its own error before
-/// anything is reserved; one whose contract cannot be read with another.
 #[tokio::test]
 async fn should_refuse_a_token_purchase_for_a_token_without_a_shielded_pool() {
     let funded = note(1_000_000_000_000, 0);
 
     let no_pool = sdk_with(PlatformVersion::latest(), Some(token_contract(false)), None).await;
     let store = store_with(std::slice::from_ref(&funded)).await;
-    let err = purchase(&no_pool, &store, 1_000)
-        .await
-        .expect_err("no shielded pool");
-    assert!(
-        matches!(err, PlatformWalletError::TokenShieldedPoolDisabled { token_id: t } if t == token_id()),
-        "got {err:?}"
-    );
+    let err = purchase(&no_pool, &store, 1_000).await.unwrap_err();
+    std::assert_matches!(err, PlatformWalletError::TokenShieldedPoolDisabled { token_id: t } if t == token_id(),
+        "got {err:?}");
     assert_nothing_held(&store, std::slice::from_ref(&funded)).await;
 
     let unreadable = sdk_with(PlatformVersion::latest(), None, None).await;
     let store = store_with(std::slice::from_ref(&funded)).await;
-    let err = purchase(&unreadable, &store, 1_000)
-        .await
-        .expect_err("the contract does not read");
-    assert!(
-        matches!(err, PlatformWalletError::TokenConfigurationUnavailable { token_id: t, .. } if t == token_id()),
-        "got {err:?}"
-    );
+    let err = purchase(&unreadable, &store, 1_000).await.unwrap_err();
+    std::assert_matches!(err, PlatformWalletError::TokenConfigurationUnavailable { token_id: t, .. } if t == token_id(),
+        "got {err:?}");
     assert_nothing_held(&store, &[funded]).await;
 }
 
-/// The availability a purchase form asks for reads the same
-/// configuration the purchase refuses on.
 #[tokio::test]
 async fn should_report_whether_a_token_can_be_bought_from_the_shielded_pool() {
     let contract_id = Identifier::from(CONTRACT_ID);
@@ -564,11 +486,6 @@ fn pending_purchase_entry(spent: &ShieldedNote) -> ShieldedActivityEntry {
     }
 }
 
-/// A purchase Platform accepts with a valid proof of the token pool's
-/// balance is submitted, not confirmed: that proof binds neither its
-/// notes nor its tokens. Its row stays pending, its notes stay reserved
-/// and unspent, and its recovery record stays for the scan and the
-/// redrive pass.
 #[tokio::test]
 async fn should_keep_a_purchase_pending_when_platform_answers_with_the_pool_balance() {
     let funded = note(1_000_000_000_000, 0);
@@ -586,37 +503,25 @@ async fn should_keep_a_purchase_pending_when_platform_answers_with_the_pool_bala
         Ok(StateTransitionProofResult::VerifiedTokenShieldedPoolBalance(token_id(), 5_000)),
     )
     .await
-    .expect("accepted");
+    .unwrap();
     assert_eq!(outcome, ShieldedTokenPurchaseOutcome::Submitted);
 
     let store = store.read().await;
     let row = store
         .get_activity_by_entry_id(subwallet(), &entry.id)
-        .expect("the row reads")
-        .expect("the row");
+        .unwrap()
+        .unwrap();
     assert_eq!(row.status, ShieldedActivityStatus::Pending);
-    let notes = store.get_all_notes(subwallet()).expect("notes");
-    assert!(
-        notes.iter().all(|note| !note.is_spent),
-        "the notes are not finalized"
-    );
-    assert!(
-        store
-            .get_unspent_notes(subwallet())
-            .expect("notes")
-            .is_empty(),
-        "the notes stay reserved"
-    );
-    let records = store.pending_redrives(subwallet()).expect("records");
+    let notes = store.get_all_notes(subwallet()).unwrap();
+    assert!(notes.iter().all(|note| !note.is_spent));
+    assert!(store.get_unspent_notes(subwallet()).unwrap().is_empty());
+    let records = store.pending_redrives(subwallet()).unwrap();
     assert_eq!(
         records.iter().map(|r| r.activity_id).collect::<Vec<_>>(),
-        vec![entry.id],
-        "the recovery record stays"
+        vec![entry.id]
     );
 }
 
-/// A result wait that ends unconfirmed keeps the purchase as the
-/// accepted one is kept, and reports it unconfirmed.
 #[tokio::test]
 async fn should_keep_an_unconfirmed_purchase_pending_and_report_it() {
     let funded = note(1_000_000_000_000, 0);
@@ -639,26 +544,21 @@ async fn should_keep_an_unconfirmed_purchase_pending_and_report_it() {
         )),
     )
     .await
-    .expect_err("unconfirmed");
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. }),
+    .unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::ShieldedSpendUnconfirmed { .. },
         "got {err:?}"
     );
     let store = store.read().await;
     assert_eq!(
         store
             .get_activity_by_entry_id(subwallet(), &entry.id)
-            .expect("the row reads")
-            .expect("the row")
+            .unwrap()
+            .unwrap()
             .status,
         ShieldedActivityStatus::Pending
     );
-    assert!(store
-        .get_unspent_notes(subwallet())
-        .expect("notes")
-        .is_empty());
-    assert_eq!(
-        store.pending_redrives(subwallet()).expect("records").len(),
-        1
-    );
+    assert!(store.get_unspent_notes(subwallet()).unwrap().is_empty());
+    assert_eq!(store.pending_redrives(subwallet()).unwrap().len(), 1);
 }

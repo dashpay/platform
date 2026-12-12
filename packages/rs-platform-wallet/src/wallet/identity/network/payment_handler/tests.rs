@@ -55,12 +55,6 @@ fn block_processed(
     }
 }
 
-/// `BlockProcessed` is the path by which a payment first seen in a block
-/// lands (`inserted`), and the path by which a previously-seen one is
-/// re-emitted on confirmation (`updated`); both must drive the DashPay
-/// incoming recorder, whose inserts are idempotent per txid. `matured` is
-/// coinbase-maturity only and carries no DashPay payment, so it is
-/// excluded.
 #[test]
 fn dashpay_payment_records_covers_block_processed_inserted_and_updated() {
     let event = block_processed(vec![record(0x01)], vec![record(0x02)], vec![record(0x03)]);
@@ -68,24 +62,12 @@ fn dashpay_payment_records_covers_block_processed_inserted_and_updated() {
         .iter()
         .map(|r| r.txid)
         .collect();
-    assert!(
-        txids.contains(&record(0x01).txid),
-        "inserted record must drive the payment hooks"
-    );
-    assert!(
-        txids.contains(&record(0x02).txid),
-        "updated (just-confirmed) record must drive the payment hooks — \
-         an incoming payment first matched on confirmation lands here"
-    );
-    assert!(
-        !txids.contains(&record(0x03).txid),
-        "matured coinbase is not a DashPay payment and must be excluded"
-    );
-    assert_eq!(txids.len(), 2, "exactly inserted ∪ updated");
+    assert!(txids.contains(&record(0x01).txid));
+    assert!(txids.contains(&record(0x02).txid));
+    assert!(!txids.contains(&record(0x03).txid));
+    assert_eq!(txids.len(), 2);
 }
 
-/// The first mempool sighting still routes its single record — that is
-/// where a live incoming payment is first recorded.
 #[test]
 fn dashpay_payment_records_covers_transaction_detected() {
     let event = WalletEvent::TransactionDetected {
@@ -102,8 +84,6 @@ fn dashpay_payment_records_covers_transaction_detected() {
     assert_eq!(txids, vec![record(0x07).txid]);
 }
 
-/// Events with no transaction records contribute nothing, and a
-/// record-less, non-IS event does not drive the payment hooks.
 #[test]
 fn dashpay_payment_records_empty_for_non_record_events() {
     let event = WalletEvent::SyncHeightAdvanced {
@@ -114,14 +94,6 @@ fn dashpay_payment_records_empty_for_non_record_events() {
     assert!(!drives_payment_hooks(&event));
 }
 
-/// `TransactionInstantLocked` must NOT drive the payment hooks. It
-/// carries no record, so there is no incoming payment to recover from it,
-/// and its one payment consequence — confirming a sent entry by txid
-/// alone — belongs to the wallet-event adapter: this handler runs off the
-/// lossy broadcast bus, while the adapter drains the lossless persistence
-/// channel and can put the flip on the same store round as the rows that
-/// justify it. Spawning a task here would take the wallet-manager write
-/// lock for nothing and race a second write against that round.
 #[test]
 fn instant_locked_does_not_drive_payment_hooks() {
     use dashcore::ephemerealdata::instant_lock::InstantLock;
@@ -136,12 +108,6 @@ fn instant_locked_does_not_drive_payment_hooks() {
     assert!(!drives_payment_hooks(&event));
 }
 
-/// `TransactionsSwept` must NOT drive the payment hooks: its payment
-/// consequence — failing the losers' sent payments — belongs on the
-/// wallet-event adapter's own atomic store round, because a sweep never
-/// re-emits once its round is durable and a separately persisted flip
-/// that failed its store would be lost for good. Spawning a hook task
-/// here would race a second write against that round.
 #[test]
 fn transactions_swept_does_not_drive_payment_hooks() {
     let event = WalletEvent::TransactionsSwept {
@@ -157,8 +123,6 @@ fn transactions_swept_does_not_drive_payment_hooks() {
     assert!(!drives_payment_hooks(&event));
 }
 
-/// `ChainTruncated` names dropped transactions by txid; it carries no
-/// record an incoming payment could be recovered from.
 #[test]
 fn should_not_drive_payment_hooks_for_a_chain_truncation() {
     let event = WalletEvent::ChainTruncated {
@@ -174,10 +138,6 @@ fn should_not_drive_payment_hooks_for_a_chain_truncation() {
     assert!(!drives_payment_hooks(&event));
 }
 
-/// A `BlockProcessed` that changed no records (syncing past an empty
-/// block) has no payment work, so it must not spawn a hook task. Pins
-/// the spawn-skip that keeps initial sync from taking the wallet-manager
-/// write lock once per empty block.
 #[test]
 fn empty_block_processed_does_not_drive_payment_hooks() {
     let event = block_processed(Vec::new(), Vec::new(), vec![record(0x05)]);
@@ -200,7 +160,7 @@ async fn payment_task_quiesce_closes_admission_and_joins_in_flight_work() {
         let _ = release_rx.await;
         completed_by_task.store(true, Ordering::SeqCst);
     }));
-    started_rx.await.expect("tracked task should start");
+    started_rx.await.unwrap();
 
     let tasks_for_shutdown = Arc::clone(&tasks);
     let shutdown = tokio::spawn(async move {
@@ -210,7 +170,7 @@ async fn payment_task_quiesce_closes_admission_and_joins_in_flight_work() {
     while tasks.is_accepting() {
         tokio::task::yield_now().await;
     }
-    assert!(!shutdown.is_finished(), "quiesce must await admitted work");
+    assert!(!shutdown.is_finished());
 
     let ran_after_close = Arc::new(AtomicBool::new(false));
     let ran_after_close_in_task = Arc::clone(&ran_after_close);
@@ -218,10 +178,8 @@ async fn payment_task_quiesce_closes_admission_and_joins_in_flight_work() {
         ran_after_close_in_task.store(true, Ordering::SeqCst);
     }));
 
-    release_tx
-        .send(())
-        .expect("tracked task should still exist");
-    shutdown.await.expect("quiesce task should join");
+    release_tx.send(()).unwrap();
+    shutdown.await.unwrap();
     assert!(completed.load(Ordering::SeqCst));
     assert!(!ran_after_close.load(Ordering::SeqCst));
 
@@ -230,9 +188,6 @@ async fn payment_task_quiesce_closes_admission_and_joins_in_flight_work() {
     assert!(!tasks.spawn(async {}));
 }
 
-/// A straggler parked at an await point must be reaped by the abort
-/// escalation: `quiesce_within` stays bounded and still reports a
-/// clean drain because the task verifiably terminated.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quiesce_within_aborts_await_parked_straggler_and_reports_clean() {
     let tasks = Arc::new(PaymentTaskTracker::new());
@@ -245,18 +200,11 @@ async fn quiesce_within_aborts_await_parked_straggler_and_reports_clean() {
         tasks.quiesce_within(std::time::Duration::from_millis(50)),
     )
     .await
-    .expect("bounded quiesce must return");
-    assert!(
-        drained,
-        "an await-parked task is abortable and must count as terminated"
-    );
-    assert!(!tasks.spawn(async {}), "admission must stay closed");
+    .unwrap();
+    assert!(drained);
+    assert!(!tasks.spawn(async {}));
 }
 
-/// A straggler stuck in a synchronous call (no await point — an abort
-/// cannot land) must NOT be silently detached: `quiesce_within`
-/// returns `false` and keeps the handle tracked so a retry re-joins
-/// it once the blocking call finally returns.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn quiesce_within_keeps_unabortable_straggler_tracked_and_reports_false() {
     let tasks = Arc::new(PaymentTaskTracker::new());
@@ -268,15 +216,12 @@ async fn quiesce_within_keeps_unabortable_straggler_tracked_and_reports_false() 
         // `quiesce_within` cannot take effect.
         std::thread::sleep(std::time::Duration::from_millis(2500));
     }));
-    started_rx.await.expect("straggler should start");
+    started_rx.await.unwrap();
 
     let drained = tasks
         .quiesce_within(std::time::Duration::from_millis(50))
         .await;
-    assert!(
-        !drained,
-        "an uninterruptible straggler must be reported non-clean"
-    );
+    assert!(!drained);
 
     // The handle stayed tracked: a retry joins it once the blocking
     // call returns.
@@ -285,6 +230,6 @@ async fn quiesce_within_keeps_unabortable_straggler_tracked_and_reports_false() 
         tasks.quiesce_within(std::time::Duration::from_secs(10)),
     )
     .await
-    .expect("retry quiesce must return");
-    assert!(retry, "retry must re-join the tracked straggler");
+    .unwrap();
+    assert!(retry);
 }

@@ -76,13 +76,13 @@ async fn tracked_for(
 ) -> (BroadcastDelivery, usize) {
     let dispatched = Mutex::new(0usize);
     let delivery = track_delivery(transition, BUDGET, || {
-        let mut count = dispatched.lock().expect("count");
+        let mut count = dispatched.lock().unwrap();
         let result = outcome(*count);
         *count += 1;
         std::future::ready(result)
     })
     .await;
-    let dispatched = *dispatched.lock().expect("count");
+    let dispatched = *dispatched.lock().unwrap();
     (delivery, dispatched)
 }
 
@@ -124,11 +124,6 @@ fn nonce_verdict(expected: u32) -> dash_sdk::Error {
 /// The dispatch budget the tests run with.
 const BUDGET: usize = 6;
 
-/// An endpoint that kept or forwarded the transition can answer the
-/// first dispatch with a consensus verdict, as serialized metadata the
-/// SDK decodes with no proof behind it: the broadcast stays maybe
-/// delivered, so its payment stays unconfirmed with its notes, journal
-/// record and contact hold, and the dispatches end there.
 #[tokio::test]
 async fn should_keep_a_broadcast_an_endpoint_refused_maybe_delivered() {
     use dash_sdk::dapi_grpc::tonic::metadata::{MetadataMap, MetadataValue};
@@ -142,7 +137,7 @@ async fn should_keep_a_broadcast_an_endpoint_refused_maybe_delivered() {
             ),
         )
         .serialize_to_bytes_with_platform_version(PlatformVersion::latest())
-        .expect("serialized");
+        .unwrap();
         let mut metadata = MetadataMap::new();
         metadata.insert_bin(
             "dash-serialized-consensus-error-bin",
@@ -154,15 +149,10 @@ async fn should_keep_a_broadcast_an_endpoint_refused_maybe_delivered() {
     };
     assert!(carries_consensus_rejection(&verdict()), "{:?}", verdict());
     let (delivery, dispatched) = tracked(|_| Err(verdict())).await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
-        "{delivery:?}"
-    );
+    std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
     assert_eq!(dispatched, 1);
 }
 
-/// The tracker keeps the SDK's configured budget: a client configured
-/// with no retries dispatches once, one with three retries four times.
 #[tokio::test]
 async fn should_keep_the_sdk_s_configured_retry_budget() {
     use dash_sdk::dapi_client::RequestSettings;
@@ -173,7 +163,7 @@ async fn should_keep_the_sdk_s_configured_retry_budget() {
             ..RequestSettings::default()
         })
         .build()
-        .expect("an SDK");
+        .unwrap();
     assert_eq!(spend_broadcast_dispatches(&no_retries), 1);
     let three_retries = dash_sdk::SdkBuilder::new_mock()
         .with_settings(RequestSettings {
@@ -181,7 +171,7 @@ async fn should_keep_the_sdk_s_configured_retry_budget() {
             ..RequestSettings::default()
         })
         .build()
-        .expect("an SDK");
+        .unwrap();
     assert_eq!(spend_broadcast_dispatches(&three_retries), 4);
 
     let dispatched = Mutex::new(0usize);
@@ -189,18 +179,15 @@ async fn should_keep_the_sdk_s_configured_retry_budget() {
         &withdrawal(),
         spend_broadcast_dispatches(&no_retries),
         || {
-            *dispatched.lock().expect("count") += 1;
+            *dispatched.lock().unwrap() += 1;
             std::future::ready(Err(grpc(Code::Unavailable)))
         },
     )
     .await;
-    assert!(matches!(delivery, BroadcastDelivery::MaybeDelivered(_)));
-    assert_eq!(*dispatched.lock().expect("count"), 1);
+    std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_eq!(*dispatched.lock().unwrap(), 1);
 }
 
-/// An attempt admitted with its response lost, then retries refused for
-/// any reason, leaves the broadcast maybe delivered: the last error
-/// alone cannot show the transition never left.
 #[tokio::test]
 async fn should_keep_an_earlier_ambiguous_dispatch_over_later_refusals() {
     for lost in [Code::Unavailable, Code::DeadlineExceeded] {
@@ -216,17 +203,15 @@ async fn should_keep_an_earlier_ambiguous_dispatch_over_later_refusals() {
                 _ => Err(copy(refusal)),
             })
             .await;
-            assert!(
-                matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+            std::assert_matches!(
+                delivery,
+                BroadcastDelivery::MaybeDelivered(_),
                 "{lost:?} then a refusal: {delivery:?}"
             );
         }
     }
 }
 
-/// Every transport-level failure may have delivered the transition,
-/// whatever its code, so a broadcast that only ever fails so is maybe
-/// delivered after the whole budget.
 #[tokio::test]
 async fn should_treat_every_transport_failure_as_maybe_delivered() {
     for code in [
@@ -237,17 +222,15 @@ async fn should_treat_every_transport_failure_as_maybe_delivered() {
         Code::Internal,
     ] {
         let (delivery, dispatched) = tracked(|_| Err(grpc(code))).await;
-        assert!(
-            matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+        std::assert_matches!(
+            delivery,
+            BroadcastDelivery::MaybeDelivered(_),
             "{code:?}: {delivery:?}"
         );
         assert_eq!(dispatched, BUDGET, "{code:?}");
     }
 }
 
-/// Only a refusal before anything was sent, nowhere to send the
-/// transition or the SDK refusing it, with no dispatch sent before,
-/// shows it never left.
 #[tokio::test]
 async fn should_count_a_broadcast_never_delivered_only_without_an_earlier_ambiguity() {
     for first in [
@@ -266,41 +249,23 @@ async fn should_count_a_broadcast_never_delivered_only_without_an_earlier_ambigu
     ] {
         let first = &first;
         let (delivery, dispatched) = tracked(|_| Err(copy(first))).await;
-        assert!(
-            matches!(delivery, BroadcastDelivery::NeverDelivered(_)),
-            "{delivery:?}"
-        );
+        std::assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
         assert_eq!(dispatched, 1);
     }
 }
 
-/// The broadcast of a signed transition through a network SDK: with no
-/// address to send it to it never left, and a node that refuses the
-/// connection leaves it maybe delivered, as a transport failure cannot
-/// show nothing was sent. Here an identity credit withdrawal, which is
-/// broadcast in every build.
 #[tokio::test]
 async fn should_track_the_delivery_of_a_broadcast_through_a_network_sdk() {
     let transition = withdrawal();
 
     let delivery =
         broadcast_tracking_delivery(&test_sdks::sdk_without_addresses(), &transition).await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::NeverDelivered(_)),
-        "{delivery:?}"
-    );
+    std::assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
     let (refusing, _port) = test_sdks::sdk_refusing_connections();
     let delivery = broadcast_tracking_delivery(&refusing, &transition).await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
-        "{delivery:?}"
-    );
+    std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
 }
 
-/// A node that reads an input address's nonce as ahead of its own state
-/// is behind the node the nonce was read from: the same signed
-/// transition goes to the next dispatch's node, as the SDK's own
-/// broadcast sends it, and a node that admits it ends the dispatches.
 #[tokio::test]
 async fn should_send_a_transition_a_node_is_behind_on_to_another_node() {
     let behind = SIGNED_NONCE - 1;
@@ -309,10 +274,7 @@ async fn should_send_a_transition_a_node_is_behind_on_to_another_node() {
         _ => Ok(()),
     })
     .await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::Admitted),
-        "{delivery:?}"
-    );
+    std::assert_matches!(delivery, BroadcastDelivery::Admitted);
     assert_eq!(dispatched, 3);
 
     // Every node behind: the budget ends the dispatches, and the
@@ -320,22 +282,17 @@ async fn should_send_a_transition_a_node_is_behind_on_to_another_node() {
     // its bytes.
     let (delivery, dispatched) =
         tracked_for(&address_spend(), |_| Err(nonce_verdict(behind))).await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
-        "{delivery:?}"
-    );
+    std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
     assert_eq!(dispatched, BUDGET);
 }
 
-/// Every other verdict ends the dispatches: a nonce the node has already
-/// passed, a nonce of an address the transition does not spend from, and
-/// the same verdict on a transition that spends from no address.
 #[tokio::test]
 async fn should_end_the_dispatches_on_a_verdict_no_other_node_changes() {
     let (delivery, dispatched) =
         tracked_for(&address_spend(), |_| Err(nonce_verdict(SIGNED_NONCE + 1))).await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+    std::assert_matches!(
+        delivery,
+        BroadcastDelivery::MaybeDelivered(_),
         "a nonce the node has passed: {delivery:?}"
     );
     assert_eq!(dispatched, 1);
@@ -352,25 +309,22 @@ async fn should_end_the_dispatches_on_a_verdict_no_other_node_changes() {
         )))
     };
     let (delivery, dispatched) = tracked_for(&address_spend(), |_| Err(another_address())).await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+    std::assert_matches!(
+        delivery,
+        BroadcastDelivery::MaybeDelivered(_),
         "another address: {delivery:?}"
     );
     assert_eq!(dispatched, 1);
 
     let (delivery, dispatched) = tracked(|_| Err(nonce_verdict(SIGNED_NONCE - 1))).await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+    std::assert_matches!(
+        delivery,
+        BroadcastDelivery::MaybeDelivered(_),
         "no address input: {delivery:?}"
     );
     assert_eq!(dispatched, 1);
 }
 
-/// The SDK puts a dispatch that may have been delivered under its
-/// unconfirmed-outcome envelope (`StateTransitionResultUnconfirmed`): it
-/// is maybe delivered whatever it wraps, never a refusal before anything
-/// was sent, and does not end the dispatches as a verdict would; a node
-/// that holds the transition under it is admitted.
 #[tokio::test]
 async fn should_read_the_sdk_s_unconfirmed_outcome_as_maybe_delivered() {
     let unconfirmed =
@@ -382,8 +336,9 @@ async fn should_read_the_sdk_s_unconfirmed_outcome_as_maybe_delivered() {
     ] {
         let inner = &inner;
         let (delivery, dispatched) = tracked(|_| Err(unconfirmed(copy(inner)))).await;
-        assert!(
-            matches!(delivery, BroadcastDelivery::MaybeDelivered(_)),
+        std::assert_matches!(
+            delivery,
+            BroadcastDelivery::MaybeDelivered(_),
             "{inner:?}: {delivery:?}"
         );
         assert_eq!(dispatched, BUDGET, "{inner:?}");
@@ -394,10 +349,7 @@ async fn should_read_the_sdk_s_unconfirmed_outcome_as_maybe_delivered() {
         )))
     })
     .await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::Admitted),
-        "{delivery:?}"
-    );
+    std::assert_matches!(delivery, BroadcastDelivery::Admitted);
     assert_eq!(dispatched, 1);
     #[cfg(feature = "shielded")]
     {
@@ -408,8 +360,6 @@ async fn should_read_the_sdk_s_unconfirmed_outcome_as_maybe_delivered() {
     }
 }
 
-/// A dispatch a node admitted, or already holds, is admitted, after any
-/// number of failed ones.
 #[tokio::test]
 async fn should_count_an_admitted_or_known_dispatch_as_admitted() {
     let (delivery, _) = tracked(|dispatch| match dispatch {
@@ -417,17 +367,11 @@ async fn should_count_an_admitted_or_known_dispatch_as_admitted() {
         _ => Ok(()),
     })
     .await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::Admitted),
-        "{delivery:?}"
-    );
+    std::assert_matches!(delivery, BroadcastDelivery::Admitted);
     let (delivery, _) = tracked(|dispatch| match dispatch {
         0 => Err(grpc(Code::DeadlineExceeded)),
         _ => Err(dash_sdk::Error::AlreadyExists("in the mempool".to_string())),
     })
     .await;
-    assert!(
-        matches!(delivery, BroadcastDelivery::Admitted),
-        "{delivery:?}"
-    );
+    std::assert_matches!(delivery, BroadcastDelivery::Admitted);
 }

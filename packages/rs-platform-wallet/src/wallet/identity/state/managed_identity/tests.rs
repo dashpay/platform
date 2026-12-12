@@ -135,7 +135,7 @@ fn test_auto_establish_on_sent_request() {
     );
     managed
         .add_incoming_contact_request(incoming_request, &p)
-        .expect("setup persists");
+        .unwrap();
 
     // Verify it's in incoming requests
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
@@ -154,7 +154,7 @@ fn test_auto_establish_on_sent_request() {
     );
     managed
         .add_sent_contact_request(outgoing_request, &p)
-        .expect("setup persists");
+        .unwrap();
 
     // Verify contact was established
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 0);
@@ -188,7 +188,7 @@ fn test_auto_establish_on_incoming_request() {
     );
     managed
         .add_sent_contact_request(outgoing_request, &p)
-        .expect("setup persists");
+        .unwrap();
 
     // Verify it's in sent requests
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
@@ -207,7 +207,7 @@ fn test_auto_establish_on_incoming_request() {
     );
     managed
         .add_incoming_contact_request(incoming_request, &p)
-        .expect("setup persists");
+        .unwrap();
 
     // Verify contact was established
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 0);
@@ -241,7 +241,7 @@ fn test_no_auto_establish_without_reciprocal() {
     );
     managed
         .add_sent_contact_request(outgoing_request, &p)
-        .expect("setup persists");
+        .unwrap();
 
     // Verify it stays in sent requests
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
@@ -261,7 +261,7 @@ fn test_no_auto_establish_without_reciprocal() {
     );
     managed
         .add_incoming_contact_request(incoming_request, &p)
-        .expect("setup persists");
+        .unwrap();
 
     // Verify both requests stay separate
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
@@ -304,15 +304,8 @@ fn test_disable_keys_stamps_disabled_at() {
 
     let pk0 = managed.identity.get_public_key_by_id(0).unwrap();
     let pk1 = managed.identity.get_public_key_by_id(1).unwrap();
-    assert_eq!(pk0.disabled_at(), None, "untouched key must stay enabled");
-    assert_eq!(
-        pk1.disabled_at(),
-        Some(1_700_000_000),
-        "targeted key must be stamped disabled"
-    );
+    assert_eq!(pk0.disabled_at(), None);
+    assert_eq!(pk1.disabled_at(), Some(1_700_000_000));
     // The skipped key id must not have materialized a phantom row.
-    assert!(
-        managed.identity.get_public_key_by_id(9).is_none(),
-        "non-existent key id must not be created"
-    );
+    assert!(managed.identity.get_public_key_by_id(9).is_none());
 }

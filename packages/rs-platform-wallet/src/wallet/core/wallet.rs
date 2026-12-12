@@ -398,19 +398,11 @@ mod tests {
         .unwrap();
     }
 
-    /// The single generation identity both deferred-payment paths share:
-    /// aliases of one generation share the per-generation `WalletGeneration` `Arc` (same
-    /// generation), while a wallet re-created under the same `wallet_id` and the
-    /// same multi-wallet `WalletManager` `Arc` but a fresh generation `Arc` is a
-    /// DIFFERENT generation. Neither `wallet_id` nor the manager `Arc` alone can
-    /// tell them apart — the generation `Arc` is what distinguishes them, closing
-    /// the gap where an old handle could act through the old generation while a
-    /// new generation selected the same inputs.
     #[tokio::test]
     async fn is_same_generation_distinguishes_recreation_from_aliases() {
         let (manager, wallet_id, generation, _signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
         let broadcaster = Arc::new(AlwaysOkBroadcaster);
 
         let generation_a = CoreWallet::new(
@@ -423,10 +415,7 @@ mod tests {
 
         // A clone is an alias of the SAME generation (shares the generation Arc).
         let alias = generation_a.clone();
-        assert!(
-            generation_a.is_same_generation(&alias),
-            "aliases of one generation must compare equal"
-        );
+        assert!(generation_a.is_same_generation(&alias));
         assert!(alias.is_same_generation(&generation_a));
 
         // A re-created generation: SAME manager Arc + SAME wallet_id, fresh
@@ -438,10 +427,7 @@ mod tests {
             broadcaster,
             Arc::new(WalletGeneration::new()),
         );
-        assert!(
-            !generation_a.is_same_generation(&generation_b),
-            "a re-created generation must NOT match, despite equal wallet_id + manager"
-        );
+        assert!(!generation_a.is_same_generation(&generation_b));
         // Sanity: it is ONLY the generation Arc that differs — wallet_id and the
         // manager Arc are identical, so those checks alone could not tell the
         // two generations apart.

@@ -348,6 +348,30 @@ pub struct PlatformWalletInfo {
     pub rewind_barrier: crate::changeset::core_bridge::RewindBarrier,
 }
 
+impl PlatformWalletInfo {
+    pub(crate) fn from_core(
+        core_wallet: ManagedWalletInfo,
+        generation: Arc<WalletGeneration>,
+    ) -> Self {
+        Self {
+            core_wallet,
+            generation,
+            identity_manager: IdentityManager::new(),
+            tracked_asset_locks: BTreeMap::new(),
+            observed_input_conflicts: Default::default(),
+            finalized_spends: Default::default(),
+            dpns_name_states: BTreeMap::new(),
+            dashpay_backfill: Default::default(),
+            rewind_barrier: Default::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(core_wallet: ManagedWalletInfo) -> Self {
+        Self::from_core(core_wallet, Arc::new(WalletGeneration::new()))
+    }
+}
+
 /// A platform wallet that combines core UTXO functionality with identity management.
 ///
 /// This is SPV-free. It needs only key material and an `Sdk`.
@@ -728,11 +752,7 @@ impl PlatformWallet {
             })
     }
 
-    /// Construct a PlatformWallet from a WalletManager that already contains
-    /// the wallet. The wallet must have been inserted into the WalletManager
-    /// before calling this.
-    // Every argument is a shared handle the manager owns; a builder would
-    // only move the same nine names behind a struct.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         sdk: Arc<dash_sdk::Sdk>,
@@ -745,19 +765,21 @@ impl PlatformWallet {
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
     ) -> Self {
-        // Build the per-wallet persister handle once and share it with
-        // the sub-wallets that need to queue their own changesets
-        // (currently just `AssetLockManager` — see Item 8 sub-step 1a).
-        let persister = WalletPersister::new(wallet_id, persister);
-        let headers: Arc<dyn BlockHeaderSource> = broadcaster.clone();
-        let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&sdk), headers));
-        let core = Arc::new(CoreWallet::new(
-            sdk,
-            wallet_manager,
-            wallet_id,
-            broadcaster,
-            generation,
-        ));
+        let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, generation);
+        Self::from_core(core, lock_notify, persister, sync_fault, durable_cursors)
+    }
+
+    pub(crate) fn from_core(
+        core: CoreWallet<SpvBroadcaster>,
+        lock_notify: Arc<tokio::sync::Notify>,
+        persister: Arc<dyn PlatformWalletPersistence>,
+        sync_fault: Arc<std::sync::atomic::AtomicBool>,
+        durable_cursors: crate::changeset::DurableCursors,
+    ) -> Self {
+        let persister = WalletPersister::new(core.wallet_id(), persister);
+        let headers: Arc<dyn BlockHeaderSource> = core.broadcaster.clone();
+        let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&core.sdk), headers));
+        let core = Arc::new(core);
         let asset_locks = Arc::new(
             AssetLockManager::for_core(core, lock_notify, persister)
                 .with_mined_height_locator(locator),
@@ -1331,7 +1353,7 @@ mod private_contact_request_redrive_tests {
             [9; 64],
             PlatformVersion::latest(),
         )
-        .expect("a type 29 transition")
+        .unwrap()
     }
 
     /// The unconfirmed spend that broadcast `st_bytes`.
@@ -1348,9 +1370,6 @@ mod private_contact_request_redrive_tests {
         }
     }
 
-    /// A restoration compares its journal against DashPay's published id
-    /// without loading the contract (`PrivatePaymentRestore::restore`), so
-    /// that id must be the one the bundled contract loads under.
     #[test]
     fn should_load_the_bundled_dashpay_contract_under_its_published_id() {
         assert_eq!(
@@ -1359,18 +1378,11 @@ mod private_contact_request_redrive_tests {
         );
     }
 
-    /// Only the entries of type 29 transitions to DashPay's private contact
-    /// request store are read: not another contract's, not another document
-    /// type's, and not a record that does not decode.
     #[test]
     fn should_read_dashpays_private_contact_requests_from_unconfirmed_spends() {
-        let dashpay_id = dashpay_contract().expect("bundled DashPay").id();
+        let dashpay_id = dashpay_contract().unwrap().id();
         let entry = |byte: u8| BinaryData::new(vec![byte; 589]);
-        let serialized = |transition: StateTransition| {
-            transition
-                .serialize_to_bytes()
-                .expect("the transition serializes")
-        };
+        let serialized = |transition: StateTransition| transition.serialize_to_bytes().unwrap();
         let redrives = [
             redrive(serialized(private_document_create(
                 dashpay_id,
@@ -1449,20 +1461,16 @@ mod check_recipient_hrp_tests {
         let addr = recipient(dashcore::Network::Mainnet);
         assert!(addr.starts_with("dash1"));
         let err = check_recipient_hrp(&addr, dashcore::Network::Testnet).unwrap_err();
-        assert!(
-            matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("network mismatch")),
-            "unexpected error: {err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("network mismatch"),
+            "unexpected error: {err:?}");
     }
 
     #[test]
     fn mainnet_address_into_devnet_wallet_is_rejected() {
         let addr = recipient(dashcore::Network::Mainnet);
         let err = check_recipient_hrp(&addr, dashcore::Network::Devnet).unwrap_err();
-        assert!(
-            matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("network mismatch")),
-            "unexpected error: {err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("network mismatch"),
+            "unexpected error: {err:?}");
     }
 
     #[test]
@@ -1480,31 +1488,25 @@ mod check_recipient_hrp_tests {
             dashcore::Network::Testnet,
         )
         .unwrap_err();
-        assert!(
-            matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("not a platform address")),
-            "unexpected error: {err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::ShieldedBuildError(m) if m.contains("not a platform address"),
+            "unexpected error: {err:?}");
     }
 
     #[test]
     fn missing_separator_errors_without_panic() {
         let err = check_recipient_hrp("nodelimiterhere", dashcore::Network::Testnet).unwrap_err();
         // bech32::decode emits "parsing failed" for strings without the separator
-        assert!(
-            matches!(&err, PlatformWalletError::ShieldedBuildError(m)
-                if m.contains("invalid platform address")),
-            "unexpected error: {err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::ShieldedBuildError(m)
+                if m.contains("invalid platform address"),
+            "unexpected error: {err:?}");
     }
 
     #[test]
     fn empty_recipient_errors_without_panic() {
         let err = check_recipient_hrp("", dashcore::Network::Testnet).unwrap_err();
-        assert!(
-            matches!(&err, PlatformWalletError::ShieldedBuildError(m)
-                if m.contains("invalid platform address")),
-            "unexpected error: {err:?}"
-        );
+        std::assert_matches!(&err, PlatformWalletError::ShieldedBuildError(m)
+                if m.contains("invalid platform address"),
+            "unexpected error: {err:?}");
     }
 }
 

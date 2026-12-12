@@ -64,7 +64,7 @@ impl PlatformWalletPersistence for FatalOnceLoadPersister {
 fn make_manager<P: PlatformWalletPersistence + 'static>(
     persister: Arc<P>,
 ) -> PlatformWalletManager<P> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     PlatformWalletManager::new(sdk, persister, handler)
 }
@@ -89,9 +89,6 @@ async fn transient_load_failure_during_startup_rehydration_surfaces_immediately(
     assert_eq!(probe.load_calls.load(Ordering::SeqCst), 1);
 }
 
-/// Isolating by construction: the count is read on a live, idle manager
-/// with nothing dropped or aborted, so no teardown path can stand in for
-/// the weak-reference property.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn adapter_holds_no_strong_persister_reference() {
     let persister = Arc::new(FailingLoadPersister);
@@ -110,20 +107,15 @@ async fn adapter_holds_no_strong_persister_reference() {
     );
 }
 
-/// Running the manager-wide, one-way `shutdown()` on this failure path
-/// seals every coordinator's admission gate and joins the wallet-event
-/// adapter, so the retry returns `Ok(())` onto a manager that can never
 /// sync or persist again (#4133).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manager_stays_usable_after_a_failed_load() {
     let manager = make_manager(Arc::new(FatalOnceLoadPersister::default()));
 
-    let err = manager
-        .load_from_persistor()
-        .await
-        .expect_err("the first load must fail");
-    assert!(
-        matches!(err, PlatformWalletError::PersisterLoad(_)),
+    let err = manager.load_from_persistor().await.unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::PersisterLoad(_),
         "load failure must surface as the typed PersisterLoad variant, got {err:?}"
     );
 
@@ -132,11 +124,7 @@ async fn manager_stays_usable_after_a_failed_load() {
         .await
         .expect("a load retried after a failed one must succeed");
 
-    assert!(
-        !manager.identity_sync_manager.sync_admission_closed(),
-        "a failed load must leave sync admission open — a sealed gate \
-         makes every later `Ok(())` a lie"
-    );
+    assert!(!manager.identity_sync_manager.sync_admission_closed());
 
     // The adapter's receiver is taken exactly once, so a joined adapter
     // cannot be respawned: `Ok` means the reused manager still persists.
@@ -149,13 +137,7 @@ async fn manager_stays_usable_after_a_failed_load() {
     );
 }
 
-/// Dropping the manager after a failed load releases the persister — the
-/// precondition for reconstructing on the same path without a spurious
 /// `WalletStorageError::AlreadyOpen` masking the real error (#4133).
-///
-/// Isolates nothing: the count is the product of the whole teardown, so one
-/// participant may regress while another still releases.
-/// `adapter_holds_no_strong_persister_reference` pins the weak reference.
 // TODO: cover the composed open -> failed load -> reopen from
 // platform-wallet-storage; neither side asserts it today.
 // Multi-thread: dropping the manager runs upstream's `Drop`, whose
@@ -166,61 +148,31 @@ async fn failed_load_releases_persister_for_reconstruct() {
     let probe = Arc::clone(&persister);
     let manager = make_manager(persister);
 
-    let err = manager
-        .load_from_persistor()
-        .await
-        .expect_err("load must fail");
-    assert!(
-        matches!(err, PlatformWalletError::PersisterLoad(_)),
+    let err = manager.load_from_persistor().await.unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::PersisterLoad(_),
         "load failure must surface as the typed PersisterLoad variant, got {err:?}"
     );
-    assert_eq!(
-        Arc::strong_count(&probe),
-        MANAGER_PERSISTER_HOLDERS + 1,
-        "a failed load tears nothing down, so the manager's own references \
-         must be exactly as they were before the call"
-    );
+    assert_eq!(Arc::strong_count(&probe), MANAGER_PERSISTER_HOLDERS + 1);
 
     drop(manager);
-    assert_eq!(
-        Arc::strong_count(&probe),
-        1,
-        "after a failed load and a drop nothing may still hold the persister"
-    );
+    assert_eq!(Arc::strong_count(&probe), 1);
 }
 
-/// A dirty drop releases the persister **synchronously**, bounded only by a
-/// batch commit in flight (see
-/// `an_in_flight_commit_holds_a_strong_persister_reference` in
-/// `changeset::core_bridge`); the adapter is idle here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn dropping_manager_releases_persister_synchronously_when_adapter_idle() {
     let persister = Arc::new(FailingLoadPersister);
     let probe = Arc::clone(&persister);
     let manager = make_manager(persister);
-    assert_eq!(
-        Arc::strong_count(&probe),
-        MANAGER_PERSISTER_HOLDERS + 1,
-        "the manager must hold its persister before the drop for this to \
-         mean anything"
-    );
+    assert_eq!(Arc::strong_count(&probe), MANAGER_PERSISTER_HOLDERS + 1);
 
     // Dirty drop: `shutdown` is never called, so nothing joins the adapter.
     drop(manager);
 
-    assert_eq!(
-        Arc::strong_count(&probe),
-        1,
-        "dropping the manager must release the persister immediately — an \
-         idle adapter holds no strong reference to await"
-    );
+    assert_eq!(Arc::strong_count(&probe), 1);
 }
 
-/// Restored-address validation costs one derivation per restored row: a
-/// single sparse row at index 1,000,000 is checked directly, not by
-/// deriving every index below it, and a row another xpub derived is still
-/// caught. The expected addresses come from key-wallet's own per-index
-/// derivation, so the validator cannot drift from it unnoticed
 /// (dashpay/platform#4302 review).
 #[test]
 fn restored_address_validation_is_proportional_to_the_restored_rows() {
@@ -240,7 +192,7 @@ fn restored_address_validation_is_proportional_to_the_restored_rows() {
         },
         network: dashcore::Network::Testnet,
         account_xpub: ExtendedPubKey::from_priv(
-            &ExtendedPrivKey::new_master(dashcore::Network::Testnet, &[seed; 32]).expect("master"),
+            &ExtendedPrivKey::new_master(dashcore::Network::Testnet, &[seed; 32]).unwrap(),
         ),
         is_watch_only: true,
     };
@@ -256,7 +208,7 @@ fn restored_address_validation_is_proportional_to_the_restored_rows() {
         info.index = 1_000_000;
         info.address = from
             .derive_address_at(AddressPoolType::Absent, 1_000_000, None)
-            .expect("key-wallet derives the row");
+            .unwrap();
         info.script_pubkey = info.address.script_pubkey();
         pool.addresses.insert(1_000_000, info);
         pool.highest_generated = Some(1_000_000);
@@ -265,12 +217,6 @@ fn restored_address_validation_is_proportional_to_the_restored_rows() {
 
     let started = std::time::Instant::now();
     assert!(super::pool_derives_from(&sparse(&current), &current));
-    assert!(
-        !super::pool_derives_from(&sparse(&previous), &current),
-        "a row the current account does not derive is caught"
-    );
-    assert!(
-        started.elapsed() < std::time::Duration::from_secs(5),
-        "validation must not derive every index below the sparse row"
-    );
+    assert!(!super::pool_derives_from(&sparse(&previous), &current));
+    assert!(started.elapsed() < std::time::Duration::from_secs(5));
 }

@@ -244,8 +244,6 @@ pub fn changeset_for_entry(id: SubwalletId, entry: ShieldedActivityEntry) -> Shi
 mod tests {
     use super::*;
 
-    /// `with_status` flips status + fills height without disturbing the
-    /// rest of the entry (the upsert-by-id contract).
     #[test]
     fn with_status_flips_and_fills_height_only() {
         let base = ShieldedActivityEntry {
@@ -281,7 +279,6 @@ mod tests {
         assert_eq!(failed.block_height, None);
     }
 
-    /// `changeset_for_entry` carries exactly one entry under the given id.
     #[test]
     fn changeset_for_entry_carries_one_entry() {
         let id = SubwalletId::new([0xAA; 32], 0);

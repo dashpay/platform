@@ -248,7 +248,7 @@ impl ContactCryptoProvider for SlotProvider {
                 with,
             }) => {
                 let mut bound = keys.write().await;
-                let bound = bound.as_mut().expect("the wallet is bound");
+                let bound = bound.as_mut().unwrap();
                 match with {
                     Some(with) => {
                         bound.insert(account, with);
@@ -346,7 +346,7 @@ async fn should_give_a_contact_the_address_of_the_identity_account_with_no_prepa
 
     let to_bob = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto)
         .await
-        .expect("an address for Bob");
+        .unwrap();
 
     // It is the address the identity's own shielded account derives for the request.
     let account = shielded_identity_account_index(IDENTITY_INDEX).unwrap();
@@ -367,7 +367,7 @@ async fn should_give_a_contact_the_address_of_the_identity_account_with_no_prepa
     );
     let to_carol = address_for(&wallet, &id, CAROL, ACCOUNT_REFERENCE, &crypto)
         .await
-        .expect("an address for Carol");
+        .unwrap();
     assert_ne!(to_carol, to_bob);
     let rotated = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE + (1 << 28), &crypto)
         .await
@@ -397,9 +397,6 @@ async fn should_send_no_address_from_a_wallet_never_bound() {
     );
 }
 
-/// The identity moves to a slot whose shielded account the bind did not cover. It
-/// carries the key the seed derives there, so the slot is proved, but the account's
-/// viewing keys are not bound and no address is derived from another account's.
 #[tokio::test]
 async fn should_send_no_address_when_the_identity_account_is_not_bound() {
     let (wallet, seed, id) = fixture("contact_address_unbound_account", 15, true).await;
@@ -451,9 +448,6 @@ async fn should_send_no_address_for_an_identity_the_wallet_does_not_hold() {
     );
 }
 
-/// An identity removed and added back at the same slot is another record under the same
-/// id: with another key than the one the seed derives at the slot, the slot is not
-/// proved and it gives no address; with that key, it gives the same one as before.
 #[tokio::test]
 async fn should_send_no_address_for_an_identity_added_back_without_the_proved_key() {
     let (wallet, seed, id) = fixture("contact_address_added_back", 15, true).await;
@@ -479,10 +473,6 @@ async fn should_send_no_address_for_an_identity_added_back_without_the_proved_ke
     }
 }
 
-/// The derivation asks the crypto provider for the key of the identity's slot with the
-/// wallet-manager lock released. An identity removed and added back during that wait,
-/// without the proved key or at another slot, gets no address: the check is made again
-/// as the address is derived. Added back as it was, it gets its address.
 #[tokio::test]
 async fn should_send_no_address_for_an_identity_replaced_while_the_address_is_derived() {
     let (wallet, seed, id) = fixture("contact_address_replaced", 15, true).await;
@@ -538,8 +528,9 @@ async fn should_send_without_an_address_when_the_provider_cannot_derive_the_key(
         .contact_shielded_address(&id, &Identifier::from(BOB), ACCOUNT_REFERENCE, &failing)
         .await
         .map(|derived| derived.map(|derived| derived.address));
-    assert!(
-        matches!(derived, Ok(None)),
+    std::assert_matches!(
+        derived,
+        Ok(None),
         "the send goes on without an address: {derived:?}"
     );
 
@@ -563,7 +554,7 @@ async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
             .identity()
             .seed_master_key_hash(&id, slot, &crypto)
             .await
-            .expect("the provider derives the key");
+            .unwrap();
         let from_seed = derive_identity_auth_key_hash_from_master(
             &master,
             Network::Testnet,
@@ -575,10 +566,6 @@ async fn should_prove_a_slot_with_the_key_hash_the_seed_derives_there() {
     }
 }
 
-/// The keys of the identity's account are replaced while the provider is asked for the
-/// identity's key, as a Clear and a bind again with other keys would replace them. The
-/// address is the one of the keys bound when it is derived, or none when the account is
-/// no longer bound: never the one of the keys bound before the provider was asked.
 #[tokio::test]
 async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
     let (wallet, seed, id) = fixture("contact_address_keys_replaced", 15, true).await;
@@ -610,9 +597,6 @@ async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
     }
 }
 
-/// A coordinator Clear drops the wallet's registration and its notes, and leaves the
-/// viewing keys the wallet holds in memory: the address is still given from them, the
-/// same as before, until the wallet is bound again.
 #[tokio::test]
 async fn should_still_give_the_address_after_a_clear_from_the_keys_held_in_memory() {
     let (wallet, seed, id) = fixture("contact_address_cleared", 15, false).await;
@@ -624,20 +608,17 @@ async fn should_still_give_the_address_after_a_clear_from_the_keys_held_in_memor
     let crypto = own_provider(&seed);
     let before = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto)
         .await
-        .expect("an address while bound");
+        .unwrap();
 
     coordinator.clear().await.unwrap();
     assert!(coordinator.registered_subwallets().await.is_empty());
-    assert!(wallet.is_shielded_bound().await, "the keys stay in memory");
+    assert!(wallet.is_shielded_bound().await);
     assert_eq!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto).await,
         Some(before)
     );
 }
 
-/// A wallet created from one seed cannot have another seed's keys bound: the bind is
-/// refused, so a contact request from it never carries an address of the other seed's
-/// account, though the crypto provider of the wallet's own seed proves the slot.
 #[tokio::test]
 async fn should_never_give_an_address_of_another_seeds_account() {
     let (wallet, seed, id) = fixture("contact_address_foreign_bind", 15, false).await;

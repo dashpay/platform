@@ -52,35 +52,21 @@ fn the_steady_state_gate_refuses_an_unfinished_scan() {
     assert!(!syncing().is_steady());
     assert!(!progress(SyncState::WaitingForConnections, None, TIP).is_steady());
     assert!(!progress(SyncState::Error, Some((TIP, TIP)), TIP).is_steady());
-    assert!(
-        !progress(SyncState::WaitForEvents, Some((2_535_800, TIP)), TIP).is_steady(),
-        "waiting for events with the filter phase behind its target is a scan still running"
-    );
-    assert!(
-        !progress(SyncState::WaitForEvents, None, TIP).is_steady(),
-        "no filter phase at all proves nothing"
-    );
-    assert!(
-        !progress(SyncState::WaitForEvents, Some((0, 0)), TIP).is_steady(),
-        "a filter phase with no target proves nothing"
-    );
+    assert!(!progress(SyncState::WaitForEvents, Some((2_535_800, TIP)), TIP).is_steady());
+    assert!(!progress(SyncState::WaitForEvents, None, TIP).is_steady());
+    assert!(!progress(SyncState::WaitForEvents, Some((0, 0)), TIP).is_steady());
     assert!(!not_running().is_steady());
     assert!(progress(SyncState::Synced, Some((TIP, TIP)), TIP).is_steady());
-    assert!(steady().is_steady(), "dash-spv's fully synced steady state");
+    assert!(steady().is_steady());
 }
 
 #[test]
 fn the_tip_is_the_filter_height_falling_back_to_the_header_tip() {
     assert_eq!(steady().scan_tip(), Some(TIP));
-    assert_eq!(
-        progress(SyncState::Synced, None, TIP).scan_tip(),
-        Some(TIP),
-        "falls back to the header tip"
-    );
+    assert_eq!(progress(SyncState::Synced, None, TIP).scan_tip(), Some(TIP));
     assert_eq!(
         progress(SyncState::Synced, Some((0, 0)), 2_535_000).scan_tip(),
-        Some(2_535_000),
-        "a filter phase at height 0 falls back too"
+        Some(2_535_000)
     );
     assert_eq!(not_running().scan_tip(), None);
 }
@@ -96,8 +82,7 @@ fn the_scan_gate_checks_steady_state_then_the_tip_then_the_fault() {
     assert_eq!(txo_reconcile_scan_gate(Some(steady()), false), Ok(TIP));
     assert_eq!(
         txo_reconcile_scan_gate(None, false),
-        Err(TxoReconcileSkip::NotSteadyState),
-        "a client that is not running is not steady"
+        Err(TxoReconcileSkip::NotSteadyState)
     );
     assert_eq!(
         txo_reconcile_scan_gate(Some(syncing()), true),
@@ -114,8 +99,7 @@ fn the_scan_gate_checks_steady_state_then_the_tip_then_the_fault() {
     );
     assert_eq!(
         txo_reconcile_scan_gate(Some(steady()), true),
-        Err(TxoReconcileSkip::SyncFaultDetected),
-        "a rejected round means rows are missing by design"
+        Err(TxoReconcileSkip::SyncFaultDetected)
     );
 }
 
@@ -136,18 +120,13 @@ fn the_wallet_gate_uses_the_engines_watermark_within_the_tip_margin() {
     );
     assert_eq!(
         txo_reconcile_wallet_gate(Some(0), 1_565_211),
-        Err(TxoReconcileSkip::WalletBehindTip),
-        "a wallet added behind the tip is still being scanned"
+        Err(TxoReconcileSkip::WalletBehindTip)
     );
     assert_eq!(
         txo_reconcile_wallet_gate(None, 3),
         Err(TxoReconcileSkip::WalletUnknown)
     );
-    assert_eq!(
-        txo_reconcile_wallet_gate(Some(u32::MAX), u32::MAX),
-        Ok(()),
-        "the margin saturates rather than overflowing"
-    );
+    assert_eq!(txo_reconcile_wallet_gate(Some(u32::MAX), u32::MAX), Ok(()));
 }
 
 fn row(height: u32, is_confirmed: bool) -> WalletUtxoRow {
@@ -179,28 +158,23 @@ fn a_coin_is_healed_only_at_one_hundred_engine_confirmations() {
     let tip = 1_000_000;
     assert_eq!(
         txo_heal_verdict(&row(tip - 99, true), tip),
-        TxoHealVerdict::Eligible,
-        "the tip block counts: 100 confirmations"
+        TxoHealVerdict::Eligible
     );
     assert_eq!(
         txo_heal_verdict(&row(tip - 98, true), tip),
-        TxoHealVerdict::Immature,
-        "99 confirmations ages into a later run"
+        TxoHealVerdict::Immature
     );
     assert_eq!(
         txo_heal_verdict(&row(tip - 500, false), tip),
-        TxoHealVerdict::Immature,
-        "a coin the engine does not call confirmed is never healed, however deep"
+        TxoHealVerdict::Immature
     );
     assert_eq!(
         txo_heal_verdict(&row(0, true), tip),
-        TxoHealVerdict::Immature,
-        "no height"
+        TxoHealVerdict::Immature
     );
     assert_eq!(
         txo_heal_verdict(&row(tip + 1, true), tip),
-        TxoHealVerdict::Immature,
-        "above the tip"
+        TxoHealVerdict::Immature
     );
 }
 
@@ -217,8 +191,7 @@ fn a_coin_the_store_could_not_file_is_invalid() {
     immature_and_invalid.address.clear();
     assert_eq!(
         txo_heal_verdict(&immature_and_invalid, tip),
-        TxoHealVerdict::Invalid,
-        "validity is judged first"
+        TxoHealVerdict::Invalid
     );
 }
 
@@ -242,8 +215,6 @@ fn an_empty_heal_page_is_always_the_last() {
     );
 }
 
-/// A run's empty heal page reports no more pages and moves the wallet
-/// on to the classify pass.
 #[tokio::test]
 async fn an_empty_heal_page_ends_the_heal_pass() {
     let reconciler = reconciler();
@@ -287,12 +258,9 @@ fn every_wallet_runs_on_the_rising_edge_into_steady_state() {
     assert!(schedule.due_wallets(false, 1, [A, B], t0).is_empty());
     assert_eq!(schedule.due_wallets(true, 1, [A, B], t0), vec![A, B]);
     run(&mut schedule, &[A, B], t0);
-    assert!(
-        schedule
-            .due_wallets(true, 1, [A, B], t0 + Duration::from_secs(1))
-            .is_empty(),
-        "the next poll inside the cadence schedules nothing"
-    );
+    assert!(schedule
+        .due_wallets(true, 1, [A, B], t0 + Duration::from_secs(1))
+        .is_empty());
 }
 
 #[test]
@@ -334,15 +302,8 @@ fn a_wallet_with_a_run_in_flight_is_never_scheduled_or_started_again() {
     let mut schedule = TxoReconcileSchedule::default();
     let t0 = Instant::now();
     assert!(schedule.try_begin(A, t0));
-    assert!(
-        !schedule.try_begin(A, t0),
-        "a second run for the same wallet is refused"
-    );
-    assert_eq!(
-        schedule.due_wallets(true, 1, [A, B], t0),
-        vec![B],
-        "not even on the rising edge"
-    );
+    assert!(!schedule.try_begin(A, t0));
+    assert_eq!(schedule.due_wallets(true, 1, [A, B], t0), vec![B]);
     schedule.finish(&A, TxoReconcileFinish::NotRun, Instant::now());
     assert!(schedule.try_begin(A, t0));
 }
@@ -357,15 +318,10 @@ fn a_wallet_the_host_skips_is_due_again_on_the_next_poll() {
     let second = Duration::from_secs(1);
     assert_eq!(schedule.due_wallets(true, 1, [A, B], t0), vec![A, B]);
     run(&mut schedule, &[A], t0);
-    assert_eq!(
-        schedule.due_wallets(true, 1, [A, B], t0 + second),
-        vec![B],
-        "the skipped wallet is reported again"
-    );
+    assert_eq!(schedule.due_wallets(true, 1, [A, B], t0 + second), vec![B]);
     assert_eq!(
         schedule.due_wallets(true, 1, [A, B], t0 + 2 * second),
-        vec![B],
-        "and again, until a run claims it"
+        vec![B]
     );
     run(&mut schedule, &[B], t0 + 2 * second);
     assert!(schedule
@@ -383,16 +339,8 @@ fn a_wallet_the_host_skips_on_a_new_steady_state_is_due_until_claimed() {
     let second = Duration::from_secs(1);
     assert_eq!(schedule.due_wallets(true, 1, [A], t0), vec![A]);
     run(&mut schedule, &[A], t0);
-    assert_eq!(
-        schedule.due_wallets(true, 2, [A], t0 + second),
-        vec![A],
-        "a new steady state makes it due"
-    );
-    assert_eq!(
-        schedule.due_wallets(true, 2, [A], t0 + 2 * second),
-        vec![A],
-        "and the skip consumed nothing"
-    );
+    assert_eq!(schedule.due_wallets(true, 2, [A], t0 + second), vec![A]);
+    assert_eq!(schedule.due_wallets(true, 2, [A], t0 + 2 * second), vec![A]);
     run(&mut schedule, &[A], t0 + 2 * second);
     assert!(schedule
         .due_wallets(true, 2, [A], t0 + 3 * second)
@@ -407,12 +355,9 @@ fn a_run_in_flight_across_a_new_steady_state_stamps_its_own_finish() {
     assert_eq!(schedule.due_wallets(true, 1, [A, B], t0), vec![A, B]);
     assert!(schedule.try_begin(A, t0));
     assert!(schedule.try_begin(B, t0));
-    assert!(
-        schedule
-            .due_wallets(true, 2, [A, B], t0 + second)
-            .is_empty(),
-        "runs in flight are not reported"
-    );
+    assert!(schedule
+        .due_wallets(true, 2, [A, B], t0 + second)
+        .is_empty());
     // A went ahead and restarts its cadence; B's gate refused it in the
     // old session, so it never ran in the new one.
     schedule.finish(&A, TxoReconcileFinish::Ran, t0 + 2 * second);
@@ -452,8 +397,7 @@ fn leaving_steady_state_arms_the_next_rising_edge() {
         .is_empty());
     assert_eq!(
         schedule.due_wallets(true, 1, [A], t0 + Duration::from_secs(2)),
-        vec![A],
-        "back in steady state: due again, cadence or not"
+        vec![A]
     );
 }
 
@@ -470,16 +414,12 @@ fn a_restart_between_two_polls_is_a_new_steady_state() {
         .is_empty());
     assert_eq!(
         schedule.due_wallets(true, 2, [A, B], t0 + Duration::from_secs(2)),
-        vec![A, B],
-        "the first steady read after the restart is a new steady state"
+        vec![A, B]
     );
     run(&mut schedule, &[A, B], t0 + Duration::from_secs(2));
-    assert!(
-        schedule
-            .due_wallets(true, 2, [A, B], t0 + Duration::from_secs(3))
-            .is_empty(),
-        "and only the first"
-    );
+    assert!(schedule
+        .due_wallets(true, 2, [A, B], t0 + Duration::from_secs(3))
+        .is_empty());
 }
 
 #[test]
@@ -491,8 +431,7 @@ fn a_forgotten_wallet_is_due_at_once() {
     schedule.forget(&A);
     assert_eq!(
         schedule.due_wallets(true, 1, [A], t0 + Duration::from_secs(1)),
-        vec![A],
-        "a re-added wallet is due at once"
+        vec![A]
     );
 }
 
@@ -507,25 +446,15 @@ fn a_run_finishing_after_its_wallet_was_forgotten_restores_no_cadence() {
     assert_eq!(schedule.due_wallets(true, 1, [A], t0), vec![A]);
     assert!(schedule.try_begin(A, t0));
     schedule.forget(&A);
-    assert!(
-        !schedule.try_begin(A, t0 + second),
-        "the old run holds the wallet until it exits"
-    );
+    assert!(!schedule.try_begin(A, t0 + second));
     assert!(schedule.due_wallets(true, 1, [A], t0 + second).is_empty());
     schedule.finish(&A, TxoReconcileFinish::Ran, t0 + 2 * second);
-    assert_eq!(
-        schedule.due_wallets(true, 1, [A], t0 + 3 * second),
-        vec![A],
-        "the forgotten lifecycle's finish brought no history back"
-    );
+    assert_eq!(schedule.due_wallets(true, 1, [A], t0 + 3 * second), vec![A]);
     assert!(schedule.try_begin(A, t0 + 3 * second));
     schedule.finish(&A, TxoReconcileFinish::Ran, t0 + 4 * second);
-    assert!(
-        schedule
-            .due_wallets(true, 1, [A], t0 + 5 * second)
-            .is_empty(),
-        "the new lifecycle's own run restarts its cadence"
-    );
+    assert!(schedule
+        .due_wallets(true, 1, [A], t0 + 5 * second)
+        .is_empty());
 }
 
 fn reconciler() -> TxoReconciler {
@@ -559,8 +488,7 @@ async fn a_stopped_client_schedules_nothing_and_refuses_a_run() {
     );
     assert_eq!(
         reconciler.begin(&A).await,
-        Err(TxoReconcileSkip::NotSteadyState),
-        "a refused run releases its claim"
+        Err(TxoReconcileSkip::NotSteadyState)
     );
 }
 
@@ -586,15 +514,9 @@ async fn a_begin_dropped_mid_gate_releases_its_claim() {
         let mut blocked = pin!(reconciler.claim_across(&A, pending()));
         let mut cx = Context::from_waker(Waker::noop());
         assert!(blocked.as_mut().poll(&mut cx).is_pending());
-        assert!(
-            !lock_schedule(&reconciler.schedule).try_begin(A, Instant::now()),
-            "the gate is awaited holding the claim"
-        );
+        assert!(!lock_schedule(&reconciler.schedule).try_begin(A, Instant::now()));
     }
-    assert!(
-        lock_schedule(&reconciler.schedule).try_begin(A, Instant::now()),
-        "dropping the blocked begin released it"
-    );
+    assert!(lock_schedule(&reconciler.schedule).try_begin(A, Instant::now()));
 }
 
 #[tokio::test]
@@ -612,17 +534,13 @@ async fn only_a_gate_that_passes_hands_the_claim_over() {
             .get(&A)
             .map(|claim| claim.tip)
     };
-    assert!(
-        reconciler.claim_across(&A, async { Ok(TIP) }).await.is_ok(),
-        "the refusal released its claim"
-    );
-    assert_eq!(claim_tip(), Some(TIP), "the claim keeps the gate's tip");
+    assert!(reconciler.claim_across(&A, async { Ok(TIP) }).await.is_ok());
+    assert_eq!(claim_tip(), Some(TIP));
     assert_eq!(
         reconciler.claim_across(&A, async { Ok(TIP + 1) }).await,
-        Err(TxoReconcileSkip::AlreadyRunning),
-        "the granted claim outlives the begin that took it"
+        Err(TxoReconcileSkip::AlreadyRunning)
     );
-    assert_eq!(claim_tip(), Some(TIP), "a refused claim leaves the tip");
+    assert_eq!(claim_tip(), Some(TIP));
     reconciler.finish(&A, TxoReconcileFinish::Ran);
     assert!(reconciler
         .claim_across(&A, async { Ok(TIP + 1) })
@@ -631,8 +549,6 @@ async fn only_a_gate_that_passes_hands_the_claim_over() {
     assert_eq!(claim_tip(), Some(TIP + 1));
 }
 
-/// A run reads at most its budget of pages, heal and classify pages
-/// alike, then gets no read at all; the next run has a new budget.
 #[tokio::test]
 async fn a_run_reads_at_most_its_page_budget() {
     let reconciler = reconciler();
@@ -641,22 +557,16 @@ async fn a_run_reads_at_most_its_page_budget() {
         drop(page(reconciler.heal_page_held(&A, 10).await));
         drop(classify(&reconciler, &A, &[]).await);
     }
-    assert!(
-        !reconciler.classify_page_applied(&A, Some(b"x")),
-        "the last page leaves nothing to read"
-    );
-    assert!(matches!(
+    assert!(!reconciler.classify_page_applied(&A, Some(b"x")));
+    std::assert_matches!(
         reconciler.heal_page_held(&A, 10).await,
         Some(TxoReconcileRead::BudgetSpent)
-    ));
-    assert!(matches!(
+    );
+    std::assert_matches!(
         reconciler.classify_held(&A, &[]).await,
         Some(TxoReconcileRead::BudgetSpent)
-    ));
-    assert!(
-        !holds_engine(&reconciler, &A),
-        "a refused read holds nothing"
     );
+    assert!(!holds_engine(&reconciler, &A));
     reconciler.finish(&A, TxoReconcileFinish::Ran);
 
     assert!(reconciler.claim_without_gate(&A, TIP).is_some());
@@ -691,11 +601,6 @@ async fn heal_one(reconciler: &TxoReconciler, wallet_id: &WalletId) -> (OutPoint
     (rows[0].0.outpoint, has_more)
 }
 
-/// Each run starts where the last page its host reported applied left
-/// off: a heal page read but not applied is read again, the heal pass's
-/// end moves the wallet to the classify pass, the host's store cursor
-/// comes back as it was given, and the classify pass's end starts a new
-/// cycle.
 #[tokio::test]
 async fn the_next_run_resumes_after_the_last_applied_page() {
     let (wm, wallet_id) = wallet_with_three_coins().await;
@@ -703,7 +608,7 @@ async fn the_next_run_resumes_after_the_last_applied_page() {
     let start = |reconciler: &TxoReconciler| {
         reconciler
             .claim_without_gate(&wallet_id, TIP)
-            .expect("claimed")
+            .unwrap()
             .start
     };
 
@@ -714,21 +619,17 @@ async fn the_next_run_resumes_after_the_last_applied_page() {
     let (first, _) = heal_one(&reconciler, &wallet_id).await;
     assert!(reconciler.heal_page_applied(&wallet_id));
     let (second, _) = heal_one(&reconciler, &wallet_id).await;
-    assert_ne!(first, second, "the run moved past the applied page");
+    assert_ne!(first, second);
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 
     assert_eq!(
         start(&reconciler),
         TxoReconcileStart::Heal { resumed: true }
     );
-    assert_eq!(
-        heal_one(&reconciler, &wallet_id).await,
-        (second, true),
-        "the page not reported applied is read again"
-    );
+    assert_eq!(heal_one(&reconciler, &wallet_id).await, (second, true));
     assert!(reconciler.heal_page_applied(&wallet_id));
     let (_, more) = heal_one(&reconciler, &wallet_id).await;
-    assert!(!more, "the last heal page");
+    assert!(!more);
     assert!(reconciler.heal_page_applied(&wallet_id));
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 
@@ -779,9 +680,7 @@ async fn host_run(
     wallet_id: &WalletId,
     healed: &mut std::collections::BTreeSet<OutPoint>,
 ) -> bool {
-    let run = reconciler
-        .claim_without_gate(wallet_id, TIP)
-        .expect("claimed");
+    let run = reconciler.claim_without_gate(wallet_id, TIP).unwrap();
     let mut healing = matches!(run.start, TxoReconcileStart::Heal { .. });
     let mut classified = false;
     loop {
@@ -814,16 +713,11 @@ async fn host_run(
     classified
 }
 
-/// A run that used its budget mid-cycle leaves the wallet due on the
-/// next poll, with no cadence to wait out; the run that ends the cycle
-/// restarts the cadence. The edge: a heal pass that exactly fills the
-/// budget, whose last page's ack moves the wallet to the classify pass
-/// with no budget left.
 #[tokio::test]
 async fn a_run_that_spends_its_budget_mid_cycle_leaves_the_wallet_due() {
     let (wm, wallet_id) = wallet_with_coins(TXO_RECONCILE_PAGE_BUDGET as u8).await;
     let reconciler = reconciler_over(wm);
-    assert!(due_now(&reconciler, &wallet_id), "the rising edge");
+    assert!(due_now(&reconciler, &wallet_id));
     let mut healed = std::collections::BTreeSet::new();
 
     assert!(!host_run(&reconciler, &wallet_id, &mut healed).await);
@@ -832,20 +726,13 @@ async fn a_run_that_spends_its_budget_mid_cycle_leaves_the_wallet_due() {
         lock_schedule(&reconciler.schedule)
             .checkpoints
             .get(&wallet_id),
-        Some(&Checkpoint::Classify(Vec::new())),
-        "the last heal page's ack moved the wallet to the classify pass"
+        Some(&Checkpoint::Classify(Vec::new()))
     );
-    assert!(
-        due_now(&reconciler, &wallet_id),
-        "the cycle is unfinished: due again on the next poll"
-    );
+    assert!(due_now(&reconciler, &wallet_id));
 
     assert!(host_run(&reconciler, &wallet_id, &mut healed).await);
     let finished = Instant::now();
-    assert!(
-        !due_now(&reconciler, &wallet_id),
-        "the cycle ended: the cadence restarted"
-    );
+    assert!(!due_now(&reconciler, &wallet_id));
     assert!(due_at(
         &reconciler,
         &wallet_id,
@@ -853,10 +740,6 @@ async fn a_run_that_spends_its_budget_mid_cycle_leaves_the_wallet_due() {
     ));
 }
 
-/// An inventory larger than one budget is healed to its tail and the
-/// store classified on consecutive polls, with no time passing; so is it
-/// when the manager is recreated between two budget-spent runs, which
-/// loses the in-memory checkpoint and starts a new cycle.
 #[tokio::test]
 async fn a_cycle_larger_than_the_budget_finishes_on_consecutive_polls() {
     let coins = TXO_RECONCILE_PAGE_BUDGET as u8 + 4;
@@ -865,10 +748,10 @@ async fn a_cycle_larger_than_the_budget_finishes_on_consecutive_polls() {
     assert!(due_now(&reconciler, &wallet_id));
     let mut healed = std::collections::BTreeSet::new();
     assert!(!host_run(&reconciler, &wallet_id, &mut healed).await);
-    assert!(due_now(&reconciler, &wallet_id), "the heal pass continues");
+    assert!(due_now(&reconciler, &wallet_id));
     assert!(host_run(&reconciler, &wallet_id, &mut healed).await);
-    assert_eq!(healed.len(), coins as usize, "every coin, the tail too");
-    assert!(!due_now(&reconciler, &wallet_id), "the cycle is over");
+    assert_eq!(healed.len(), coins as usize);
+    assert!(!due_now(&reconciler, &wallet_id));
 
     // The manager recreated after a budget-spent run: same engine, a
     // fresh schedule.
@@ -883,25 +766,18 @@ async fn a_cycle_larger_than_the_budget_finishes_on_consecutive_polls() {
         schedule: Arc::default(),
         ..reconciler
     };
-    assert!(
-        due_now(&recreated, &wallet_id),
-        "a new process: due at once"
-    );
+    assert!(due_now(&recreated, &wallet_id));
     let mut healed = std::collections::BTreeSet::new();
     let mut polls = 0;
     while due_now(&recreated, &wallet_id) {
         polls += 1;
-        assert!(polls <= 2, "the new cycle finishes in two runs");
+        assert!(polls <= 2);
         host_run(&recreated, &wallet_id, &mut healed).await;
     }
     assert_eq!(polls, 2);
-    assert_eq!(healed.len(), coins as usize, "every coin, the tail too");
+    assert_eq!(healed.len(), coins as usize);
 }
 
-/// How a run ended decides when its wallet is due again: a deferred run
-/// leaves it due, a run that went ahead (its cycle over) restarts the
-/// cadence at its finish, and one that did not go ahead keeps its
-/// claim's stamp.
 #[test]
 fn the_finish_outcome_says_when_the_wallet_is_due_again() {
     let mut schedule = TxoReconcileSchedule::default();
@@ -912,11 +788,7 @@ fn the_finish_outcome_says_when_the_wallet_is_due_again() {
 
     assert!(schedule.try_begin(A, t0));
     schedule.finish(&A, TxoReconcileFinish::Deferred, t0 + second);
-    assert_eq!(
-        schedule.due_wallets(true, 1, [A], t0 + 2 * second),
-        vec![A],
-        "deferred: due on the next poll"
-    );
+    assert_eq!(schedule.due_wallets(true, 1, [A], t0 + 2 * second), vec![A]);
 
     let ran = t0 + 3 * second;
     assert!(schedule.try_begin(A, ran));
@@ -926,8 +798,7 @@ fn the_finish_outcome_says_when_the_wallet_is_due_again() {
         .is_empty());
     assert_eq!(
         schedule.due_wallets(true, 1, [A], ran + minutes(5) + TXO_RECONCILE_CADENCE),
-        vec![A],
-        "ran: the cadence restarts at the finish"
+        vec![A]
     );
 
     let claimed = ran + minutes(5) + TXO_RECONCILE_CADENCE;
@@ -938,27 +809,19 @@ fn the_finish_outcome_says_when_the_wallet_is_due_again() {
         .is_empty());
     assert_eq!(
         schedule.due_wallets(true, 1, [A], claimed + TXO_RECONCILE_CADENCE),
-        vec![A],
-        "not run: the claim's stamp stands"
+        vec![A]
     );
 }
 
-/// A begin refused because SPV is not steady leaves the wallet due, so a
-/// new steady session runs it on its next poll rather than a cadence
-/// later; any other refusal keeps the claim's stamp.
 #[tokio::test]
 async fn a_begin_refused_for_no_steady_state_leaves_the_wallet_due() {
     let reconciler = reconciler();
-    assert!(due_now(&reconciler, &A), "a new steady session");
+    assert!(due_now(&reconciler, &A));
     assert_eq!(
         reconciler.begin(&A).await,
-        Err(TxoReconcileSkip::NotSteadyState),
-        "the client is not running yet"
+        Err(TxoReconcileSkip::NotSteadyState)
     );
-    assert!(
-        due_now(&reconciler, &A),
-        "the steady poll reports the wallet due"
-    );
+    assert!(due_now(&reconciler, &A));
 
     assert_eq!(
         reconciler
@@ -966,20 +829,13 @@ async fn a_begin_refused_for_no_steady_state_leaves_the_wallet_due() {
             .await,
         Err(TxoReconcileSkip::WalletBehindTip)
     );
-    assert!(
-        !due_now(&reconciler, &A),
-        "another refusal restarts the cadence"
-    );
+    assert!(!due_now(&reconciler, &A));
 }
 
-/// A begin that arrives after the wallet's removal is refused as
-/// unknown and leaves no stamp, so a wallet re-added under the same id
-/// within the same steady session is due on the next poll, not a
-/// cadence later.
 #[tokio::test]
 async fn a_begin_refused_for_an_unknown_wallet_leaves_a_re_added_wallet_due() {
     let reconciler = reconciler();
-    assert!(due_now(&reconciler, &A), "a new steady session");
+    assert!(due_now(&reconciler, &A));
 
     // Removed: the manager forgets the wallet's cadence.
     lock_schedule(&reconciler.schedule).forget(&A);
@@ -987,21 +843,13 @@ async fn a_begin_refused_for_an_unknown_wallet_leaves_a_re_added_wallet_due() {
         reconciler
             .claim_across(&A, async { Err(TxoReconcileSkip::WalletUnknown) })
             .await,
-        Err(TxoReconcileSkip::WalletUnknown),
-        "a begin racing the removal"
+        Err(TxoReconcileSkip::WalletUnknown)
     );
 
     // Re-added under the same id, with no new steady-state edge.
-    assert!(
-        due_now(&reconciler, &A),
-        "the re-added wallet is due on the same session's next poll"
-    );
+    assert!(due_now(&reconciler, &A));
 }
 
-/// A page reported applied moves nothing when it is not the kind of
-/// page the run last read, when the store cursor is too long to keep,
-/// or once the wallet was removed; and removing the wallet drops its
-/// checkpoint.
 #[tokio::test]
 async fn only_an_applied_page_of_a_live_wallet_moves_its_checkpoint() {
     let (wm, wallet_id) = wallet_with_three_coins().await;
@@ -1015,23 +863,19 @@ async fn only_an_applied_page_of_a_live_wallet_moves_its_checkpoint() {
     assert!(reconciler.claim_without_gate(&wallet_id, TIP).is_some());
     drop(classify(&reconciler, &wallet_id, &[]).await);
     reconciler.heal_page_applied(&wallet_id);
-    assert_eq!(checkpoint(&reconciler), None, "not a heal page");
+    assert_eq!(checkpoint(&reconciler), None);
     drop(classify(&reconciler, &wallet_id, &[]).await);
     reconciler.classify_page_applied(&wallet_id, Some(&[0u8; TXO_RECONCILE_STORE_CURSOR_MAX + 1]));
-    assert_eq!(checkpoint(&reconciler), None, "too long to keep");
+    assert_eq!(checkpoint(&reconciler), None);
     heal_one(&reconciler, &wallet_id).await;
     assert!(reconciler.heal_page_applied(&wallet_id));
-    assert!(matches!(checkpoint(&reconciler), Some(Checkpoint::Heal(_))));
+    std::assert_matches!(checkpoint(&reconciler), Some(Checkpoint::Heal(_)));
 
     lock_schedule(&reconciler.schedule).forget(&wallet_id);
-    assert_eq!(checkpoint(&reconciler), None, "removal drops it");
+    assert_eq!(checkpoint(&reconciler), None);
     heal_one(&reconciler, &wallet_id).await;
     reconciler.heal_page_applied(&wallet_id);
-    assert_eq!(
-        checkpoint(&reconciler),
-        None,
-        "a removed wallet's run records nothing"
-    );
+    assert_eq!(checkpoint(&reconciler), None);
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 }
 
@@ -1076,7 +920,7 @@ async fn wallet_with_three_spent_coins() -> (
     let (mut wm, wallet_id) = manager_with(ctx);
     wm.update_wallet_last_processed_height(&wallet_id, CHAIN_LOCKED + 10);
     wm.get_wallet_info_mut(&wallet_id)
-        .expect("wallet")
+        .unwrap()
         .core_wallet
         .metadata
         .last_applied_chain_lock = Some(ChainLock::dummy(CHAIN_LOCKED));
@@ -1114,7 +958,7 @@ async fn classify(
 
 /// A held read's page; the wallet holds a run claim with budget left.
 fn page<T>(read: Option<TxoReconcileRead<T>>) -> (T, TxoReconcileHeldVerdicts) {
-    match read.expect("the wallet holds a run claim") {
+    match read.unwrap() {
         TxoReconcileRead::Page(page, held) => (page, held),
         TxoReconcileRead::BudgetSpent => panic!("the run has budget left"),
     }
@@ -1124,7 +968,7 @@ fn holds_engine(reconciler: &TxoReconciler, wallet_id: &WalletId) -> bool {
     lock_schedule(&reconciler.schedule).in_flight[wallet_id]
         .held
         .as_ref()
-        .is_some_and(|slot| slot.lock().expect("slot").is_some())
+        .is_some_and(|slot| slot.lock().unwrap().is_some())
 }
 
 #[tokio::test]
@@ -1136,15 +980,10 @@ async fn a_classification_needs_the_runs_claim() {
     assert!(classes.is_empty());
     assert!(holds_engine(&reconciler, &A));
     drop(held);
-    assert!(
-        !holds_engine(&reconciler, &A),
-        "dropping the verdicts released the guard"
-    );
+    assert!(!holds_engine(&reconciler, &A));
     reconciler.finish(&A, TxoReconcileFinish::Ran);
 }
 
-/// A heal page is held like a classification: it needs the run's claim,
-/// and a fork waits until the host has written the page.
 #[tokio::test]
 async fn a_fork_waits_until_a_held_heal_page_is_released() {
     let (wm, wallet_id, _) = wallet_with_three_spent_coins().await;
@@ -1155,22 +994,16 @@ async fn a_fork_waits_until_a_held_heal_page_is_released() {
     let (_, held) = page(reconciler.heal_page_held(&wallet_id, 10).await);
     assert!(holds_engine(&reconciler, &wallet_id));
     let mut fork = spawn_fork(&reconciler);
-    assert!(
-        timeout(BLOCKED, &mut fork).await.is_err(),
-        "the fork waits while the heal page is held"
-    );
+    assert!(timeout(BLOCKED, &mut fork).await.is_err());
 
     drop(held);
     timeout(PROCEEDS, fork)
         .await
         .expect("the fork proceeds once the page is released")
-        .expect("fork task");
+        .unwrap();
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 }
 
-/// A provisional claim that a stray finish released while its gate
-/// waited leaves the next run's claim alone, whether it is handed over
-/// or dropped.
 #[test]
 fn a_released_provisional_claim_leaves_the_next_claim_alone() {
     let schedule = Mutex::new(TxoReconcileSchedule::default());
@@ -1181,24 +1014,20 @@ fn a_released_provisional_claim_leaves_the_next_claim_alone() {
             .map(|claim| claim.tip)
     };
 
-    let stale = ProvisionalClaim::take(&schedule, A, Instant::now()).expect("claimed");
+    let stale = ProvisionalClaim::take(&schedule, A, Instant::now()).unwrap();
     lock_schedule(&schedule).finish(&A, TxoReconcileFinish::NotRun, Instant::now());
     assert!(lock_schedule(&schedule).try_begin(A, Instant::now()));
     stale.hand_over(TIP);
-    assert_eq!(claim_tip(), Some(0), "the new claim keeps its own tip");
+    assert_eq!(claim_tip(), Some(0));
 
     lock_schedule(&schedule).finish(&A, TxoReconcileFinish::NotRun, Instant::now());
-    let stale = ProvisionalClaim::take(&schedule, A, Instant::now()).expect("claimed");
+    let stale = ProvisionalClaim::take(&schedule, A, Instant::now()).unwrap();
     lock_schedule(&schedule).finish(&A, TxoReconcileFinish::NotRun, Instant::now());
     assert!(lock_schedule(&schedule).try_begin(A, Instant::now()));
     drop(stale);
-    assert_eq!(claim_tip(), Some(0), "the new claim is still in flight");
+    assert_eq!(claim_tip(), Some(0));
 }
 
-/// A heal page counts confirmations to the run's own tip, capped by the
-/// engine's processed height under the page's guard: the host passes
-/// no height to inflate, and a fork between pages lowers the next
-/// page's.
 #[tokio::test]
 async fn a_heal_page_is_measured_against_the_runs_tip_and_the_engine() {
     const FUNDED: u32 = 100_000;
@@ -1226,35 +1055,28 @@ async fn a_heal_page_is_measured_against_the_runs_tip_and_the_engine() {
         .is_some());
     assert_eq!(
         verdict(reconciler.heal_page_held(&wallet_id, 10).await),
-        TxoHealVerdict::Immature,
-        "the run's tip caps the depth, whatever the engine processed"
+        TxoHealVerdict::Immature
     );
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 
     assert!(reconciler.claim_without_gate(&wallet_id, TIP).is_some());
     assert_eq!(
         verdict(reconciler.heal_page_held(&wallet_id, 10).await),
-        TxoHealVerdict::Eligible,
-        "deep enough at the engine's processed height"
+        TxoHealVerdict::Eligible
     );
     reconciler
         .wallet_manager
         .write()
         .await
         .truncate_above(FUNDED + 50)
-        .expect("no ChainLock in the way");
+        .unwrap();
     assert_eq!(
         verdict(reconciler.heal_page_held(&wallet_id, 10).await),
-        TxoHealVerdict::Immature,
-        "the fork lowered the height the next page is measured against"
+        TxoHealVerdict::Immature
     );
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 }
 
-/// The race the guard closes: verdicts read, then a fork drops a
-/// spender and restores its coin before the host writes them, with no
-/// persistence round for the host's fences to see. The fork now waits
-/// for the write.
 #[tokio::test]
 async fn a_fork_waits_until_the_held_verdicts_are_released() {
     use OutpointClass::{KnownUncredited, Unknown, Unspent};
@@ -1263,27 +1085,19 @@ async fn a_fork_waits_until_the_held_verdicts_are_released() {
     assert!(reconciler.claim_without_gate(&wallet_id, TIP).is_some());
 
     let (classes, held) = classify(&reconciler, &wallet_id, &queries).await;
-    assert_eq!(
-        classes,
-        vec![KnownUncredited, KnownUncredited, Unknown],
-        "a spender above the ChainLock earns no verdict"
-    );
+    assert_eq!(classes, vec![KnownUncredited, KnownUncredited, Unknown]);
     let mut fork = spawn_fork(&reconciler);
-    assert!(
-        timeout(BLOCKED, &mut fork).await.is_err(),
-        "the fork waits while the verdicts are held"
-    );
+    assert!(timeout(BLOCKED, &mut fork).await.is_err());
 
     drop(held);
     timeout(PROCEEDS, fork)
         .await
         .expect("the fork proceeds once they are released")
-        .expect("fork task");
+        .unwrap();
     let wm = reconciler.wallet_manager.read().await;
     assert_eq!(
         classify_outpoints(&wm, &wallet_id, &queries),
-        vec![KnownUncredited, KnownUncredited, Unspent],
-        "the fork restored the coin whose spender sat above the ChainLock"
+        vec![KnownUncredited, KnownUncredited, Unspent]
     );
 }
 
@@ -1300,13 +1114,10 @@ async fn finishing_the_run_releases_its_held_verdicts() {
     timeout(PROCEEDS, fork)
         .await
         .expect("the fork proceeds once the run finished")
-        .expect("fork task");
+        .unwrap();
     drop(held);
 }
 
-/// Shutdown's release waits for the event source: while SPV stop runs,
-/// a heal page the host may still be writing keeps its guard, and only
-/// a stop that succeeded lets it go — after which no fork can land.
 #[tokio::test]
 async fn a_held_page_is_released_only_after_spv_stopped() {
     let (wm, wallet_id, _) = wallet_with_three_spent_coins().await;
@@ -1315,29 +1126,20 @@ async fn a_held_page_is_released_only_after_spv_stopped() {
     let (_, held) = page(reconciler.heal_page_held(&wallet_id, 10).await);
 
     let stopped = release_txo_holds_after_stop(&reconciler.schedule, async {
-        assert!(
-            holds_engine(&reconciler, &wallet_id),
-            "the page stays guarded while SPV stops"
-        );
+        assert!(holds_engine(&reconciler, &wallet_id));
         Ok::<(), &str>(())
     })
     .await;
     assert_eq!(stopped, Ok(()));
-    assert!(
-        !holds_engine(&reconciler, &wallet_id),
-        "a clean stop releases the guard the host still holds"
-    );
+    assert!(!holds_engine(&reconciler, &wallet_id));
     timeout(PROCEEDS, spawn_fork(&reconciler))
         .await
         .expect("teardown's writers are not held off")
-        .expect("fork task");
+        .unwrap();
     drop(held);
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 }
 
-/// A failed or timed-out SPV stop leaves SPV work live, so the guard of
-/// a page the host may still be writing stays held: a fork waits for the
-/// host's own release, as it would outside teardown.
 #[tokio::test]
 async fn a_failed_spv_stop_leaves_a_held_page_guarded() {
     let (wm, wallet_id, _) = wallet_with_three_spent_coins().await;
@@ -1350,27 +1152,18 @@ async fn a_failed_spv_stop_leaves_a_held_page_guarded() {
     })
     .await;
     assert_eq!(stopped, Err("SPV teardown timed out"));
-    assert!(
-        holds_engine(&reconciler, &wallet_id),
-        "a failed stop releases nothing"
-    );
+    assert!(holds_engine(&reconciler, &wallet_id));
     let mut fork = spawn_fork(&reconciler);
-    assert!(
-        timeout(BLOCKED, &mut fork).await.is_err(),
-        "a fork still waits for the host's write"
-    );
+    assert!(timeout(BLOCKED, &mut fork).await.is_err());
 
     drop(held);
     timeout(PROCEEDS, fork)
         .await
         .expect("the fork proceeds once the host released the page")
-        .expect("fork task");
+        .unwrap();
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 }
 
-/// The manager's shutdown, with an SPV client that never started (its
-/// stop succeeds at once), releases a guard the host never dropped, so
-/// the teardown's writers are not held off.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_with_a_stopped_spv_releases_a_held_page() {
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
@@ -1387,10 +1180,7 @@ async fn shutdown_with_a_stopped_spv_releases_a_held_page() {
         Some(&dash_async::WorkerStatus::Ok),
         "{report:?}"
     );
-    assert!(
-        !holds_engine(&reconciler, &wallet_id),
-        "the stopped SPV let shutdown release the guard"
-    );
+    assert!(!holds_engine(&reconciler, &wallet_id));
     let writer = timeout(PROCEEDS, reconciler.wallet_manager.write())
         .await
         .expect("an engine writer goes ahead after shutdown");
@@ -1399,17 +1189,13 @@ async fn shutdown_with_a_stopped_spv_releases_a_held_page() {
     reconciler.finish(&wallet_id, TxoReconcileFinish::NotRun);
 }
 
-/// The store keeps a verdict after the guard is gone, so a spend counts
-/// only once a ChainLock covers its block: no fork can drop it then. A
-/// wallet with no ChainLock yet has no final spends at all, and a spend
-/// above the ChainLock earns its verdict once the next one reaches it.
 #[tokio::test]
 async fn a_spend_counts_once_a_chain_lock_covers_its_block() {
     use OutpointClass::{KnownUncredited, Unknown};
     let (mut wm, wallet_id, queries) = wallet_with_three_spent_coins().await;
     let lock_at = |wm: &mut WalletManager<PlatformWalletInfo>, height: Option<u32>| {
         wm.get_wallet_info_mut(&wallet_id)
-            .expect("wallet")
+            .unwrap()
             .core_wallet
             .metadata
             .last_applied_chain_lock = height.map(ChainLock::dummy);
@@ -1431,11 +1217,6 @@ async fn a_spend_counts_once_a_chain_lock_covers_its_block() {
     );
 }
 
-/// tokio's `RwLock` queues a reader behind a waiting writer. A run that
-/// asked for its next page while still holding the last one would wait
-/// behind a fork that waits for it. A guard the host failed to release
-/// is released first, so the fork goes ahead and the next page sees its
-/// outcome; the stale verdicts' later drop is harmless.
 #[tokio::test]
 async fn the_next_page_does_not_deadlock_behind_a_waiting_fork() {
     use OutpointClass::{KnownUncredited, Unspent};
@@ -1449,26 +1230,14 @@ async fn the_next_page_does_not_deadlock_behind_a_waiting_fork() {
     let (next, held) = timeout(PROCEEDS, classify(&reconciler, &wallet_id, &queries))
         .await
         .expect("the next page is classified, not deadlocked");
-    assert_eq!(
-        next,
-        vec![KnownUncredited, KnownUncredited, Unspent],
-        "the queued fork went first"
-    );
-    timeout(PROCEEDS, fork)
-        .await
-        .expect("fork finished")
-        .expect("fork task");
+    assert_eq!(next, vec![KnownUncredited, KnownUncredited, Unspent]);
+    timeout(PROCEEDS, fork).await.unwrap().unwrap();
     drop(stale);
-    assert!(
-        holds_engine(&reconciler, &wallet_id),
-        "dropping the stale verdicts leaves the new page's guard alone"
-    );
+    assert!(holds_engine(&reconciler, &wallet_id));
     drop(held);
     assert!(!holds_engine(&reconciler, &wallet_id));
 }
 
-/// A classification that waits for the engine across its run's finish
-/// and a new begin does not hand its guard to the new run.
 #[tokio::test]
 async fn a_classification_outliving_its_claim_holds_nothing() {
     let reconciler = reconciler();
@@ -1479,17 +1248,8 @@ async fn a_classification_outliving_its_claim_holds_nothing() {
     assert!(waiting.as_mut().poll(&mut cx).is_pending());
 
     reconciler.finish(&A, TxoReconcileFinish::Ran);
-    assert!(
-        reconciler.claim_without_gate(&A, TIP).is_some(),
-        "a new run for the wallet"
-    );
+    assert!(reconciler.claim_without_gate(&A, TIP).is_some());
     drop(writer);
-    assert!(
-        timeout(PROCEEDS, waiting)
-            .await
-            .expect("classified")
-            .is_none(),
-        "the old run's claim is gone"
-    );
-    assert!(!holds_engine(&reconciler, &A), "the new run holds no guard");
+    assert!(timeout(PROCEEDS, waiting).await.unwrap().is_none());
+    assert!(!holds_engine(&reconciler, &A));
 }

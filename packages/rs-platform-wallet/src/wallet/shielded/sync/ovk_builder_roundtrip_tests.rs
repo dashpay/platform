@@ -128,29 +128,14 @@ async fn shield_built_note_ovk_recovers_and_persists_as_outgoing() {
         })
         .collect();
 
-    assert_eq!(
-        recovered.len(),
-        1,
-        "exactly one action (the real recipient output) must OVK-recover; \
-         0 means the wallet can never reconstruct its send history, \
-         2 means Orchard's dummy padding leaked"
-    );
+    assert_eq!(recovered.len(), 1);
     let (note, recovered_recipient, recovered_memo) = &recovered[0];
-    assert_eq!(
-        note.value().inner(),
-        amount,
-        "recovered note value must equal the shielded amount"
-    );
+    assert_eq!(note.value().inner(), amount);
     assert_eq!(
         recovered_recipient.to_raw_address_bytes(),
-        keys.default_address.to_raw_address_bytes(),
-        "recovered recipient must be the address the builder paid"
+        keys.default_address.to_raw_address_bytes()
     );
-    assert_eq!(
-        &recovered_memo[..],
-        &memo[..],
-        "recovered memo must round-trip"
-    );
+    assert_eq!(&recovered_memo[..], &memo[..]);
 
     // Persist through the same store path `sync_notes_across` drives —
     // the row the host surfaces as an outgoing payment.
@@ -163,12 +148,9 @@ async fn shield_built_note_ovk_recovers_and_persists_as_outgoing() {
         memo: recovered_memo.to_vec(),
         block_height: 42,
     };
-    assert!(
-        store.record_outgoing_note(id, &outgoing).unwrap(),
-        "first record of the recovered send must be newly stored"
-    );
+    assert!(store.record_outgoing_note(id, &outgoing).unwrap());
     let stored = store.get_outgoing_notes(id).unwrap();
-    assert_eq!(stored.len(), 1, "one outgoing row must persist");
+    assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].value, amount);
     assert_eq!(stored[0].memo.as_slice(), &memo[..]);
 
@@ -189,16 +171,9 @@ async fn shield_built_note_ovk_recovers_and_persists_as_outgoing() {
             try_recover_outgoing_note(&other.outgoing_viewing_key, &wire)
         })
         .count();
-    assert_eq!(
-        foreign_hits, 0,
-        "a foreign OVK must not recover the wallet's send"
-    );
+    assert_eq!(foreign_hits, 0);
 }
 
-/// The live activity recorder must recover at least one visible output
-/// cmx from a real built bundle — the same recovery the scan runs. A
-/// `None` here means every live entry silently vanishes (the exact
-/// failure mode debugged on devnet 2026-06-12).
 #[tokio::test]
 async fn live_recorder_builds_entry_from_real_shield_bundle() {
     use crate::wallet::shielded::activity::{ShieldedActivityKind, ShieldedDirection};
@@ -239,10 +214,7 @@ async fn live_recorder_builds_entry_from_real_shield_bundle() {
 
     let views = keys.viewing_keys();
     let cmxs = visible_output_cmxs(&v0.actions, &views);
-    assert!(
-        !cmxs.is_empty(),
-        "recorder must recover the wallet-visible output cmx from a real bundle"
-    );
+    assert!(!cmxs.is_empty());
 
     let entry = build_pending_entry(
         &views,
@@ -257,5 +229,5 @@ async fn live_recorder_builds_entry_from_real_shield_bundle() {
             spent_notes: &[],
         },
     );
-    assert!(entry.is_some(), "live entry must build from a real bundle");
+    assert!(entry.is_some());
 }

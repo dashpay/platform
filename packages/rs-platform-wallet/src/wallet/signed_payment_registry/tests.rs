@@ -89,7 +89,7 @@ async fn funded_core_wallet<B: TransactionBroadcaster>(
     broadcaster: Arc<B>,
 ) -> (CoreWallet<B>, WalletSigner, Vec<(DashAddress, u64)>) {
     let (wallet_manager, wallet_id, balance, signer) = funded_wallet_manager(account_type).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, balance);
     let recipient = DashAddress::dummy(Network::Testnet, 42);
     (core, signer, vec![(recipient, 1_000_000u64)])
@@ -102,7 +102,7 @@ async fn funded_coinjoin_core_wallet<B: TransactionBroadcaster>(
 ) -> (CoreWallet<B>, WalletSigner, Vec<(DashAddress, u64)>) {
     let (wallet_manager, wallet_id, balance, signer) =
         crate::test_support::funded_coinjoin_wallet_manager().await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, balance);
     let recipient = DashAddress::dummy(Network::Testnet, 42);
     (core, signer, vec![(recipient, 1_000_000u64)])
@@ -123,9 +123,7 @@ async fn build_signed_tx<B: TransactionBroadcaster, S: Signer>(
     signer: &S,
 ) -> Result<SignedCoreTransaction, PlatformWalletError> {
     let mut wm = core.wallet_manager.write().await;
-    let (wallet, info) = wm
-        .get_wallet_and_info_mut(&core.wallet_id())
-        .expect("wallet present in manager");
+    let (wallet, info) = wm.get_wallet_and_info_mut(&core.wallet_id()).unwrap();
     // Stamp the reservation with `last_processed_height` exactly as the
     // production `build_signed` / `finalize_transaction` paths do, so the
     // registry's age guard (which now reads the same clock) is exercised
@@ -137,24 +135,24 @@ async fn build_signed_tx<B: TransactionBroadcaster, S: Signer>(
                 .accounts
                 .standard_bip44_accounts
                 .get_mut(&account_index)
-                .expect("bip44 managed account"),
+                .unwrap(),
             wallet
                 .accounts
                 .standard_bip44_accounts
                 .get(&account_index)
-                .expect("bip44 account"),
+                .unwrap(),
         ),
         StandardAccountType::BIP32Account => (
             info.core_wallet
                 .accounts
                 .standard_bip32_accounts
                 .get_mut(&account_index)
-                .expect("bip32 managed account"),
+                .unwrap(),
             wallet
                 .accounts
                 .standard_bip32_accounts
                 .get(&account_index)
-                .expect("bip32 account"),
+                .unwrap(),
         ),
     };
     let mut builder = TransactionBuilder::new()
@@ -185,8 +183,6 @@ async fn build_signed_tx<B: TransactionBroadcaster, S: Signer>(
     ))
 }
 
-/// Happy path: a registered token broadcasts the exact bytes it was built
-/// with, and the token is consumed afterwards.
 #[tokio::test]
 async fn build_then_broadcast_sends_registered_bytes() {
     let broadcaster = Arc::new(RecordingBroadcaster::new());
@@ -202,7 +198,7 @@ async fn build_then_broadcast_sends_registered_bytes() {
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let expected_bytes = dashcore::consensus::serialize(signed.transaction());
     let expected_txid = signed.transaction().txid();
 
@@ -213,22 +209,13 @@ async fn build_then_broadcast_sends_registered_bytes() {
 
     // Broadcast through a *clone* of the same wallet instance — the
     // wallet-identity guard must accept it (same `Arc`).
-    let txid = registry
-        .broadcast(token, &core.clone())
-        .await
-        .expect("broadcast should succeed");
+    let txid = registry.broadcast(token, &core.clone()).await.unwrap();
 
-    assert_eq!(txid, expected_txid, "returned txid must match the built tx");
-    assert_eq!(
-        broadcaster.last_sent().expect("a tx was sent"),
-        expected_bytes,
-        "broadcast bytes must be byte-identical to the registered tx"
-    );
-    assert_eq!(registry.outstanding(), 0, "token consumed after broadcast");
+    assert_eq!(txid, expected_txid);
+    assert_eq!(broadcaster.last_sent().unwrap(), expected_bytes);
+    assert_eq!(registry.outstanding(), 0);
 }
 
-/// build → release makes the reserved UTXO spendable again: a subsequent
-/// build can reselect the released input.
 #[tokio::test]
 async fn build_then_release_frees_the_reservation() {
     for account_type in [
@@ -241,7 +228,7 @@ async fn build_then_release_frees_the_reservation() {
 
         let signed = build_signed_tx(&core, account_type, 0, &outputs, &signer)
             .await
-            .expect("build should succeed");
+            .unwrap();
         let token = registry
             .register(core.clone(), signed)
             .expect("test registers with the finalizing generation");
@@ -249,13 +236,14 @@ async fn build_then_release_frees_the_reservation() {
         // With the reservation held, an immediate rebuild finds no
         // spendable UTXO and fails.
         let blocked = build_signed_tx(&core, account_type, 0, &outputs, &signer).await;
-        assert!(
-            matches!(blocked, Err(PlatformWalletError::TransactionBuild(_))),
+        std::assert_matches!(
+            blocked,
+            Err(PlatformWalletError::TransactionBuild(_)),
             "rebuild must fail while the reservation is held for {account_type:?}, got {blocked:?}"
         );
 
         registry.release(token).await;
-        assert_eq!(registry.outstanding(), 0, "token consumed after release");
+        assert_eq!(registry.outstanding(), 0);
 
         // The released input is spendable again — the rebuild succeeds.
         let rebuilt = build_signed_tx(&core, account_type, 0, &outputs, &signer).await;
@@ -266,20 +254,6 @@ async fn build_then_release_frees_the_reservation() {
     }
 }
 
-/// Regression for the deferred CoinJoin reservation leak: a CoinJoin-funded
-/// deferred payment reserves its inputs (finalize reserves for EVERY account
-/// variant), so releasing/abandoning it must free that reservation
-/// immediately — not strand it until key-wallet's 24-block TTL. Before the
-/// fix the registry entry carried only a `StandardAccountType`, so a CoinJoin
-/// funding (which has none) reconciled nothing on release.
-///
-/// Uses the production `finalize_transaction` path (the atomic
-/// select+reserve+sign the FFI runs), which is the only builder that funds a
-/// CoinJoin account, then registers/releases through the registry exactly as
-/// `core_wallet_signed_payment_finalize` / `_release` do. The CoinJoin
-/// funding path is a sweep (`SelectionStrategy::All`): the single output
-/// drains the input minus fee, so no change address is derived — the only
-/// shape a non-standard CoinJoin account can fund.
 #[tokio::test]
 async fn coinjoin_funded_release_frees_the_reservation_immediately() {
     // A CoinJoin sweep of the funded account to a single recipient.
@@ -318,18 +292,16 @@ async fn coinjoin_funded_release_frees_the_reservation_immediately() {
             &signer,
         )
         .await;
-    assert!(
-        matches!(
-            blocked,
-            Err(PlatformWalletError::CoreInsufficientFunds { .. })
-        ),
+    std::assert_matches!(
+        blocked,
+        Err(PlatformWalletError::CoreInsufficientFunds { .. }),
         "rebuild must fail while the CoinJoin reservation is held, got {blocked:?}"
     );
 
     // Abandon/nack: the release MUST free the CoinJoin reservation now, not
     // strand it until the TTL backstop.
     registry.release(token).await;
-    assert_eq!(registry.outstanding(), 0, "token consumed after release");
+    assert_eq!(registry.outstanding(), 0);
 
     let rebuilt = core
         .finalize_transaction(
@@ -346,8 +318,6 @@ async fn coinjoin_funded_release_frees_the_reservation_immediately() {
     );
 }
 
-/// A second broadcast of the same token is a typed `StaleToken` error, never
-/// a second send.
 #[tokio::test]
 async fn double_broadcast_is_a_stale_token_error() {
     let broadcaster = Arc::new(CountingBroadcaster::new());
@@ -363,28 +333,18 @@ async fn double_broadcast_is_a_stale_token_error() {
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
 
-    registry
-        .broadcast(token, &core)
-        .await
-        .expect("first broadcast should succeed");
+    registry.broadcast(token, &core).await.unwrap();
     let second = registry.broadcast(token, &core).await;
-    assert!(
-        matches!(second, Err(SignedPaymentError::StaleToken(t)) if t == token),
-        "second broadcast must be StaleToken, got {second:?}"
-    );
-    assert_eq!(
-        broadcaster.count.load(Ordering::SeqCst),
-        1,
-        "the network must have been hit exactly once"
-    );
+    std::assert_matches!(second, Err(SignedPaymentError::StaleToken(t)) if t == token,
+        "second broadcast must be StaleToken, got {second:?}");
+    assert_eq!(broadcaster.count.load(Ordering::SeqCst), 1);
 }
 
-/// Releasing twice — or releasing after a broadcast — is a harmless no-op.
 #[tokio::test]
 async fn double_release_is_idempotent() {
     let broadcaster = Arc::new(RecordingBroadcaster::new());
@@ -400,7 +360,7 @@ async fn double_release_is_idempotent() {
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -411,8 +371,6 @@ async fn double_release_is_idempotent() {
     assert_eq!(registry.outstanding(), 0);
 }
 
-/// Broadcasting after a release is a `StaleToken` error (the released token
-/// can never reach the network).
 #[tokio::test]
 async fn broadcast_after_release_is_stale() {
     let broadcaster = Arc::new(CountingBroadcaster::new());
@@ -428,25 +386,21 @@ async fn broadcast_after_release_is_stale() {
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
 
     registry.release(token).await;
     let sent = registry.broadcast(token, &core).await;
-    assert!(
-        matches!(sent, Err(SignedPaymentError::StaleToken(_))),
+    std::assert_matches!(
+        sent,
+        Err(SignedPaymentError::StaleToken(_)),
         "broadcast of a released token must be StaleToken, got {sent:?}"
     );
-    assert_eq!(
-        broadcaster.count.load(Ordering::SeqCst),
-        0,
-        "nothing was sent"
-    );
+    assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
 }
 
-/// An unknown token is a `StaleToken` error.
 #[tokio::test]
 async fn unknown_token_is_stale() {
     let broadcaster = Arc::new(CountingBroadcaster::new());
@@ -456,13 +410,11 @@ async fn unknown_token_is_stale() {
 
     let unknown = ReservationToken::from(9999);
     let sent = registry.broadcast(unknown, &core).await;
-    assert!(matches!(sent, Err(SignedPaymentError::StaleToken(t)) if t == unknown));
+    std::assert_matches!(sent, Err(SignedPaymentError::StaleToken(t)) if t == unknown);
     // Releasing an unknown token is a no-op, not a panic.
     registry.release(unknown).await;
 }
 
-/// A token minted against one wallet instance cannot be broadcast through a
-/// different (re-created) instance — its reservation lives elsewhere.
 #[tokio::test]
 async fn broadcast_rejects_a_different_wallet_instance() {
     let broadcaster_a = Arc::new(CountingBroadcaster::new());
@@ -485,36 +437,18 @@ async fn broadcast_rejects_a_different_wallet_instance() {
         &signer_a,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core_a.clone(), signed)
         .expect("test registers with the finalizing generation");
 
     let sent = registry.broadcast(token, &core_b).await;
-    assert!(
-        matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token),
-        "broadcast through a different wallet instance must be WalletMismatch, got {sent:?}"
-    );
-    assert_eq!(
-        broadcaster_a.count.load(Ordering::SeqCst),
-        0,
-        "nothing was sent on the original wallet"
-    );
-    assert_eq!(
-        registry.outstanding(),
-        1,
-        "a mismatched broadcast must NOT consume the rightful owner's token"
-    );
+    std::assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
+        "broadcast through a different wallet instance must be WalletMismatch, got {sent:?}");
+    assert_eq!(broadcaster_a.count.load(Ordering::SeqCst), 0);
+    assert_eq!(registry.outstanding(), 1);
 }
 
-/// Invariant: registration must bind the
-/// token to the SAME wallet generation the payment was finalized against, not
-/// to a separately-supplied wallet. Registering a payment finalized through
-/// wallet A through an unrelated wallet B is refused up front with
-/// [`RegisterWrongGeneration`], no token is minted (so B can never broadcast
-/// A's transaction through B's broadcaster or run cleanup against B), and the
-/// rejected `SignedCoreTransaction` is handed back so A's reservation is not
-/// stranded — releasing it through A frees the input for an immediate rebuild.
 #[tokio::test]
 async fn register_rejects_a_different_wallet_generation() {
     let (core_a, signer_a, outputs_a) = funded_core_wallet(
@@ -539,7 +473,7 @@ async fn register_rejects_a_different_wallet_generation() {
         &signer_a,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
 
     // Registering A's finalized payment through wallet B is refused, and no
     // token is minted.
@@ -549,11 +483,7 @@ async fn register_rejects_a_different_wallet_generation() {
         Err(err) => err,
         Ok(_) => panic!("registering through a different generation must be refused"),
     };
-    assert_eq!(
-        registry.outstanding(),
-        baseline,
-        "a rejected registration must not mint a token"
-    );
+    assert_eq!(registry.outstanding(), baseline);
 
     // Registering through the correct generation (an alias of A) is accepted:
     // the guard binds to generation identity, not wallet-manager pointer.
@@ -580,9 +510,6 @@ async fn register_rejects_a_different_wallet_generation() {
     );
 }
 
-/// An ambiguous ("may already be on the network") broadcast failure keeps
-/// the reservation and surfaces the typed unconfirmed error; the token is
-/// still consumed so it cannot be retried into a double-spend.
 #[tokio::test]
 async fn ambiguous_broadcast_keeps_reservation_and_consumes_token() {
     let broadcaster = Arc::new(AlwaysMaybeSentBroadcaster);
@@ -598,22 +525,20 @@ async fn ambiguous_broadcast_keeps_reservation_and_consumes_token() {
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
 
     let sent = registry.broadcast(token, &core).await;
-    assert!(
-        matches!(
-            sent,
-            Err(SignedPaymentError::Broadcast(
-                PlatformWalletError::TransactionBroadcastUnconfirmed(_)
-            ))
-        ),
+    std::assert_matches!(
+        sent,
+        Err(SignedPaymentError::Broadcast(
+            PlatformWalletError::TransactionBroadcastUnconfirmed(_)
+        )),
         "ambiguous failure must surface the typed unconfirmed error, got {sent:?}"
     );
-    assert_eq!(registry.outstanding(), 0, "token consumed even on failure");
+    assert_eq!(registry.outstanding(), 0);
 
     // Reservation kept: an immediate rebuild fails at input selection.
     let rebuilt = build_signed_tx(
@@ -624,15 +549,13 @@ async fn ambiguous_broadcast_keeps_reservation_and_consumes_token() {
         &signer,
     )
     .await;
-    assert!(
-        matches!(rebuilt, Err(PlatformWalletError::TransactionBuild(_))),
+    std::assert_matches!(
+        rebuilt,
+        Err(PlatformWalletError::TransactionBuild(_)),
         "rebuild must fail with the reservation kept, got {rebuilt:?}"
     );
 }
 
-/// Concurrent broadcasts of the same token serialise on the registry mutex:
-/// exactly one wins, every other gets `StaleToken`, and the network is hit
-/// once.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_broadcasts_serialize_to_one_send() {
     let broadcaster = Arc::new(CountingBroadcaster::new());
@@ -648,7 +571,7 @@ async fn concurrent_broadcasts_serialize_to_one_send() {
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -664,19 +587,15 @@ async fn concurrent_broadcasts_serialize_to_one_send() {
     let mut successes = 0;
     let mut stale = 0;
     for handle in handles {
-        match handle.await.expect("task panicked") {
+        match handle.await.unwrap() {
             Ok(_) => successes += 1,
             Err(SignedPaymentError::StaleToken(_)) => stale += 1,
             Err(other) => panic!("unexpected error: {other:?}"),
         }
     }
-    assert_eq!(successes, 1, "exactly one broadcast must win");
-    assert_eq!(stale, 7, "every other broadcast must be StaleToken");
-    assert_eq!(
-        broadcaster.count.load(Ordering::SeqCst),
-        1,
-        "the network must have been hit exactly once"
-    );
+    assert_eq!(successes, 1);
+    assert_eq!(stale, 7);
+    assert_eq!(broadcaster.count.load(Ordering::SeqCst), 1);
 }
 
 // NOTE: the former `concurrent_registers_yield_distinct_tokens` test
@@ -694,20 +613,10 @@ async fn concurrent_broadcasts_serialize_to_one_send() {
 /// reservation. This is the same clock the registry's age guard reads.
 async fn advance_processed_height<B: TransactionBroadcaster>(core: &CoreWallet<B>, height: u32) {
     let mut wm = core.wallet_manager.write().await;
-    let (_, info) = wm
-        .get_wallet_and_info_mut(&core.wallet_id())
-        .expect("wallet present in manager");
+    let (_, info) = wm.get_wallet_and_info_mut(&core.wallet_id()).unwrap();
     info.core_wallet.update_last_processed_height(height);
 }
 
-/// Once the wallet has synced past `RESERVATION_MAX_AGE_BLOCKS` beyond the
-/// registration height, a broadcast must be refused with
-/// `StaleReservationToken` (never a send) — but the entry's reservation is
-/// reconciled OWNER-GUARDED on the way out: below key-wallet's TTL the
-/// reservation is still this build's, `release_reservation_if_owner` frees
-/// it, and the immediate rebuild the error demands can actually reselect
-/// the inputs. (Had a sweep already transferred ownership, the same call
-/// would no-op — safe either way.)
 #[tokio::test]
 async fn expired_token_broadcast_is_stale_and_releases_owner_guarded() {
     let broadcaster = Arc::new(CountingBroadcaster::new());
@@ -715,10 +624,7 @@ async fn expired_token_broadcast_is_stale_and_releases_owner_guarded() {
         funded_core_wallet(StandardAccountType::BIP44Account, Arc::clone(&broadcaster)).await;
     let registry = SignedPaymentRegistry::new();
 
-    let registered_height = core
-        .last_processed_height()
-        .await
-        .expect("last processed height");
+    let registered_height = core.last_processed_height().await.unwrap();
     let signed = build_signed_tx(
         &core,
         StandardAccountType::BIP44Account,
@@ -727,7 +633,7 @@ async fn expired_token_broadcast_is_stale_and_releases_owner_guarded() {
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -737,16 +643,10 @@ async fn expired_token_broadcast_is_stale_and_releases_owner_guarded() {
     advance_processed_height(&core, registered_height + RESERVATION_MAX_AGE_BLOCKS + 2).await;
 
     let sent = registry.broadcast(token, &core).await;
-    assert!(
-        matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token),
-        "an expired token must broadcast as StaleReservationToken, got {sent:?}"
-    );
-    assert_eq!(
-        broadcaster.count.load(Ordering::SeqCst),
-        0,
-        "an expired token must never hit the network"
-    );
-    assert_eq!(registry.outstanding(), 0, "the expired token is dropped");
+    std::assert_matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token,
+        "an expired token must broadcast as StaleReservationToken, got {sent:?}");
+    assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
+    assert_eq!(registry.outstanding(), 0);
 
     // The reservation WAS released (owner-guarded — still ours below the
     // TTL): the immediate rebuild the error demands reselects the inputs.
@@ -764,10 +664,6 @@ async fn expired_token_broadcast_is_stale_and_releases_owner_guarded() {
     );
 }
 
-/// Releasing an expired token reconciles owner-guarded too: below the TTL
-/// the reservation is still this build's, so `releaseReservation` reported
-/// success must actually free the inputs for an immediate rebuild (the old
-/// drop-without-release left them stranded until the TTL backstop).
 #[tokio::test]
 async fn expired_token_release_frees_reservation_owner_guarded() {
     let broadcaster = Arc::new(RecordingBroadcaster::new());
@@ -775,10 +671,7 @@ async fn expired_token_release_frees_reservation_owner_guarded() {
         funded_core_wallet(StandardAccountType::BIP44Account, broadcaster).await;
     let registry = SignedPaymentRegistry::new();
 
-    let registered_height = core
-        .last_processed_height()
-        .await
-        .expect("last processed height");
+    let registered_height = core.last_processed_height().await.unwrap();
     let signed = build_signed_tx(
         &core,
         StandardAccountType::BIP44Account,
@@ -787,7 +680,7 @@ async fn expired_token_release_frees_reservation_owner_guarded() {
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -795,7 +688,7 @@ async fn expired_token_release_frees_reservation_owner_guarded() {
     advance_processed_height(&core, registered_height + RESERVATION_MAX_AGE_BLOCKS + 2).await;
 
     registry.release(token).await;
-    assert_eq!(registry.outstanding(), 0, "the expired token is dropped");
+    assert_eq!(registry.outstanding(), 0);
 
     // Owner-guarded release freed the inputs: an immediate rebuild
     // reselects them.
@@ -813,9 +706,6 @@ async fn expired_token_release_frees_reservation_owner_guarded() {
     );
 }
 
-/// Two wallets sharing one multi-wallet `PlatformWalletManager` have the same
-/// `wallet_manager` `Arc` (so `Arc::ptr_eq` alone can't tell them apart); the
-/// `wallet_id` comparison must reject a token broadcast through the sibling.
 #[tokio::test]
 async fn broadcast_rejects_same_manager_different_wallet_id() {
     let broadcaster = Arc::new(CountingBroadcaster::new());
@@ -831,7 +721,7 @@ async fn broadcast_rejects_same_manager_different_wallet_id() {
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -844,25 +734,12 @@ async fn broadcast_rejects_same_manager_different_wallet_id() {
     assert!(Arc::ptr_eq(&core.wallet_manager, &sibling.wallet_manager));
 
     let sent = registry.broadcast(token, &sibling).await;
-    assert!(
-        matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token),
-        "a sibling wallet in the same manager must be WalletMismatch, got {sent:?}"
-    );
-    assert_eq!(
-        broadcaster.count.load(Ordering::SeqCst),
-        0,
-        "nothing was sent for the mismatched wallet"
-    );
-    assert_eq!(
-        registry.outstanding(),
-        1,
-        "a mismatched broadcast must NOT consume the rightful owner's token"
-    );
+    std::assert_matches!(sent, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
+        "a sibling wallet in the same manager must be WalletMismatch, got {sent:?}");
+    assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
+    assert_eq!(registry.outstanding(), 1);
 }
 
-/// Destroying a wallet sweeps only its own tokens from the registry, so its
-/// captured `CoreWallet` clone stops pinning the `WalletManager` alive —
-/// other wallets' tokens are untouched.
 #[tokio::test]
 async fn remove_entries_for_wallet_drops_only_that_wallets_tokens() {
     let (core_a, signer_a, outputs_a) = funded_core_wallet(
@@ -885,7 +762,7 @@ async fn remove_entries_for_wallet_drops_only_that_wallets_tokens() {
         &signer_a,
     )
     .await
-    .expect("build A should succeed");
+    .unwrap();
     let token_a = registry
         .register(core_a.clone(), signed_a)
         .expect("test registers with the finalizing generation");
@@ -897,22 +774,20 @@ async fn remove_entries_for_wallet_drops_only_that_wallets_tokens() {
         &signer_b,
     )
     .await
-    .expect("build B should succeed");
+    .unwrap();
     let _token_b = registry
         .register(core_b.clone(), signed_b)
         .expect("test registers with the finalizing generation");
     assert_eq!(registry.outstanding(), 2);
 
     let removed = registry.remove_entries_for_wallet(&core_a);
-    assert_eq!(removed, 1, "exactly wallet A's one token is swept");
-    assert_eq!(registry.outstanding(), 1, "wallet B's token survives");
+    assert_eq!(removed, 1);
+    assert_eq!(registry.outstanding(), 1);
 
     // Wallet A's token is gone: broadcasting it is a plain StaleToken.
     let sent = registry.broadcast(token_a, &core_a).await;
-    assert!(
-        matches!(sent, Err(SignedPaymentError::StaleToken(t)) if t == token_a),
-        "a swept token must be StaleToken, got {sent:?}"
-    );
+    std::assert_matches!(sent, Err(SignedPaymentError::StaleToken(t)) if t == token_a,
+        "a swept token must be StaleToken, got {sent:?}");
 
     // Generation teardown drops WITHOUT releasing: A's input stays reserved
     // (the account's ReservationSet is conceptually gone with the wallet, so
@@ -925,8 +800,9 @@ async fn remove_entries_for_wallet_drops_only_that_wallets_tokens() {
         &signer_a,
     )
     .await;
-    assert!(
-        matches!(blocked, Err(PlatformWalletError::TransactionBuild(_))),
+    std::assert_matches!(
+        blocked,
+        Err(PlatformWalletError::TransactionBuild(_)),
         "remove_entries_for_wallet must NOT release by outpoint, got {blocked:?}"
     );
 }
@@ -938,12 +814,6 @@ async fn remove_entries_for_wallet_drops_only_that_wallets_tokens() {
 // broadcast/release) or dropped at actual generation teardown
 // (`remove_entries_for_wallet`).
 
-/// Regression for the wrong-wallet-broadcast token theft: a mismatched
-/// caller must return `WalletMismatch` WITHOUT consuming the entry, so the
-/// rightful owner's token — and its reservation — survive and it can still
-/// be broadcast. Previously `broadcast` removed the entry and *then*
-/// validated, so a wrong-wallet caller destroyed the owner's token and
-/// stranded its reservation until the TTL backstop.
 #[tokio::test]
 async fn wrong_wallet_broadcast_preserves_the_owners_token() {
     let broadcaster_a = Arc::new(CountingBroadcaster::new());
@@ -966,61 +836,27 @@ async fn wrong_wallet_broadcast_preserves_the_owners_token() {
         &signer_a,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core_a.clone(), signed)
         .expect("test registers with the finalizing generation");
 
     // Wrong wallet: mismatch, and the token MUST survive for its owner.
     let mismatched = registry.broadcast(token, &core_b).await;
-    assert!(
-        matches!(mismatched, Err(SignedPaymentError::WalletMismatch(t)) if t == token),
-        "a wrong-wallet broadcast must be WalletMismatch, got {mismatched:?}"
-    );
-    assert_eq!(
-        registry.outstanding(),
-        1,
-        "the owner's token must survive a wrong-wallet broadcast"
-    );
-    assert_eq!(
-        broadcaster_a.count.load(Ordering::SeqCst),
-        0,
-        "nothing was sent for the mismatched caller"
-    );
+    std::assert_matches!(mismatched, Err(SignedPaymentError::WalletMismatch(t)) if t == token,
+        "a wrong-wallet broadcast must be WalletMismatch, got {mismatched:?}");
+    assert_eq!(registry.outstanding(), 1);
+    assert_eq!(broadcaster_a.count.load(Ordering::SeqCst), 0);
 
     // The rightful owner can still broadcast its own token.
     registry
         .broadcast(token, &core_a)
         .await
         .expect("the owner's broadcast should still succeed");
-    assert_eq!(
-        broadcaster_a.count.load(Ordering::SeqCst),
-        1,
-        "the owner's broadcast must reach the network exactly once"
-    );
-    assert_eq!(
-        registry.outstanding(),
-        0,
-        "the token is consumed by its owner"
-    );
+    assert_eq!(broadcaster_a.count.load(Ordering::SeqCst), 1);
+    assert_eq!(registry.outstanding(), 0);
 }
 
-/// Regression for the "reservation height captured before signing, token
-/// height sampled after" gap: `register` takes the reservation's OWN stamp
-/// height, so a slow external signer that let `last_processed_height`
-/// advance between stamping and registration cannot make the token look
-/// younger than the reservation it covers.
-///
-/// The wallet is advanced to `H + (MAX_AGE - 1)` *before* the token is
-/// registered — modelling a signer slow enough that a fresh
-/// post-signing sample would read that higher height. The token is
-/// registered with the reservation's real stamp height `H`. One more block
-/// (`H + MAX_AGE`) then trips the guard: exactly `MAX_AGE` past the
-/// reservation. Under the old behaviour (sampling `last_processed_height`
-/// at register time) the baseline would have been `H + MAX_AGE - 1`, so the
-/// same final height would read an age of 1 and the token would broadcast —
-/// this test would fail. Baselining on the passed-in reservation height is
-/// what keeps the guard tripping before key-wallet's TTL sweep.
 #[tokio::test]
 async fn register_baselines_on_reservation_height_not_a_post_signing_sample() {
     let broadcaster = Arc::new(CountingBroadcaster::new());
@@ -1028,10 +864,7 @@ async fn register_baselines_on_reservation_height_not_a_post_signing_sample() {
         funded_core_wallet(StandardAccountType::BIP44Account, Arc::clone(&broadcaster)).await;
     let registry = SignedPaymentRegistry::new();
 
-    let reservation_height = core
-        .last_processed_height()
-        .await
-        .expect("last processed height");
+    let reservation_height = core.last_processed_height().await.unwrap();
     let signed = build_signed_tx(
         &core,
         StandardAccountType::BIP44Account,
@@ -1040,7 +873,7 @@ async fn register_baselines_on_reservation_height_not_a_post_signing_sample() {
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     // The finalized object carries the reservation's OWN stamp height,
     // captured at build time — not a value the caller samples at register.
     assert_eq!(signed.reservation_height(), reservation_height);
@@ -1061,16 +894,10 @@ async fn register_baselines_on_reservation_height_not_a_post_signing_sample() {
     advance_processed_height(&core, reservation_height + RESERVATION_MAX_AGE_BLOCKS).await;
 
     let sent = registry.broadcast(token, &core).await;
-    assert!(
-        matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token),
+    std::assert_matches!(sent, Err(SignedPaymentError::StaleReservationToken(t)) if t == token,
         "a token past MAX_AGE from its reservation height must be StaleReservationToken, \
-         got {sent:?}"
-    );
-    assert_eq!(
-        broadcaster.count.load(Ordering::SeqCst),
-        0,
-        "the network must not have been hit"
-    );
+         got {sent:?}");
+    assert_eq!(broadcaster.count.load(Ordering::SeqCst), 0);
 }
 
 /// Replace the wallet's per-generation balance `Arc` under the manager write
@@ -1080,25 +907,10 @@ async fn register_baselines_on_reservation_height_not_a_post_signing_sample() {
 /// still-reserved input now conceptually belongs to the NEW generation.
 async fn simulate_same_id_recreation<B: TransactionBroadcaster>(core: &CoreWallet<B>) {
     let mut wm = core.wallet_manager.write().await;
-    let (_, info) = wm
-        .get_wallet_and_info_mut(&core.wallet_id())
-        .expect("wallet present in manager");
+    let (_, info) = wm.get_wallet_and_info_mut(&core.wallet_id()).unwrap();
     info.generation = Arc::new(crate::wallet::core::WalletGeneration::new());
 }
 
-/// Regression for the non-atomic generation-validation + cleanup: a token's
-/// generation is validated at the registry lock, but its reservation cleanup
-/// runs later off that lock. If the wallet is removed and re-created under
-/// the SAME id in that window, an unguarded release-by-outpoint would free
-/// the NEW generation's reservation on the same input.
-///
-/// This test recreates the generation (same id, fresh balance `Arc`) between
-/// registration and the release, then releases the now-stale token and
-/// asserts the reservation SURVIVES — the release, bound to the token's own
-/// generation under the manager lock, refuses to touch the re-created
-/// generation. An unconditional release-by-outpoint would instead free the
-/// new generation's reservation, and the rebuild below would succeed; the
-/// generation guard makes it still fail.
 #[tokio::test]
 async fn recreation_between_validation_and_cleanup_cannot_release_new_generation() {
     let broadcaster = Arc::new(RecordingBroadcaster::new());
@@ -1114,7 +926,7 @@ async fn recreation_between_validation_and_cleanup_cannot_release_new_generation
         &signer,
     )
     .await
-    .expect("build should succeed");
+    .unwrap();
     let token = registry
         .register(core.clone(), signed)
         .expect("test registers with the finalizing generation");
@@ -1128,8 +940,9 @@ async fn recreation_between_validation_and_cleanup_cannot_release_new_generation
         &signer,
     )
     .await;
-    assert!(
-        matches!(blocked, Err(PlatformWalletError::TransactionBuild(_))),
+    std::assert_matches!(
+        blocked,
+        Err(PlatformWalletError::TransactionBuild(_)),
         "rebuild must fail while the reservation is held, got {blocked:?}"
     );
 
@@ -1140,7 +953,7 @@ async fn recreation_between_validation_and_cleanup_cannot_release_new_generation
     // Old cleanup runs. The token is dropped, but its release must NOT touch
     // the re-created generation's reservation.
     registry.release(token).await;
-    assert_eq!(registry.outstanding(), 0, "the stale token is dropped");
+    assert_eq!(registry.outstanding(), 0);
 
     // The (new generation's) reservation on the input SURVIVES: a rebuild
     // still cannot reselect it. Pre-fix, the unconditional release-by-outpoint
@@ -1153,8 +966,9 @@ async fn recreation_between_validation_and_cleanup_cannot_release_new_generation
         &signer,
     )
     .await;
-    assert!(
-        matches!(rebuilt, Err(PlatformWalletError::TransactionBuild(_))),
+    std::assert_matches!(
+        rebuilt,
+        Err(PlatformWalletError::TransactionBuild(_)),
         "a stale token's cleanup must NOT release a re-created generation's \
          reservation, got {rebuilt:?}"
     );
@@ -1179,25 +993,15 @@ async fn force_release_reservation<B: TransactionBroadcaster>(
     tx: &Transaction,
 ) {
     let wm = core.wallet_manager.read().await;
-    let (_, info) = wm
-        .get_wallet_and_info(&core.wallet_id())
-        .expect("wallet present in manager");
+    let (_, info) = wm.get_wallet_and_info(&core.wallet_id()).unwrap();
     info.core_wallet
         .accounts
         .standard_bip44_accounts
         .get(&0)
-        .expect("bip44 managed account")
+        .unwrap()
         .release_reservation(tx);
 }
 
-/// Owner-guarded release: a rejected
-/// deferred broadcast must free ONLY the inputs its own build still owns. If
-/// key-wallet's TTL swept this build's reservation and a concurrent build
-/// re-reserved the same outpoint under a new token, the rejection's release
-/// must leave that other build's reservation intact — freeing it would let
-/// coin selection hand the outpoint to a third build and double-spend it.
-/// The registry threads the build's key-wallet `ReservationToken` to the
-/// reject path, so the release is owner-guarded rather than by-outpoint.
 #[tokio::test]
 async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_after_a_sweep() {
     let broadcaster = Arc::new(AlwaysRejectedBroadcaster);
@@ -1215,7 +1019,7 @@ async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_af
             &signer,
         )
         .await
-        .expect("first finalize should succeed");
+        .unwrap();
     // Capture the built tx before `register` consumes the ownership object;
     // the sweep below needs it to release the outpoint by hand.
     let finalized_tx = finalized.transaction().clone();
@@ -1242,13 +1046,11 @@ async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_af
     // Build 1's deferred broadcast is definitively rejected. Its release is
     // owner-guarded by T1, so it must NOT free T2's reservation.
     let sent = registry.broadcast(token, &core).await;
-    assert!(
-        matches!(
-            sent,
-            Err(SignedPaymentError::Broadcast(
-                PlatformWalletError::TransactionBroadcast(_)
-            ))
-        ),
+    std::assert_matches!(
+        sent,
+        Err(SignedPaymentError::Broadcast(
+            PlatformWalletError::TransactionBroadcast(_)
+        )),
         "a rejected deferred broadcast must surface the rejection, got {sent:?}"
     );
 
@@ -1263,11 +1065,9 @@ async fn rejected_broadcast_releases_only_its_own_reservation_not_one_retaken_af
             &signer,
         )
         .await;
-    assert!(
-        matches!(
-            third,
-            Err(PlatformWalletError::CoreInsufficientFunds { .. })
-        ),
+    std::assert_matches!(
+        third,
+        Err(PlatformWalletError::CoreInsufficientFunds { .. }),
         "the re-taken reservation must survive build 1's rejected broadcast, got {third:?}"
     );
 

@@ -381,15 +381,12 @@ async fn should_release_registration_after_returned_prebuild_load_failure() {
             )
             .await;
         if failed_load {
-            assert!(matches!(result, Err(PlatformWalletError::Persistence(_))));
+            std::assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
             assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
         } else {
             // Reaching ordinary recipient validation proves the abandoned
             // registration no longer blocks this same-context UUID retry.
-            assert!(matches!(
-                result,
-                Err(PlatformWalletError::AddressOperation(_))
-            ));
+            std::assert_matches!(result, Err(PlatformWalletError::AddressOperation(_)));
         }
     }
     assert_eq!(
@@ -564,10 +561,7 @@ async fn should_evict_completed_context_after_last_lease_and_keep_pending_contex
             Some((owner, contender))
         } else {
             drop((owner, contender));
-            assert!(
-                weak.upgrade().is_some(),
-                "pending checkpoint must remain retained"
-            );
+            assert!(weak.upgrade().is_some());
             None
         };
         wallet
@@ -581,13 +575,10 @@ async fn should_evict_completed_context_after_last_lease_and_keep_pending_contex
                 AssetLockOperationState::Completed
             );
             drop(owner);
-            assert!(weak.upgrade().is_some(), "queued caller still owns a lease");
+            assert!(weak.upgrade().is_some());
             drop(contender);
         }
-        assert!(
-            weak.upgrade().is_none(),
-            "completed context must be evicted"
-        );
+        assert!(weak.upgrade().is_none());
         // A later status read of the durable receipt also releases a newly
         // registered context once that caller's final lease leaves.
         let restored = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
@@ -640,13 +631,13 @@ async fn should_keep_drain_pending_when_completion_persistence_fails() {
     let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
     {
         persistence.fail_store.store(true, Ordering::SeqCst);
-        assert!(matches!(
+        std::assert_matches!(
             wallet
                 .asset_locks()
                 .complete_wallet_drain(lock.out_point, OPERATION_ID)
                 .await,
             Err(PlatformWalletError::Persistence(_))
-        ));
+        );
         assert_ne!(
             persistence.committed_status(&lock.out_point),
             AssetLockStatus::DrainCompleted
@@ -679,9 +670,6 @@ async fn should_keep_drain_pending_when_completion_persistence_fails() {
     );
 }
 
-/// A buffered backend could commit a retained changeset through a later,
-/// unrelated flush, so every drain entry point refuses it before any Core
-/// funds move or any row is written; the stored state is left untouched.
 #[tokio::test]
 async fn should_refuse_drain_on_a_buffered_persistence_backend() {
     let (lock, keys) = drain_lock_fixture();
@@ -775,11 +763,7 @@ async fn should_resume_the_same_lock_for_a_reused_uuid_without_a_second_core_loc
             .unwrap(),
         Some(lock.out_point)
     );
-    assert_eq!(
-        persistence.committed.lock().unwrap().len(),
-        1,
-        "a reused UUID must never create a second Core lock"
-    );
+    assert_eq!(persistence.committed.lock().unwrap().len(), 1);
     assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
     assert_eq!(operation.snapshot().out_point, Some(lock.out_point));
 
@@ -797,10 +781,9 @@ async fn should_resume_the_same_lock_for_a_reused_uuid_without_a_second_core_loc
     // reports completion; a new UUID is free to start.
     let retry = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
     let _retry_registration = wallet.register_wallet_drain_operation(retry.clone());
-    assert!(matches!(
+    std::assert_matches!(
         wallet.asset_locks().begin_wallet_drain(&retry).await,
-        Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point)) if out_point == lock.out_point
-    ));
+        Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point)) if out_point == lock.out_point);
     assert_eq!(retry.snapshot().state, AssetLockOperationState::Completed);
     drop(registration);
     let fresh = Arc::new(AssetLockOperationContext::new([0x44; 16]));
@@ -824,12 +807,11 @@ async fn status_reads_durable_state_without_network_or_guards() {
     let mut future = Box::pin(wallet.shielded_wallet_drain_operation_status(OPERATION_ID));
     let result = futures::poll!(&mut future);
     drop(future);
-    assert!(matches!(
+    std::assert_matches!(
         result,
         std::task::Poll::Ready(Ok(snapshot))
             if snapshot.state == AssetLockOperationState::Pending
-                && snapshot.out_point == Some(lock.out_point)
-    ));
+                && snapshot.out_point == Some(lock.out_point));
     drop(scan);
     drop(guard);
     wallet
@@ -847,10 +829,6 @@ async fn status_reads_durable_state_without_network_or_guards() {
     );
 }
 
-/// `shielded_fund_from_asset_lock` hands its `on_asset_lock_built` to the
-/// lock builder: the caller hears the outpoint of a fresh lock from the
-/// wallet balance, here one the never-started SPV client refuses to send, so
-/// the lock is untracked again when the call fails.
 #[tokio::test]
 async fn should_report_a_fresh_shield_lock_to_the_caller() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -892,10 +870,6 @@ async fn should_report_a_fresh_shield_lock_to_the_caller() {
         .any(|tracked| tracked.out_point == seen[0]));
 }
 
-/// The pooled wallet drain reaches the observer through
-/// `create_wallet_drain_asset_lock_proof`, before its row is stored: the
-/// caller hears the drained lock's outpoint even when the broadcast is then
-/// refused.
 #[tokio::test]
 async fn should_report_a_wallet_drain_lock_to_the_caller() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -937,9 +911,6 @@ async fn should_report_a_wallet_drain_lock_to_the_caller() {
     assert!(snapshot.out_point.is_none());
 }
 
-/// A generic outpoint resume that names a different recipient than the row
-/// recorded is refused before any funding resolution: no send, no staged
-/// write, the row unchanged.
 #[tokio::test]
 async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_one() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -970,17 +941,14 @@ async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_o
         )
         .await
         .unwrap_err();
-    assert!(
-        matches!(
+    std::assert_matches!(
             &error,
             PlatformWalletError::AssetLockRecipientMismatch {
                 out_point,
                 recorded: r,
                 requested: q,
-            } if *out_point == lock.out_point && *r == recorded.to_raw_bytes() && *q == other.to_raw_bytes()
-        ),
-        "{error}"
-    );
+            } if *out_point == lock.out_point && *r == recorded.to_raw_bytes() && *q == other.to_raw_bytes(),
+        "{error}");
     assert!(persistence.staged.lock().unwrap().is_empty());
     assert_eq!(
         persistence.committed_status(&lock.out_point),
@@ -992,10 +960,6 @@ async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_o
     );
 }
 
-/// A repeated-UUID drain that names a different recipient is refused the
-/// same way, and the operation stays Pending with its outpoint: the lock
-/// exists and nothing was sent, so a later resume with the recorded
-/// recipient can still complete it.
 #[tokio::test]
 async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recorded_one() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -1027,11 +991,9 @@ async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recor
         )
         .await
         .unwrap_err();
-    assert!(
-        matches!(
-            error,
-            PlatformWalletError::AssetLockRecipientMismatch { .. }
-        ),
+    std::assert_matches!(
+        error,
+        PlatformWalletError::AssetLockRecipientMismatch { .. },
         "{error}"
     );
     let snapshot = operation.snapshot();
@@ -1052,9 +1014,6 @@ async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recor
     );
 }
 
-/// A row tracked before recipients were recorded carries none and accepts
-/// the resuming caller's recipient: the resume gets past the recipient check
-/// (and fails later, at the network, in this fixture).
 #[tokio::test]
 async fn should_accept_the_callers_recipient_for_a_legacy_row_without_one() {
     let (mut lock, keys) = drain_lock_fixture();
@@ -1086,16 +1045,13 @@ async fn should_accept_the_callers_recipient_for_a_legacy_row_without_one() {
         .unwrap_err();
     // The recipient check passed and funding resolution ran: this fixture's
     // lock address is not in the funding account, which is where it fails.
-    assert!(
-        matches!(error, PlatformWalletError::AssetLockTransaction(_)),
+    std::assert_matches!(
+        error,
+        PlatformWalletError::AssetLockTransaction(_),
         "a legacy row must not refuse the caller's recipient: {error}"
     );
 }
 
-/// A fresh shielded funding records its recipient on the row before the
-/// lock is dispatched: the drain's durable checkpoint and the typed-amount
-/// path's flushed row both carry it, even when the broadcast is then refused.
-/// The typed-amount run is on a buffered backend, where only a flush commits.
 #[tokio::test]
 async fn should_record_the_recipient_with_the_lock_before_dispatch() {
     for drain in [false, true] {
@@ -1187,13 +1143,6 @@ async fn fund_typed_amount(
     (error, seen.into_inner().unwrap())
 }
 
-/// A typed-amount funding whose recipient cannot be made durable stops before
-/// the broadcaster: a rejected store and a rejected flush of a buffered store
-/// both fail the call with a persistence error, leave the lock untracked and
-/// uncommitted, and, once the abandoned row's removal is on disk, hand the
-/// inputs back so the next attempt builds again. The abandoned row of a
-/// failed flush is withdrawn from the buffer, so the flush that writes its
-/// removal does not commit it.
 #[tokio::test]
 async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_durable() {
     for fail_flush in [false, true] {
@@ -1213,11 +1162,9 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
 
         switch.store(true, Ordering::SeqCst);
         let (error, seen) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
-        assert!(
-            matches!(&error, PlatformWalletError::Persistence(message)
-                if message.contains("shielded recipient was not made durable")),
-            "fail_flush={fail_flush}: {error}"
-        );
+        std::assert_matches!(&error, PlatformWalletError::Persistence(message)
+                if message.contains("shielded recipient was not made durable"),
+            "fail_flush={fail_flush}: {error}");
         assert_eq!(seen.len(), 1, "fail_flush={fail_flush}");
         assert!(!wallet
             .asset_locks()
@@ -1247,11 +1194,6 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
     }
 }
 
-/// Where the backend keeps failing, so the abandoned row's removal cannot be
-/// confirmed either, the funding is not reported as failed: a store or flush
-/// that failed is no proof the row is on no disk, and a restart that finds
-/// it resumes and sends it. The outcome is unknown, for a rejected store and
-/// for a rejected flush alike, and nothing is sent or tracked.
 #[tokio::test]
 async fn should_report_a_typed_amount_funding_as_unconfirmed_when_its_row_removal_fails_too() {
     for fail_flush in [false, true] {
@@ -1270,11 +1212,9 @@ async fn should_report_a_typed_amount_funding_as_unconfirmed_when_its_row_remova
 
         switch.store(true, Ordering::SeqCst);
         let (error, seen) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
-        assert!(
-            matches!(&error, PlatformWalletError::TransactionBroadcastUnconfirmed(message)
-                if message.contains("a restart may still resume it")),
-            "fail_flush={fail_flush}: {error}"
-        );
+        std::assert_matches!(&error, PlatformWalletError::TransactionBroadcastUnconfirmed(message)
+                if message.contains("a restart may still resume it"),
+            "fail_flush={fail_flush}: {error}");
         assert_eq!(seen.len(), 1, "fail_flush={fail_flush}");
         assert!(!wallet
             .asset_locks()
@@ -1286,8 +1226,6 @@ async fn should_report_a_typed_amount_funding_as_unconfirmed_when_its_row_remova
     }
 }
 
-/// A backend that cannot record a recipient keeps the best-effort row every
-/// other funding has: a rejected store does not stop the dispatch.
 #[tokio::test]
 async fn should_keep_best_effort_dispatch_on_a_backend_without_recipient_support() {
     let (mut lock, keys) = drain_lock_fixture();

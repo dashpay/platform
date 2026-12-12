@@ -200,10 +200,10 @@ fn should_select_only_usable_erase_keys_for_the_real_type() {
     assert!(error.to_string().contains(SIGNER_KEY_UNAVAILABLE_PREFIX));
     identity.set_public_keys(Default::default());
     identity.add_public_key(key(0, SecurityLevel::MASTER));
-    assert!(matches!(
+    std::assert_matches!(
         select_erase_key(&identity, &document_type, contract.id(), &signer),
         Err(PlatformWalletError::InvalidIdentityData(_))
-    ));
+    );
 }
 
 #[derive(Default)]
@@ -235,8 +235,7 @@ impl dash_sdk::platform::ContextProvider for Contracts {
                     &contract,
                     DocumentHistoryFilter::StartAtTime(0)
                 )),
-                0,
-                "contract registration must precede every history read"
+                0
             );
         }
         *self.0.lock().unwrap() = Some(contract);
@@ -350,13 +349,13 @@ async fn should_register_the_contract_before_skipping_an_active_document() {
         )
         .await
         .unwrap();
-    assert!(matches!(
+    std::assert_matches!(
         outcome,
         DocumentEraseOutcome::NotSubmitted {
             reason: DocumentEraseNotSubmittedReason::Active,
             ..
         }
-    ));
+    );
     assert_eq!(
         provider.0.lock().unwrap().as_ref().unwrap().id(),
         contract.id()
@@ -540,9 +539,7 @@ async fn should_check_the_newest_deleted_owner_and_fail_closed_on_unread_preflig
             )
             .await
             .unwrap();
-        assert!(
-            matches!(outcome, DocumentEraseOutcome::NotSubmitted { reason, .. } if reason == expected)
-        );
+        std::assert_matches!(outcome, DocumentEraseOutcome::NotSubmitted { reason, .. } if reason == expected);
     }
 }
 
@@ -599,13 +596,13 @@ async fn should_not_pay_to_erase_gapped_history_as_its_oldest_owner() {
         .await
         .unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert!(matches!(
+    std::assert_matches!(
         outcome,
         DocumentEraseOutcome::NotSubmitted {
             reason: DocumentEraseNotSubmittedReason::PreflightUnavailable,
             ..
         }
-    ));
+    );
 }
 
 #[test]
@@ -738,10 +735,7 @@ async fn should_refuse_contract_types_before_reading_or_signing() {
                 |_, _| async { panic!("contract refusal must not submit") },
             )
             .await;
-        assert!(matches!(
-            result,
-            Err(PlatformWalletError::InvalidIdentityData(_))
-        ));
+        std::assert_matches!(result, Err(PlatformWalletError::InvalidIdentityData(_)));
         assert_eq!(
             history_reads(
                 &mut control,
@@ -820,7 +814,7 @@ async fn should_submit_deleted_only_for_the_newest_owner_and_release_lock_before
                 )
                 .await
                 .unwrap();
-            assert!(matches!(outcome, DocumentEraseOutcome::Submitted { .. }));
+            std::assert_matches!(outcome, DocumentEraseOutcome::Submitted { .. });
         }
     }
 }
@@ -850,13 +844,13 @@ async fn should_not_submit_when_the_preflight_read_fails() {
         )
         .await
         .unwrap();
-    assert!(matches!(
+    std::assert_matches!(
         outcome,
         DocumentEraseOutcome::NotSubmitted {
             reason: DocumentEraseNotSubmittedReason::PreflightUnavailable,
             before: DocumentLifecycleObservation::Unavailable
         }
-    ));
+    );
 }
 #[test]
 fn should_skip_an_expired_erase_key_even_when_it_is_available() {
@@ -998,10 +992,7 @@ async fn should_reject_a_concurrent_erase_while_the_first_submission_is_pending(
             |_, _| async { panic!("concurrent operation must not submit") },
         )
         .await;
-    assert!(matches!(
-        result,
-        Err(PlatformWalletError::DocumentEraseBusy)
-    ));
+    std::assert_matches!(result, Err(PlatformWalletError::DocumentEraseBusy));
     drop(first);
 }
 
@@ -1047,7 +1038,7 @@ async fn should_release_the_in_flight_guard_when_cancelled_during_submission() {
         .await
         .unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 1);
-    assert!(matches!(outcome, DocumentEraseOutcome::Submitted { .. }));
+    std::assert_matches!(outcome, DocumentEraseOutcome::Submitted { .. });
 }
 
 #[tokio::test]
@@ -1103,13 +1094,13 @@ async fn should_not_submit_when_the_newest_owner_page_has_a_different_lifecycle(
         .await
         .unwrap();
     assert_eq!(calls.load(std::sync::atomic::Ordering::SeqCst), 0);
-    assert!(matches!(
+    std::assert_matches!(
         outcome,
         DocumentEraseOutcome::NotSubmitted {
             reason: DocumentEraseNotSubmittedReason::PreflightUnavailable,
             ..
         }
-    ));
+    );
     assert_eq!(
         history_reads(
             &mut control,

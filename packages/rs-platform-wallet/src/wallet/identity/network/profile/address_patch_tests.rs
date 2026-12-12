@@ -3,7 +3,7 @@ use crate::{PaymentAddressUpdate, ProfileUpdate};
 
 /// A wallet whose SDK fetches `dashpay` as the network's DashPay contract.
 async fn wallet_on_network_with(dashpay: DataContract) -> crate::PlatformWallet {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch(SystemDataContract::Dashpay.id(), Some(dashpay))
         .await
@@ -41,8 +41,7 @@ async fn should_report_no_payment_address_before_the_network_contract_has_them()
     let wallet = wallet_on_network_with(contract).await;
 
     let support = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .payment_address_support()
         .await
         .unwrap();
@@ -63,8 +62,7 @@ async fn should_report_each_payment_address_the_network_contract_has() {
     let wallet = wallet_on_network_with(contract).await;
 
     let support = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .payment_address_support()
         .await
         .unwrap();
@@ -98,8 +96,7 @@ async fn should_allow_removal_without_contract_activation_but_reject_unsupported
         ..Default::default()
     };
     wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .validate_payment_address_update(&remove)
         .await
         .unwrap();
@@ -118,8 +115,7 @@ async fn should_allow_removal_without_contract_activation_but_reject_unsupported
         ..Default::default()
     };
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .validate_payment_address_update(&mixed)
         .await
         .unwrap_err();
@@ -211,10 +207,7 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
         Arc::new(std::sync::atomic::AtomicBool::new(false)),
         crate::changeset::DurableCursors::default(),
     );
-    assert_eq!(
-        wallet.identity().dashpay().sync_profiles().await.unwrap(),
-        1
-    );
+    assert_eq!(wallet.test_dashpay().sync_profiles().await.unwrap(), 1);
     let manager = wm.read().await;
     let managed = manager
         .get_wallet_info(&wallet_id)

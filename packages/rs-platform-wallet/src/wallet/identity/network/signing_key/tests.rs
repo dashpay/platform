@@ -46,10 +46,7 @@ pub(crate) fn lock_checking_signer(
     wallet: &super::super::IdentityWallet,
 ) -> KeyFilter<impl Fn(&IdentityPublicKey) -> bool + Send + Sync + '_> {
     KeyFilter(move |_| {
-        assert!(
-            wallet.core.wallet_manager.try_write().is_ok(),
-            "signer callback holds wallet manager lock"
-        );
+        assert!(wallet.core.wallet_manager.try_write().is_ok());
         false
     })
 }
@@ -73,22 +70,16 @@ pub(crate) fn identity(purpose: Purpose, level: SecurityLevel, key_type: KeyType
 }
 
 fn assert_unavailable(error: dash_sdk::Error) {
-    assert!(
-        matches!(error, dash_sdk::Error::Protocol(ProtocolError::Generic(ref message))
-        if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)),
-        "{error:?}"
-    );
+    std::assert_matches!(error, dash_sdk::Error::Protocol(ProtocolError::Generic(ref message))
+        if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 }
 
 fn assert_missing(result: Result<&IdentityPublicKey, dash_sdk::Error>) {
-    assert!(
-        matches!(
-            result,
-            Err(dash_sdk::Error::Protocol(
-                ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_)
-            ))
-        ),
-        "{result:?}"
+    std::assert_matches!(
+        result,
+        Err(dash_sdk::Error::Protocol(
+            ProtocolError::DesiredKeyWithTypePurposeSecurityLevelMissing(_)
+        ))
     );
 }
 
@@ -134,11 +125,7 @@ fn should_not_relax_eligibility_for_available_keys() {
         let key = identity.available_signing_key(&signer, purpose, &[level], &[key_type], false);
         key.unwrap().map(|k| k.id())
     };
-    assert_eq!(
-        select(AUTH, CRITICAL, SECP),
-        Some(2),
-        "disabled key 1 is skipped"
-    );
+    assert_eq!(select(AUTH, CRITICAL, SECP), Some(2));
     for (purpose, level, key_type) in [
         (TRANSFER, CRITICAL, SECP),
         (AUTH, HIGH, SECP),
@@ -286,7 +273,7 @@ impl CapturingStore {
 
 pub(crate) async fn wallet_with_signing_keys() -> std::sync::Arc<crate::PlatformWallet> {
     wallet_with_signing_keys_on(
-        dash_sdk::SdkBuilder::new_mock().build().unwrap(),
+        dash_sdk::Sdk::new_mock(),
         std::sync::Arc::new(crate::wallet::persister::NoPlatformPersistence),
     )
     .await
@@ -342,8 +329,7 @@ async fn should_release_profile_wallet_lock_before_signer_callback() {
     let wallet = wallet_with_signing_keys().await;
     let signer = lock_checking_signer(wallet.identity());
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .create_profile_with_external_signer(
             &dpp::prelude::Identifier::default(),
             crate::wallet::identity::ProfileUpdate::default(),

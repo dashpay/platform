@@ -431,7 +431,7 @@ mod tests {
             }
         })
         .await
-        .expect("the retry succeeds");
+        .unwrap();
         assert_eq!(fetched.0.version(), 3);
         assert_eq!(calls.load(Ordering::SeqCst), 2);
     }

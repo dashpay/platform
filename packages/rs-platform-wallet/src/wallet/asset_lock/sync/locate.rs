@@ -185,7 +185,6 @@ impl DapiSpvLocator {
         }
     }
 
-    /// A locator over an arbitrary chain-data source, for tests.
     #[cfg(test)]
     pub(crate) fn with_core_source(
         core: Arc<dyn CoreBlockSource>,

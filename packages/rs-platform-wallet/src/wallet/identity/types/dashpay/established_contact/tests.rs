@@ -43,11 +43,6 @@ fn test_established_contact_creation() {
     assert_eq!(contact.payment_channel_broken, false);
 }
 
-/// `reestablish_preserving_metadata` must carry alias/note/is_hidden/
-/// accepted_accounts forward from the prior contact — the sweep
-/// re-establishes on every pass, and `EstablishedContact::new` would
-/// wipe the user's metadata each time. This pins that the
-/// metadata-preserving path does NOT reset it.
 #[test]
 fn test_reestablish_preserves_user_metadata() {
     let mut existing = EstablishedContact::new(

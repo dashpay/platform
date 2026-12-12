@@ -50,17 +50,13 @@ fn should_reject_overflowing_in_memory_spendable_balance() {
                     note_data: vec![],
                 },
             )
-            .expect("save test note");
+            .unwrap();
     }
-    let error = store
-        .spendable_balance(id)
-        .expect_err("overflow must not wrap or panic");
+    let error = store.spendable_balance(id).unwrap_err();
     assert!(error.to_string().contains("exceeds u64"));
 
     // Reservations and spent notes are excluded before checked addition.
-    store
-        .mark_pending(id, &[2; 32])
-        .expect("reserve small note");
+    store.mark_pending(id, &[2; 32]).unwrap();
     assert_eq!(store.spendable_balance(id).unwrap(), u64::MAX);
     assert_eq!(store.spendable_balance(test_id(1)).unwrap(), 0);
     assert_eq!(
@@ -69,15 +65,11 @@ fn should_reject_overflowing_in_memory_spendable_balance() {
             .unwrap(),
         0
     );
-    store
-        .clear_pending(id, &[2; 32])
-        .expect("release reservation");
+    store.clear_pending(id, &[2; 32]).unwrap();
     assert!(store.spendable_balance(id).is_err());
-    store.mark_spent(id, &[2; 32]).expect("spend small note");
+    store.mark_spent(id, &[2; 32]).unwrap();
     assert_eq!(store.spendable_balance(id).unwrap(), u64::MAX);
-    store
-        .mark_spent(id, &[1; 32])
-        .expect("spend remaining note");
+    store.mark_spent(id, &[1; 32]).unwrap();
     assert_eq!(store.spendable_balance(id).unwrap(), 0);
 }
 
@@ -131,18 +123,6 @@ fn test_mark_spent() {
     assert!(!store.mark_spent(id, &nullifier).unwrap());
 }
 
-/// Two notes carrying one nullifier must count once.
-///
-/// A nullifier is what makes a note spendable exactly once, so if two notes in a pool
-/// share one, only one of them can ever be spent and the other's value is unreachable.
-/// A wallet that added both to its balance would show funds it cannot move and would
-/// build transitions that fail against the chain.
-///
-/// `save_note` keys on the nullifier and overwrites, which gives the right answer. That
-/// behaviour was written to make rescanning idempotent, and its reasoning — that
-/// nullifiers are unique — is exactly what does not hold here. This pins the outcome
-/// rather than the reasoning, so the guarantee survives a future rescan mechanism that
-/// makes the original justification obsolete.
 #[test]
 fn should_count_two_notes_sharing_a_nullifier_once() {
     let mut store = InMemoryShieldedStore::new();
@@ -168,29 +148,14 @@ fn should_count_two_notes_sharing_a_nullifier_once() {
     store.save_note(id, &note).unwrap();
     store.save_note(id, &twin).unwrap();
 
-    assert_eq!(
-        store.get_all_notes(id).unwrap().len(),
-        1,
-        "a second note sharing a nullifier must replace the first, not join it"
-    );
-    assert_eq!(
-        store.spendable_balance(id).unwrap(),
-        1_000,
-        "BALANCE INFLATION: the wallet counted both notes, but only one is spendable, \
-         so it would offer the holder funds no transition can move"
-    );
+    assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
+    assert_eq!(store.spendable_balance(id).unwrap(), 1_000);
 
     // And the single entry really is the one note: spending it leaves nothing behind.
     assert!(store.mark_spent(id, &nullifier).unwrap());
-    assert!(
-        store.get_unspent_notes(id).unwrap().is_empty(),
-        "spending the shared nullifier must leave no second note live"
-    );
+    assert!(store.get_unspent_notes(id).unwrap().is_empty());
 }
 
-/// Resolving any of a redrive's nullifiers — landing (`mark_spent`)
-/// or release (`clear_pending`) — drops the whole record: a
-/// transition lands or dies atomically for all its nullifiers.
 #[test]
 fn resolving_a_nullifier_drops_the_redrive_record() {
     let mut store = InMemoryShieldedStore::new();
@@ -223,19 +188,13 @@ fn resolving_a_nullifier_drops_the_redrive_record() {
     store.arm_redrive(id, redrive.clone()).unwrap();
     assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
     assert!(store.mark_spent(id, &n1).unwrap());
-    assert!(
-        store.pending_redrives(id).unwrap().is_empty(),
-        "landed spend drops its redrive record"
-    );
+    assert!(store.pending_redrives(id).unwrap().is_empty());
 
     // Release path: clear_pending on a nullifier drops the record.
     store.mark_pending(id, &n2).unwrap();
     store.arm_redrive(id, redrive).unwrap();
     assert!(store.clear_pending(id, &n2).unwrap());
-    assert!(
-        store.pending_redrives(id).unwrap().is_empty(),
-        "released reservation drops its redrive record"
-    );
+    assert!(store.pending_redrives(id).unwrap().is_empty());
 }
 
 #[test]
@@ -301,8 +260,8 @@ fn test_save_activity_upserts_and_paginates() {
     // Display order: pending first, then height desc.
     let page = store.get_activity(id, 0, 10).unwrap();
     assert_eq!(page.len(), 3);
-    assert_eq!(page[0].id, [3u8; 32], "pending floats to top");
-    assert_eq!(page[1].id, [2u8; 32], "height 20 before 10");
+    assert_eq!(page[0].id, [3u8; 32]);
+    assert_eq!(page[1].id, [2u8; 32]);
     assert_eq!(page[2].id, [1u8; 32]);
 
     // Upsert by id: re-saving entry 1 as Pending replaces it in place
@@ -311,12 +270,8 @@ fn test_save_activity_upserts_and_paginates() {
         .save_activity(id, &entry(1, None, ShieldedActivityStatus::Pending))
         .unwrap();
     let page = store.get_activity(id, 0, 10).unwrap();
-    assert_eq!(page.len(), 3, "upsert by id, not append");
-    assert_eq!(
-        store.get_activity_ids(id).unwrap().len(),
-        3,
-        "still exactly three distinct ids"
-    );
+    assert_eq!(page.len(), 3);
+    assert_eq!(store.get_activity_ids(id).unwrap().len(), 3);
 
     // Pagination: offset/limit slice the display-sorted list.
     let first_two = store.get_activity(id, 0, 2).unwrap();
@@ -346,11 +301,7 @@ fn test_reset_commitment_tree_empties_and_reappends_from_zero() {
     assert_eq!(store.tree_size().unwrap(), 2);
 
     store.reset_commitment_tree().unwrap();
-    assert_eq!(
-        store.tree_size().unwrap(),
-        0,
-        "tree_size must be 0 after reset"
-    );
+    assert_eq!(store.tree_size().unwrap(), 0);
 
     // Re-append starts from position 0 again.
     store.append_commitment(&[3u8; 32], true).unwrap();
@@ -370,11 +321,6 @@ fn note_with_nullifier(nullifier: [u8; 32]) -> ShieldedNote {
     }
 }
 
-/// A reservation carrying a recorded anchor surfaces via
-/// `stale_pending_spends`, and the sync reconcile's release decision
-/// (release iff the anchor is absent from the recorded set) must RETAIN
-/// it while the anchor is still recorded — a slow-but-landing spend is
-/// never freed, so its note stays out of the unspent set.
 #[test]
 fn pending_spend_with_recorded_anchor_is_retained() {
     use std::collections::HashSet;
@@ -388,18 +334,14 @@ fn pending_spend_with_recorded_anchor_is_retained() {
     store
         .save_note(id, &note_with_nullifier(nullifier))
         .unwrap();
-    assert!(
-        store.mark_pending(id, &nullifier).unwrap(),
-        "newly reserved"
-    );
+    assert!(store.mark_pending(id, &nullifier).unwrap());
     store
         .set_pending_spend(id, &nullifier, anchor, activity_id, Some(10))
         .unwrap();
 
     assert_eq!(
         store.stale_pending_spends(id).unwrap(),
-        vec![(nullifier, anchor, Some(activity_id), Some(10))],
-        "an armed reservation surfaces as an anchored (stale-checkable) spend"
+        vec![(nullifier, anchor, Some(activity_id), Some(10))]
     );
 
     // Anchor IS still recorded → retain.
@@ -409,20 +351,10 @@ fn pending_spend_with_recorded_anchor_is_retained() {
             store.clear_pending(id, &n).unwrap();
         }
     }
-    assert_eq!(
-        store.stale_pending_spends(id).unwrap().len(),
-        1,
-        "a still-recorded anchor must not be released"
-    );
-    assert!(
-        store.get_unspent_notes(id).unwrap().is_empty(),
-        "the retained note stays excluded from selection candidates"
-    );
+    assert_eq!(store.stale_pending_spends(id).unwrap().len(), 1);
+    assert!(store.get_unspent_notes(id).unwrap().is_empty());
 }
 
-/// A journal record's unknown anchor height is `None` in memory and
-/// `u64::MAX` only in its bytes, as format 3 keeps it; a known one reads
-/// back as it was.
 #[test]
 fn should_keep_an_unknown_journal_anchor_height_as_none_across_its_bytes() {
     let record = |anchor_height| PrivatePaymentRecord {
@@ -441,7 +373,7 @@ fn should_keep_an_unknown_journal_anchor_height_as_none_across_its_bytes() {
         store_position: None,
     };
     for anchor_height in [None, Some(0), Some(41)] {
-        let bytes = record(anchor_height).to_bytes().expect("encodes");
+        let bytes = record(anchor_height).to_bytes().unwrap();
         let height_at = 1 + 4 + 32 + 32;
         assert_eq!(
             bytes[height_at..height_at + 8],
@@ -456,10 +388,6 @@ fn should_keep_an_unknown_journal_anchor_height_as_none_across_its_bytes() {
     }
 }
 
-/// A format 4 journal record keeps its entry's hash and its store
-/// position across its bytes, each present or not; a format 3 record,
-/// which kept neither, reads back with neither. A presence byte other than
-/// 0 or 1, or bytes past the last field, do not read.
 #[test]
 fn should_keep_a_journal_record_s_entry_hash_and_position_across_its_bytes() {
     let record = |entry_hash, store_position| PrivatePaymentRecord {
@@ -483,9 +411,7 @@ fn should_keep_a_journal_record_s_entry_hash_and_position_across_its_bytes() {
         (None, Some(9)),
         (Some([0x67; 32]), Some(u64::MAX - 1)),
     ] {
-        let bytes = record(entry_hash, store_position)
-            .to_bytes()
-            .expect("encodes");
+        let bytes = record(entry_hash, store_position).to_bytes().unwrap();
         assert_eq!(
             PrivatePaymentRecord::from_bytes(&bytes),
             Some(record(entry_hash, store_position)),
@@ -496,7 +422,7 @@ fn should_keep_a_journal_record_s_entry_hash_and_position_across_its_bytes() {
         assert_eq!(PrivatePaymentRecord::from_bytes(&longer), None);
     }
     // Format 3: the fields up to the nullifiers.
-    let mut format_3 = record(None, None).to_bytes().expect("encodes");
+    let mut format_3 = record(None, None).to_bytes().unwrap();
     format_3.truncate(format_3.len() - 2);
     format_3[0] = 3;
     assert_eq!(
@@ -505,15 +431,12 @@ fn should_keep_a_journal_record_s_entry_hash_and_position_across_its_bytes() {
     );
     format_3.push(0);
     assert_eq!(PrivatePaymentRecord::from_bytes(&format_3), None);
-    let mut unknown_presence = record(None, None).to_bytes().expect("encodes");
+    let mut unknown_presence = record(None, None).to_bytes().unwrap();
     let at = unknown_presence.len() - 2;
     unknown_presence[at] = 2;
     assert_eq!(PrivatePaymentRecord::from_bytes(&unknown_presence), None);
 }
 
-/// The fund-safe release: once the anchor is pruned (absent from the
-/// recorded set) the spend can never execute, so the reservation is
-/// released and the freed note becomes spendable again.
 #[test]
 fn pending_spend_with_pruned_anchor_is_released() {
     use std::collections::HashSet;
@@ -540,18 +463,12 @@ fn pending_spend_with_pruned_anchor_is_released() {
             assert!(store.clear_pending(id, &n).unwrap());
         }
     }
-    assert!(
-        store.stale_pending_spends(id).unwrap().is_empty(),
-        "a pruned-anchor reservation must be released"
-    );
+    assert!(store.stale_pending_spends(id).unwrap().is_empty());
     let unspent = store.get_unspent_notes(id).unwrap();
-    assert_eq!(unspent.len(), 1, "the freed note is spendable again");
+    assert_eq!(unspent.len(), 1);
     assert_eq!(unspent[0].nullifier, nullifier);
 }
 
-/// A reserved note is excluded from `unspent_notes` (so a concurrent
-/// spend can't re-select it) and re-included once the reservation is
-/// cleared.
 #[test]
 fn unspent_notes_excludes_pending_and_reincludes_after_clear() {
     let mut store = InMemoryShieldedStore::new();
@@ -563,22 +480,12 @@ fn unspent_notes_excludes_pending_and_reincludes_after_clear() {
     assert_eq!(store.get_unspent_notes(id).unwrap().len(), 1);
 
     store.mark_pending(id, &nullifier).unwrap();
-    assert!(
-        store.get_unspent_notes(id).unwrap().is_empty(),
-        "a reserved note is excluded from selection candidates"
-    );
+    assert!(store.get_unspent_notes(id).unwrap().is_empty());
 
     assert!(store.clear_pending(id, &nullifier).unwrap());
-    assert_eq!(
-        store.get_unspent_notes(id).unwrap().len(),
-        1,
-        "releasing the reservation re-includes the note"
-    );
+    assert_eq!(store.get_unspent_notes(id).unwrap().len(), 1);
 }
 
-/// `stale_pending_spends` ignores a reservation that was `mark_pending`ed
-/// but never armed with an anchor (a just-reserved, not-yet-built spend):
-/// the reconcile must never release such a transient entry.
 #[test]
 fn unarmed_reservation_is_not_stale() {
     let mut store = InMemoryShieldedStore::new();
@@ -589,10 +496,7 @@ fn unarmed_reservation_is_not_stale() {
         .unwrap();
     store.mark_pending(id, &nullifier).unwrap();
 
-    assert!(
-        store.stale_pending_spends(id).unwrap().is_empty(),
-        "a reservation with no recorded anchor must not surface as stale"
-    );
+    assert!(store.stale_pending_spends(id).unwrap().is_empty());
 }
 
 #[test]
@@ -627,12 +531,10 @@ fn account_purge_retains_wallet_wide_identity_guard_only() {
 
     assert_eq!(
         store.pending_redrives(id).unwrap(),
-        vec![identity_guard.clone()],
-        "account removal must keep the unresolved identity debit but discard account spends"
+        vec![identity_guard.clone()]
     );
     assert_eq!(
         store.pending_redrives_for_wallet(wallet_id).unwrap(),
-        vec![(id, identity_guard)],
-        "the retained guard must remain visible to wallet-wide admission and redrive"
+        vec![(id, identity_guard)]
     );
 }

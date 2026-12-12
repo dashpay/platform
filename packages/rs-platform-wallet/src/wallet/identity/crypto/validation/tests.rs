@@ -174,12 +174,6 @@ fn test_merge() {
 // actually protect the ECDH.
 // -----------------------------------------------------------------------
 
-/// Mobile-cohort shape: sender references an ENCRYPTION key, recipient
-/// (our key) is ALSO an ENCRYPTION key (mobile identities have no
-/// DECRYPTION key). This must pass. The companion AUTHENTICATION test
-/// below pins the recipient-purpose gate: without that gate an
-/// AUTHENTICATION recipient key is silently accepted (it "passes" for
-/// the wrong reason).
 #[test]
 fn mobile_cohort_recipient_encryption_key_is_accepted() {
     let sender = make_identity(vec![make_key(
@@ -202,16 +196,6 @@ fn mobile_cohort_recipient_encryption_key_is_accepted() {
     assert!(!result.purpose_mismatch);
 }
 
-/// Legacy Android/dashj shape: the inbound request references OUR
-/// AUTHENTICATION or TRANSFER key. Both must validate.
-///
-/// This is the regression guard for the mainnet bug where 27 of a
-/// wallet's 29 contacts — every one established before the iOS client
-/// existed — were permanently unpayable. The deferred account build kept
-/// failing `key-purpose mismatch`, so `send_payment` found no
-/// `DashpayExternalAccount` and the user saw "call
-/// register_external_contact_account first" forever. The documents are
-/// immutable: no user action could have fixed it.
 #[test]
 fn legacy_dashj_recipient_key_purposes_are_accepted() {
     for purpose in [Purpose::AUTHENTICATION, Purpose::TRANSFER] {
@@ -233,8 +217,6 @@ fn legacy_dashj_recipient_key_purposes_are_accepted() {
     }
 }
 
-/// The whole legacy pair — AUTHENTICATION sender against AUTHENTICATION
-/// recipient — is the exact shape 15 of the logged mainnet failures took.
 #[test]
 fn legacy_dashj_authentication_pair_is_accepted() {
     let sender = make_identity(vec![make_key(
@@ -253,15 +235,7 @@ fn legacy_dashj_authentication_pair_is_accepted() {
     assert!(!result.purpose_mismatch);
 }
 
-/// A key id the identity does not have **yet** must not be permanent.
-///
-/// Identities gain keys — that is what the DashPay enablement flow does,
 /// and dashwallet-ios#981 exists to notice it happening on another device.
-/// A `contactRequest` clears consensus without consensus checking anything
-/// about the keys it names, and it can never be re-minted, so recording
-/// "we have no key 5 today" as a permanent verdict ends a relationship over
-/// a gap that may close on its own — and only the CONTACT can clear the
-/// flag, so the user cannot appeal it.
 #[test]
 fn an_absent_key_is_not_a_permanent_fault() {
     let sender = make_identity(vec![make_key(
@@ -272,15 +246,10 @@ fn an_absent_key_is_not_a_permanent_fault() {
     let recipient = make_identity(vec![]);
 
     let result = validate_contact_request(&sender, 0, &recipient, 0);
-    assert!(!result.is_valid, "an absent key still fails validation");
-    assert!(
-        !result.is_permanent(),
-        "but it must be retryable: the identity can gain the key later"
-    );
+    assert!(!result.is_valid);
+    assert!(!result.is_permanent());
 }
 
-/// A key type that cannot do ECDH is permanent — a key's type is fixed for
-/// its lifetime, so no future state makes this request usable.
 #[test]
 fn a_non_ecdh_key_type_is_a_permanent_fault() {
     let sender = make_identity(vec![make_key(
@@ -292,16 +261,9 @@ fn a_non_ecdh_key_type_is_a_permanent_fault() {
 
     let result = validate_contact_request(&sender, 0, &recipient, 0);
     assert!(!result.is_valid);
-    assert!(
-        result.is_permanent(),
-        "a BLS key can never do secp256k1 ECDH, so this one may break the channel"
-    );
+    assert!(result.is_permanent());
 }
 
-/// The node-operational purposes are the ones still refused for a
-/// recipient key — and they must stay a non-permanent purpose mismatch, so
-/// a future evidence-driven widening can still pick those contacts up
-/// instead of finding them broken.
 #[test]
 fn recipient_node_operational_key_is_rejected_as_purpose_mismatch() {
     let sender = make_identity(vec![make_key(
@@ -324,8 +286,6 @@ fn recipient_node_operational_key_is_rejected_as_purpose_mismatch() {
     }
 }
 
-/// Sender ENCRYPTION + recipient DECRYPTION (our existing convention,
-/// the newest 2026 cohort) still validates and is not a purpose mismatch.
 #[test]
 fn bound_convention_enc_dec_still_validates() {
     let sender = make_identity(vec![make_key(
@@ -344,11 +304,6 @@ fn bound_convention_enc_dec_still_validates() {
     assert!(!result.purpose_mismatch);
 }
 
-/// A sender purpose outside the accepted set stays a purpose mismatch —
-/// the classification flag must be set so the sweep/accept paths skip
-/// rather than permanently break the channel. TRANSFER stands in for
-/// AUTHENTICATION here: the latter is now an accepted legacy shape, but
-/// no observed document puts TRANSFER on the sender side.
 #[test]
 fn unaccepted_sender_purpose_is_a_purpose_mismatch() {
     let sender = make_identity(vec![make_key(
@@ -364,14 +319,9 @@ fn unaccepted_sender_purpose_is_a_purpose_mismatch() {
 
     let result = validate_contact_request(&sender, 0, &recipient, 0);
     assert!(!result.is_valid);
-    assert!(
-        result.purpose_mismatch,
-        "a sender purpose mismatch must be flagged so the channel is not permanently broken"
-    );
+    assert!(result.purpose_mismatch);
 }
 
-/// A NON-purpose failure (wrong key type) must NOT set `purpose_mismatch`
-/// — it stays a hard/permanent failure that breaks the channel.
 #[test]
 fn wrong_key_type_is_not_a_purpose_mismatch() {
     let sender = make_identity(vec![make_key(0, KeyType::BLS12_381, Purpose::ENCRYPTION)]);
@@ -383,18 +333,9 @@ fn wrong_key_type_is_not_a_purpose_mismatch() {
 
     let result = validate_contact_request(&sender, 0, &recipient, 0);
     assert!(!result.is_valid);
-    assert!(
-        !result.purpose_mismatch,
-        "a key-TYPE failure is permanent, not a purpose mismatch"
-    );
+    assert!(!result.purpose_mismatch);
 }
 
-/// **#5 — a purpose mismatch that co-occurs with a hard error must NOT be
-/// downgraded to a skip.** `add_purpose_error` flags `purpose_mismatch`
-/// even when a genuinely-permanent hard error (disabled / missing /
-/// wrong-type key) is also present; reading the bare flag to decide
-/// skip-vs-break would mask that permanent fault into a retry-forever
-/// loop. `is_purpose_only()` is the correct gate.
 #[test]
 fn purpose_mismatch_with_hard_error_is_not_purpose_only() {
     let mut v = ContactRequestValidation::new();
@@ -402,14 +343,10 @@ fn purpose_mismatch_with_hard_error_is_not_purpose_only() {
     v.add_error("sender key is disabled".into());
 
     assert!(!v.is_valid);
-    assert!(v.purpose_mismatch, "the purpose flag is still raised");
-    assert!(
-        !v.is_purpose_only(),
-        "a purpose mismatch alongside a hard error is NOT purpose-only — must stay permanent"
-    );
+    assert!(v.purpose_mismatch);
+    assert!(!v.is_purpose_only());
 }
 
-/// A lone purpose mismatch IS purpose-only → skippable.
 #[test]
 fn lone_purpose_mismatch_is_purpose_only() {
     let mut v = ContactRequestValidation::new();
@@ -417,7 +354,6 @@ fn lone_purpose_mismatch_is_purpose_only() {
     assert!(v.is_purpose_only());
 }
 
-/// A lone hard error is never purpose-only.
 #[test]
 fn lone_hard_error_is_not_purpose_only() {
     let mut v = ContactRequestValidation::new();
@@ -425,8 +361,6 @@ fn lone_hard_error_is_not_purpose_only() {
     assert!(!v.is_purpose_only());
 }
 
-/// `merge` must carry the `hard_error` flag so a hard fault in a merged
-/// sub-result can't be lost (which would re-open the masking bug).
 #[test]
 fn merge_propagates_hard_error() {
     let mut a = ContactRequestValidation::new();
@@ -452,7 +386,7 @@ fn fixed_scalar_and_compressed_pubkey() -> ([u8; 32], [u8; 33]) {
     use dpp::secp256k1::{PublicKey, SecretKey};
     let mut scalar = [0u8; 32];
     scalar[31] = 7;
-    let sk = SecretKey::from_secret_bytes(scalar).expect("in-range scalar");
+    let sk = SecretKey::from_secret_bytes(scalar).unwrap();
     let pubkey = PublicKey::from_secret_key(&sk).serialize();
     (scalar, pubkey)
 }
@@ -488,9 +422,6 @@ fn rejects_wrong_20_byte_hash() {
     assert!(!pubkey_binds_expected_key_data(&pubkey, &wrong));
 }
 
-/// An expected length that is neither 33 nor 20 must fail closed — never
-/// silently bind (guards a caller passing a 32-byte scalar or a 65-byte
-/// uncompressed key by mistake).
 #[test]
 fn malformed_expected_length_fails_closed() {
     let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
@@ -499,11 +430,6 @@ fn malformed_expected_length_fails_closed() {
     assert!(!pubkey_binds_expected_key_data(&pubkey, &[]));
 }
 
-/// The pubkey-only binding decision is byte-for-byte identical to
-/// `IdentityPublicKey::validate_private_key_bytes` (which decides from the
-/// secret scalar) for both ECDSA representations — the guarantee that the
-/// FFI sign-time binding cannot drift from the discovery-time ownership
-/// decision. Mirrors `discovery.rs::pubkey_verify_matches_scalar_verify_*`.
 #[test]
 fn binding_matches_validate_private_key_bytes_for_both_ecdsa_types() {
     use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
@@ -547,6 +473,6 @@ fn binding_matches_validate_private_key_bytes_for_both_ecdsa_types() {
             "pubkey-binding diverged from validate_private_key_bytes for {:?}",
             key.key_type()
         );
-        assert!(pubkey_decision, "the correct key must bind");
+        assert!(pubkey_decision);
     }
 }

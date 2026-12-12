@@ -31,11 +31,11 @@ fn platform_addr(byte: u8) -> PlatformAddress {
 fn pool_entry(byte: u8, index: u32) -> PoolAddressInfo {
     let address = address_for(byte);
     let base_path = DerivationPath::from(vec![
-        ChildNumber::from_hardened_idx(9).expect("purpose"),
-        ChildNumber::from_hardened_idx(1).expect("coin type"),
-        ChildNumber::from_hardened_idx(17).expect("feature"),
-        ChildNumber::from_hardened_idx(0).expect("subfeature"),
-        ChildNumber::from_hardened_idx(0).expect("account"),
+        ChildNumber::from_hardened_idx(9).unwrap(),
+        ChildNumber::from_hardened_idx(1).unwrap(),
+        ChildNumber::from_hardened_idx(17).unwrap(),
+        ChildNumber::from_hardened_idx(0).unwrap(),
+        ChildNumber::from_hardened_idx(0).unwrap(),
     ]);
     PoolAddressInfo::new_from_script_pubkey_p2pkh(
         address.script_pubkey(),
@@ -43,15 +43,9 @@ fn pool_entry(byte: u8, index: u32) -> PoolAddressInfo {
         base_path,
         Network::Testnet,
     )
-    .expect("known testnet P2PKH script")
+    .unwrap()
 }
 
-/// The DOUBLED cache case: the recipient address's cached
-/// `address_credit_balance` is 200M (2× reality — the ADDR-04 bug), but the
-/// chain (via mocked `fetch_many`) reports its true 100M. `plan_withdrawal`
-/// must size that input at the on-chain 100M, so the plan is spendable and
-/// the spend path's `ensure_address_balance` would accept it — the cache's
-/// doubled value must NOT leak into the plan.
 #[tokio::test]
 async fn plan_withdrawal_sizes_inputs_from_chain_not_doubled_cache() {
     use dash_sdk::query_types::{AddressInfo, AddressInfos};
@@ -95,7 +89,7 @@ async fn plan_withdrawal_sizes_inputs_from_chain_not_doubled_cache() {
     sdk.mock()
         .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(query, Some(response))
         .await
-        .expect("set fetch_many expectation");
+        .unwrap();
     let sdk = Arc::new(sdk);
 
     // --- Wallet manager with a platform account whose pool holds the two
@@ -105,15 +99,15 @@ async fn plan_withdrawal_sizes_inputs_from_chain_not_doubled_cache() {
         WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
-        .expect("create wallet");
+        .unwrap();
     {
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         let base_path = DerivationPath::from(vec![
-            ChildNumber::from_hardened_idx(9).expect("purpose"),
-            ChildNumber::from_hardened_idx(1).expect("coin type"),
-            ChildNumber::from_hardened_idx(17).expect("feature"),
-            ChildNumber::from_hardened_idx(0).expect("subfeature"),
-            ChildNumber::from_hardened_idx(0).expect("account"),
+            ChildNumber::from_hardened_idx(9).unwrap(),
+            ChildNumber::from_hardened_idx(1).unwrap(),
+            ChildNumber::from_hardened_idx(17).unwrap(),
+            ChildNumber::from_hardened_idx(0).unwrap(),
+            ChildNumber::from_hardened_idx(0).unwrap(),
         ]);
         let mut pool = AddressPool::new_without_generation(
             base_path,
@@ -146,14 +140,13 @@ async fn plan_withdrawal_sizes_inputs_from_chain_not_doubled_cache() {
     {
         let account = wm
             .get_wallet_info(&wallet_id)
-            .expect("wallet info")
+            .unwrap()
             .core_wallet
             .platform_payment_managed_account_at_index(ACCOUNT)
-            .expect("platform account");
+            .unwrap();
         assert_eq!(
             account.address_credit_balance(&PlatformP2PKHAddress::new([recipient_byte; 20])),
-            recipient_cached_doubled,
-            "test setup: the cache must hold the doubled recipient balance"
+            recipient_cached_doubled
         );
     }
 
@@ -170,14 +163,11 @@ async fn plan_withdrawal_sizes_inputs_from_chain_not_doubled_cache() {
 
     assert_eq!(
         plan.inputs.get(&platform_addr(recipient_byte)).copied(),
-        Some(recipient_on_chain),
-        "the recipient input must be sized from the on-chain balance (100M), \
-         NOT the doubled cache (200M)"
+        Some(recipient_on_chain)
     );
     assert_ne!(
         plan.inputs.get(&platform_addr(recipient_byte)).copied(),
-        Some(recipient_cached_doubled),
-        "the doubled cached balance must never leak into the plan (ADDR-04)"
+        Some(recipient_cached_doubled)
     );
 
     // The origin is the fee source (largest), so it is planned at
@@ -186,30 +176,11 @@ async fn plan_withdrawal_sizes_inputs_from_chain_not_doubled_cache() {
         .inputs
         .get(&platform_addr(origin_byte))
         .copied()
-        .expect("origin input present");
-    assert!(
-        origin_planned <= origin_balance,
-        "the fee-source input must not exceed its on-chain balance"
-    );
-    assert_eq!(
-        origin_planned,
-        origin_balance - plan.estimated_fee,
-        "the fee source keeps exactly the estimated-fee headroom"
-    );
+        .unwrap();
+    assert!(origin_planned <= origin_balance);
+    assert_eq!(origin_planned, origin_balance - plan.estimated_fee);
 }
 
-/// Post-relaunch hydration bug: right after a fresh app relaunch the
-/// derived pool (`addresses.addresses`) is EMPTY until a platform sync
-/// repopulates it, but `initialize_from_persisted` has already hydrated
-/// the `address_balances` map from the persisted `platform_addresses`
-/// rows via `set_address_credit_balance(.., None)` — which writes the
-/// balance map but never the pool. A candidate enumeration that read only
-/// the pool saw zero candidates and failed with "No funded addresses
-/// available" even though the balance (and the on-chain funds) were
-/// present. This pins the fix: the candidate SET is the UNION of the pool
-/// and the balance-map keys, so a withdraw works immediately after launch.
-/// (`auto_select_inputs` on the transfer path shares the identical union
-/// enumeration.)
 #[tokio::test]
 async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
     use dash_sdk::query_types::{AddressInfo, AddressInfos};
@@ -236,7 +207,7 @@ async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
     sdk.mock()
         .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(query, Some(response))
         .await
-        .expect("set fetch_many expectation");
+        .unwrap();
     let sdk = Arc::new(sdk);
 
     // --- Wallet manager with a platform account whose derived pool is
@@ -246,15 +217,15 @@ async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
         WalletManager::<crate::wallet::platform_wallet::PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
-        .expect("create wallet");
+        .unwrap();
     {
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         let base_path = DerivationPath::from(vec![
-            ChildNumber::from_hardened_idx(9).expect("purpose"),
-            ChildNumber::from_hardened_idx(1).expect("coin type"),
-            ChildNumber::from_hardened_idx(17).expect("feature"),
-            ChildNumber::from_hardened_idx(0).expect("subfeature"),
-            ChildNumber::from_hardened_idx(0).expect("account"),
+            ChildNumber::from_hardened_idx(9).unwrap(),
+            ChildNumber::from_hardened_idx(1).unwrap(),
+            ChildNumber::from_hardened_idx(17).unwrap(),
+            ChildNumber::from_hardened_idx(0).unwrap(),
+            ChildNumber::from_hardened_idx(0).unwrap(),
         ]);
         // Empty pool: no `pool.addresses.insert(..)` — the derived pool
         // has not been repopulated by a sync yet.
@@ -281,14 +252,11 @@ async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
     {
         let account = wm
             .get_wallet_info(&wallet_id)
-            .expect("wallet info")
+            .unwrap()
             .core_wallet
             .platform_payment_managed_account_at_index(ACCOUNT)
-            .expect("platform account");
-        assert!(
-            account.addresses.addresses.is_empty(),
-            "test setup: the derived pool must be empty (post-relaunch state)"
-        );
+            .unwrap();
+        assert!(account.addresses.addresses.is_empty());
     }
 
     let wallet_manager = Arc::new(RwLock::new(wm));
@@ -308,9 +276,5 @@ async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
         .get(&platform_addr(funded_byte))
         .copied()
         .expect("the balance-map-only address must be selected as an input");
-    assert_eq!(
-        planned,
-        funded_balance - plan.estimated_fee,
-        "the sole input is the fee source, planned at balance − estimated fee"
-    );
+    assert_eq!(planned, funded_balance - plan.estimated_fee);
 }

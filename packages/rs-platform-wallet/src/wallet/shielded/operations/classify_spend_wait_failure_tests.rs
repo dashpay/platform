@@ -12,19 +12,13 @@ fn broadcast_err(cause: Option<ConsensusError>) -> dash_sdk::Error {
     })
 }
 
-/// A broadcast error carrying a consensus cause comes from an
-/// unauthenticated endpoint, with no proof behind it: the spend stays
-/// unconfirmed and its reservation stays.
 #[test]
 fn should_read_a_wait_stage_consensus_verdict_as_unconfirmed() {
     let cause = ConsensusError::BasicError(BasicError::ProtocolVersionParsingError(
         ProtocolVersionParsingError::new("bad version".to_string()),
     ));
     let err = classify_spend_wait_failure("unshield", &broadcast_err(Some(cause)));
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. }),
-        "{err:?}"
-    );
+    std::assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
 }
 
 #[test]
@@ -34,14 +28,12 @@ fn causeless_broadcast_error_is_ambiguous() {
     // SDK decodes as `cause: None`. The spend may still execute after the
     // wait gave up, so this must NOT release the note reservations.
     let err = classify_spend_wait_failure("unshield", &broadcast_err(None));
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::ShieldedSpendUnconfirmed {
-                operation: "unshield",
-                ..
-            }
-        ),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::ShieldedSpendUnconfirmed {
+            operation: "unshield",
+            ..
+        },
         "got {err:?}"
     );
 }
@@ -55,13 +47,13 @@ fn transport_errors_are_ambiguous() {
             "waiting for response".to_string(),
         ),
     );
-    assert!(matches!(
+    std::assert_matches!(
         err,
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: "withdraw",
             ..
         }
-    ));
+    );
 }
 
 /// The shape a CheckTx rejection takes when it reaches the SDK from
@@ -75,19 +67,11 @@ fn consensus_metadata_rejection() -> dash_sdk::Error {
     dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(cause)))
 }
 
-/// A consensus rejection surfacing from `broadcast()` reads as a refusal
-/// (`broadcast_was_refused`), which proves nothing: the one flow that
-/// reads it, the shield from an identity, reports unconfirmed either
-/// way. On a note spend's wait the same verdict reads as unconfirmed:
-/// no proof backs it.
 #[test]
 fn should_read_a_consensus_rejection_as_a_refusal_and_never_as_a_failed_spend() {
     assert!(broadcast_was_refused(&consensus_metadata_rejection()));
     let err = classify_spend_wait_failure("transfer", &consensus_metadata_rejection());
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. }),
-        "{err:?}"
-    );
+    std::assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
 }
 
 fn grpc_err(code: dash_sdk::dapi_grpc::tonic::Code) -> dash_sdk::Error {
@@ -98,10 +82,6 @@ fn grpc_err(code: dash_sdk::dapi_grpc::tonic::Code) -> dash_sdk::Error {
     )))
 }
 
-/// Connection-establishment failures and non-consensus server
-/// rejections of `broadcast()` read as refusals: the shield from an
-/// identity then skips its result wait for a proven nonce read. None of
-/// them proves the transition was left out of every mempool.
 #[test]
 fn should_read_connection_failures_and_rejections_of_a_broadcast_as_refusals() {
     use dash_sdk::dapi_grpc::tonic::Code;
@@ -111,10 +91,6 @@ fn should_read_connection_failures_and_rejections_of_a_broadcast_as_refusals() {
     assert!(broadcast_was_refused(&grpc_err(Code::InvalidArgument)));
 }
 
-/// No-response shapes of the `broadcast()` call itself are not
-/// refusals: the dapi-client retries across addresses, so the request
-/// may have been delivered to a node whose ACK was lost. The caller
-/// falls through to the result wait.
 #[test]
 fn broadcast_no_response_shapes_are_inconclusive() {
     use dash_sdk::dapi_grpc::tonic::Code;
@@ -135,10 +111,6 @@ fn broadcast_no_response_shapes_are_inconclusive() {
     ));
 }
 
-/// `AlreadyExists` from `broadcast()` proves the transition IS already
-/// in the mempool or on chain (e.g. an internal dapi-client retry after
-/// an ambiguous first delivery), so it must NOT be treated as a failure
-/// — the spend is in flight and the result wait will confirm it.
 #[test]
 fn broadcast_already_exists_is_in_flight() {
     assert!(!broadcast_was_refused(&dash_sdk::Error::AlreadyExists(
@@ -146,9 +118,6 @@ fn broadcast_already_exists_is_in_flight() {
     )));
 }
 
-/// A consensus verdict wrapped in the dapi-client's `NoAvailableAddressesToRetry`
-/// retry envelope must still count as a rejection — `carries_consensus_rejection`
-/// recurses through the envelope, in lockstep with `as_address_invalid_nonce`.
 #[test]
 fn wrapped_consensus_rejection_is_a_rejection() {
     let wrapped =
@@ -156,8 +125,6 @@ fn wrapped_consensus_rejection_is_a_rejection() {
     assert!(carries_consensus_rejection(&wrapped));
 }
 
-/// A transport error wrapped in the retry envelope carries no consensus
-/// verdict, so it remains ambiguous — the recursion must not misread it.
 #[test]
 fn wrapped_transport_error_is_not_a_rejection() {
     use dash_sdk::dapi_grpc::tonic::Code;
@@ -166,9 +133,6 @@ fn wrapped_transport_error_is_not_a_rejection() {
     assert!(!carries_consensus_rejection(&wrapped));
 }
 
-/// A nonce rejection on a note spend's wait, wrapped in the retry
-/// envelope, is an unauthenticated verdict too: unconfirmed, the notes
-/// kept, never a typed refusal a host could retry on.
 #[test]
 fn should_read_a_wrapped_nonce_rejection_on_the_wait_as_unconfirmed() {
     use dpp::address_funds::PlatformAddress;
@@ -183,8 +147,5 @@ fn should_read_a_wrapped_nonce_rejection_on_the_wait_as_unconfirmed() {
     let wrapped = dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(inner));
 
     let err = classify_spend_wait_failure("withdraw", &wrapped);
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. }),
-        "{err:?}"
-    );
+    std::assert_matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. });
 }

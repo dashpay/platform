@@ -10,9 +10,6 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("shielded_tree_test_{tag}_{nanos}.sqlite"))
 }
 
-/// A [`PendingRedrive`] survives a store reopen — record, attempt
-/// counter, AND the note reservations its nullifiers carry — and is
-/// deleted (durably) when one of its nullifiers resolves.
 #[test]
 fn redrive_roundtrip_rehydration_and_resolution() {
     let path = temp_tree_path("redrive_roundtrip");
@@ -28,52 +25,38 @@ fn redrive_roundtrip_rehydration_and_resolution() {
         anchor_height: None,
     };
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
-        store.arm_redrive(id, redrive.clone()).expect("arm");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        store.arm_redrive(id, redrive.clone()).unwrap();
         assert_eq!(
             store
                 .bump_redrive_attempts(id, &redrive.activity_id)
-                .expect("bump"),
+                .unwrap(),
             1
         );
     }
     {
         // Reopen: record + attempts + reservations all rehydrated.
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
-        let got = store.pending_redrives(id).expect("pending_redrives");
-        assert_eq!(got.len(), 1, "record survives reopen");
-        assert_eq!(got[0].attempts, 1, "attempt counter persists");
-        assert_eq!(got[0].st_bytes, redrive.st_bytes, "transition bytes intact");
-        assert_eq!(
-            store.stale_pending_spends(id).expect("stale").len(),
-            2,
-            "both nullifier reservations rehydrated from the record"
-        );
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let got = store.pending_redrives(id).unwrap();
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].attempts, 1);
+        assert_eq!(got[0].st_bytes, redrive.st_bytes);
+        assert_eq!(store.stale_pending_spends(id).unwrap().len(), 2);
     }
     {
         // Resolving one nullifier (release path) durably drops the row.
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen 2");
-        assert!(store.clear_pending(id, &[3u8; 32]).expect("clear"));
-        assert!(store.pending_redrives(id).expect("redrives").is_empty());
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        assert!(store.clear_pending(id, &[3u8; 32]).unwrap());
+        assert!(store.pending_redrives(id).unwrap().is_empty());
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen 3");
-        assert!(
-            store.pending_redrives(id).expect("redrives").is_empty(),
-            "deletion persisted across reopen"
-        );
-        assert!(
-            store.stale_pending_spends(id).expect("stale").is_empty(),
-            "no reservations rehydrate once the record is gone"
-        );
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        assert!(store.pending_redrives(id).unwrap().is_empty());
+        assert!(store.stale_pending_spends(id).unwrap().is_empty());
     }
     let _ = std::fs::remove_file(&path);
 }
 
-/// The private contact request a record pays for is saved with it: it
-/// survives a reopen and an attempt bump, is listed only joined with its
-/// live record, and goes with the record. A record armed without one is
-/// not listed.
 #[test]
 fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
     let path = temp_tree_path("private_contact_payment");
@@ -95,7 +78,7 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
         account_reference: 0x1000_0005,
     };
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         store
             .arm_private_contact_payment(
                 id,
@@ -105,47 +88,41 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
                 0,
                 None,
             )
-            .expect("arm the payment");
-        store.arm_redrive(id, record(4, 6)).expect("arm a spend");
-        store.bump_redrive_attempts(id, &[1u8; 32]).expect("bump");
+            .unwrap();
+        store.arm_redrive(id, record(4, 6)).unwrap();
+        store.bump_redrive_attempts(id, &[1u8; 32]).unwrap();
     }
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         let listed = store
             .private_contact_redrives_for_wallet(wallet_id)
-            .expect("listed");
+            .unwrap();
         assert_eq!(listed.len(), 1, "only the payment: {listed:?}");
         assert_eq!(listed[0].0.activity_id, [1u8; 32]);
         assert_eq!(listed[0].0.attempts, 1);
         assert_eq!(listed[0].1, payment);
         assert!(store
             .private_contact_redrives_for_wallet([0x5B; 32])
-            .expect("another wallet")
+            .unwrap()
             .is_empty());
-        assert!(store.clear_pending(id, &[3u8; 32]).expect("clear"));
+        assert!(store.clear_pending(id, &[3u8; 32]).unwrap());
         assert!(store
             .private_contact_redrives_for_wallet(wallet_id)
-            .expect("listed")
+            .unwrap()
             .is_empty());
-        assert!(
-            store.private_contact_payments.is_empty(),
-            "the association goes with its record"
-        );
+        assert!(store.private_contact_payments.is_empty());
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen 2");
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         assert!(store
             .private_contact_redrives_for_wallet(wallet_id)
-            .expect("listed")
+            .unwrap()
             .is_empty());
-        assert_eq!(store.pending_redrives(id).expect("redrives").len(), 1);
+        assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
     }
     let _ = std::fs::remove_file(&path);
 }
 
-/// A private contact request association goes with its record on every
-/// path that drops the record: a resolved spend, a cleared redrive, and
-/// the purges.
 #[test]
 fn should_drop_a_private_contact_payment_with_its_record() {
     let path = temp_tree_path("private_contact_payment_eviction");
@@ -167,7 +144,7 @@ fn should_drop_a_private_contact_payment_with_its_record() {
         recipient: [0xA1; 32],
         account_reference: 5,
     };
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     let arm = |store: &mut FileBackedShieldedStore, id, activity, nullifier| {
         store
             .arm_private_contact_payment(
@@ -178,7 +155,7 @@ fn should_drop_a_private_contact_payment_with_its_record() {
                 0,
                 None,
             )
-            .expect("armed");
+            .unwrap();
     };
 
     let note = ShieldedNote {
@@ -190,40 +167,38 @@ fn should_drop_a_private_contact_payment_with_its_record() {
         value: 1,
         note_data: vec![],
     };
-    store.save_note(id, &note).expect("a note");
+    store.save_note(id, &note).unwrap();
     arm(&mut store, id, 1, 11);
-    store.mark_spent(id, &[11; 32]).expect("spent");
-    assert!(store.private_contact_payments.is_empty(), "resolved spend");
+    store.mark_spent(id, &[11; 32]).unwrap();
+    assert!(store.private_contact_payments.is_empty());
 
     arm(&mut store, id, 2, 12);
-    store.clear_redrive(id, &[2; 32]).expect("cleared");
-    assert!(store.private_contact_payments.is_empty(), "cleared redrive");
+    store.clear_redrive(id, &[2; 32]).unwrap();
+    assert!(store.private_contact_payments.is_empty());
 
     arm(&mut store, id, 3, 13);
     arm(&mut store, other, 4, 14);
-    store.purge_subwallet(id).expect("purged");
+    store.purge_subwallet(id).unwrap();
     assert_eq!(
         store
             .private_contact_payments
             .keys()
             .copied()
             .collect::<Vec<_>>(),
-        vec![(other, [4; 32])],
-        "subwallet purge"
+        vec![(other, [4; 32])]
     );
     arm(&mut store, id, 5, 15);
-    store.purge_wallet(wallet_id).expect("purged");
+    store.purge_wallet(wallet_id).unwrap();
     assert_eq!(
         store
             .private_contact_payments
             .keys()
             .copied()
             .collect::<Vec<_>>(),
-        vec![(other, [4; 32])],
-        "wallet purge"
+        vec![(other, [4; 32])]
     );
-    store.purge_all_subwallets().expect("purged");
-    assert!(store.private_contact_payments.is_empty(), "every subwallet");
+    store.purge_all_subwallets().unwrap();
+    assert!(store.private_contact_payments.is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -243,16 +218,12 @@ fn identity_debit_guard_with_no_nullifiers_survives_reopen() {
         anchor_height: None,
     };
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
-        store.arm_redrive(id, redrive.clone()).expect("arm");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        store.arm_redrive(id, redrive.clone()).unwrap();
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
-        assert_eq!(
-            store.pending_redrives(id).expect("pending redrives"),
-            vec![redrive],
-            "identity debit guard must survive process restart"
-        );
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        assert_eq!(store.pending_redrives(id).unwrap(), vec![redrive]);
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -286,14 +257,8 @@ fn should_upgrade_old_redrive_schema_and_preserve_finalized_guard_on_reopen() {
     {
         let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         let mut record = store.pending_redrives(id).unwrap().remove(0);
-        assert!(
-            !record.identity_nonce_finalized,
-            "legacy records must remain retryable"
-        );
-        assert!(
-            !record.identity_user_abandoned,
-            "legacy guards require explicit recovery"
-        );
+        assert!(!record.identity_nonce_finalized);
+        assert!(!record.identity_user_abandoned);
         record.identity_nonce_finalized = true;
         record.identity_user_abandoned = true;
         store.arm_redrive(id, record).unwrap();
@@ -301,11 +266,7 @@ fn should_upgrade_old_redrive_schema_and_preserve_finalized_guard_on_reopen() {
     {
         let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         let records = store.pending_redrives(id).unwrap();
-        assert_eq!(
-            records.len(),
-            1,
-            "parked payment must retain its durable guard"
-        );
+        assert_eq!(records.len(), 1);
         assert!(records[0].identity_nonce_finalized);
         assert!(records[0].identity_user_abandoned);
     }
@@ -353,27 +314,21 @@ fn should_reject_corrupt_recovery_metadata_without_discarding_durable_rows() {
             Ok(_) => panic!("must reject {corruption}"),
             Err(error) => error,
         };
-        assert!(matches!(
+        std::assert_matches!(
             crate::error::PlatformWalletError::from(error),
             crate::error::PlatformWalletError::ShieldedRecoveryCorrupted { .. }
-        ));
+        );
         let count: u32 = conn
             .query_row("SELECT COUNT(*) FROM shielded_pending_spends", [], |row| {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(count, 1, "failed open must preserve damaged row");
+        assert_eq!(count, 1);
         drop(conn);
         let _ = std::fs::remove_file(path);
     }
 }
 
-/// A saved payment's private contact request association that does not
-/// read back fails restoring its wallet's reservations, rather than losing
-/// the pair it holds: a non-null value that does not decode on a record
-/// that loads, which is kept, and one carried by a damaged note-spend
-/// record retained without being loaded. SQL NULL stays a record with no
-/// association, and the wallet restores again once the record goes.
 #[test]
 fn should_fail_restoring_a_wallet_whose_saved_association_does_not_read() {
     let path = temp_tree_path("unreadable_private_contact_payment");
@@ -435,27 +390,24 @@ fn should_fail_restoring_a_wallet_whose_saved_association_does_not_read() {
     arm();
     set("private_contact_payment = x'01'");
     let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    assert!(unreadable(&store), "an association that does not decode");
+    assert!(unreadable(&store));
     assert_eq!(store.pending_redrives(id).unwrap(), vec![record.clone()]);
     assert!(store
         .private_contact_redrives_for_wallet([0x6B; 32])
         .unwrap()
         .is_empty());
     store.clear_redrive(id, &record.activity_id).unwrap();
-    assert!(
-        store
-            .private_contact_redrives_for_wallet(wallet_id)
-            .unwrap()
-            .is_empty(),
-        "the record went"
-    );
+    assert!(store
+        .private_contact_redrives_for_wallet(wallet_id)
+        .unwrap()
+        .is_empty());
     drop(store);
 
     arm();
     set("anchor = x'01'");
     let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    assert!(store.pending_redrives(id).unwrap().is_empty(), "not loaded");
-    assert!(unreadable(&store), "a damaged record carrying one");
+    assert!(store.pending_redrives(id).unwrap().is_empty());
+    assert!(unreadable(&store));
     drop(store);
 
     set(
@@ -464,13 +416,10 @@ fn should_fail_restoring_a_wallet_whose_saved_association_does_not_read() {
     );
     let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     assert_eq!(store.pending_redrives(id).unwrap(), vec![record]);
-    assert!(
-        store
-            .private_contact_redrives_for_wallet(wallet_id)
-            .unwrap()
-            .is_empty(),
-        "no association"
-    );
+    assert!(store
+        .private_contact_redrives_for_wallet(wallet_id)
+        .unwrap()
+        .is_empty());
     drop(store);
     let _ = std::fs::remove_file(path);
 }
@@ -547,10 +496,7 @@ fn should_skip_only_damaged_rows_proven_to_spend_shielded_notes() {
                 row.get(0)
             })
             .unwrap();
-        assert_eq!(
-            count, 2,
-            "damaged note row must remain available for repair"
-        );
+        assert_eq!(count, 2);
         drop(store);
         drop(conn);
         let _ = std::fs::remove_file(path);
@@ -610,7 +556,7 @@ fn should_fail_closed_when_identity_debit_has_note_spend_metadata() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(count, 1, "identity guard must remain durable");
+    assert_eq!(count, 1);
     drop(conn);
     let _ = std::fs::remove_file(path);
 }
@@ -661,7 +607,7 @@ fn should_fail_closed_for_note_spend_bytes_with_trailing_data() {
             row.get(0)
         })
         .unwrap();
-    assert_eq!(count, 1, "ambiguous row must remain durable");
+    assert_eq!(count, 1);
     drop(conn);
     let _ = std::fs::remove_file(path);
 }
@@ -709,36 +655,25 @@ fn clear_redrive_sql_failure_keeps_memory_and_durable_guard() {
         anchor_height: None,
     };
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
-        store.arm_redrive(id, redrive.clone()).expect("arm");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        store.arm_redrive(id, redrive.clone()).unwrap();
         store
             .pending_conn
             .lock()
-            .expect("pending_conn mutex")
+            .unwrap()
             .execute_batch(
                 "CREATE TRIGGER reject_redrive_delete \
                  BEFORE DELETE ON shielded_pending_spends \
                  BEGIN SELECT RAISE(FAIL, 'injected delete failure'); END;",
             )
-            .expect("install failure trigger");
+            .unwrap();
 
-        assert!(
-            store.clear_redrive(id, &redrive.activity_id).is_err(),
-            "the injected durable delete failure must surface"
-        );
-        assert_eq!(
-            store.pending_redrives(id).expect("memory guard"),
-            vec![redrive.clone()],
-            "a failed durable delete must leave the live process guarded"
-        );
+        assert!(store.clear_redrive(id, &redrive.activity_id).is_err());
+        assert_eq!(store.pending_redrives(id).unwrap(), vec![redrive.clone()]);
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
-        assert_eq!(
-            store.pending_redrives(id).expect("durable guard"),
-            vec![redrive],
-            "the guard must also rehydrate after the failed delete"
-        );
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        assert_eq!(store.pending_redrives(id).unwrap(), vec![redrive]);
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -769,36 +704,25 @@ fn account_purge_durably_retains_identity_guard_only() {
         anchor_height: None,
     };
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
-        store
-            .arm_redrive(id, identity_guard.clone())
-            .expect("arm identity");
-        store.arm_redrive(id, note_spend).expect("arm spend");
-        store.purge_subwallet(id).expect("purge account");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        store.arm_redrive(id, identity_guard.clone()).unwrap();
+        store.arm_redrive(id, note_spend).unwrap();
+        store.purge_subwallet(id).unwrap();
         assert_eq!(
-            store.pending_redrives(id).expect("retained guard"),
+            store.pending_redrives(id).unwrap(),
             vec![identity_guard.clone()]
         );
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         assert_eq!(
-            store
-                .pending_redrives_for_wallet(wallet_id)
-                .expect("wallet guards"),
-            vec![(id, identity_guard)],
-            "only the wallet-wide identity guard may survive account removal"
+            store.pending_redrives_for_wallet(wallet_id).unwrap(),
+            vec![(id, identity_guard)]
         );
     }
     let _ = std::fs::remove_file(&path);
 }
 
-/// Purging a wallet (or all subwallets) must also delete its durable
-/// redrive rows — otherwise a Clear / unregister leaves stale rows
-/// that rehydrate ghost reservations on the next open. And
-/// `reset_commitment_tree` must NOT touch them: a redrive is
-/// broadcast state, not tree state, and a tree resync doesn't
-/// invalidate an in-flight transition.
 #[test]
 fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
     let path = temp_tree_path("purge_redrive");
@@ -817,50 +741,38 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
 
     // purge_wallet is scoped: it drops A's rows, keeps B's.
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
-        store.arm_redrive(id_a, redrive(0x01, 0x0A)).expect("arm a");
-        store.arm_redrive(id_b, redrive(0x02, 0x0B)).expect("arm b");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        store.arm_redrive(id_a, redrive(0x01, 0x0A)).unwrap();
+        store.arm_redrive(id_b, redrive(0x02, 0x0B)).unwrap();
 
         // reset_commitment_tree leaves BOTH redrives intact.
-        store.reset_commitment_tree().expect("reset tree");
-        assert_eq!(store.pending_redrives(id_a).expect("a").len(), 1);
-        assert_eq!(store.pending_redrives(id_b).expect("b").len(), 1);
+        store.reset_commitment_tree().unwrap();
+        assert_eq!(store.pending_redrives(id_a).unwrap().len(), 1);
+        assert_eq!(store.pending_redrives(id_b).unwrap().len(), 1);
 
-        store.purge_wallet(id_a.wallet_id).expect("purge a");
-        assert!(
-            store.pending_redrives(id_a).expect("a").is_empty(),
-            "purge_wallet dropped A's durable redrive rows"
-        );
-        assert_eq!(
-            store.pending_redrives(id_b).expect("b").len(),
-            1,
-            "purge_wallet is scoped — B's rows survive"
-        );
+        store.purge_wallet(id_a.wallet_id).unwrap();
+        assert!(store.pending_redrives(id_a).unwrap().is_empty());
+        assert_eq!(store.pending_redrives(id_b).unwrap().len(), 1);
     }
     // The deletion is durable across reopen; B still rehydrates.
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
-        assert!(store.pending_redrives(id_a).expect("a").is_empty());
-        assert_eq!(store.pending_redrives(id_b).expect("b").len(), 1);
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        assert!(store.pending_redrives(id_a).unwrap().is_empty());
+        assert_eq!(store.pending_redrives(id_b).unwrap().len(), 1);
     }
     // purge_all_subwallets drops everything, durably.
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen 2");
-        store.purge_all_subwallets().expect("purge all");
-        assert!(store.pending_redrives(id_b).expect("b").is_empty());
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        store.purge_all_subwallets().unwrap();
+        assert!(store.pending_redrives(id_b).unwrap().is_empty());
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen 3");
-        assert!(store.pending_redrives(id_b).expect("b").is_empty());
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        assert!(store.pending_redrives(id_b).unwrap().is_empty());
     }
     let _ = std::fs::remove_file(&path);
 }
 
-/// `mark_spent` must resolve a rehydrated redrive even for a note
-/// that is restored ALREADY spent (its transition landed in a prior
-/// session) — the durable SQLite row must be deleted too, not just
-/// the in-memory record, or it resurrects the reservation on the
-/// next open.
 #[test]
 fn mark_spent_on_restored_spent_note_clears_durable_redrive() {
     let path = temp_tree_path("mark_spent_idempotent");
@@ -877,8 +789,8 @@ fn mark_spent_on_restored_spent_note_clears_durable_redrive() {
         note_data: vec![0u8; 115],
     };
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
-        store.save_note(id, &note).expect("save");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        store.save_note(id, &note).unwrap();
         store
             .arm_redrive(
                 id,
@@ -893,48 +805,21 @@ fn mark_spent_on_restored_spent_note_clears_durable_redrive() {
                     anchor_height: None,
                 },
             )
-            .expect("arm");
+            .unwrap();
 
         // Already-spent → returns false, but STILL resolves the redrive.
-        let newly = store.mark_spent(id, &nf).expect("mark_spent");
-        assert!(!newly, "note was already spent, so not newly spent");
-        assert!(
-            store.pending_redrives(id).expect("redrives").is_empty(),
-            "the redrive must be dropped from memory even on the already-spent path"
-        );
+        let newly = store.mark_spent(id, &nf).unwrap();
+        assert!(!newly);
+        assert!(store.pending_redrives(id).unwrap().is_empty());
     }
     {
         // And the durable row was deleted — nothing rehydrates.
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopen");
-        assert!(
-            store.pending_redrives(id).expect("redrives").is_empty(),
-            "the SQLite redrive row was mirrored-deleted, not left to rehydrate"
-        );
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        assert!(store.pending_redrives(id).unwrap().is_empty());
     }
     let _ = std::fs::remove_file(&path);
 }
 
-/// Guards against the "Shielded Merkle witness unavailable"
-/// spend failure on a multi-wallet shared tree.
-///
-/// Invariant: the shared commitment tree marks EVERY position
-/// (`append_commitment(.., true)`); per-wallet ownership is
-/// tracked separately in the notes store. Appending a commitment
-/// as `Ephemeral` unless the owning wallet's IVK recognizes it in
-/// that very sync pass is wrong: with multiple wallets sharing
-/// one tree and binding at different times, a note appended
-/// before its owner binds stays Ephemeral forever — shardtree has
-/// no retroactive marking — so the balance shows but the spend
-/// fails to build a witness (on disk: every position
-/// un-witnessable, missing internal nodes at `Level(2) index 0` /
-/// `Level(1) index 2`).
-///
-/// This test asserts
-/// that a fully-marked tree witnesses every position —
-/// including the rightmost (frontier) leaf whose sibling
-/// doesn't exist yet — across a persist + reload cycle (the
-/// cross-session round-trip a real wallet does between sync
-/// and spend).
 #[test]
 fn all_marked_tree_witnesses_every_position_after_reload() {
     let path = temp_tree_path("all_marked");
@@ -974,31 +859,19 @@ fn all_marked_tree_witnesses_every_position_after_reload() {
     );
 }
 
-/// `tree_size()` is the append gate the multi-subwallet sync
-/// relies on to stay idempotent (it appends only positions
-/// `>= tree_size`). If the count were wrong — or didn't survive
-/// the persist + reload the wallet does between sessions — a
-/// re-fetch from a chunk boundary would double-append and
-/// corrupt the tree ("Anchor not found in the recorded anchors
-/// tree" on the next spend). This asserts the count is exact
-/// from empty, after appends, and across a reopen.
 #[test]
 fn tree_size_tracks_leaf_count_across_reload() {
     let path = temp_tree_path("tree_size");
     let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
 
-    assert_eq!(store.tree_size().unwrap(), 0, "empty tree has size 0");
+    assert_eq!(store.tree_size().unwrap(), 0);
 
     const N: u64 = 6;
     for i in 0..N {
         let mut cmx = [0u8; 32];
         cmx[0] = (i as u8) + 1;
         store.append_commitment(&cmx, true).unwrap();
-        assert_eq!(
-            store.tree_size().unwrap(),
-            i + 1,
-            "size must equal leaves appended so far"
-        );
+        assert_eq!(store.tree_size().unwrap(), i + 1);
     }
     store.checkpoint_tree(N as u32).unwrap();
 
@@ -1008,22 +881,9 @@ fn tree_size_tracks_leaf_count_across_reload() {
     let size = store.tree_size().unwrap();
     let _ = std::fs::remove_file(&path);
 
-    assert_eq!(
-        size, N,
-        "tree size must survive persist + reload — the append gate \
-         reads it on cold start to avoid re-appending existing leaves"
-    );
+    assert_eq!(size, N);
 }
 
-/// `reset_commitment_tree()` must empty the shared tree back to
-/// zero leaves so the host's "Clear" action becomes a true cold
-/// rebuild: after a reset, `tree_size()` is 0, a fresh append
-/// starts at position 0, and the emptied state survives a
-/// persist + reload (the on-disk tables are genuinely wiped, not
-/// just the in-memory frontier). Without this, Clear rewinds the
-/// per-subwallet watermark to 0 but leaves the tree at its full
-/// size, so every re-downloaded position is gate-skipped and the
-/// "Checked" progress bar stalls.
 #[test]
 fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
     let path = temp_tree_path("reset");
@@ -1037,30 +897,18 @@ fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
         store.append_commitment(&cmx, true).unwrap();
     }
     store.checkpoint_tree(N as u32).unwrap();
-    assert_eq!(
-        store.tree_size().unwrap(),
-        N,
-        "precondition: tree holds N leaves before reset"
-    );
+    assert_eq!(store.tree_size().unwrap(), N);
 
     // Reset wipes it back to empty.
     store.reset_commitment_tree().unwrap();
-    assert_eq!(
-        store.tree_size().unwrap(),
-        0,
-        "tree_size must be 0 immediately after reset"
-    );
+    assert_eq!(store.tree_size().unwrap(), 0);
 
     // A fresh append starts at position 0 again and the count
     // climbs from there — the cold-rebuild contract Clear relies on.
     let mut cmx = [0u8; 32];
     cmx[0] = 42;
     store.append_commitment(&cmx, true).unwrap();
-    assert_eq!(
-        store.tree_size().unwrap(),
-        1,
-        "first post-reset append must land at position 0 (size 1)"
-    );
+    assert_eq!(store.tree_size().unwrap(), 1);
     store.checkpoint_tree(1).unwrap();
 
     // The emptied + re-appended state must survive persist +
@@ -1071,34 +919,9 @@ fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
     let size = store.tree_size().unwrap();
     let _ = std::fs::remove_file(&path);
 
-    assert_eq!(
-        size, 1,
-        "post-reset tree state (1 leaf) must survive persist + reload, \
-         confirming reset cleared the SQLite tree tables"
-    );
+    assert_eq!(size, 1);
 }
 
-/// Durability regression guard for the "Clear did nothing after a
-/// force-stop" bug: `reset_commitment_tree` must land the emptied
-/// tables in the MAIN database file, not merely in the `-wal` file of
-/// the store's own connections.
-///
-/// The store runs `synchronous=NORMAL` in WAL mode and keeps multiple
-/// connections open, so SQLite's last-connection-close auto-checkpoint
-/// never fires on the transient reset connection — without an explicit
-/// checkpoint the DELETEs live only in the WAL. On Android the Clear
-/// button is routinely followed by a force-stop (SIGKILL, no graceful
-/// close, no checkpoint), which discards those WAL frames and reopens
-/// the OLD full tree (the 771/771 symptom).
-///
-/// This test proves the fix WITHOUT dropping the store (a graceful drop
-/// would checkpoint and mask the bug — exactly what the prior test's
-/// `drop(store)` did): it opens an INDEPENDENT read-only connection that
-/// deliberately does NOT attach the `-wal` (`?immutable=1`), so it can
-/// only see rows already written to the main db file. If the reset left
-/// the shard rows in the WAL, this connection would still see the old
-/// leaves; seeing zero proves the checkpoint flushed them to the main db,
-/// where they survive any later process death.
 #[test]
 fn reset_commitment_tree_flushes_to_main_db_file_not_just_wal() {
     let path = temp_tree_path("reset_durable");
@@ -1129,40 +952,18 @@ fn reset_commitment_tree_flushes_to_main_db_file_not_just_wal() {
         &uri,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_URI,
     )
-    .expect("open main-db-only connection");
+    .unwrap();
     let shard_rows: i64 = main_only
         .query_row("SELECT COUNT(*) FROM commitment_tree_shards", [], |r| {
             r.get(0)
         })
-        .expect("count shard rows in main db");
+        .unwrap();
     drop(main_only);
     let _ = std::fs::remove_file(&path);
 
-    assert_eq!(
-        shard_rows, 0,
-        "reset must checkpoint the emptied tables into the MAIN db file; \
-         a non-zero count means the DELETEs sit only in the WAL and a \
-         force-stop before checkpoint would resurrect the old tree"
-    );
+    assert_eq!(shard_rows, 0);
 }
 
-/// Reproduces the shielded **withdrawal-never-lands** root cause (TestFlight
-/// report B): the wallet builds a spend against its depth-0 (current) tree
-/// root, but that root is a *Platform-recorded* anchor only when the tree
-/// sits exactly on a block boundary.
-///
-/// - The spend anchor is `witness(pos, 0).root(cmx)`, which equals
-///   `tree_anchor()` (both depth-0; see the comment on `witness`). This test
-///   asserts that equality directly.
-/// - The wallet syncs commitments by index-chunk (`CHUNK_SIZE = 2048` in
-///   `sync.rs`), **not** by block, so its tree routinely stops mid-block.
-/// - drive records **one anchor per block** (`record_anchor_if_changed` at
-///   block-processing-end) and `validate_anchor_exists` rejects any anchor
-///   it never recorded (`InvalidAnchorError`).
-///
-/// So a mid-block depth-0 anchor is rejected every attempt — repeatable,
-/// never lands, funds untouched. The team already names this failure at the
-/// `tree_size` test above ("Anchor not found in the recorded anchors").
 #[test]
 fn depth0_spend_anchor_mid_block_is_not_a_recorded_block_boundary_anchor() {
     use grovedb_commitment_tree::ExtractedNoteCommitment;
@@ -1201,17 +1002,9 @@ fn depth0_spend_anchor_mid_block_is_not_a_recorded_block_boundary_anchor() {
     // mid-block `tree_anchor()`.
     let cmx0 = ExtractedNoteCommitment::from_bytes(&cmx(1))
         .into_option()
-        .expect("valid cmx");
-    let spend_anchor = store
-        .witness(0)
-        .unwrap()
-        .expect("witness for marked position 0")
-        .root(cmx0)
-        .to_bytes();
-    assert_eq!(
-        spend_anchor, wallet_depth0_mid_block,
-        "the spend anchor (depth-0 witness root) must equal the mid-block tree_anchor"
-    );
+        .unwrap();
+    let spend_anchor = store.witness(0).unwrap().unwrap().root(cmx0).to_bytes();
+    assert_eq!(spend_anchor, wallet_depth0_mid_block);
 
     // Finish block 2. drive records the anchor at tree size 6.
     store.append_commitment(&cmx(5), true).unwrap();
@@ -1224,19 +1017,9 @@ fn depth0_spend_anchor_mid_block_is_not_a_recorded_block_boundary_anchor() {
     // drive's recorded anchor set is {block1, block2}. The wallet's mid-block
     // spend anchor is neither -> `validate_anchor_exists` rejects it with
     // InvalidAnchorError, and the withdrawal never lands.
-    assert_ne!(
-        wallet_depth0_mid_block, recorded_after_block1,
-        "mid-block spend anchor must differ from block 1's recorded anchor"
-    );
-    assert_ne!(
-        wallet_depth0_mid_block, recorded_after_block2,
-        "mid-block spend anchor must differ from block 2's recorded anchor"
-    );
-    assert_ne!(
-        recorded_after_block1, recorded_after_block2,
-        "the two block-boundary anchors differ (the tree grew), so drive's \
-         recorded set is exactly these two and the mid-block anchor is outside it"
-    );
+    assert_ne!(wallet_depth0_mid_block, recorded_after_block1);
+    assert_ne!(wallet_depth0_mid_block, recorded_after_block2);
+    assert_ne!(recorded_after_block1, recorded_after_block2);
 }
 
 /// A type 29 transition paying for one entry whose commitment is
@@ -1269,33 +1052,27 @@ fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
         [9; 64],
         PlatformVersion::latest(),
     )
-    .expect("a type 29 transition")
+    .unwrap()
     .serialize_to_bytes()
-    .expect("serializes")
+    .unwrap()
 }
 
-/// The recovery tables commit at `synchronous=FULL`, so a record saved
-/// before a broadcast survives a power loss; the commitment tree's
-/// connection keeps `NORMAL`.
 #[test]
 fn should_commit_recovery_records_at_full_sync() {
     let path = temp_tree_path("recovery_full_sync");
-    let store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     let synchronous = |conn: &rusqlite::Connection| {
         conn.pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
-            .expect("synchronous")
+            .unwrap()
     };
-    let recovery = store.pending_conn.lock().expect("pending_conn mutex");
-    assert_eq!(synchronous(&recovery), 2, "FULL");
+    let recovery = store.pending_conn.lock().unwrap();
+    assert_eq!(synchronous(&recovery), 2);
     drop(recovery);
-    let tree = FileBackedShieldedStore::open_tuned_connection(&path).expect("tree conn");
-    assert_eq!(synchronous(&tree), 1, "NORMAL");
+    let tree = FileBackedShieldedStore::open_tuned_connection(&path).unwrap();
+    assert_eq!(synchronous(&tree), 1);
     let _ = std::fs::remove_file(&path);
 }
 
-/// A journal record is saved with its payment's redrive record, and
-/// outlives it: no note release, purge or reopen removes it, only a
-/// discharge does. The journal it was saved in reads as open.
 #[test]
 fn should_keep_a_journal_record_until_it_is_discharged() {
     let path = temp_tree_path("journal_lifecycle");
@@ -1327,12 +1104,12 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
         entry_hash: Some([0; 32]),
         store_position: None,
     };
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     assert!(!store
         .private_payment_journal_open(wallet_id)
         .expect("open?"));
     for nullifier in &redrive.nullifiers {
-        store.mark_pending(id, nullifier).expect("reserved");
+        store.mark_pending(id, nullifier).unwrap();
     }
     store
         .arm_private_contact_payment(
@@ -1343,27 +1120,27 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
             0,
             None,
         )
-        .expect("armed");
+        .unwrap();
     assert!(store
         .private_payment_journal_open(wallet_id)
         .expect("open?"));
     assert_eq!(
-        store.private_payment_journal(wallet_id).expect("journal"),
+        store.private_payment_journal(wallet_id).unwrap(),
         vec![expected.clone()]
     );
     // A note release drops the redrive record, not the journal record.
-    assert!(store.clear_pending(id, &[0x23; 32]).expect("released"));
-    assert!(store.pending_redrives(id).expect("records").is_empty());
-    store.purge_subwallet(id).expect("account purge");
-    store.purge_wallet(wallet_id).expect("wallet purge");
-    store.purge_all_subwallets().expect("purge all");
+    assert!(store.clear_pending(id, &[0x23; 32]).unwrap());
+    assert!(store.pending_redrives(id).unwrap().is_empty());
+    store.purge_subwallet(id).unwrap();
+    store.purge_wallet(wallet_id).unwrap();
+    store.purge_all_subwallets().unwrap();
     drop(store);
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("reopened");
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     assert!(store
         .private_payment_journal_open(wallet_id)
         .expect("open?"));
     assert_eq!(
-        store.private_payment_journal(wallet_id).expect("journal"),
+        store.private_payment_journal(wallet_id).unwrap(),
         vec![expected]
     );
     assert!(store
@@ -1372,81 +1149,54 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
         .is_empty());
     assert!(store
         .discharge_private_payment(wallet_id, &[0xC3; 32])
-        .expect("discharged"));
+        .unwrap());
     drop(store);
-    let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopened");
-    assert!(store
-        .private_payment_journal(wallet_id)
-        .expect("journal")
-        .is_empty());
+    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert!(store.private_payment_journal(wallet_id).unwrap().is_empty());
     let _ = std::fs::remove_file(&path);
 }
 
-/// The connection the durable records are written through syncs to the
-/// drive itself on Apple platforms (`fullfsync`), not only to the OS, with
-/// `synchronous=FULL`.
 #[test]
 fn should_open_the_recovery_connection_with_full_syncs() {
     let path = temp_tree_path("recovery_pragmas");
-    let conn = FileBackedShieldedStore::open_recovery_connection(&path).expect("the connection");
+    let conn = FileBackedShieldedStore::open_recovery_connection(&path).unwrap();
     let fullfsync: i64 = conn
         .pragma_query_value(None, "fullfsync", |row| row.get(0))
-        .expect("fullfsync");
+        .unwrap();
     let synchronous: i64 = conn
         .pragma_query_value(None, "synchronous", |row| row.get(0))
-        .expect("synchronous");
+        .unwrap();
     assert_eq!(fullfsync, 1);
-    assert_eq!(synchronous, 2, "FULL");
+    assert_eq!(synchronous, 2);
     drop(conn);
     let _ = std::fs::remove_file(&path);
 }
 
-/// The bound on the trees that anchors named without their heights came
-/// from is the largest tree the store has held: none for a store that
-/// held no tree when it was opened, kept as it was at open while the tree
-/// grows, and after a reset emptied the tree and a smaller one grew, the
-/// size the reset kept first.
 #[test]
 fn should_bound_heightless_anchors_by_the_largest_tree_the_store_held() {
     let path = temp_tree_path("largest_tree");
     let append = |store: &mut FileBackedShieldedStore, leaves: u8| {
         for leaf in 0..leaves {
-            store
-                .append_commitment(&[leaf + 1; 32], true)
-                .expect("appended");
+            store.append_commitment(&[leaf + 1; 32], true).unwrap();
         }
     };
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
-    assert_eq!(store.legacy_anchor_tree_bound(), None, "no tree at open");
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert_eq!(store.legacy_anchor_tree_bound(), None);
     append(&mut store, 3);
-    assert_eq!(store.legacy_anchor_tree_bound(), None, "as it was at open");
-    store.reset_commitment_tree().expect("reset");
+    assert_eq!(store.legacy_anchor_tree_bound(), None);
+    store.reset_commitment_tree().unwrap();
     append(&mut store, 1);
     drop(store);
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("reopened");
-    assert_eq!(store.tree_size().expect("size"), 1);
-    assert_eq!(
-        store.legacy_anchor_tree_bound(),
-        Some(3),
-        "the tree the reset emptied"
-    );
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert_eq!(store.tree_size().unwrap(), 1);
+    assert_eq!(store.legacy_anchor_tree_bound(), Some(3));
     append(&mut store, 4);
     drop(store);
-    let store = FileBackedShieldedStore::open_path(&path, 100).expect("reopened again");
-    assert_eq!(
-        store.legacy_anchor_tree_bound(),
-        Some(5),
-        "the tree as reopened"
-    );
+    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert_eq!(store.legacy_anchor_tree_bound(), Some(5));
     let _ = std::fs::remove_file(&path);
 }
 
-/// A never-delivered spend's saved record and its journal records are
-/// retired by one durable write: after it, a reopened store holds
-/// neither. A write that fails part way, here at the journal's delete,
-/// removes neither, and one whose re-broadcast was claimed is refused and
-/// keeps both; so after any reopen, the transition the redrive pass could
-/// broadcast and the journal record that holds its pair stay together.
 #[test]
 fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
     let payment = PrivateContactPayment {
@@ -1469,8 +1219,8 @@ fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
             identity_user_abandoned: false,
             anchor_height: None,
         };
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
-        store.mark_pending(id, &[0x33; 32]).expect("reserved");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        store.mark_pending(id, &[0x33; 32]).unwrap();
         store
             .arm_private_contact_payment(
                 id,
@@ -1480,23 +1230,23 @@ fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
                 0,
                 None,
             )
-            .expect("armed");
+            .unwrap();
         match case {
             "write fails" => store
                 .pending_conn
                 .lock()
-                .expect("pending_conn mutex")
+                .unwrap()
                 .execute_batch(
                     "CREATE TRIGGER reject_journal_delete BEFORE DELETE ON \
                      shielded_private_payment_journal BEGIN SELECT RAISE(FAIL, \
                      'injected delete failure'); END;",
                 )
-                .expect("trigger"),
+                .unwrap(),
             "re-broadcast claimed" => {
                 assert_eq!(
                     store
                         .bump_redrive_attempts(id, &redrive.activity_id)
-                        .expect("claimed"),
+                        .unwrap(),
                     1
                 );
             }
@@ -1504,33 +1254,27 @@ fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
         }
         let retired = store.retire_undelivered_spend(id, &redrive.activity_id, &[commitment]);
         match case {
-            "retired" => assert!(retired.expect("retired"), "{case}"),
+            "retired" => assert!(retired.unwrap(), "{case}"),
             "write fails" => assert!(retired.is_err(), "{case}: {retired:?}"),
-            _ => assert!(!retired.expect("refused"), "{case}"),
+            _ => assert!(!retired.unwrap(), "{case}"),
         }
         let kept = case != "retired";
         let both = |store: &FileBackedShieldedStore| {
             (
-                store.pending_redrives(id).expect("records").len(),
-                store
-                    .private_payment_journal(wallet_id)
-                    .expect("journal")
-                    .len(),
+                store.pending_redrives(id).unwrap().len(),
+                store.private_payment_journal(wallet_id).unwrap().len(),
             )
         };
         let expected = if kept { (1, 1) } else { (0, 0) };
         assert_eq!(both(&store), expected, "{case}: in memory");
         drop(store);
-        let reopened = FileBackedShieldedStore::open_path(&path, 100).expect("reopened");
+        let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         assert_eq!(both(&reopened), expected, "{case}: reopened");
         drop(reopened);
         let _ = std::fs::remove_file(&path);
     }
 }
 
-/// A journal record that does not read back stays, and fails reading
-/// its wallet's journal, or every wallet's when its wallet does not read
-/// either; the store still opens.
 #[test]
 fn should_fail_reading_a_journal_whose_record_does_not_read() {
     for (damage, other_wallet_reads) in [
@@ -1556,7 +1300,7 @@ fn should_fail_reading_a_journal_whose_record_does_not_read() {
             account_reference: 1,
         };
         {
-            let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+            let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
             store
                 .arm_private_contact_payment(
                     id,
@@ -1575,20 +1319,18 @@ fn should_fail_reading_a_journal_whose_record_does_not_read() {
                     0,
                     None,
                 )
-                .expect("armed");
+                .unwrap();
             store
                 .pending_conn
                 .lock()
-                .expect("pending_conn mutex")
+                .unwrap()
                 .execute(damage, [])
-                .expect("damaged");
+                .unwrap();
         }
-        let store = FileBackedShieldedStore::open_path(&path, 100).expect("still opens");
-        assert!(
-            matches!(
-                store.private_payment_journal(wallet_id),
-                Err(FileShieldedStoreError::RecoveryCorrupted { .. })
-            ),
+        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        std::assert_matches!(
+            store.private_payment_journal(wallet_id),
+            Err(FileShieldedStoreError::RecoveryCorrupted { .. }),
             "{damage}"
         );
         assert_eq!(
@@ -1599,29 +1341,25 @@ fn should_fail_reading_a_journal_whose_record_does_not_read() {
         let rows: i64 = store
             .pending_conn
             .lock()
-            .expect("pending_conn mutex")
+            .unwrap()
             .query_row(
                 "SELECT count(*) FROM shielded_private_payment_journal",
                 [],
                 |row| row.get(0),
             )
-            .expect("count");
+            .unwrap();
         assert_eq!(rows, 1, "{damage}: the record stays");
         let _ = std::fs::remove_file(&path);
     }
 }
 
-/// A private document create (type 29) is a note spend: a recovery row
-/// for one with damaged metadata is retained and skipped, its wallet
-/// flagged so its legacy payments do not restore, and the shared store
-/// still opens for every wallet.
 #[test]
 fn should_retain_and_skip_a_damaged_private_document_payment_row() {
     let path = temp_tree_path("damaged_private_document_row");
     let wallet_id = [0x7A; 32];
     let id = SubwalletId::new(wallet_id, 0);
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         store
             .arm_redrive(
                 id,
@@ -1636,37 +1374,30 @@ fn should_retain_and_skip_a_damaged_private_document_payment_row() {
                     anchor_height: None,
                 },
             )
-            .expect("armed");
+            .unwrap();
         store
             .pending_conn
             .lock()
-            .expect("pending_conn mutex")
+            .unwrap()
             .execute("UPDATE shielded_pending_spends SET anchor = x'01'", [])
-            .expect("damaged");
+            .unwrap();
     }
-    let store = FileBackedShieldedStore::open_path(&path, 100).expect("still opens");
-    assert!(store.pending_redrives(id).expect("records").is_empty());
-    assert!(matches!(
+    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    assert!(store.pending_redrives(id).unwrap().is_empty());
+    std::assert_matches!(
         store.private_contact_redrives_for_wallet(wallet_id),
         Err(FileShieldedStoreError::RecoveryCorrupted { .. })
-    ));
+    );
     assert!(store
         .private_contact_redrives_for_wallet([0x7B; 32])
         .is_ok());
     let _ = std::fs::remove_file(&path);
 }
 
-/// Every method that can change what `local_account_balance` returns
-/// raises the balance change signal: notes saved, spent marks, pending
-/// reservations taken and cleared in each of their forms, saved spend
-/// records (which carry reservations), the scan watermark and the
-/// balance provenance, and every purge. The signal is raised by the
-/// per-subwallet map itself on any mutable access, so a method added
-/// later that changes that state raises it too.
 #[test]
 fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     let path = temp_tree_path("balance_signal");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).expect("open");
+    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     let mut changes = store.balance_change_signal().subscribe();
     changes.borrow_and_update();
     let id = SubwalletId::new([0x31; 32], 0);
@@ -1691,67 +1422,59 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     };
     let mut assert_raised = |name: &str| {
         assert!(
-            changes.has_changed().expect("signal open"),
+            changes.has_changed().unwrap(),
             "{name} must raise the balance change signal"
         );
         changes.borrow_and_update();
     };
 
-    store.save_note(id, &note(1, 100)).expect("save");
+    store.save_note(id, &note(1, 100)).unwrap();
     assert_raised("save_note");
-    store.mark_pending(id, &[1; 32]).expect("mark pending");
+    store.mark_pending(id, &[1; 32]).unwrap();
     assert_raised("mark_pending");
-    store.clear_pending(id, &[1; 32]).expect("clear pending");
+    store.clear_pending(id, &[1; 32]).unwrap();
     assert_raised("clear_pending");
-    store
-        .mark_pending_by(id, &[1; 32], 9)
-        .expect("mark pending by");
+    store.mark_pending_by(id, &[1; 32], 9).unwrap();
     assert_raised("mark_pending_by");
     store
         .set_pending_spend(id, &[1; 32], [2; 32], [3; 32], None)
-        .expect("set pending spend");
+        .unwrap();
     assert_raised("set_pending_spend");
-    store
-        .note_anchor_recorded(id, &[2; 32], 5)
-        .expect("note anchor recorded");
+    store.note_anchor_recorded(id, &[2; 32], 5).unwrap();
     assert_raised("note_anchor_recorded");
-    store
-        .clear_pending_reserved_by(id, &[1; 32], 9)
-        .expect("clear pending reserved by");
+    store.clear_pending_reserved_by(id, &[1; 32], 9).unwrap();
     assert_raised("clear_pending_reserved_by");
-    store.arm_redrive(id, redrive(4, 1)).expect("arm");
+    store.arm_redrive(id, redrive(4, 1)).unwrap();
     assert_raised("arm_redrive");
-    store.bump_redrive_attempts(id, &[4; 32]).expect("bump");
+    store.bump_redrive_attempts(id, &[4; 32]).unwrap();
     assert_raised("bump_redrive_attempts");
-    store.clear_redrive(id, &[4; 32]).expect("clear redrive");
+    store.clear_redrive(id, &[4; 32]).unwrap();
     assert_raised("clear_redrive");
-    store.arm_redrive(id, redrive(5, 1)).expect("arm again");
+    store.arm_redrive(id, redrive(5, 1)).unwrap();
     assert_raised("arm_redrive");
-    assert!(store
-        .retire_undelivered_spend(id, &[5; 32], &[])
-        .expect("retire"));
+    assert!(store.retire_undelivered_spend(id, &[5; 32], &[]).unwrap());
     assert_raised("retire_undelivered_spend");
-    store.mark_spent(id, &[1; 32]).expect("mark spent");
+    store.mark_spent(id, &[1; 32]).unwrap();
     assert_raised("mark_spent");
-    store.set_last_synced_note_index(id, 7).expect("watermark");
+    store.set_last_synced_note_index(id, 7).unwrap();
     assert_raised("set_last_synced_note_index");
     store.restore_balance_metadata(id, 9, true, false);
     assert_raised("restore_balance_metadata");
-    store.purge_subwallet(id).expect("purge subwallet");
+    store.purge_subwallet(id).unwrap();
     assert_raised("purge_subwallet");
-    store.save_note(id, &note(2, 50)).expect("save");
+    store.save_note(id, &note(2, 50)).unwrap();
     assert_raised("save_note");
-    store.purge_wallet(id.wallet_id).expect("purge wallet");
+    store.purge_wallet(id.wallet_id).unwrap();
     assert_raised("purge_wallet");
-    store.save_note(id, &note(3, 50)).expect("save");
+    store.save_note(id, &note(3, 50)).unwrap();
     assert_raised("save_note");
-    store.purge_all_subwallets().expect("purge all");
+    store.purge_all_subwallets().unwrap();
     assert_raised("purge_all_subwallets");
 
     // Reads leave it alone.
-    let _ = store.local_account_balance(id).expect("balance");
-    let _ = store.get_unspent_notes(id).expect("notes");
-    assert!(!changes.has_changed().expect("signal open"));
+    let _ = store.local_account_balance(id).unwrap();
+    let _ = store.get_unspent_notes(id).unwrap();
+    assert!(!changes.has_changed().unwrap());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }

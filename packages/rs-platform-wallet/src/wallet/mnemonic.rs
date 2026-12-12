@@ -120,10 +120,10 @@ mod tests {
             wallet_id_for_mnemonic(ENGLISH, Network::Mainnet).unwrap(),
             wallet_id_for_mnemonic(ENGLISH, Network::Testnet).unwrap()
         );
-        assert!(matches!(
+        std::assert_matches!(
             wallet_id_for_mnemonic(GIBBERISH, Network::Mainnet),
             Err(PlatformWalletError::InvalidParameter(_))
-        ));
+        );
     }
 
     #[test]
@@ -152,9 +152,9 @@ mod tests {
                 expected
             );
         }
-        assert!(matches!(
+        std::assert_matches!(
             first_receive_address_for_mnemonic(GIBBERISH, Network::Mainnet),
             Err(PlatformWalletError::InvalidParameter(_))
-        ));
+        );
     }
 }

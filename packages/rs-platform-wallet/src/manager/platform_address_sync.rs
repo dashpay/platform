@@ -220,9 +220,6 @@ impl PlatformAddressSyncManager {
         summary
     }
 
-    /// Test-only: claim the `is_syncing` slot and never release it,
-    /// standing in for a pass wedged in a network / persister await.
-    /// Returns `false` if the slot was already taken.
     #[cfg(test)]
     pub(crate) fn wedge_sync_slot_for_test(&self) -> bool {
         self.control

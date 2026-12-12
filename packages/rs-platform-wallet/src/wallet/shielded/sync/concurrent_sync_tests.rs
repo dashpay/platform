@@ -97,18 +97,14 @@ async fn assert_concurrent_sync_matches_sequential(initial_size: u8) {
     assert!(futures::poll!(second.as_mut()).is_pending());
     drop(guard);
     let (first, second) = tokio::join!(first, second);
-    first.expect("first concurrent sync");
-    second.expect("second concurrent sync");
+    first.unwrap();
+    second.unwrap();
 
     {
         let expected = sequential.read().await;
         let actual = concurrent.read().await;
         assert_eq!(expected.tree_size().unwrap(), 4);
-        assert_eq!(
-            actual.tree_size().unwrap(),
-            expected.tree_size().unwrap(),
-            "concurrent syncs must append each commitment position only once"
-        );
+        assert_eq!(actual.tree_size().unwrap(), expected.tree_size().unwrap());
         for (id, _) in &subwallets {
             assert_eq!(expected.last_synced_note_index(*id).unwrap(), 4);
             assert_eq!(

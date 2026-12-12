@@ -33,7 +33,6 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel
 use dpp::prelude::Identifier;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::ExtendedPrivKey;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
 
 use super::super::identity_handle::{derive_identity_auth_key_hash_from_master, MASTER_KEY_INDEX};
@@ -112,15 +111,7 @@ async fn wallet_on(sdk: dash_sdk::Sdk) -> Arc<PlatformWallet> {
         Arc::new(NoPlatformPersistence),
         Arc::new(Events),
     );
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &SEED,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &SEED).await;
     let mut wm = manager.wallet_manager.write().await;
     wm.get_wallet_info_mut(&wallet.wallet_id())
         .unwrap()
@@ -219,7 +210,7 @@ enum Fetch {
 
 /// A mock SDK whose one node answers `fetch` with `answer`.
 async fn sdk_answering(fetch: Fetch, answer: Identity) -> dash_sdk::Sdk {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     match fetch {
         Fetch::Load => {
             sdk.mock()
@@ -255,10 +246,6 @@ async fn run_fetch(wallet: &IdentityWallet, fetch: Fetch) {
     }
 }
 
-/// A load or refresh answered by a node one block behind an update (the
-/// identity at revision 1, after the update landed at 2) keeps the cache at
-/// the update: its revision, the disable, the added key and the balance the
-/// update left, so the next update carries the revision Drive takes.
 #[tokio::test]
 async fn should_keep_a_landed_update_when_a_lagging_fetch_answers_older() {
     for fetch in [Fetch::Load, Fetch::Refresh] {
@@ -288,11 +275,6 @@ async fn should_keep_a_landed_update_when_a_lagging_fetch_answers_older() {
     }
 }
 
-/// The identity is at revision 2 (key 1 disabled), and an update at 3
-/// disables key 1 again, which only moves its `disabled_at`. Two loads or
-/// refreshes in a row answered by a node still at revision 2 keep the cache
-/// at the update: an older answer never rewrites a disable the cache holds,
-/// so the second one finds nothing the first one changed.
 #[tokio::test]
 async fn should_keep_a_second_disable_when_two_lagging_fetches_answer_older() {
     for fetch in [Fetch::Load, Fetch::Refresh] {
@@ -327,10 +309,6 @@ async fn should_keep_a_second_disable_when_two_lagging_fetches_answer_older() {
     }
 }
 
-/// A key-limits update raises key 3's budget 1_000 -> 5_000 and expiry
-/// T1 -> T2 (no revision is claimed); a load or refresh answered by a node
-/// one block behind, with the old limits at the same revision, keeps the
-/// raised ones, so the next top-up is computed from what the chain holds.
 #[tokio::test]
 async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
     const T1: u64 = 1_800_000_000_000;
@@ -377,12 +355,6 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
     }
 }
 
-/// The update read revision 1 from the cache (transition at 2); while it
-/// waits for its result, a load or refresh is answered by an up-to-date
-/// node, which already holds the update (revision 2); then the
-/// post-broadcast apply runs. The cache stays at the chain's revision, so
-/// the next update is not refused, and keeps the on-chain `disabled_at`
-/// rather than the local clock's.
 #[tokio::test]
 async fn should_not_put_the_cache_past_the_chain_when_a_fetch_lands_before_the_apply() {
     for fetch in [Fetch::Load, Fetch::Refresh] {

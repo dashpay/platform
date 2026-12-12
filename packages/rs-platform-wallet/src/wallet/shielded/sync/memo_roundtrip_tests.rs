@@ -123,7 +123,7 @@ fn make_own_ovk_wire_note(
     let value = NoteValue::from_raw(value_credits);
     let note = Note::from_parts(recipient, value, rho, rseed)
         .into_option()
-        .expect("valid note parts");
+        .unwrap();
     let cmx = ExtractedNoteCommitment::from(note.commitment());
 
     // A consistent value commitment point — the SAME `cv` feeds both the
@@ -149,7 +149,7 @@ fn make_own_ovk_wire_note(
     encrypted_note.extend_from_slice(&epk.0);
     encrypted_note.extend_from_slice(enc.as_ref());
     encrypted_note.extend_from_slice(&out);
-    assert_eq!(encrypted_note.len(), 216, "wire note must be 216 bytes");
+    assert_eq!(encrypted_note.len(), 216);
 
     ShieldedEncryptedNote {
         cmx: cmx.to_bytes().to_vec(),
@@ -159,9 +159,6 @@ fn make_own_ovk_wire_note(
     }
 }
 
-/// IVK side: a memo attached to a Type 15 Shield output is recovered,
-/// byte-for-byte and back to its text, by the full incoming-decryption
-/// primitive under the recipient's IVK.
 #[tokio::test]
 async fn shield_memo_round_trips_through_ivk_decryption() {
     let memo_bytes = ShieldedMemo::text(MEMO_TEXT)
@@ -225,30 +222,16 @@ async fn shield_memo_round_trips_through_ivk_decryption() {
         })
         .collect();
 
-    assert_eq!(
-        recovered.len(),
-        1,
-        "exactly one action (the real recipient output) must decrypt with its memo"
-    );
+    assert_eq!(recovered.len(), 1);
     let (value, memo) = recovered[0];
-    assert_eq!(
-        value, amount,
-        "decrypted note value must equal the shielded amount"
-    );
-    assert_eq!(
-        memo, memo_bytes,
-        "the recovered memo bytes must equal the bytes we encrypted"
-    );
+    assert_eq!(value, amount);
+    assert_eq!(memo, memo_bytes);
     assert_eq!(
         ShieldedMemo::from_bytes(&memo),
-        ShieldedMemo::Text(MEMO_TEXT.to_string()),
-        "the recovered memo must decode back to the original text"
+        ShieldedMemo::Text(MEMO_TEXT.to_string())
     );
 }
 
-/// OVK side: a memo attached to a note the wallet encrypted with its OWN
-/// OVK is recovered, byte-for-byte and back to its text, by the
-/// send-history recovery primitive under the sender's OVK.
 #[test]
 fn shield_memo_round_trips_through_ovk_recovery() {
     let memo_bytes = ShieldedMemo::text(MEMO_TEXT)
@@ -270,15 +253,11 @@ fn shield_memo_round_trips_through_ovk_recovery() {
     let (note, _recipient, recovered_memo) =
         try_recover_outgoing_note(&sender.outgoing_viewing_key, &wire)
             .expect("the wallet's own OVK must recover the note it sent");
-    assert_eq!(note.value().inner(), value, "recovered value mismatch");
-    assert_eq!(
-        recovered_memo, memo_bytes,
-        "the OVK-recovered memo bytes must equal the bytes we encrypted"
-    );
+    assert_eq!(note.value().inner(), value);
+    assert_eq!(recovered_memo, memo_bytes);
     assert_eq!(
         ShieldedMemo::from_bytes(&recovered_memo),
-        ShieldedMemo::Text(MEMO_TEXT.to_string()),
-        "the OVK-recovered memo must decode back to the original text"
+        ShieldedMemo::Text(MEMO_TEXT.to_string())
     );
 }
 

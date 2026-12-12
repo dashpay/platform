@@ -546,7 +546,6 @@ pub(super) fn watermark(
     .transpose()
 }
 
-/// Every note `id` holds in `token_id`'s pool, spent or not, by position.
 #[cfg(test)]
 pub(crate) fn notes(
     conn: &Connection,
@@ -1265,8 +1264,6 @@ pub(crate) fn spend_paths(
     Ok((paths, anchor))
 }
 
-/// Insert `note` as the scan would have, for tests that start from owned
-/// token notes.
 #[cfg(test)]
 pub(crate) fn insert_note_for_test(
     conn: &Connection,

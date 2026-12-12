@@ -2393,29 +2393,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await
     }
 
-    /// Restore, after a restart or a bind, the reservations of the private
-    /// contact request payments the shielded store's private payment journal
-    /// keeps for this wallet, `payments` being each record's (sender,
-    /// recipient, account reference, the entry's commitment), and release the
-    /// holds a load set on the wallet's identities, all under one wallet
-    /// lock: an identity added in between is either restored and released or
-    /// neither. Nothing is opened, so no keys are needed.
-    ///
-    /// A payment whose request the sender's tracked request to that recipient
-    /// records or supersedes is resolved and left alone, as
-    /// [`Self::restore_pending_private_contact_requests`] leaves it. One
-    /// whose sender the wallet does not manage holds its pair for the sends
-    /// of an identity added later, until its record is discharged
-    /// (`WalletPersister::private_pair_journaled`).
-    ///
-    /// An identity loaded marking a private payment that may be unresolved
-    /// is released when the journal is authoritative (`journal_authoritative`:
-    /// open before this bind, so it keeps every payment the wallet made since)
-    /// or holds a restored reservation now. Otherwise the journal cannot
-    /// account for its payment, the store being new or replaced: it stays
-    /// held, and the restoration fails with
-    /// [`PlatformWalletError::ShieldedRecoveryCorrupted`]. Returns the
-    /// (sender, recipient) pairs restored.
     #[cfg(all(test, feature = "shielded"))]
     pub(crate) async fn restore_private_payments(
         &self,
@@ -2471,13 +2448,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(!reserved.restored.is_empty())
     }
 
-    /// Whether a request from `sender` to `recipient` among `entries`, paid
-    /// for before a restart and unconfirmed, may still execute, neither it nor
-    /// a later request being recorded (a rotation over the tracked request
-    /// counts): then the recipient stays reserved for that entry instead of
-    /// the one about to be paid, which must not be. The other entries are
-    /// restored as [`Self::restore_pending_private_contact_requests`] restores
-    /// them.
     #[cfg(test)]
     pub(crate) async fn hold_for_restored_private_contact_request<C>(
         &self,

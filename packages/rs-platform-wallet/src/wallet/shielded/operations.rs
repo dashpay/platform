@@ -1505,31 +1505,22 @@ mod identity_nonce_proves_unused_tests {
         1u64 << (position - 1 + IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES)
     }
 
-    /// Above the tip: never merged. At the tip: merged.
     #[test]
     fn tip_comparisons() {
-        assert!(
-            identity_nonce_proves_unused(0, 1),
-            "fresh identity, nonce 1 unused"
-        );
+        assert!(identity_nonce_proves_unused(0, 1));
         assert!(identity_nonce_proves_unused(5, 6));
         assert!(!identity_nonce_proves_unused(5, 5));
     }
 
-    /// Below the tip within the window: unused only when its missing bit is set.
     #[test]
     fn window_below_tip_reads_the_missing_mask() {
         let tip = 10u64;
         // nonce 8 is two below the tip: position 2.
-        assert!(!identity_nonce_proves_unused(tip, 8), "no mask: merged");
+        assert!(!identity_nonce_proves_unused(tip, 8));
         assert!(identity_nonce_proves_unused(tip | missing_bit(2), 8));
-        assert!(
-            !identity_nonce_proves_unused(tip | missing_bit(3), 8),
-            "a different position's bit must not count"
-        );
+        assert!(!identity_nonce_proves_unused(tip | missing_bit(3), 8));
     }
 
-    /// Older than the window: cannot be told apart from merged, so possibly used.
     #[test]
     fn older_than_window_is_possibly_used() {
         let tip = 100u64;
@@ -1565,46 +1556,35 @@ mod shield_from_identity_build_error_tests {
     use super::*;
     use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
 
-    /// A key-unavailable signer completion keeps its structured shape so the
-    /// FFI can restore code 31; the marker must sit at position 0.
     #[test]
     fn preserves_signer_key_unavailable_completion() {
         let error = ProtocolError::Generic(format!(
             "{SIGNER_KEY_UNAVAILABLE_PREFIX}transfer key not in keychain"
         ));
         let mapped = map_shield_from_identity_build_error(error);
-        assert!(
-            matches!(
+        std::assert_matches!(
                 &mapped,
                 PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(s)))
-                    if s.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
-            ),
-            "expected the signer completion preserved under Sdk, got {mapped:?}"
-        );
+                    if s.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX),
+            "expected the signer completion preserved under Sdk, got {mapped:?}");
     }
 
-    /// Any other builder failure is a build error carrying the protocol
-    /// error's own rendering (the SDK wrapper's "Protocol error:" prefix is
-    /// not added), including a generic error that merely mentions the marker
-    /// mid-string.
     #[test]
     fn stringifies_other_builder_failures() {
         let mapped = map_shield_from_identity_build_error(ProtocolError::Generic(
             "amount must be > 0".to_string(),
         ));
-        assert!(
-            matches!(
+        std::assert_matches!(
                 &mapped,
-                PlatformWalletError::ShieldedBuildError(s) if s == "Generic Error: amount must be > 0"
-            ),
-            "got {mapped:?}"
-        );
+                PlatformWalletError::ShieldedBuildError(s) if s == "Generic Error: amount must be > 0",
+            "got {mapped:?}");
 
         let mid_string = map_shield_from_identity_build_error(ProtocolError::Generic(format!(
             "signer failed: {SIGNER_KEY_UNAVAILABLE_PREFIX}not at position 0"
         )));
-        assert!(
-            matches!(mid_string, PlatformWalletError::ShieldedBuildError(_)),
+        std::assert_matches!(
+            mid_string,
+            PlatformWalletError::ShieldedBuildError(_),
             "a mid-string marker must not be promoted, got {mid_string:?}"
         );
     }
@@ -2096,10 +2076,6 @@ async fn settle_token_purchase<S: ShieldedStore>(
     }
 }
 
-/// A token purchase from `notes` whose broadcast and result wait end as
-/// `outcome`, reserved, recorded pending, saved and settled as
-/// [`token_purchase_from_pool`] does from its record on: for tests that drive
-/// a settlement without a network or a prover.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 async fn purchase_token_with_outcome<S: ShieldedStore>(
@@ -3354,10 +3330,6 @@ pub(crate) enum TestBroadcastOutcome {
     Unconfirmed,
 }
 
-/// A private document payment from `notes` whose broadcast ends as `outcome`,
-/// saved and settled as the private flow does
-/// ([`submit_private_document_payment`]): for tests outside this module that
-/// drive a settlement through a contact request's pair.
 #[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
@@ -5931,11 +5903,10 @@ mod shield_input_fetch_error_tests {
         ));
 
         let mapped = map_shield_input_fetch_error(&sdk_error);
-        assert!(matches!(
+        std::assert_matches!(
             &mapped,
             PlatformWalletError::PlatformShieldCapacityExceeded { available, required }
-                if *available == 3_623_849_220 && *required == 3_623_849_221
-        ));
+                if *available == 3_623_849_220 && *required == 3_623_849_221);
         assert_eq!(
             mapped.to_string(),
             "Platform shield capacity exceeded: available 3623849220, required 3623849221"
@@ -5961,14 +5932,10 @@ mod reserve_shield_fee_tests {
         inputs.insert(addr(1), 1_000_000u64);
 
         let fee = 123_097_600u64;
-        let out = reserve_shield_fee_on_input_0(inputs, fee).expect("non-empty inputs");
+        let out = reserve_shield_fee_on_input_0(inputs, fee).unwrap();
 
         assert_eq!(out.get(&addr(1)), Some(&(1_000_000 + fee)));
-        assert_eq!(
-            out.get(&addr(2)),
-            Some(&5_000_000),
-            "other inputs untouched"
-        );
+        assert_eq!(out.get(&addr(2)), Some(&5_000_000));
         // Σ claims grew by exactly `fee`, satisfying `Σ inputs >= amount + F`.
         assert_eq!(out.values().sum::<u64>(), 6_000_000 + fee);
     }
@@ -5988,35 +5955,24 @@ mod reserve_shield_fee_tests {
             .checked_add(1)
             .expect("latest shield fee plus one credit must fit");
 
-        assert!(
-            smallest_fee_inclusive_claim >= min_input_amount,
-            "adding the fee must lift even input 0's smallest positive base claim above the protocol minimum"
-        );
-        assert!(
-            reserve >= shield_fee,
-            "the retained input-0 headroom must cover the versioned shield fee"
-        );
-        assert!(
-            reserve <= shield_fee.saturating_mul(4),
-            "the reserve must stay a small multiple of the versioned fee — an oversized \
-             reserve silently understates preflight capacity and strands the excess \
-             below the input-0 viability threshold after a Max shield"
-        );
+        assert!(smallest_fee_inclusive_claim >= min_input_amount);
+        assert!(reserve >= shield_fee);
+        assert!(reserve <= shield_fee.saturating_mul(4));
     }
 
     #[test]
     fn errors_on_empty_inputs() {
         let inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
-        let err = reserve_shield_fee_on_input_0(inputs, 1).expect_err("empty must reject");
-        assert!(matches!(err, PlatformWalletError::ShieldedBuildError(_)));
+        let err = reserve_shield_fee_on_input_0(inputs, 1).unwrap_err();
+        std::assert_matches!(err, PlatformWalletError::ShieldedBuildError(_));
     }
 
     #[test]
     fn errors_on_claim_plus_fee_overflow() {
         let mut inputs = BTreeMap::new();
         inputs.insert(addr(1), u64::MAX);
-        let err = reserve_shield_fee_on_input_0(inputs, 1).expect_err("overflow must reject");
-        assert!(matches!(err, PlatformWalletError::ShieldedBuildError(_)));
+        let err = reserve_shield_fee_on_input_0(inputs, 1).unwrap_err();
+        std::assert_matches!(err, PlatformWalletError::ShieldedBuildError(_));
     }
 }
 

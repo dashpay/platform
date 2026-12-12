@@ -32,7 +32,7 @@ fn folded_buckets(rows: &[AccountBalanceRow]) -> (u64, u64, u64, u64) {
 async fn manager_over_funded_fixture(
     funded: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
 ) -> Arc<PlatformWalletManager<NoopPersister>> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -58,21 +58,9 @@ async fn account_buckets(
         folded_buckets(&manager.account_balances_blocking(&wallet_id))
     })
     .await
-    .expect("blocking accessor task")
+    .unwrap()
 }
 
-/// The per-account figure the explorer/FFI reads must come from the
-/// LIVE UTXO set, not the cached `balance` field: a self-authored
-/// asset-lock spend can leave the cache stale long after selection —
-/// which reads the UTXO set — has moved on.
-///
-/// Driven through `account_balances_blocking`, the accessor production
-/// actually calls, and in three steps because "reports the live truth"
-/// is more than "reports zero": it must first REPRODUCE a freshly
-/// updated non-empty balance bucket for bucket (an implementation
-/// returning `WalletCoreBalance::default()` passes an empty-set-only
-/// test), then track a live re-classification the cache has not seen,
-/// then track removal.
 #[tokio::test]
 async fn account_balances_blocking_ignores_the_stale_cache() {
     let (funded, wallet_id, _balance, _signer) =
@@ -88,18 +76,18 @@ async fn account_balances_blocking_ignores_the_stale_cache() {
     //    they disagree here, every later assertion is meaningless.
     let cached = {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         let height = info.core_wallet.metadata.last_processed_height;
         let account = info
             .core_wallet
             .accounts
             .standard_bip44_accounts
             .get_mut(&0)
-            .expect("bip44 account 0");
+            .unwrap();
         account.update_balance(height);
         account.balance
     };
-    assert_eq!(cached.total(), 10_000_000, "fixture must be funded");
+    assert_eq!(cached.total(), 10_000_000);
     assert_eq!(
         account_buckets(&manager, wallet_id).await,
         (
@@ -107,8 +95,7 @@ async fn account_balances_blocking_ignores_the_stale_cache() {
             cached.unconfirmed(),
             cached.immature(),
             cached.locked()
-        ),
-        "the accessor must reproduce a freshly updated non-empty balance, bucket for bucket"
+        )
     );
 
     // 2. Re-classify one UTXO WITHOUT refreshing the cache. The
@@ -116,20 +103,17 @@ async fn account_balances_blocking_ignores_the_stale_cache() {
     //    read of the cached `balance` field cannot.
     let locked_value = {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         let account = info
             .core_wallet
             .accounts
             .standard_bip44_accounts
             .get_mut(&0)
-            .expect("bip44 account 0");
-        let first = *account.utxos.keys().next().expect("funded utxo");
-        let utxo = account.utxos.get_mut(&first).expect("funded utxo");
+            .unwrap();
+        let first = *account.utxos.keys().next().unwrap();
+        let utxo = account.utxos.get_mut(&first).unwrap();
         utxo.is_locked = true;
-        assert_eq!(
-            account.balance, cached,
-            "precondition: the cache must still hold the pre-lock figure"
-        );
+        assert_eq!(account.balance, cached);
         utxo.txout.value
     };
     assert_eq!(
@@ -139,40 +123,26 @@ async fn account_balances_blocking_ignores_the_stale_cache() {
             cached.unconfirmed(),
             cached.immature(),
             locked_value
-        ),
-        "the accessor must see the live lock: value out of confirmed, into locked"
+        )
     );
 
     // 3. Remove every UTXO — the shape an unprocessed self-spend
     //    (the asset-lock drain) leaves behind.
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         let account = info
             .core_wallet
             .accounts
             .standard_bip44_accounts
             .get_mut(&0)
-            .expect("bip44 account 0");
+            .unwrap();
         account.utxos.clear();
-        assert_eq!(
-            account.balance.total(),
-            cached.total(),
-            "precondition: the cache must still hold the stale figure"
-        );
+        assert_eq!(account.balance.total(), cached.total());
     }
-    assert_eq!(
-        account_buckets(&manager, wallet_id).await,
-        (0, 0, 0, 0),
-        "the accessor must see the live (empty) UTXO set"
-    );
+    assert_eq!(account_buckets(&manager, wallet_id).await, (0, 0, 0, 0));
 }
 
-/// A wallet that paid a contact holds a watch-only `DashpayExternalAccount`
-/// whose UTXO set carries that payment: the address derives from the
-/// contact's xpub, so the coin is the contact's. Hosts sum the rows into
-/// the wallet's Core balance, so that row must report zero, while a
-/// `DashpayReceivingFunds` account (this wallet's own xpub) still counts.
 #[tokio::test]
 async fn should_leave_a_contacts_watch_only_account_out_of_the_account_balances() {
     use dashcore::{BlockHash, Transaction};
@@ -203,10 +173,9 @@ async fn should_leave_a_contacts_watch_only_account_out_of_the_account_balances(
     // reports), read after the payment lands.
     let wallet_balance = {
         let mut wm = funded.write().await;
-        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).expect("wallet");
+        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
         let contact_xpub = ExtendedPubKey::from_priv(
-            &ExtendedPrivKey::new_master(key_wallet::Network::Testnet, &[7u8; 64])
-                .expect("contact master key"),
+            &ExtendedPrivKey::new_master(key_wallet::Network::Testnet, &[7u8; 64]).unwrap(),
         );
         let mut managed = ManagedCoreFundsAccount::from_account(&key_wallet::Account {
             parent_wallet_id: Some(wallet_id),
@@ -217,15 +186,15 @@ async fn should_leave_a_contacts_watch_only_account_out_of_the_account_balances(
         });
         let contact_address = managed
             .next_address_with_info(Some(&contact_xpub), true)
-            .expect("contact address")
+            .unwrap()
             .address;
         wallet
             .add_account(external_type, Some(contact_xpub))
-            .expect("add external account");
+            .unwrap();
         info.core_wallet
             .accounts
             .insert_funds_bearing_account(managed)
-            .expect("insert external account");
+            .unwrap();
 
         let payment = Transaction::dummy(&contact_address, 2..3, &[PAID_TO_CONTACT]);
         let context = TransactionContext::InChainLockedBlock(BlockInfo::new(
@@ -236,8 +205,7 @@ async fn should_leave_a_contacts_watch_only_account_out_of_the_account_balances(
         assert!(
             info.check_core_transaction(&payment, context, wallet, true, true)
                 .await
-                .is_relevant,
-            "the contact's chain must be monitored"
+                .is_relevant
         );
         let held: u64 = info
             .core_wallet
@@ -247,10 +215,7 @@ async fn should_leave_a_contacts_watch_only_account_out_of_the_account_balances(
             .flat_map(|account| account.utxos.values())
             .map(|utxo| utxo.txout.value)
             .sum();
-        assert_eq!(
-            held, PAID_TO_CONTACT,
-            "precondition: the external account's UTXO set holds the payment"
-        );
+        assert_eq!(held, PAID_TO_CONTACT);
         info.core_wallet.update_balance();
         info.core_wallet.balance().total()
     };
@@ -260,50 +225,27 @@ async fn should_leave_a_contacts_watch_only_account_out_of_the_account_balances(
         let manager = Arc::clone(&manager);
         tokio::task::spawn_blocking(move || manager.account_balances_blocking(&wallet_id))
             .await
-            .expect("blocking accessor task")
+            .unwrap()
     };
 
     let external = rows
         .iter()
         .find(|row| row.account_type == external_type)
         .expect("the external account keeps its row");
-    assert_eq!(
-        external.balance.total(),
-        0,
-        "a contact's coins are not this wallet's balance"
-    );
-    assert!(
-        external.keys_total > 0,
-        "the row still reports the account's keys"
-    );
+    assert_eq!(external.balance.total(), 0);
+    assert!(external.keys_total > 0);
 
     let receiving = rows
         .iter()
         .find(|row| row.account_type == receiving_type)
-        .expect("the receiving account has a row");
-    assert_eq!(
-        receiving.balance.total(),
-        RECEIVED_FROM_CONTACT,
-        "coins a contact sent to this wallet are this wallet's"
-    );
+        .unwrap();
+    assert_eq!(receiving.balance.total(), RECEIVED_FROM_CONTACT);
 
     let total: u64 = rows.iter().map(|row| row.balance.total()).sum();
-    assert_eq!(
-        total,
-        BIP44 + RECEIVED_FROM_CONTACT,
-        "the rows sum to the wallet's own coins"
-    );
-    assert_eq!(
-        total, wallet_balance,
-        "the rows sum to the wallet balance, which already leaves contacts' coins out"
-    );
+    assert_eq!(total, BIP44 + RECEIVED_FROM_CONTACT);
+    assert_eq!(total, wallet_balance);
 }
 
-/// Bucket-policy companion to
-/// [`account_balances_blocking_ignores_the_stale_cache`], asserted
-/// directly on the fold: `computed_core_balance` duplicates
-/// `ManagedCoreFundsAccount::update_balance`'s classification rules,
-/// and nothing in the type system keeps the two in step.
 #[tokio::test]
 async fn computed_core_balance_matches_update_balance_bucket_for_bucket() {
     let (wallet_manager, wallet_id, _balance, _signer) =
@@ -314,51 +256,31 @@ async fn computed_core_balance_matches_update_balance_bucket_for_bucket() {
         .await;
 
     let mut wm = wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet");
+    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
     let height = info.core_wallet.metadata.last_processed_height;
     let account = info
         .core_wallet
         .accounts
         .standard_bip44_accounts
         .get_mut(&0)
-        .expect("bip44 account 0");
+        .unwrap();
 
     account.update_balance(height);
     let funded = account.balance;
-    assert_eq!(funded.total(), 10_000_000, "fixture must be funded");
-    assert_eq!(
-        computed_core_balance(account, height),
-        funded,
-        "the fold must reproduce a freshly updated non-empty balance, bucket for bucket"
-    );
+    assert_eq!(funded.total(), 10_000_000);
+    assert_eq!(computed_core_balance(account, height), funded);
 
-    let first = *account.utxos.keys().next().expect("funded utxo");
+    let first = *account.utxos.keys().next().unwrap();
     let locked_value = {
-        let utxo = account.utxos.get_mut(&first).expect("funded utxo");
+        let utxo = account.utxos.get_mut(&first).unwrap();
         utxo.is_locked = true;
         utxo.txout.value
     };
     let live = computed_core_balance(account, height);
-    assert_eq!(
-        live.locked(),
-        locked_value,
-        "the locked UTXO must be bucketed as locked"
-    );
-    assert_eq!(
-        live.confirmed(),
-        funded.confirmed() - locked_value,
-        "and must have left the confirmed bucket"
-    );
-    assert_eq!(
-        live.total(),
-        funded.total(),
-        "locking moves value between buckets, it does not destroy it"
-    );
+    assert_eq!(live.locked(), locked_value);
+    assert_eq!(live.confirmed(), funded.confirmed() - locked_value);
+    assert_eq!(live.total(), funded.total());
 
     account.utxos.clear();
-    assert_eq!(
-        computed_core_balance(account, height).total(),
-        0,
-        "the fold must see the live (empty) UTXO set"
-    );
+    assert_eq!(computed_core_balance(account, height).total(), 0);
 }

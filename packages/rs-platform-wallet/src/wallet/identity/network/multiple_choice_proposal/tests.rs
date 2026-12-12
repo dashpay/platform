@@ -71,7 +71,7 @@ fn stored_proposal(owner_id: Identifier) -> Document {
         &input(),
         Bytes32::new([9; 32]),
     )
-    .expect("builds")
+    .unwrap()
     .document;
     document.set_created_at(Some(CREATED_AT));
     document.set_updated_at(Some(CREATED_AT));
@@ -104,7 +104,7 @@ async fn sdk_storing(proposal_id: Identifier, stored: Option<Document>) -> dash_
     sdk.mock()
         .expect_fetch(proposal_query(proposal_id), stored)
         .await
-        .expect("expects the proposal read");
+        .unwrap();
     sdk
 }
 
@@ -112,7 +112,7 @@ async fn sdk_storing(proposal_id: Identifier, stored: Option<Document>) -> dash_
 async fn times_read(sdk: &mut dash_sdk::Sdk, proposal_id: Identifier) -> usize {
     let request: GetDocumentsRequest =
         Query::<GetDocumentsRequest>::query(&proposal_query(proposal_id), &sdk.query_settings())
-            .expect("encodes");
+            .unwrap();
     sdk.mock().request_count(&request).await
 }
 
@@ -138,7 +138,7 @@ fn owners_first_key() -> IdentityPublicKey {
     )
     .public_keys()
     .get(&1)
-    .expect("the owner's first key")
+    .unwrap()
     .clone()
 }
 
@@ -151,7 +151,7 @@ fn should_move_the_proposal_read_to_its_next_revision_with_only_the_edited_field
         Some(read.clone()),
         &readdress(),
     )
-    .expect("edits");
+    .unwrap();
 
     assert_eq!(replacement.id(), read.id());
     assert_eq!(replacement.owner_id(), owner());
@@ -185,19 +185,11 @@ fn should_refuse_an_edit_that_changes_nothing() {
             url: Some(input().url),
         },
     )
-    .expect_err("changes nothing");
-    assert!(
-        matches!(error, PlatformWalletError::InvalidParameter(ref message)
-            if message.contains("changes nothing")),
-        "{error:?}"
-    );
+    .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+            if message.contains("changes nothing"));
 }
 
-/// The edit reads the proposal once, then puts exactly that document
-/// at the revision after the one read: the broadcast the put sends is
-/// the replace built from it, signed with the owner's first eligible
-/// key at the next identity contract nonce. The mock answers no
-/// broadcast, so the put fails after sending it.
 #[tokio::test]
 async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
     let read = stored_proposal(owner());
@@ -209,7 +201,7 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
             Some(IdentityContractNonceFetcher(STORED_NONCE)),
         )
         .await
-        .expect("expects the nonce read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
 
     let error = wallet
@@ -221,8 +213,8 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("the mock answers no broadcast");
-    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error:?}");
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(_));
     assert_eq!(times_read(&mut sdk, proposal_id).await, 1);
 
     // The proposal as the read returned it: the mock answers with the
@@ -231,8 +223,8 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
     let returned = sdk
         .fetch_multiple_choice_proposal(proposal_id)
         .await
-        .expect("reads")
-        .expect("the stored proposal");
+        .unwrap()
+        .unwrap();
     let contract = proposals_contract();
     let document_type = contract
         .document_type_for_name(MULTIPLE_CHOICE_PROPOSAL_DOCUMENT_TYPE_NAME)
@@ -259,10 +251,8 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
         None,
     )
     .await
-    .expect("the replace");
-    let broadcast = replace
-        .broadcast_request_for_state_transition()
-        .expect("serializes");
+    .unwrap();
+    let broadcast = replace.broadcast_request_for_state_transition().unwrap();
     assert!(
         sdk.mock().request_count(&broadcast).await > 0,
         "the put must broadcast the replace of the proposal as read, at revision {}",
@@ -285,12 +275,9 @@ async fn should_refuse_to_edit_a_proposal_that_does_not_exist() {
             &available(&[]),
         )
         .await
-        .expect_err("no such proposal");
-    assert!(
-        matches!(error, PlatformWalletError::DecisionProposalNotFound { proposal_id: id }
-            if id == proposal_id),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::DecisionProposalNotFound { proposal_id: id }
+            if id == proposal_id);
     assert_eq!(times_read(&mut sdk, proposal_id).await, 1);
 }
 
@@ -310,18 +297,11 @@ async fn should_refuse_to_edit_a_proposal_of_another_identity() {
             &available(&[]),
         )
         .await
-        .expect_err("another identity's proposal");
-    assert!(
-        matches!(error, PlatformWalletError::InvalidParameter(ref message)
-            if message.contains("belongs to identity")),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+            if message.contains("belongs to identity"));
 }
 
-/// The create builds the proposal through rs-sdk, then asks the signer
-/// for a key with the wallet manager lock released: a signer that holds
-/// no key keeps the structured key-unavailable failure, and an owner
-/// the wallet does not hold is refused.
 #[tokio::test]
 async fn should_create_only_for_an_owner_with_a_key_the_signer_holds() {
     let wallet =
@@ -332,28 +312,19 @@ async fn should_create_only_for_an_owner_with_a_key_the_signer_holds() {
         .identity()
         .create_multiple_choice_proposal_with_signer(&owner(), &input(), &signer)
         .await
-        .expect_err("no key available");
-    assert!(
-        matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
-            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
+            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 
     let stranger = Identifier::from([5; 32]);
     let error = wallet
         .identity()
         .create_multiple_choice_proposal_with_signer(&stranger, &input(), &available(&[1]))
         .await
-        .expect_err("not an identity of this wallet");
-    assert!(
-        matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
 }
 
-/// Entering a choice selects its key as a proposal create does: a
-/// signer that holds no key keeps the structured key-unavailable
-/// failure, and an owner the wallet does not hold is refused.
 #[tokio::test]
 async fn should_enter_a_choice_only_for_an_owner_with_a_key_the_signer_holds() {
     let wallet =
@@ -364,29 +335,19 @@ async fn should_enter_a_choice_only_for_an_owner_with_a_key_the_signer_holds() {
         .identity()
         .enter_choice_with_signer(&owner(), &choice_input(), &signer)
         .await
-        .expect_err("no key available");
-    assert!(
-        matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
-            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
+            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 
     let stranger = Identifier::from([5; 32]);
     let error = wallet
         .identity()
         .enter_choice_with_signer(&stranger, &choice_input(), &available(&[1]))
         .await
-        .expect_err("not an identity of this wallet");
-    assert!(
-        matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
 }
 
-/// The put of a choice counts the choices the vote already holds, to
-/// state the fund of the contest, before it reserves the identity
-/// contract nonce and broadcasts. The mock holds no choice yet and
-/// answers no broadcast, so the put fails after sending it.
 #[tokio::test]
 async fn should_read_the_contest_fund_before_putting_a_choice() {
     let proposal_id = choice_input().proposal_id;
@@ -397,33 +358,30 @@ async fn should_read_the_contest_fund_before_putting_a_choice() {
             Some(Contenders::default()),
         )
         .await
-        .expect("expects the contest read");
+        .unwrap();
     sdk.mock()
         .expect_fetch(
             (owner(), DECISION_PROPOSALS_CONTRACT_ID),
             Some(IdentityContractNonceFetcher(STORED_NONCE)),
         )
         .await
-        .expect("expects the nonce read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
 
     let error = wallet
         .identity()
         .enter_choice_with_signer(&owner(), &choice_input(), &FixedSignatureSigner)
         .await
-        .expect_err("the mock answers no broadcast");
+        .unwrap_err();
     // The put got as far as the broadcast, which the mock does not answer
-    assert!(
-        matches!(error, PlatformWalletError::Sdk(_))
-            && format!("{error:?}").contains("BroadcastStateTransitionRequest"),
-        "{error:?}"
-    );
+    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert!(format!("{error:?}").contains("BroadcastStateTransitionRequest"));
 
     let contest_read: GetContestedResourceVoteStateRequest =
         Query::<GetContestedResourceVoteStateRequest>::query(
             &contest_fund_query(proposal_id),
             &sdk.query_settings(),
         )
-        .expect("encodes");
+        .unwrap();
     assert_eq!(sdk.mock().request_count(&contest_read).await, 1);
 }

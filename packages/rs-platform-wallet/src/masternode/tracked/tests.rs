@@ -164,10 +164,6 @@ fn rejected_whole_set_write_restores_the_complete_registry() {
     assert_eq!(*registry.rows.read().unwrap(), initial);
 }
 
-/// Two refresh passes over one node, interleaved so the pass that
-/// learns nothing writes last. Its snapshot must not be the pre-read
-/// clone that predates what the other pass learned — in memory or in
-/// the persisted set.
 #[tokio::test]
 async fn interleaved_refresh_passes_keep_what_the_other_learned() {
     let hash = [7u8; 32];
@@ -198,8 +194,8 @@ async fn interleaved_refresh_passes_keep_what_the_other_learned() {
                 Network::Testnet,
                 &hash,
                 move |mut snapshot| async move {
-                    learning_tx.send(()).expect("the test awaits this");
-                    release_learner_rx.await.expect("the test releases this");
+                    learning_tx.send(()).unwrap();
+                    release_learner_rx.await.unwrap();
                     snapshot.registration = snapshot_full().registration;
                     (snapshot, RefreshOutcome::default())
                 },
@@ -223,7 +219,7 @@ async fn interleaved_refresh_passes_keep_what_the_other_learned() {
                 Network::Testnet,
                 &hash,
                 move |snapshot| async move {
-                    release_blind_rx.await.expect("the test releases this");
+                    release_blind_rx.await.unwrap();
                     (snapshot, RefreshOutcome::default())
                 },
             )
@@ -233,26 +229,14 @@ async fn interleaved_refresh_passes_keep_what_the_other_learned() {
     // Let it get as far as it can while the learner still holds the row.
     tokio::task::yield_now().await;
 
-    release_learner_tx.send(()).expect("the learner waits");
-    learner.await.expect("learner task").expect("learner pass");
-    release_blind_tx.send(()).expect("the blind pass waits");
-    blind.await.expect("blind task").expect("blind pass");
+    release_learner_tx.send(()).unwrap();
+    learner.await.unwrap().unwrap();
+    release_blind_tx.send(()).unwrap();
+    blind.await.unwrap().unwrap();
 
-    let live = registry
-        .rows
-        .read()
-        .unwrap()
-        .get(&hash)
-        .expect("still tracked")
-        .clone();
+    let live = registry.rows.read().unwrap().get(&hash).unwrap().clone();
     assert_eq!(live.snapshot.registration, snapshot_full().registration);
-    let persisted = persister
-        .writes
-        .lock()
-        .unwrap()
-        .last()
-        .cloned()
-        .expect("both passes persisted the set");
+    let persisted = persister.writes.lock().unwrap().last().cloned().unwrap();
     assert_eq!(persisted, vec![live]);
 }
 
@@ -289,8 +273,6 @@ async fn lookup_operator_identity(
     (found.map(|identity| identity.map(|i| i.id())), requested)
 }
 
-/// A node whose operator key Core re-encodes has no identity under the
-/// listed bytes; its identity lives under the legacy-scheme id.
 #[tokio::test]
 async fn operator_identity_lookup_falls_back_to_the_legacy_id_when_the_listed_one_is_missing() {
     let (listed, legacy) = operator_candidates();
@@ -300,8 +282,6 @@ async fn operator_identity_lookup_falls_back_to_the_legacy_id_when_the_listed_on
     assert_eq!(found, Ok(Some(legacy)));
 }
 
-/// An identity under the listed bytes is the current one: the legacy id
-/// is never requested, even when an identity exists there too.
 #[tokio::test]
 async fn operator_identity_lookup_stops_at_the_first_identity_found() {
     let (listed, _) = operator_candidates();
@@ -310,9 +290,6 @@ async fn operator_identity_lookup_stops_at_the_first_identity_found() {
     assert_eq!(found, Ok(Some(listed)));
 }
 
-/// A failed fetch of the listed id is reported, not papered over with
-/// the identity under the legacy id: that one may be stale while the
-/// current one was merely unreadable.
 #[tokio::test]
 async fn operator_identity_lookup_returns_a_fetch_error_without_trying_the_next_id() {
     let (listed, _) = operator_candidates();
@@ -427,9 +404,9 @@ fn numbering_is_per_type_in_order() {
     ];
     number_records(&mut records);
     assert_eq!(records[0].order_index, 0);
-    assert_eq!(records[0].type_index, 1, "Masternode 1");
-    assert_eq!(records[1].type_index, 1, "Evonode 1");
-    assert_eq!(records[2].type_index, 2, "Evonode 2");
+    assert_eq!(records[0].type_index, 1);
+    assert_eq!(records[1].type_index, 1);
+    assert_eq!(records[2].type_index, 2);
 }
 
 #[test]
@@ -438,7 +415,7 @@ fn registration_details_lift_from_a_proregtx() {
     let raw = "0300010001ca9a43051750da7c5f858008f2ff7732d15691e48eb7f845c791e5dca78bab58010000006b483045022100fe8fec0b3880bcac29614348887769b0b589908e3f5ec55a6cf478a6652e736502202f30430806a6690524e4dd599ba498e5ff100dea6a872ebb89c2fd651caa71ed012103d85b25d6886f0b3b8ce1eef63b720b518fad0b8e103eba4e85b6980bfdda2dfdffffffff018e37807e090000001976a9144ee1d4e5d61ac40a13b357ac6e368997079678c888ac00000000fd1201010000000000ca9a43051750da7c5f858008f2ff7732d15691e48eb7f845c791e5dca78bab580000000000000000000000000000ffff010205064e1f3dd03f9ec192b5f275a433bfc90f468ee1a3eb4c157b10706659e25eb362b5d902d809f9160b1688e201ee6e94b40f9b5062d7074683ef05a2d5efb7793c47059c878dfad38a30fafe61575db40f05ab0a08d55119b0aad300001976a9144fbc8fb6e11e253d77e5a9c987418e89cf4a63d288ac3477990b757387cb0406168c2720acf55f83603736a314a37d01b135b873a27b411fb37e49c1ff2b8057713939a5513e6e711a71cff2e517e6224df724ed750aef1b7f9ad9ec612b4a7250232e1e400da718a9501e1d9a5565526e4b1ff68c028763";
     let bytes = hex::decode(raw).unwrap();
     let tx: dashcore::Transaction = dashcore::consensus::encode::deserialize(&bytes).unwrap();
-    let details = registration_from_transaction(&tx, 4242).expect("ProRegTx lifts");
+    let details = registration_from_transaction(&tx, 4242).unwrap();
     assert_eq!(details.height, 4242);
     assert_eq!(details.service_address.as_deref(), Some("1.2.5.6:19999"));
     assert!(!details.is_evonode);
@@ -455,33 +432,25 @@ fn registration_details_lift_from_a_proregtx() {
     assert_eq!(registration_from_transaction(&plain, 1), None);
 }
 
-/// A tracked node's ProRegTx is fetched once and cached, so a version-3
-/// registration must be read right the first time: its payout from the
-/// payout list when it names one payout, none when it splits the reward
-/// (never an empty script), and its platform HTTP port from the extended
-/// address map.
 #[test]
 fn registration_details_lift_from_a_core_v24_proregtx() {
     use super::super::record::core_v24_vectors::*;
 
-    let one = registration_from_transaction(&decode(PRO_REG_TX_ONE_PAYOUT), 15_146)
-        .expect("ProRegTx lifts");
+    let one = registration_from_transaction(&decode(PRO_REG_TX_ONE_PAYOUT), 15_146).unwrap();
     assert_eq!(
         devnet_address(&one.payout_script),
         "yQohnoFhM5avKnzVzAX79xT8uCKviaPxj4"
     );
-    assert_eq!(one.service_address, None, "it announces no address");
+    assert_eq!(one.service_address, None);
     assert_eq!(one.platform_http_port, None);
 
-    let p2sh = registration_from_transaction(&decode(PRO_REG_TX_P2SH_PAYOUT), 15_166)
-        .expect("ProRegTx lifts");
+    let p2sh = registration_from_transaction(&decode(PRO_REG_TX_P2SH_PAYOUT), 15_166).unwrap();
     assert_eq!(
         devnet_address(&p2sh.payout_script),
         "8yyRcXHGCXypDWTCNZMHUYZJJEC87GqLfK"
     );
 
-    let split = registration_from_transaction(&decode(PRO_REG_TX_TWO_PAYOUTS), 15_153)
-        .expect("ProRegTx lifts");
+    let split = registration_from_transaction(&decode(PRO_REG_TX_TWO_PAYOUTS), 15_153).unwrap();
     assert!(split.payout_script.is_empty());
     let tracked = TrackedMasternode {
         pro_tx_hash: [0x31; 32],
@@ -495,8 +464,7 @@ fn registration_details_lift_from_a_core_v24_proregtx() {
     assert_eq!(tracked.record(None).payout_script, None);
     assert_eq!(tracked.key_reference().payout_key_hash, None);
 
-    let details =
-        registration_from_transaction(&evonode_registration(), 15_146).expect("ProRegTx lifts");
+    let details = registration_from_transaction(&evonode_registration(), 15_146).unwrap();
     assert!(details.is_evonode);
     assert_eq!(
         details.service_address.as_deref(),

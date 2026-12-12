@@ -85,7 +85,7 @@ impl PlatformWalletPersistence for BalancePersister {
 
 async fn fixture(balance: Option<u64>) -> (IdentityWallet, Identifier, Arc<BalancePersister>) {
     let id = Identifier::from([0xAA; 32]);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch::<IdentityBalance, Identifier>(id, balance)
         .await
@@ -170,9 +170,7 @@ async fn should_persist_a_real_zero_balance() {
 #[tokio::test]
 async fn should_preserve_balance_when_platform_has_no_balance() {
     let (iw, id, backend) = fixture(None).await;
-    assert!(
-        matches!(iw.refresh_identity_balance(&id).await, Err(PlatformWalletError::IdentityBalanceUnavailable(found)) if found == id)
-    );
+    std::assert_matches!(iw.refresh_identity_balance(&id).await, Err(PlatformWalletError::IdentityBalanceUnavailable(found)) if found == id);
     assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
     assert!(backend.committed.lock().unwrap().is_empty());
 }
@@ -181,8 +179,8 @@ async fn should_preserve_balance_when_platform_has_no_balance() {
 async fn should_reject_identity_outside_this_wallet_without_changing_balance() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
     let other = Identifier::from([0xBB; 32]);
-    assert!(matches!(iw.refresh_identity_balance(&other).await,
-        Err(PlatformWalletError::IdentityNotFound(found)) if found == other));
+    std::assert_matches!(iw.refresh_identity_balance(&other).await,
+        Err(PlatformWalletError::IdentityNotFound(found)) if found == other);
     assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
     assert!(backend.committed.lock().unwrap().is_empty());
 }
@@ -209,10 +207,10 @@ async fn should_not_overwrite_a_more_recent_balance_response() {
 async fn should_report_persistence_failure_instead_of_claiming_a_durable_refresh() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
     backend.fail_flush.store(true, Ordering::SeqCst);
-    assert!(matches!(
+    std::assert_matches!(
         iw.refresh_identity_balance(&id).await,
         Err(PlatformWalletError::Persistence(_))
-    ));
+    );
     assert!(backend.committed.lock().unwrap().is_empty());
     assert_eq!(backend.queued.lock().unwrap()[0].1.balance, AFTER_DPNS);
     assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
@@ -248,10 +246,10 @@ async fn should_keep_confirmed_transaction_balance_when_query_is_older_or_equal(
 async fn should_not_publish_balance_or_watermark_when_store_fails() {
     let (iw, id, backend) = fixture(Some(AFTER_DPNS)).await;
     backend.fail_store.store(true, Ordering::SeqCst);
-    assert!(matches!(
+    std::assert_matches!(
         iw.refresh_identity_balance(&id).await,
         Err(PlatformWalletError::PersisterStore(_))
-    ));
+    );
     assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
     assert!(iw
         .core
@@ -294,8 +292,8 @@ async fn should_reject_an_observed_identity_without_fetching_or_persisting() {
             .unwrap();
     }
     backend.queued.lock().unwrap().clear();
-    assert!(matches!(iw.refresh_identity_balance(&id).await,
-        Err(PlatformWalletError::IdentityNotFound(found)) if found == id));
+    std::assert_matches!(iw.refresh_identity_balance(&id).await,
+        Err(PlatformWalletError::IdentityNotFound(found)) if found == id);
     assert_eq!(local_balance(&iw, &id).await, OLD_BALANCE);
     assert!(backend.queued.lock().unwrap().is_empty());
     assert_eq!(backend.flush_count.load(Ordering::SeqCst), 0);
@@ -694,8 +692,8 @@ async fn should_return_the_retained_credit_balance_without_recreating_missing_id
         .await
         .unwrap();
     assert_eq!(confirmed, 500);
-    assert!(matches!(wallet.identity_snapshot(&missing).await,
-        Err(PlatformWalletError::IdentityNotFound(found)) if found == missing));
+    std::assert_matches!(wallet.identity_snapshot(&missing).await,
+        Err(PlatformWalletError::IdentityNotFound(found)) if found == missing);
 }
 
 #[tokio::test]
@@ -735,9 +733,6 @@ async fn should_not_overwrite_a_newer_balance_with_an_older_document_write_proof
     );
 }
 
-/// A profile create or update is a document write like any other: the
-/// owner's balance its proof carries is kept with the proof's block, next
-/// to the profile it cached.
 #[tokio::test]
 async fn should_keep_the_proven_owner_balance_of_a_profile_write() {
     let (iw, id, backend) = fixture(None).await;
@@ -766,10 +761,10 @@ async fn should_keep_the_proven_owner_balance_of_a_profile_write() {
     let wm = iw.core.wallet_manager.read().await;
     let cached = &wm
         .get_wallet_info(&iw.core.wallet_id)
-        .expect("the fixture wallet")
+        .unwrap()
         .identity_manager
         .identity(&id)
-        .expect("the fixture identity")
+        .unwrap()
         .dashpay()
         .profile;
     assert_eq!(cached.as_ref(), Some(&profile));

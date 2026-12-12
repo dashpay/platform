@@ -320,8 +320,6 @@ fn request_shielded_sync(sync: &Arc<ShieldedSyncManager>) {
 mod tests {
     use super::*;
 
-    /// An accepted purchase and an unconfirmed one may be on the network, so
-    /// each requests a sync; a refusal before anything was sent requests none.
     #[test]
     fn should_request_a_sync_only_for_a_purchase_that_may_be_on_the_network() {
         assert!(purchase_needs_shielded_sync(&Ok(
@@ -344,10 +342,7 @@ mod tests {
             },
             PlatformWalletError::WalletRemovedBeforeSend("00".to_string()),
         ] {
-            assert!(
-                !purchase_needs_shielded_sync(&Err(refused)),
-                "a refusal before sending needs no sync"
-            );
+            assert!(!purchase_needs_shielded_sync(&Err(refused)));
         }
     }
 }

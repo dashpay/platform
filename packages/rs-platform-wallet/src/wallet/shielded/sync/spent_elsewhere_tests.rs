@@ -53,13 +53,13 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
 
 fn open(path: &std::path::Path) -> Store {
     Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(path, 100).expect("open store"),
+        FileBackedShieldedStore::open_path(path, 100).unwrap(),
     ))
 }
 
 fn subwallet() -> (SubwalletId, AccountViewingKeys) {
     let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .expect("derive viewing keys")
+        .unwrap()
         .viewing_keys();
     (SubwalletId::new([0x11; 32], 0), views)
 }
@@ -195,11 +195,11 @@ fn restore_notes_and_row(
     for (position, input) in (100u64..).zip(inputs) {
         store
             .save_note(id, &unspent_note(*input, position))
-            .expect("save the note");
+            .unwrap();
     }
     store
         .save_activity(id, &pending_row(activity_id, inputs))
-        .expect("save the row");
+        .unwrap();
 }
 
 /// Leave the store as a spend of `inputs` that ended unconfirmed leaves it:
@@ -214,10 +214,10 @@ fn save_unconfirmed_spend(
 ) {
     restore_notes_and_row(store, id, activity_id, inputs);
     for input in inputs {
-        store.mark_pending(id, input).expect("reserve the note");
+        store.mark_pending(id, input).unwrap();
         store
             .set_pending_spend(id, input, ANCHOR, activity_id, Some(5))
-            .expect("link the reservation");
+            .unwrap();
     }
     store
         .arm_redrive(
@@ -226,14 +226,14 @@ fn save_unconfirmed_spend(
                 activity_id,
                 anchor: ANCHOR,
                 nullifiers: inputs.to_vec(),
-                st_bytes: transition.serialize_to_bytes().expect("serialize"),
+                st_bytes: transition.serialize_to_bytes().unwrap(),
                 attempts: 0,
                 identity_nonce_finalized: false,
                 identity_user_abandoned: false,
                 anchor_height: Some(5),
             },
         )
-        .expect("save the transition");
+        .unwrap();
 }
 
 async fn scan(store: &Store, stream: impl Stream<Item = BatchItem>) -> MultiSyncNotesResult {
@@ -248,8 +248,8 @@ async fn scan(store: &Store, stream: impl Stream<Item = BatchItem>) -> MultiSync
         ),
     )
     .await
-    .expect("the pass returns")
-    .expect("the pass succeeds")
+    .unwrap()
+    .unwrap()
     .finished()
 }
 
@@ -264,15 +264,15 @@ fn status(
 ) -> ShieldedActivityStatus {
     store
         .get_activity_by_entry_id(id, &activity_id)
-        .expect("read the row")
-        .expect("the row")
+        .unwrap()
+        .unwrap()
         .status
 }
 
 fn unspent(store: &FileBackedShieldedStore, id: SubwalletId) -> Vec<[u8; 32]> {
     let mut nullifiers: Vec<[u8; 32]> = store
         .get_unspent_notes(id)
-        .expect("unspent notes")
+        .unwrap()
         .into_iter()
         .map(|note| note.nullifier)
         .collect();
@@ -306,8 +306,6 @@ fn single_input_spend() -> StateTransition {
     ])
 }
 
-/// One input, spent by another transition: with no other note reserved, the
-/// row has nothing else to fail it.
 #[tokio::test]
 async fn should_fail_a_pending_spend_whose_single_input_another_transition_spent() {
     let path = temp_tree_path("single");
@@ -330,27 +328,18 @@ async fn should_fail_a_pending_spend_whose_single_input_another_transition_spent
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
     assert_eq!(
         reported(&result, id, SPEND),
-        vec![ShieldedActivityStatus::Failed],
-        "the host is told"
+        vec![ShieldedActivityStatus::Failed]
     );
     assert_eq!(
         result.changeset.nullifiers_spent.get(&id),
-        Some(&vec![input]),
-        "the note is spent all the same"
+        Some(&vec![input])
     );
     assert!(unspent(&store, id).is_empty());
-    assert!(
-        store.pending_redrives(id).expect("records").is_empty(),
-        "its transition is never broadcast again"
-    );
+    assert!(store.pending_redrives(id).unwrap().is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
 
-/// The same after a restart: the reopened store restores the saved
-/// transition, the host restores the note and the pending row, and the scan
-/// that then reads the competing action fails the row. A later restart finds
-/// nothing saved.
 #[tokio::test]
 async fn should_fail_a_restored_pending_spend_whose_single_input_another_transition_spent() {
     let path = temp_tree_path("restart");
@@ -370,16 +359,9 @@ async fn should_fail_a_restored_pending_spend_whose_single_input_another_transit
     let store = open(&path);
     {
         let mut store = store.write().await;
-        assert_eq!(
-            store.pending_redrives(id).expect("records").len(),
-            1,
-            "the saved transition survives the restart"
-        );
+        assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
         restore_notes_and_row(&mut store, id, SPEND, &[input]);
-        assert!(
-            unspent(&store, id).is_empty(),
-            "the restored record reserves its note"
-        );
+        assert!(unspent(&store, id).is_empty());
     }
 
     let result = scan_pool(&store, vec![scanned(input, cmx(9))]).await;
@@ -391,29 +373,20 @@ async fn should_fail_a_restored_pending_spend_whose_single_input_another_transit
             reported(&result, id, SPEND),
             vec![ShieldedActivityStatus::Failed]
         );
-        assert!(store.pending_redrives(id).expect("records").is_empty());
+        assert!(store.pending_redrives(id).unwrap().is_empty());
     }
     drop(store);
     let reopened = open(&path);
-    assert!(
-        reopened
-            .read()
-            .await
-            .pending_redrives(id)
-            .expect("records")
-            .is_empty(),
-        "nothing is left to restore"
-    );
+    assert!(reopened
+        .read()
+        .await
+        .pending_redrives(id)
+        .unwrap()
+        .is_empty());
     drop(reopened);
     let _ = std::fs::remove_file(&path);
 }
 
-/// A restored spend whose input note the store does not hold: the reopened
-/// store restores the saved transition, but the host has not restored the
-/// note, so the spent mark finds nothing to mark and drops no record. The
-/// pass is also short of coverage, so no reservation is released either.
-/// The scan still fails the row and drops the transition itself, so nothing
-/// broadcasts it again after another restart.
 #[tokio::test]
 async fn should_drop_the_transition_of_a_failed_spend_whose_note_the_store_does_not_hold() {
     let path = temp_tree_path("absent_note");
@@ -435,9 +408,9 @@ async fn should_drop_the_transition_of_a_failed_spend_whose_note_the_store_does_
         let mut store = store.write().await;
         store
             .save_activity(id, &pending_row(SPEND, &[input]))
-            .expect("restore the row alone");
-        assert!(store.get_all_notes(id).expect("notes").is_empty());
-        assert_eq!(store.pending_redrives(id).expect("records").len(), 1);
+            .unwrap();
+        assert!(store.get_all_notes(id).unwrap().is_empty());
+        assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
     }
 
     // The competing action is in a range proved at 1000. The empty tail is
@@ -471,33 +444,19 @@ async fn should_drop_the_transition_of_a_failed_spend_whose_note_the_store_does_
         reported(&result, id, SPEND),
         vec![ShieldedActivityStatus::Failed]
     );
-    assert!(store
+    assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
+    drop(store);
+    let reopened = open(&path);
+    assert!(reopened
         .read()
         .await
         .pending_redrives(id)
-        .expect("records")
+        .unwrap()
         .is_empty());
-    drop(store);
-    let reopened = open(&path);
-    assert!(
-        reopened
-            .read()
-            .await
-            .pending_redrives(id)
-            .expect("records")
-            .is_empty(),
-        "no saved transition is restored"
-    );
     drop(reopened);
     let _ = std::fs::remove_file(&path);
 }
 
-/// The competing transition spent both inputs, in actions on either side of
-/// a range boundary, and the second range is proved a block before it
-/// executed, so it holds nothing. The pass reads only the first action. The
-/// row fails on it, but the second note is not released: no batch reaches
-/// the tree's end, so the scan covers no height, least of all the one that
-/// proved the conflict, and cannot show the note unspent. The next pass reads the second action and marks the note spent.
 #[tokio::test]
 async fn should_hold_the_other_notes_until_the_scan_covers_the_competing_spend() {
     let path = temp_tree_path("stale_tail");
@@ -540,15 +499,9 @@ async fn should_hold_the_other_notes_until_the_scan_covers_the_competing_spend()
     {
         let store = store.read().await;
         assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
-        assert!(
-            unspent(&store, id).is_empty(),
-            "the second note stays reserved"
-        );
-        assert!(
-            store.pending_redrives(id).expect("records").is_empty(),
-            "its transition is gone all the same"
-        );
-        assert_eq!(store.spendable_balance(id).expect("balance"), 0);
+        assert!(unspent(&store, id).is_empty());
+        assert!(store.pending_redrives(id).unwrap().is_empty());
+        assert_eq!(store.spendable_balance(id).unwrap(), 0);
     }
 
     let result = scan_pool(
@@ -559,17 +512,13 @@ async fn should_hold_the_other_notes_until_the_scan_covers_the_competing_spend()
 
     assert_eq!(
         result.changeset.nullifiers_spent.get(&id),
-        Some(&vec![second]),
-        "the second note was spent all along"
+        Some(&vec![second])
     );
     assert!(unspent(&*store.read().await, id).is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
 
-/// Several inputs, one spent by another transition: the row fails and the
-/// untouched note is spendable again in the same pass, while a note another
-/// attempt holds stays held.
 #[tokio::test]
 async fn should_free_the_untouched_notes_of_a_spend_another_transition_took_an_input_of() {
     let path = temp_tree_path("several");
@@ -595,36 +544,26 @@ async fn should_free_the_untouched_notes_of_a_spend_another_transition_took_an_i
             ]),
             &[others],
         );
-        assert!(unspent(&store, id).is_empty(), "every note is reserved");
+        assert!(unspent(&store, id).is_empty());
     }
 
     scan_pool(&store, vec![scanned(taken, cmx(9))]).await;
 
     let store = store.read().await;
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
-    assert_eq!(
-        unspent(&store, id),
-        vec![untouched],
-        "the untouched note is selectable, the taken one spent, the other attempt's held"
-    );
-    assert_eq!(store.spendable_balance(id).expect("balance"), NOTE_VALUE);
+    assert_eq!(unspent(&store, id), vec![untouched]);
+    assert_eq!(store.spendable_balance(id).unwrap(), NOTE_VALUE);
     assert_eq!(
         status(&store, id, OTHER_SPEND),
         ShieldedActivityStatus::Pending
     );
-    let records = store.pending_redrives(id).expect("records");
-    assert_eq!(records.len(), 1, "the other attempt keeps its transition");
+    let records = store.pending_redrives(id).unwrap();
+    assert_eq!(records.len(), 1);
     assert_eq!(records[0].activity_id, OTHER_SPEND);
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
 
-/// The pass does cover a height, but one below the height that proved the
-/// conflict: a first range, proved at 999, ends at the tree's end as it was
-/// then. The range after it is proved at 1000, with the first competing
-/// action and a count beyond its end, and the empty tail is proved at 999
-/// again. Coverage through 999 says nothing of a transition that executed at
-/// 1000, so the second note stays reserved.
 #[tokio::test]
 async fn should_hold_the_other_notes_when_the_scan_covers_only_a_lower_height() {
     let path = temp_tree_path("lower_coverage");
@@ -674,18 +613,12 @@ async fn should_hold_the_other_notes_when_the_scan_covers_only_a_lower_height() 
     assert_eq!(result.covered_height, Some(999));
     let store = store.read().await;
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
-    assert!(
-        unspent(&store, id).is_empty(),
-        "the second note stays reserved"
-    );
-    assert_eq!(store.spendable_balance(id).expect("balance"), 0);
+    assert!(unspent(&store, id).is_empty());
+    assert_eq!(store.spendable_balance(id).unwrap(), 0);
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
 
-/// Every input spent by one other transition, as when both devices select
-/// the same notes: no input is left unspent to tell the two spends apart, and
-/// the actions still do.
 #[tokio::test]
 async fn should_fail_a_pending_spend_whose_every_input_another_transition_spent() {
     let path = temp_tree_path("every");
@@ -708,15 +641,12 @@ async fn should_fail_a_pending_spend_whose_every_input_another_transition_spent(
 
     let store = store.read().await;
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
-    assert!(unspent(&store, id).is_empty(), "both notes are spent");
-    assert!(store.pending_redrives(id).expect("records").is_empty());
+    assert!(unspent(&store, id).is_empty());
+    assert!(store.pending_redrives(id).unwrap().is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
 
-/// The spend's own action, read before the action that holds its change:
-/// the input is spent by the saved transition itself, so the row is not
-/// failed. It stays pending for the scan to confirm from its change.
 #[tokio::test]
 async fn should_keep_a_pending_spend_pending_when_the_scan_reads_its_own_action() {
     let path = temp_tree_path("own");
@@ -736,16 +666,11 @@ async fn should_keep_a_pending_spend_pending_when_the_scan_reads_its_own_action(
     let store = store.read().await;
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Pending);
     assert!(reported(&result, id, SPEND).is_empty());
-    assert!(
-        unspent(&store, id).is_empty(),
-        "the first note is spent and the second stays reserved for the landed spend"
-    );
+    assert!(unspent(&store, id).is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
 
-/// A note of the spend that another attempt holds by now is not released
-/// with it.
 #[tokio::test]
 async fn should_keep_a_note_another_attempt_reserved_since() {
     let path = temp_tree_path("rearmed");
@@ -770,17 +695,11 @@ async fn should_keep_a_note_another_attempt_reserved_since() {
 
     let store = store.read().await;
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
-    assert!(
-        unspent(&store, id).is_empty(),
-        "the other attempt's note stays reserved"
-    );
+    assert!(unspent(&store, id).is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
 
-/// A pass cut short publishes nothing, the competing action included: the
-/// row stays pending with its transition saved, and the next pass, which
-/// reads the action again, fails it.
 #[tokio::test]
 async fn should_fail_the_spend_on_the_pass_after_a_cancelled_one() {
     let path = temp_tree_path("cancelled");
@@ -808,26 +727,23 @@ async fn should_fail_the_spend_on_the_pass_after_a_cancelled_one() {
         sync_notes_from_stream(&store, &[subwallet()], None, &cancel, move |_, _| cut_short),
     )
     .await
-    .expect("the pass returns")
-    .expect("the pass succeeds");
+    .unwrap()
+    .unwrap();
     {
         let store = store.read().await;
         assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Pending);
-        assert_eq!(store.pending_redrives(id).expect("records").len(), 1);
+        assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
     }
 
     scan_pool(&store, vec![scanned(input, cmx(9))]).await;
 
     let store = store.read().await;
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
-    assert!(store.pending_redrives(id).expect("records").is_empty());
+    assert!(store.pending_redrives(id).unwrap().is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
 
-/// A token purchase is told apart by its fee bundle, the bundle the credit
-/// pool records: its own fee action leaves it pending, another transition's
-/// spend of its fee note fails it.
 #[tokio::test]
 async fn should_tell_a_token_purchase_s_own_fee_action_from_another_spend_of_its_fee_note() {
     let (id, _) = subwallet();

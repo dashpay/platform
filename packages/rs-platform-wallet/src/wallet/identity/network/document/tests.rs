@@ -61,11 +61,8 @@ fn note_type(requirement: SecurityLevel) -> DocumentType {
 }
 
 fn assert_signer_key_unavailable(error: PlatformWalletError) {
-    assert!(
-        matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
-            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)),
-        "{error:?}"
-    );
+    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
+            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 }
 
 /// An AUTHENTICATION key `id` at `level` of `key_type`, unbound and
@@ -126,10 +123,6 @@ async fn automatic_key(wallet: &PlatformWallet, identity_id: Identifier) -> u32 
         .id()
 }
 
-/// A lower-id key that cannot sign this contract's `note` (bound to
-/// another contract, or past its expiry) never shadows a usable later
-/// key, even though the signer holds it: every retry would pick it
-/// again and be refused.
 #[tokio::test]
 async fn should_skip_an_earlier_key_bound_elsewhere_or_expired() {
     let wallet = wallet_with_signing_keys().await;
@@ -158,9 +151,6 @@ async fn should_skip_an_earlier_key_bound_elsewhere_or_expired() {
     assert_eq!(automatic_key(&wallet, identity_id).await, 3);
 }
 
-/// An ECDSA_HASH160 AUTHENTICATION key signs a document batch as well
-/// as an ECDSA_SECP256K1 one, so an identity whose only qualifying key
-/// is a HASH160 key is not refused.
 #[tokio::test]
 async fn should_select_an_ecdsa_hash160_authentication_key() {
     let wallet = wallet_with_signing_keys().await;
@@ -178,8 +168,6 @@ async fn should_select_an_ecdsa_hash160_authentication_key() {
     assert_eq!(automatic_key(&wallet, identity_id).await, 1);
 }
 
-/// ECDSA_HASH160 is a strict fallback: among limited keys, a later
-/// SECP256K1 key is still taken over an earlier HASH160 key.
 #[tokio::test]
 async fn should_prefer_a_later_secp256k1_key_over_an_earlier_hash160_key() {
     let wallet = wallet_with_signing_keys().await;
@@ -198,8 +186,6 @@ async fn should_prefer_a_later_secp256k1_key_over_an_earlier_hash160_key() {
     assert_eq!(automatic_key(&wallet, identity_id).await, 2);
 }
 
-/// An unlimited HASH160 key is taken before a limited SECP256K1 key,
-/// whose budget may already be spent: the tier decides before the type.
 #[tokio::test]
 async fn should_prefer_an_unlimited_hash160_key_over_a_limited_secp256k1_key() {
     let wallet = wallet_with_signing_keys().await;
@@ -218,8 +204,6 @@ async fn should_prefer_an_unlimited_hash160_key_over_a_limited_secp256k1_key() {
     assert_eq!(automatic_key(&wallet, identity_id).await, 2);
 }
 
-/// A SECP256K1 key the signer cannot use does not block the fallback:
-/// an eligible HASH160 key the signer holds signs.
 #[tokio::test]
 async fn should_fall_back_to_a_hash160_key_past_an_unavailable_secp256k1_key() {
     let wallet = wallet_with_signing_keys().await;
@@ -246,29 +230,20 @@ async fn should_fall_back_to_a_hash160_key_past_an_unavailable_secp256k1_key() {
     assert_eq!(key.id(), 2);
 }
 
-/// A create is signed with a key whose contract bounds cover the type it
-/// creates and every type that create may consume, as Platform checks: a
-/// lower-id key bound to the created type alone is skipped for a later
-/// key bound to the whole contract, and with only the narrowly bound
-/// key the create is refused. A replace of the same type, which consumes
-/// nothing, may use the narrowly bound key.
 #[tokio::test]
 async fn should_sign_a_create_with_a_key_covering_every_type_it_consumes() {
     let contract = dpp::system_data_contracts::load_system_data_contract(
         dpp::data_contracts::SystemDataContract::DPNS,
         PlatformVersion::latest(),
     )
-    .expect("bundled DPNS contract");
+    .unwrap();
     let tombstone = contract
         .document_type_borrowed_for_name("tombstone")
-        .expect("the tombstone type");
-    assert!(
-        !tombstone
-            .as_ref()
-            .consumable_document_type_names()
-            .is_empty(),
-        "the fixture needs a type whose create consumes another type"
-    );
+        .unwrap();
+    assert!(!tombstone
+        .as_ref()
+        .consumable_document_type_names()
+        .is_empty());
     let bound = |id, bounds| {
         let mut key = auth_key(id, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1);
         if let IdentityPublicKey::V0(key) = &mut key {
@@ -318,11 +293,8 @@ async fn should_sign_a_create_with_a_key_covering_every_type_it_consumes() {
         .select_document_create_signing_key(&narrow, tombstone, &signer)
         .await
         .unwrap_err();
-    assert!(
-        matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
-            if message.contains("No ECDSA (or ECDSA_HASH160) authentication key")),
-        "{error:?}"
-    );
+    std::assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+            if message.contains("No ECDSA (or ECDSA_HASH160) authentication key"));
 }
 
 /// Records the keys it is asked to sign with, signing with a fixed
@@ -380,14 +352,14 @@ async fn trading_wallet(
     sdk.mock()
         .expect_fetch(contract.id(), Some(contract.clone()))
         .await
-        .expect("expects the contract read");
+        .unwrap();
     let query = DocumentQuery::new(Arc::new(contract.clone()), "note")
-        .expect("the note type")
+        .unwrap()
         .with_document_id(&Identifier::from(NOTE_ID));
     sdk.mock()
         .expect_fetch(query, Some(listed_note()))
         .await
-        .expect("expects the document read");
+        .unwrap();
     if let Some(reader) = nonce_reader {
         sdk.mock()
             .expect_fetch(
@@ -395,15 +367,11 @@ async fn trading_wallet(
                 Some(IdentityContractNonceFetcher(3)),
             )
             .await
-            .expect("expects the nonce read");
+            .unwrap();
     }
     wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await
 }
 
-/// A purchase is signed by the buyer, not by the document's owner: the
-/// buyer's contract nonce is read and the buyer's own key signs. The
-/// seller is not even an identity of the wallet. The mock answers no
-/// broadcast, so the purchase fails after signing.
 #[tokio::test]
 async fn should_sign_a_purchase_with_the_buyers_key() {
     let contract = contract_requiring(SecurityLevel::HIGH);
@@ -421,21 +389,15 @@ async fn should_sign_a_purchase_with_the_buyers_key() {
             &signer,
         )
         .await
-        .expect_err("the mock answers no broadcast");
-    assert!(
-        matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
             if message.starts_with("Failed to purchase document")
-                && message.contains("BroadcastStateTransitionRequest")),
-        "{error:?}"
-    );
+                && message.contains("BroadcastStateTransitionRequest"));
 
     let buyer_key = auth_key(1, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1);
     assert_eq!(*signer.0.lock().unwrap(), vec![buyer_key]);
 }
 
-/// A transfer of a document another identity owns is refused before
-/// any nonce is read or anything is signed: sent, it would only be a
-/// paid refusal.
 #[tokio::test]
 async fn should_refuse_to_transfer_a_document_another_identity_owns() {
     let contract = contract_requiring(SecurityLevel::HIGH);
@@ -454,18 +416,11 @@ async fn should_refuse_to_transfer_a_document_another_identity_owns() {
         )
         .await
         .unwrap_err();
-    assert!(
-        matches!(error, PlatformWalletError::InvalidParameter(ref message)
-            if message.contains("is owned by")),
-        "{error:?}"
-    );
+    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+            if message.contains("is owned by"));
     assert!(signer.0.lock().unwrap().is_empty());
 }
 
-/// No document write names a key: the wallet signs with the first
-/// owner key the signer can sign with, so a wallet-derived identity (no
-/// key stored per public key) is not refused for want of a key Swift or
-/// Kotlin could see.
 #[tokio::test]
 async fn should_select_the_document_key_the_signer_can_sign_with() {
     let wallet = wallet_with_signing_keys().await;
@@ -487,9 +442,6 @@ async fn should_select_the_document_key_the_signer_can_sign_with() {
     assert_eq!(select(&[1, 2]).await.unwrap(), 1);
 }
 
-/// A signer that can sign with none of the owner's eligible keys keeps
-/// the structured key-unavailable failure (FFI code 31), and is asked
-/// with the wallet manager lock released.
 #[tokio::test]
 async fn should_refuse_a_document_operation_when_the_signer_holds_no_eligible_key() {
     let wallet = wallet_with_signing_keys().await;
@@ -508,14 +460,9 @@ async fn should_refuse_a_document_operation_when_the_signer_holds_no_eligible_ke
         .select_document_signing_key(&stranger, &note, &available(&[1]))
         .await
         .unwrap_err();
-    assert!(
-        matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger),
-        "{error:?}"
-    );
+    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
 }
 
-/// The document type's security requirement bounds the selection: a
-/// HIGH key the signer holds signs a HIGH type but never a CRITICAL one.
 #[tokio::test]
 async fn should_skip_document_keys_below_the_type_requirement() {
     let wallet = wallet_with_signing_keys().await;
@@ -563,28 +510,22 @@ async fn should_reject_unavailable_explicit_document_key_outside_wallet_lock() {
         .resolve_authentication_signing_key(&Identifier::default(), 1, &signer)
         .await
         .unwrap_err();
-    assert!(
-        matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(ref message)))
-            if message.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)),
-        "{error:?}"
-    );
+    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(ref message)))
+            if message.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX));
 }
 
 #[test]
 fn should_refuse_values_that_are_not_a_json_object() {
     let error = values_from_json("[1, 2]").unwrap_err();
-    assert!(
-        matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
-            if message.contains("JSON object")),
-        "{error:?}"
-    );
+    std::assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+            if message.contains("JSON object"));
 }
 
 #[test]
 fn should_take_the_creation_time_out_of_the_values() {
     let mut properties = serde_json::json!({ "encryptedPayload": "33" });
 
-    let (values, created_at) = values_from_json(&properties.to_string()).expect("parses");
+    let (values, created_at) = values_from_json(&properties.to_string()).unwrap();
     assert_eq!(created_at, None);
     assert_eq!(
         values.get("encryptedPayload"),
@@ -592,17 +533,14 @@ fn should_take_the_creation_time_out_of_the_values() {
     );
 
     properties["$createdAt"] = serde_json::json!(1_700_000_000_000u64);
-    let (values, created_at) = values_from_json(&properties.to_string()).expect("parses");
+    let (values, created_at) = values_from_json(&properties.to_string()).unwrap();
     assert_eq!(created_at, Some(1_700_000_000_000));
     assert!(!values.contains_key("$createdAt"));
 
     properties["$createdAt"] = serde_json::json!("yesterday");
     let error = values_from_json(&properties.to_string()).unwrap_err();
-    assert!(
-        matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
-            if message.contains("must be a number of milliseconds")),
-        "{error:?}"
-    );
+    std::assert_matches!(error, PlatformWalletError::InvalidIdentityData(ref message)
+            if message.contains("must be a number of milliseconds"));
 }
 
 #[test]

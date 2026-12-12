@@ -332,7 +332,7 @@ impl SeedCryptoProvider {
         use key_wallet::wallet::Wallet;
         Self {
             wallet: Wallet::from_seed_bytes(seed, network, WalletAccountCreationOptions::None)
-                .expect("test seed wallet"),
+                .unwrap(),
             scan_key_derivations: std::sync::atomic::AtomicUsize::new(0),
             public_key_batches: std::sync::atomic::AtomicUsize::new(0),
         }
@@ -5443,15 +5443,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 mod cursor_tests {
     use super::{query_lower_bound, SYNC_OVERLAP_MS};
 
-    /// No cursor ⇒ full fetch (no lower bound).
     #[test]
     fn lower_bound_none_is_full_fetch() {
         assert_eq!(query_lower_bound(None), None);
     }
 
-    /// The query bound is the high-water minus the (mandatory) overlap window,
-    /// saturating at 0 — the overlap is what re-includes equal-`$createdAt`
-    /// docs at a page boundary, so it must always be subtracted.
     #[test]
     fn lower_bound_subtracts_overlap() {
         assert_eq!(
@@ -5460,7 +5456,7 @@ mod cursor_tests {
         );
         // Saturates rather than underflowing for a high-water below the window.
         assert_eq!(query_lower_bound(Some(5 * 60_000)), Some(0));
-        const { assert!(SYNC_OVERLAP_MS > 0, "overlap must be > 0 for correctness") };
+        const { assert!(SYNC_OVERLAP_MS > 0) };
 
         // `0` is a real cursor value distinct from `None` — pin that a
         // future "treat 0 as unset" refactor would regress.
@@ -5477,10 +5473,6 @@ mod contact_sync_report_tests {
         Identifier::from([b; 32])
     }
 
-    /// The clean pass: every identity answered, nothing new to report. This
-    /// must stay distinguishable from the unreachable case below, because it
-    /// is the only one that entitles a caller to say the contact set is
-    /// current.
     #[test]
     fn an_answered_pass_with_no_new_requests_is_complete() {
         let report = ContactSyncReport {
@@ -5492,22 +5484,14 @@ mod contact_sync_report_tests {
         assert!(!report.is_fully_degraded());
     }
 
-    /// A wallet with no identities had nothing to fetch. That is an answer,
-    /// not a degradation — and specifically not a *total* one, or an empty
-    /// wallet would report the same thing as a total outage.
     #[test]
     fn a_wallet_with_no_identities_is_complete_and_not_degraded() {
         let report = ContactSyncReport::default();
 
         assert!(report.is_complete());
-        assert!(
-            !report.is_fully_degraded(),
-            "nothing was attempted, so nothing failed"
-        );
+        assert!(!report.is_fully_degraded());
     }
 
-    /// Not one identity could be read: the DAPI-unreachable ending that used
-    /// to arrive as `Ok(vec![])`.
     #[test]
     fn a_pass_that_read_no_identity_is_fully_degraded() {
         let report = ContactSyncReport {
@@ -5520,11 +5504,6 @@ mod contact_sync_report_tests {
         assert!(report.is_fully_degraded());
     }
 
-    /// The partial pass. What it fetched is real, so it is not a total
-    /// failure — and it is still not complete, because the identities it
-    /// missed have contact requests nobody looked at and account builds
-    /// nobody enqueued. Treating this as a completed sync is the same bug as
-    /// the total case, one identity at a time.
     #[test]
     fn a_partial_pass_is_neither_complete_nor_fully_degraded() {
         let report = ContactSyncReport {
@@ -5537,9 +5516,6 @@ mod contact_sync_report_tests {
         assert!(!report.is_fully_degraded());
     }
 
-    /// A sent-side failure ingests the received side, so nothing is lost —
-    /// but the reciprocal reconciliation that establishes contacts did not
-    /// happen, so the pass still may not be recorded as complete.
     #[test]
     fn a_sent_side_failure_alone_still_degrades_the_pass() {
         let report = ContactSyncReport {
@@ -5549,19 +5525,10 @@ mod contact_sync_report_tests {
         };
 
         assert!(!report.is_complete());
-        assert!(
-            !report.is_fully_degraded(),
-            "the received side was read; this is not a total failure"
-        );
+        assert!(!report.is_fully_degraded());
     }
 
-    /// Platform answered every identity; the disk did not take what came back.
-    /// The ingest `break`s, abandoning the rest of that direction's fetched
-    /// requests un-ingested and holding its cursor back for retry — so the
-    /// pass is incomplete by the same rule the cursor logic applies to itself.
-    /// Reported as complete, startup called `record_sync_ran()` and the launch
     /// could reach `Ready` promising DIP-15 addresses that were never
-    /// registered.
     #[test]
     fn a_local_persist_failure_makes_the_pass_incomplete() {
         let report = ContactSyncReport {
@@ -5570,17 +5537,9 @@ mod contact_sync_report_tests {
             ..Default::default()
         };
 
-        assert!(
-            !report.is_complete(),
-            "a direction whose ingest did not reach disk is not a completed sync"
-        );
+        assert!(!report.is_complete());
     }
 
-    /// The other side of that coin: a local fault is NOT an outage. Every
-    /// fetch was answered, so nothing here says Platform is unreachable, and
-    /// `sync_contact_requests` must not turn a disk problem into
-    /// `ContactSyncUnreachable` — which reads to a host as "retry the
-    /// network" for a condition retrying the network cannot fix.
     #[test]
     fn a_local_persist_failure_is_not_an_outage() {
         let report = ContactSyncReport {
@@ -5589,10 +5548,7 @@ mod contact_sync_report_tests {
             ..Default::default()
         };
 
-        assert!(
-            !report.is_fully_degraded(),
-            "every received fetch was answered; this is a local fault, not an outage"
-        );
+        assert!(!report.is_fully_degraded());
         assert!(!report.is_complete());
     }
 }
@@ -5648,13 +5604,9 @@ mod stamp_race_tests {
         })
     }
 
-    /// The stamp must be a no-op when the live incoming request's ciphertext
-    /// no longer matches the payload the account was registered from (a
-    /// rotation raced the registration), and must stamp normally when they
-    /// match. Was red against the live-reference stamp.
     #[tokio::test]
     async fn stamp_skips_when_registration_raced_a_rotation() {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
         let persister = Arc::new(NoPlatformPersistence);
         let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(crate::PlatformWalletManager::new(
@@ -5662,7 +5614,7 @@ mod stamp_race_tests {
             Arc::clone(&persister),
             handler,
         ));
-        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid mnemonic");
+        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
         let seed = mnemonic.to_seed("");
         let wallet = manager
             .create_wallet_from_seed_bytes(
@@ -5672,7 +5624,7 @@ mod stamp_race_tests {
                 Some(0),
             )
             .await
-            .expect("wallet creation");
+            .unwrap();
         let wallet_id = wallet.wallet_id();
         let iw = wallet.identity();
         let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
@@ -5685,16 +5637,16 @@ mod stamp_race_tests {
         let stale_cipher = vec![9u8; 96];
         {
             let mut wm = iw.core.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&wallet_id).expect("info");
+            let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
             info.identity_manager
                 .add_identity(bare_identity([0xAA; 32]), 0, wallet_id, &p)
-                .expect("add owner");
+                .unwrap();
             let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0u8; 96], 100, 0);
             let incoming =
                 ContactRequest::new(contact, owner, 0, 0, 7, fresh_cipher.clone(), 100, 0);
             info.identity_manager
                 .managed_identity_mut(&owner)
-                .expect("managed")
+                .unwrap()
                 .apply_established_contact(EstablishedContact::new(contact, outgoing, incoming));
         }
 
@@ -5705,7 +5657,7 @@ mod stamp_race_tests {
                 wm.get_wallet_info(&wallet_id)
                     .and_then(|info| info.identity_manager.managed_identity(&owner))
                     .and_then(|m| m.dashpay().established_contacts().get(&contact).cloned())
-                    .expect("established contact")
+                    .unwrap()
                     .external_account_reference
             }
         };
@@ -5716,21 +5668,13 @@ mod stamp_race_tests {
         iw.dashpay()
             .note_external_account_registered(&owner, &contact, &stale_cipher)
             .await;
-        assert_eq!(
-            marker(iw).await,
-            None,
-            "a stamp from a superseded payload must NOT mark the account current"
-        );
+        assert_eq!(marker(iw).await, None);
 
         // Registration from the LIVE payload stamps the tracked reference.
         iw.dashpay()
             .note_external_account_registered(&owner, &contact, &fresh_cipher)
             .await;
-        assert_eq!(
-            marker(iw).await,
-            Some(7),
-            "a stamp from the live payload records the tracked reference"
-        );
+        assert_eq!(marker(iw).await, Some(7));
     }
 }
 
@@ -5875,7 +5819,7 @@ mod drain_budget_tests {
         })
         .await;
         assert_eq!(result, None);
-        assert!(!polled, "a spent budget must not start the work");
+        assert!(!polled);
     }
 
     #[tokio::test]
@@ -5893,7 +5837,7 @@ mod drain_budget_tests {
             7
         })
         .await;
-        assert_eq!(result, None, "the step outlasted the budget");
+        assert_eq!(result, None);
     }
 }
 

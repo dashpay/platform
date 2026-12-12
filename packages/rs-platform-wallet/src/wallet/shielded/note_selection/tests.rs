@@ -1,6 +1,3 @@
-/// Types 26 and 27 spend at least one token note with a one-note fee
-/// bundle, and their fee kind charges the consensus formula for both
-/// bundles' action counts.
 #[test]
 fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
     let platform_version = PlatformVersion::latest();
@@ -8,13 +5,11 @@ fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
         TokenPoolSpendKind::ShieldedTransfer,
         TokenPoolSpendKind::Unshield,
     ] {
-        let max_token_notes = kind.max_token_notes(platform_version).expect("limit");
+        let max_token_notes = kind.max_token_notes(platform_version).unwrap();
         assert!(max_token_notes >= 1, "{kind:?}");
         let token_actions = token_pool_spend_token_actions(max_token_notes);
         assert!(
-            kind.max_fee_notes(token_actions, platform_version)
-                .expect("fee notes")
-                >= 1,
+            kind.max_fee_notes(token_actions, platform_version).unwrap() >= 1,
             "{kind:?}: the largest token bundle still leaves room for a fee note"
         );
         assert_eq!(
@@ -23,8 +18,8 @@ fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
                 token_actions: 3
             }
             .compute(2, platform_version)
-            .expect("fee"),
-            kind.fee(3, 2, platform_version).expect("consensus fee")
+            .unwrap(),
+            kind.fee(3, 2, platform_version).unwrap()
         );
     }
     assert_eq!(token_pool_spend_token_actions(1), 2);
@@ -32,14 +27,14 @@ fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
     assert_eq!(
         TokenPoolSpendKind::Unshield
             .fee(2, 2, platform_version)
-            .expect("fee"),
-        compute_token_unshield_with_shielded_fee_fee(2, 2, platform_version).expect("fee")
+            .unwrap(),
+        compute_token_unshield_with_shielded_fee_fee(2, 2, platform_version).unwrap()
     );
     assert_eq!(
         TokenPoolSpendKind::ShieldedTransfer
             .fee(2, 2, platform_version)
-            .expect("fee"),
-        compute_token_shielded_transfer_with_shielded_fee_fee(2, 2, platform_version).expect("fee")
+            .unwrap(),
+        compute_token_shielded_transfer_with_shielded_fee_fee(2, 2, platform_version).unwrap()
     );
 }
 use super::*;
@@ -77,10 +72,8 @@ fn test_select_for_denomination_rejects_non_member_before_proof() {
     let notes = vec![test_note(u64::MAX / 2, 0)];
     let err = select_notes_for_denomination(&notes, 12_345, 2, 1, platform_version)
         .expect_err("a non-member denomination must be rejected");
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member")),
-        "expected a not-a-member ShieldedBuildError, got: {err:?}"
-    );
+    std::assert_matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member"),
+        "expected a not-a-member ShieldedBuildError, got: {err:?}");
 }
 
 #[test]
@@ -96,9 +89,6 @@ fn test_select_for_denomination_accepts_member() {
     assert!(total >= denomination);
 }
 
-/// A private document create selects notes for its fee alone, the fee consensus pins for
-/// its action count and its entries' number and size: one DashPay entry from two actions is
-/// the 114,140,000-credit base plus the entry's storage and its processing fee.
 #[test]
 fn test_select_for_a_private_document_create_covers_its_fee_alone() {
     let platform_version = PlatformVersion::latest();
@@ -106,69 +96,61 @@ fn test_select_for_a_private_document_create_covers_its_fee_alone() {
         entry_count: 1,
         entry_size: 589,
     };
-    let fee = kind.compute(2, platform_version).expect("the fee");
+    let fee = kind.compute(2, platform_version).unwrap();
     assert_eq!(
         fee,
         compute_private_document_create_from_shielded_pool_fee(2, 1, 589, platform_version)
-            .expect("the consensus fee")
+            .unwrap()
     );
     assert_eq!(fee, 114_140_000 + (589 + 32) * 27_400 + 10_000_000);
 
     let notes = vec![test_note(fee, 0), test_note(fee - 1, 1)];
     let (selected, total, exact_fee) =
-        select_notes_with_fee(&notes, 0, 2, kind, platform_version).expect("covers the fee");
+        select_notes_with_fee(&notes, 0, 2, kind, platform_version).unwrap();
     assert_eq!((selected.len(), total, exact_fee), (1, fee, fee));
-    assert!(matches!(
+    std::assert_matches!(
         select_notes_with_fee(&notes[1..], 0, 2, kind, platform_version),
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
-    ));
+    );
 }
 
-/// A token purchase reserves the price plus the fee the builder charges: the consensus
-/// formula over the token bundle's two actions and the fee bundle's `max(selected, 2)`. A
-/// note one credit short of price plus fee does not cover it.
 #[test]
 fn should_reserve_a_token_purchase_price_plus_the_fee_the_builder_charges() {
     let platform_version = PlatformVersion::latest();
     let kind = ShieldedFeeKind::TokenPurchase;
     for fee_actions in [2usize, 3, 7] {
         assert_eq!(
-            kind.compute(fee_actions, platform_version)
-                .expect("the fee"),
+            kind.compute(fee_actions, platform_version).unwrap(),
             compute_token_purchase_from_shielded_pool_fee(2, fee_actions, platform_version)
-                .expect("the consensus fee"),
+                .unwrap(),
             "{fee_actions} fee actions"
         );
     }
-    let fee = compute_token_purchase_from_pool_fee(2, platform_version).expect("the fee");
+    let fee = compute_token_purchase_from_pool_fee(2, platform_version).unwrap();
     let price = 5_000_000u64;
 
     let notes = vec![test_note(price + fee, 0), test_note(price + fee - 1, 1)];
     let (selected, total, exact_fee) =
-        select_notes_with_fee(&notes, price, 2, kind, platform_version)
-            .expect("covers price plus fee");
+        select_notes_with_fee(&notes, price, 2, kind, platform_version).unwrap();
     assert_eq!((selected.len(), total, exact_fee), (1, price + fee, fee));
-    assert!(matches!(
+    std::assert_matches!(
         select_notes_with_fee(&notes[1..], price, 2, kind, platform_version),
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
-    ));
+    );
 }
 
-/// A token purchase pays from three notes at most: with the token bundle's two-action proof,
-/// a fee bundle of three actions fits the 20,480-byte transition limit and one of four does
-/// not, at every protocol version that has the transition.
 #[test]
 fn should_bound_a_token_purchase_to_the_notes_that_fit_the_size_limit() {
     for protocol_version in [14, PlatformVersion::latest().protocol_version] {
-        let platform_version = PlatformVersion::get(protocol_version).expect("the version");
+        let platform_version = PlatformVersion::get(protocol_version).unwrap();
         let max = platform_version.system_limits.max_state_transition_size;
         assert_eq!(
-            max_token_purchase_fee_notes(platform_version).expect("the bound"),
+            max_token_purchase_fee_notes(platform_version).unwrap(),
             3,
             "protocol version {protocol_version}"
         );
-        assert!(token_purchase_wire_size(3).expect("the size") <= max);
-        assert!(token_purchase_wire_size(4).expect("the size") > max);
+        assert!(token_purchase_wire_size(3).unwrap() <= max);
+        assert!(token_purchase_wire_size(4).unwrap() > max);
     }
     // The proof share the bound rests on: a two-action and a four-action proof alone.
     assert_eq!(
@@ -177,22 +159,18 @@ fn should_bound_a_token_purchase_to_the_notes_that_fit_the_size_limit() {
     );
 }
 
-/// Basic structure accepts token counts from 1 to `MAX_DISTRIBUTION_PARAM`, and so does the
-/// local check.
 #[test]
 fn should_check_a_token_purchase_count_as_basic_structure_does() {
     assert!(ensure_token_purchase_count(1).is_ok());
     assert!(ensure_token_purchase_count(MAX_DISTRIBUTION_PARAM).is_ok());
     for count in [0, MAX_DISTRIBUTION_PARAM + 1, u64::MAX] {
-        assert!(matches!(
+        std::assert_matches!(
             ensure_token_purchase_count(count),
             Err(PlatformWalletError::InvalidParameter(_))
-        ));
+        );
     }
 }
 
-/// When several notes pay a token purchase, the reserved fee is the one for that many fee
-/// bundle actions, as the builder computes it from `max(spends, 2)`.
 #[test]
 fn should_price_a_multi_note_token_purchase_by_its_selected_note_count() {
     let platform_version = PlatformVersion::latest();
@@ -205,12 +183,11 @@ fn should_price_a_multi_note_token_purchase_by_its_selected_note_count() {
         ShieldedFeeKind::TokenPurchase,
         platform_version,
     )
-    .expect("selection ok");
-    assert!(selected.len() > 2, "expected more than two notes selected");
+    .unwrap();
+    assert!(selected.len() > 2);
     assert_eq!(
         exact_fee,
-        compute_token_purchase_from_shielded_pool_fee(2, selected.len(), platform_version)
-            .expect("the consensus fee")
+        compute_token_purchase_from_shielded_pool_fee(2, selected.len(), platform_version).unwrap()
     );
     assert!(total >= price + exact_fee);
 }
@@ -255,10 +232,10 @@ fn test_select_insufficient_balance() {
 fn test_select_empty_notes() {
     let notes: Vec<ShieldedNote> = vec![];
     let result = select_notes(&notes, 100, 0);
-    assert!(matches!(
+    std::assert_matches!(
         result.unwrap_err(),
         PlatformWalletError::ShieldedNoUnspentNotes
-    ));
+    );
 }
 
 #[test]
@@ -278,8 +255,7 @@ fn test_select_notes_with_fee_floors_to_min_actions() {
     let notes = vec![test_note(amount + min_fee_2 + 5, 0)];
 
     let (selected, total, exact_fee) =
-        select_notes_with_fee(&notes, amount, 2, ShieldedFeeKind::Base, platform_version)
-            .expect("selection ok");
+        select_notes_with_fee(&notes, amount, 2, ShieldedFeeKind::Base, platform_version).unwrap();
 
     assert_eq!(selected.len(), 1);
     assert_eq!(total, amount + min_fee_2 + 5);
@@ -298,20 +274,13 @@ fn test_select_notes_with_fee_uses_actual_action_count() {
     let notes: Vec<ShieldedNote> = (0..20).map(|i| test_note(note_val, i)).collect();
 
     let (selected, total, exact_fee) =
-        select_notes_with_fee(&notes, amount, 2, ShieldedFeeKind::Base, platform_version)
-            .expect("selection ok");
+        select_notes_with_fee(&notes, amount, 2, ShieldedFeeKind::Base, platform_version).unwrap();
 
     let expected_fee =
         compute_minimum_shielded_fee(selected.len().max(2), platform_version).unwrap();
-    assert_eq!(
-        exact_fee, expected_fee,
-        "fee must match the selected action count"
-    );
-    assert!(
-        total >= amount.saturating_add(exact_fee),
-        "selection must cover amount + fee"
-    );
-    assert!(selected.len() >= 2, "expected multiple notes selected");
+    assert_eq!(exact_fee, expected_fee);
+    assert!(total >= amount.saturating_add(exact_fee));
+    assert!(selected.len() >= 2);
 }
 
 #[test]
@@ -324,10 +293,7 @@ fn test_select_notes_with_fee_withdrawal_reserves_document_cost() {
         .expect("fee computation should not overflow");
     let withdrawal_fee_2 = compute_shielded_withdrawal_fee(2, platform_version)
         .expect("fee computation should not overflow");
-    assert!(
-        withdrawal_fee_2 > base_fee_2,
-        "withdrawal fee must exceed the base shielded fee (it includes the document cost)"
-    );
+    assert!(withdrawal_fee_2 > base_fee_2);
 
     let amount = 1_000_000u64;
     // A single note that covers amount + the 2-action WITHDRAWAL fee exactly.
@@ -340,14 +306,11 @@ fn test_select_notes_with_fee_withdrawal_reserves_document_cost() {
         ShieldedFeeKind::Withdrawal,
         platform_version,
     )
-    .expect("selection ok");
+    .unwrap();
 
     assert_eq!(selected.len(), 1);
     assert_eq!(total, amount + withdrawal_fee_2);
-    assert_eq!(
-        exact_fee, withdrawal_fee_2,
-        "withdrawal note selection must reserve the withdrawal-inclusive fee"
-    );
+    assert_eq!(exact_fee, withdrawal_fee_2);
 }
 
 #[test]
@@ -361,10 +324,7 @@ fn test_select_notes_with_fee_unshield_reserves_address_write_cost() {
         .expect("fee computation should not overflow");
     let unshield_fee_2 = compute_shielded_unshield_fee(2, platform_version)
         .expect("fee computation should not overflow");
-    assert!(
-        unshield_fee_2 > base_fee_2,
-        "unshield fee must exceed the base shielded fee (it includes the address-write cost)"
-    );
+    assert!(unshield_fee_2 > base_fee_2);
 
     let amount = 1_000_000u64;
     // A single note that covers amount + the 2-action UNSHIELD fee exactly.
@@ -377,14 +337,11 @@ fn test_select_notes_with_fee_unshield_reserves_address_write_cost() {
         ShieldedFeeKind::Unshield,
         platform_version,
     )
-    .expect("selection ok");
+    .unwrap();
 
     assert_eq!(selected.len(), 1);
     assert_eq!(total, amount + unshield_fee_2);
-    assert_eq!(
-        exact_fee, unshield_fee_2,
-        "unshield note selection must reserve the unshield-inclusive fee"
-    );
+    assert_eq!(exact_fee, unshield_fee_2);
 }
 
 #[test]
@@ -398,8 +355,7 @@ fn test_select_notes_for_denomination_targets_denomination_only() {
     let notes = vec![test_note(denomination, 0)];
 
     let (selected, total, predicted_fee) =
-        select_notes_for_denomination(&notes, denomination, 2, 1, platform_version)
-            .expect("selection ok");
+        select_notes_for_denomination(&notes, denomination, 2, 1, platform_version).unwrap();
 
     assert_eq!(selected.len(), 1);
     assert_eq!(total, denomination);
@@ -408,10 +364,7 @@ fn test_select_notes_for_denomination_targets_denomination_only() {
     let expected_fee = compute_shielded_identity_create_fee(2, 1, platform_version)
         .expect("fee computation should not overflow");
     assert_eq!(predicted_fee, expected_fee);
-    assert!(
-        predicted_fee < denomination,
-        "predicted fee must be below the denomination"
-    );
+    assert!(predicted_fee < denomination);
 }
 
 #[test]
@@ -423,11 +376,9 @@ fn test_select_notes_for_denomination_fee_scales_with_keys() {
     let notes = vec![test_note(denomination, 0)];
 
     let (_, _, fee_1_key) =
-        select_notes_for_denomination(&notes, denomination, 2, 1, platform_version)
-            .expect("selection ok");
+        select_notes_for_denomination(&notes, denomination, 2, 1, platform_version).unwrap();
     let (_, _, fee_5_keys) =
-        select_notes_for_denomination(&notes, denomination, 2, 5, platform_version)
-            .expect("selection ok");
+        select_notes_for_denomination(&notes, denomination, 2, 5, platform_version).unwrap();
 
     assert!(
         fee_5_keys > fee_1_key,
@@ -447,10 +398,7 @@ fn test_select_notes_for_denomination_rejects_denomination_below_fee() {
     let notes = vec![test_note(denomination, 0)];
 
     let result = select_notes_for_denomination(&notes, denomination, 2, 1, platform_version);
-    assert!(
-        matches!(result, Err(PlatformWalletError::ShieldedBuildError(_))),
-        "denomination == fee must reject (non-positive resulting balance)"
-    );
+    std::assert_matches!(result, Err(PlatformWalletError::ShieldedBuildError(_)));
 }
 
 #[test]
@@ -462,8 +410,8 @@ fn test_select_notes_for_denomination_insufficient_balance() {
     let notes = vec![test_note(denomination - 1, 0)];
 
     let result = select_notes_for_denomination(&notes, denomination, 2, 1, platform_version);
-    assert!(matches!(
+    std::assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
-    ));
+    );
 }

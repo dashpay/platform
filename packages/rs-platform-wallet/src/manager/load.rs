@@ -112,8 +112,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // wallet restore.
         self.load_tracked_masternodes_from_persistence();
 
-        let persister_dyn: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
-
         // Track every wallet successfully inserted into
         // `wallet_manager` and `self.wallets` during this call so the
         // batch is transactional: if any later iteration fails (id
@@ -256,10 +254,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 core_balance.locked(),
             );
             let mut platform_info = PlatformWalletInfo {
-                observed_input_conflicts: Default::default(),
-                finalized_spends: Default::default(),
-                core_wallet: wallet_info,
-                generation: Arc::clone(&generation),
                 identity_manager: {
                     // A backend that does not attest the private contact
                     // request scan state, with the atomic changesets it needs,
@@ -288,9 +282,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     identity_manager
                 },
                 tracked_asset_locks,
-                dpns_name_states: std::collections::BTreeMap::new(),
                 dashpay_backfill,
-                rewind_barrier: Default::default(),
+                ..PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation))
             };
             // A restored outbound-account marker says the contact's external
             // account was built from its current xpub, which suppresses the
@@ -496,9 +489,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
             inserted_in_manager.push(wallet_id);
 
-            let broadcaster = Arc::new(crate::broadcaster::SpvBroadcaster::new(Arc::clone(
-                &self.spv_manager,
-            )));
+            let platform_wallet = self.wallet_session(wallet_id, Arc::clone(&generation));
 
             // Give the replayed sends an owner again on the network side.
             //
@@ -542,23 +533,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 // is still the live one.
                 pending_resends.push((
                     wallet_id,
-                    Arc::clone(&generation),
-                    Arc::clone(&broadcaster),
+                    generation,
+                    Arc::clone(&platform_wallet.core().broadcaster),
                     unconfirmed_outgoing_txs,
                 ));
             }
-
-            let platform_wallet = PlatformWallet::new(
-                Arc::clone(&self.sdk),
-                wallet_id,
-                Arc::clone(&self.wallet_manager),
-                generation,
-                Arc::clone(&self.lock_notify),
-                Arc::clone(&persister_dyn),
-                broadcaster,
-                Arc::clone(&self.sync_fault),
-                Arc::clone(&self.durable_cursors),
-            );
 
             // Initialize the platform-address provider. If the snapshot
             // carried a slice for this wallet, restore it directly;
@@ -988,7 +967,6 @@ thread_local! {
     static POOL_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
-/// How many restored pools have been validated on this thread.
 #[cfg(test)]
 pub(crate) fn pool_validations_on_this_thread() -> usize {
     POOL_VALIDATIONS.with(std::cell::Cell::get)

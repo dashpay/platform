@@ -12,11 +12,6 @@ fn estimated_fee(input_count: usize, pv: &PlatformVersion) -> Credits {
     AddressCreditWithdrawalTransition::estimate_min_fee(input_count, false, pv)
 }
 
-/// A single funded input must keep `estimated_fee` of headroom: the withdraw
-/// amount on the fee-source input is its balance minus the estimated fee, NOT
-/// the full balance (which would leave zero remaining → `fee_fully_covered =
-/// false` on-chain). With one input it is trivially the largest, so the
-/// emitted strategy targets index 0.
 #[test]
 fn reserves_fee_headroom_on_single_input() {
     let pv = PlatformVersion::latest();
@@ -32,8 +27,7 @@ fn reserves_fee_headroom_on_single_input() {
     assert_eq!(plan.inputs.get(&addr(1)).copied(), Some(balance - fee));
     assert_eq!(
         plan.fee_strategy,
-        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
-        "the single input is the fee source at index 0"
+        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)]
     );
     // The plan's reported figures: the net is the full balance minus the
     // reserved fee, and `estimated_fee` matches the schedule for 1 input.
@@ -41,12 +35,6 @@ fn reserves_fee_headroom_on_single_input() {
     assert_eq!(plan.net_withdrawable, balance - fee);
 }
 
-/// The reviewer's scenario, corrected: input[0] (lex-smallest, BTreeMap
-/// index 0) is much smaller than the fee while a larger peer exists. The fee
-/// must now be reserved on the LARGER peer (the fee source picked by
-/// balance), so the small lex-smallest input is withdrawn in full and the
-/// larger input's withdraw amount drops by the fee. The emitted strategy
-/// must target the larger input's BTreeMap index, NOT index 0.
 #[test]
 fn reserves_fee_on_largest_input_even_when_lex_smallest_is_tiny() {
     let pv = PlatformVersion::latest();
@@ -63,20 +51,11 @@ fn reserves_fee_on_largest_input_even_when_lex_smallest_is_tiny() {
     let plan = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
         .expect("the larger peer can absorb the fee");
 
-    assert_eq!(
-        plan.inputs.get(&addr(1)).copied(),
-        Some(small),
-        "the small lex-smallest input is withdrawn in full"
-    );
-    assert_eq!(
-        plan.inputs.get(&addr(9)).copied(),
-        Some(large - fee),
-        "the fee is reserved on the largest input"
-    );
+    assert_eq!(plan.inputs.get(&addr(1)).copied(), Some(small));
+    assert_eq!(plan.inputs.get(&addr(9)).copied(), Some(large - fee));
     assert_eq!(
         plan.fee_strategy,
-        vec![AddressFundsFeeStrategyStep::DeductFromInput(1)],
-        "the emitted DeductFromInput index points at the largest input (BTreeMap index 1)"
+        vec![AddressFundsFeeStrategyStep::DeductFromInput(1)]
     );
     // The net withdrawable is the aggregate minus the reserved fee, the
     // figure a UI preflight would display.
@@ -84,9 +63,6 @@ fn reserves_fee_on_largest_input_even_when_lex_smallest_is_tiny() {
     assert_eq!(plan.net_withdrawable, small + large - fee);
 }
 
-/// The emitted `DeductFromInput` index points at the largest input even when
-/// that input is NOT the last in BTreeMap (address-hash) order — i.e. the
-/// balance ranking and the address-hash ranking disagree.
 #[test]
 fn emitted_index_points_at_largest_input_not_last() {
     let pv = PlatformVersion::latest();
@@ -105,8 +81,7 @@ fn emitted_index_points_at_largest_input_not_last() {
 
     assert_eq!(
         plan.fee_strategy,
-        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)],
-        "the largest input is at BTreeMap index 0, so the fee deducts from index 0"
+        vec![AddressFundsFeeStrategyStep::DeductFromInput(0)]
     );
     assert_eq!(plan.inputs.get(&addr(1)).copied(), Some(large - fee));
     assert_eq!(plan.inputs.get(&addr(5)).copied(), Some(small_a));
@@ -115,12 +90,6 @@ fn emitted_index_points_at_largest_input_not_last() {
     assert_eq!(plan.net_withdrawable, large + small_a + small_b - fee);
 }
 
-/// Genuine insufficiency: even the LARGEST input cannot retain
-/// `estimated_fee` while keeping its withdraw amount ≥ `min_input_amount`,
-/// so no input can. We error rather than ship a guaranteed-rejected
-/// transition (mirrors the transfer path's headroom error). The aggregate
-/// here clears `min_withdrawal_amount`, so the error is specifically the
-/// per-input headroom failure, not the aggregate-too-small gate.
 #[test]
 fn errors_when_largest_input_too_small_to_absorb_fee() {
     let pv = PlatformVersion::latest();
@@ -142,18 +111,13 @@ fn errors_when_largest_input_too_small_to_absorb_fee() {
     // Sanity: the aggregate clears the withdrawal minimum, so the only
     // remaining failure path is the largest-input headroom check.
     let accumulated = peer + peer + large;
-    assert!(
-        accumulated.saturating_sub(fee) >= min_withdrawal,
-        "test setup: aggregate must clear the withdrawal minimum"
-    );
+    assert!(accumulated.saturating_sub(fee) >= min_withdrawal);
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
         .expect_err("largest input below fee + min_input must error");
-    assert!(matches!(err, PlatformWalletError::AddressOperation(_)));
+    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
-/// Aggregate balance below the fee (or leaving less than the minimum
-/// withdrawal amount) is rejected up front.
 #[test]
 fn errors_when_total_below_fee() {
     let pv = PlatformVersion::latest();
@@ -164,7 +128,7 @@ fn errors_when_total_below_fee() {
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
         .expect_err("balance below the fee must error");
-    assert!(matches!(err, PlatformWalletError::AddressOperation(_)));
+    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
 // ---- Planner-shaped tests for the new `WithdrawalPlan` contract ----
@@ -174,11 +138,6 @@ fn errors_when_total_below_fee() {
 // surfaces: a fee-covering success returns the expected net, and the two
 // genuine "can't-fund" cases the FFI must report as `can_withdraw = false`.
 
-/// Covers-fee success: a single input comfortably above `min_input_amount`
-/// + the fee yields a plan whose `net_withdrawable` is exactly
-/// `Σ inputs − estimated_fee` and whose `inputs` reserve that fee on the
-/// fee-source input. This is the figure a UI preflight displays as "amount
-/// to withdraw".
 #[test]
 fn plan_covers_fee_returns_expected_net() {
     let pv = PlatformVersion::latest();
@@ -192,30 +151,10 @@ fn plan_covers_fee_returns_expected_net() {
         .expect("a balance above min_input + fee must plan successfully");
 
     assert_eq!(plan.estimated_fee, fee);
-    assert_eq!(
-        plan.net_withdrawable,
-        balance - fee,
-        "net withdrawable is the input sum minus the reserved fee"
-    );
-    assert_eq!(
-        plan.inputs.get(&addr(3)).copied(),
-        Some(balance - fee),
-        "the fee-source input keeps fee headroom"
-    );
+    assert_eq!(plan.net_withdrawable, balance - fee);
+    assert_eq!(plan.inputs.get(&addr(3)).copied(), Some(balance - fee));
 }
 
-/// Single-input-below-(min_input + fee): the only funded input cannot keep
-/// `≥ min_input_amount` after reserving the fee, so no input can absorb it.
-/// The planner must return a typed "can't-fund" error (NOT a panic, NOT a
-/// success) so the FFI can report `can_withdraw = false`.
-///
-/// The two guards (`accumulated ≤ fee || net < min_withdrawal`) are checked
-/// before the per-input headroom check, so this test sizes the input to net
-/// **above** `min_withdrawal_amount` — isolating the per-input headroom
-/// failure. With more than one input (so the largest is not trivially the
-/// whole aggregate) the per-input check is the only one left to fire. This
-/// is the multi-input variant of `errors_when_largest_input_too_small_to_
-/// absorb_fee`, reframed around the planner's "can't-fund" contract.
 #[test]
 fn plan_largest_input_below_min_plus_fee_cant_fund() {
     let pv = PlatformVersion::latest();
@@ -229,10 +168,7 @@ fn plan_largest_input_below_min_plus_fee_cant_fund() {
     // the aggregate-after-fee clears the withdrawal minimum, isolating the
     // per-input headroom failure from the aggregate gate.
     let peer = min_withdrawal + min_input; // ≥ min_input, < large
-    assert!(
-        peer < large,
-        "test setup: peer must stay below the largest input"
-    );
+    assert!(peer < large);
 
     let mut inputs = BTreeMap::new();
     inputs.insert(addr(2), peer);
@@ -241,30 +177,13 @@ fn plan_largest_input_below_min_plus_fee_cant_fund() {
     // Sanity: the aggregate clears the withdrawal minimum after the fee, so
     // the only remaining failure path is the largest-input headroom check.
     let accumulated = peer + large;
-    assert!(
-        accumulated.saturating_sub(fee) >= min_withdrawal,
-        "test setup: aggregate-after-fee must clear the withdrawal minimum"
-    );
+    assert!(accumulated.saturating_sub(fee) >= min_withdrawal);
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
         .expect_err("the largest input below min_input + fee cannot fund a withdrawal");
-    assert!(
-        matches!(err, PlatformWalletError::AddressOperation(_)),
-        "can't-fund must be a typed error the FFI maps to can_withdraw = false"
-    );
+    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
-/// Aggregate-below-min_withdrawal-after-fee: a single input clears
-/// `min_input_amount` and is larger than the fee (so it is not rejected by
-/// the `accumulated ≤ fee` guard), yet its net (`balance − fee`) is still
-/// below `system_limits.min_withdrawal_amount`. The planner must reject
-/// this as a typed "can't-fund" error so the FFI reports
-/// `can_withdraw = false` rather than shipping a transition the chain
-/// rejects on the minimum.
-///
-/// Constructed only when `min_withdrawal_amount > 0` (always true on the
-/// real versions). The input is `fee + min_withdrawal − 1`, so it exceeds
-/// the fee but nets exactly one credit short of the withdrawal floor.
 #[test]
 fn plan_aggregate_below_min_withdrawal_cant_fund() {
     let pv = PlatformVersion::latest();
@@ -277,47 +196,25 @@ fn plan_aggregate_below_min_withdrawal_cant_fund() {
     let balance = fee + min_withdrawal - 1;
     // The input itself clears the per-input minimum, so this is genuinely
     // the aggregate-below-min_withdrawal gate, not the dust filter.
-    assert!(
-        balance >= min_input,
-        "test setup: the input must clear the per-input minimum"
-    );
-    assert!(
-        balance > fee,
-        "test setup: the input must exceed the fee so the accumulated ≤ fee guard doesn't fire"
-    );
+    assert!(balance >= min_input);
+    assert!(balance > fee);
 
     let mut inputs = BTreeMap::new();
     inputs.insert(addr(4), balance);
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
         .expect_err("an input that nets below the withdrawal floor cannot fund a withdrawal");
-    assert!(
-        matches!(err, PlatformWalletError::AddressOperation(_)),
-        "can't-fund must be a typed error the FFI maps to can_withdraw = false"
-    );
+    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
-/// More than `max_address_inputs` funded (≥ min_input) addresses must NOT
-/// preflight as withdrawable: DPP's v0 validator rejects the whole
-/// transition with `TransitionOverMaxInputsError` once `inputs.len()`
-/// exceeds the cap. The auto path uses one input per selected address, so
-/// the planner must surface this as a typed "can't fund — too many inputs"
-/// error (mapped to `can_withdraw = false` by the FFI) rather than shipping
-/// a guaranteed-rejected transition. We size each input well above
-/// `min_input_amount + fee` so neither the per-input headroom nor the
-/// aggregate gates fire — isolating the input-count cap as the only failure.
-/// From protocol version 14 the Core fee comes out of the withdrawn amount, so a net that
-/// clears the bare `min_withdrawal_amount` but not the fee-inclusive floor is rejected
-/// on-chain; the planner must refuse it too, while v13 still accepts it.
 #[test]
 fn plan_net_at_the_bare_minimum_cant_fund_from_v14() {
-    let v13 = PlatformVersion::get(13).expect("protocol version 13");
-    let v14 = PlatformVersion::get(14).expect("protocol version 14");
+    let v13 = PlatformVersion::get(13).unwrap();
+    let v14 = PlatformVersion::get(14).unwrap();
     let bare_minimum = v14.system_limits.min_withdrawal_amount;
     assert!(
         min_withdrawal_amount_for(1, v14) > bare_minimum
-            && min_withdrawal_amount_for(1, v13) == bare_minimum,
-        "test setup: only v14 adds the Core fee to the floor"
+            && min_withdrawal_amount_for(1, v13) == bare_minimum
     );
 
     let inputs = |pv: &PlatformVersion| {
@@ -326,13 +223,12 @@ fn plan_net_at_the_bare_minimum_cant_fund_from_v14() {
         inputs
     };
 
-    let plan = reserve_withdrawal_fee_on_largest_input(inputs(v13), 1, v13)
-        .expect("v13 floors at the bare minimum");
+    let plan = reserve_withdrawal_fee_on_largest_input(inputs(v13), 1, v13).unwrap();
     assert_eq!(plan.net_withdrawable, bare_minimum);
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs(v14), 1, v14)
         .expect_err("v14 floors at the minimum plus the Core fee");
-    assert!(matches!(err, PlatformWalletError::AddressOperation(_)));
+    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
 
     let mut funded = BTreeMap::new();
     funded.insert(
@@ -344,11 +240,9 @@ fn plan_net_at_the_bare_minimum_cant_fund_from_v14() {
     assert_eq!(plan.net_withdrawable, min_withdrawal_amount_for(1, v14));
 }
 
-/// A zero rate is never valid on-chain; the planner floors it at the minimum rate so a
-/// binding that defaults to zero cannot plan below any usable withdrawal's floor.
 #[test]
 fn zero_rate_floors_like_the_minimum_rate() {
-    let v14 = PlatformVersion::get(14).expect("protocol version 14");
+    let v14 = PlatformVersion::get(14).unwrap();
     assert_eq!(
         min_withdrawal_amount_for(0, v14),
         min_withdrawal_amount_for(MIN_CORE_FEE_PER_BYTE, v14)
@@ -372,11 +266,7 @@ fn plan_more_than_max_inputs_cant_fund() {
         bytes[0] = i as u8;
         inputs.insert(PlatformAddress::P2pkh(bytes), per_input);
     }
-    assert_eq!(
-        inputs.len(),
-        max_inputs + 1,
-        "test setup: must hold one more input than the cap"
-    );
+    assert_eq!(inputs.len(), max_inputs + 1);
 
     let err = reserve_withdrawal_fee_on_largest_input(inputs, 1, pv)
         .expect_err("more than max_address_inputs funded inputs cannot withdraw at once");
@@ -389,12 +279,6 @@ fn plan_more_than_max_inputs_cant_fund() {
     }
 }
 
-/// A withdrawal whose net (aggregate − fee) exceeds
-/// `system_limits.max_withdrawal_amount` (500 DASH) must NOT preflight as
-/// withdrawable: DPP's v0 validator rejects the transition with the
-/// `WithdrawalBelowMinAmountError` range error once
-/// `withdrawal_amount > max_withdrawal_amount`. A single input keeps the
-/// input-count gate trivially satisfied, isolating the max-amount check.
 #[test]
 fn plan_aggregate_above_max_withdrawal_cant_fund() {
     let pv = PlatformVersion::latest();
@@ -419,12 +303,6 @@ fn plan_aggregate_above_max_withdrawal_cant_fund() {
     }
 }
 
-/// AUTO selection must drop sub-`min_input_amount` dust: the chain rejects
-/// the whole transition if any input is below the per-input minimum, so a
-/// single dust address must NOT sink an otherwise-fundable withdrawal. The
-/// fundable peers are selected at full balance; the dust address is
-/// excluded. (Withdrawal therefore takes the full *withdrawable* balance,
-/// not literally every credit.)
 #[test]
 fn select_withdrawable_inputs_excludes_dust_keeps_fundable() {
     let pv = PlatformVersion::latest();
@@ -443,21 +321,12 @@ fn select_withdrawable_inputs_excludes_dust_keeps_fundable() {
     let selected =
         select_withdrawable_inputs(funded, pv).expect("fundable peers exist beside the dust");
 
-    assert_eq!(
-        selected.get(&addr(1)).copied(),
-        None,
-        "the sub-minimum dust address is excluded"
-    );
+    assert_eq!(selected.get(&addr(1)).copied(), None);
     assert_eq!(selected.get(&addr(5)).copied(), Some(fundable_a));
     assert_eq!(selected.get(&addr(9)).copied(), Some(fundable_b));
-    assert_eq!(selected.len(), 2, "only the two fundable inputs survive");
+    assert_eq!(selected.len(), 2);
 }
 
-/// An account whose every funded address is dust returns the typed
-/// `OnlyDustInputs` error (mirroring the transfer path), carrying the
-/// dust count/aggregate and the active `min_input_amount` so the UI can
-/// tell the user to consolidate funds — never a guaranteed-rejected
-/// transition.
 #[test]
 fn select_withdrawable_inputs_only_dust_errors_typed() {
     let pv = PlatformVersion::latest();
@@ -483,9 +352,6 @@ fn select_withdrawable_inputs_only_dust_errors_typed() {
     }
 }
 
-/// No funds at all (every balance is zero) is distinct from the dust case:
-/// it falls through to the generic `AddressOperation` error rather than
-/// `OnlyDustInputs`.
 #[test]
 fn select_withdrawable_inputs_no_funds_errors_generic() {
     let pv = PlatformVersion::latest();
@@ -493,10 +359,7 @@ fn select_withdrawable_inputs_no_funds_errors_generic() {
 
     let err =
         select_withdrawable_inputs(funded, pv).expect_err("a zero-balance account cannot withdraw");
-    assert!(
-        matches!(err, PlatformWalletError::AddressOperation(_)),
-        "no-funds case is the generic error, not OnlyDustInputs"
-    );
+    std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
 // ---- ADDR-04 spendability regression ------------------------------------
@@ -533,14 +396,6 @@ fn assert_plan_spendable(plan: &WithdrawalPlan, balances: &BTreeMap<PlatformAddr
     }
 }
 
-/// Mandated multi-input plan test: one input sits at *exactly*
-/// `min_input_amount` (the smallest a withdrawable input can be) alongside
-/// a comfortably larger fee-source input. The plan must:
-///   * withdraw the exactly-minimum input at its FULL balance (never
-///     doubled, never more than it holds),
-///   * reserve the fee on the larger input (`balance − fee`),
-///   * be spendable: every per-input requested amount ≤ that input's
-///     balance.
 #[test]
 fn plan_min_input_amount_input_is_spendable_at_full_balance() {
     let pv = PlatformVersion::latest();
@@ -561,21 +416,12 @@ fn plan_min_input_amount_input_is_spendable_at_full_balance() {
 
     // The exactly-minimum input is withdrawn at its FULL balance — not
     // reduced (it isn't the fee source) and never doubled.
-    assert_eq!(
-        plan.inputs.get(&addr(1)).copied(),
-        Some(min_amount),
-        "the exactly-min_input_amount input is planned at its full balance"
-    );
+    assert_eq!(plan.inputs.get(&addr(1)).copied(), Some(min_amount));
     // The fee is reserved on the larger input.
-    assert_eq!(
-        plan.inputs.get(&addr(9)).copied(),
-        Some(large - fee),
-        "the fee is reserved on the larger fee-source input"
-    );
+    assert_eq!(plan.inputs.get(&addr(9)).copied(), Some(large - fee));
     assert_eq!(
         plan.fee_strategy,
-        vec![AddressFundsFeeStrategyStep::DeductFromInput(1)],
-        "the emitted DeductFromInput index points at the larger input (BTreeMap index 1)"
+        vec![AddressFundsFeeStrategyStep::DeductFromInput(1)]
     );
     assert_eq!(plan.estimated_fee, fee);
     assert_eq!(plan.net_withdrawable, min_amount + large - fee);
@@ -584,14 +430,6 @@ fn plan_min_input_amount_input_is_spendable_at_full_balance() {
     assert_plan_spendable(&plan, &balances);
 }
 
-/// ADDR-04 shape regression: the recipient of a prior small transfer holds
-/// exactly 100_000_000 credits and is a NON-fee-source input beside the
-/// large origin address that pays the fee. The recipient input must be
-/// planned at exactly 100_000_000 — the bug reserved a *doubled*
-/// 200_000_000 (its balance had been cached at 2× reality), which the
-/// spend path rejected because on-chain it only held 100_000_000. With the
-/// correct balance fed in, the plan requests exactly the balance and is
-/// spendable.
 #[test]
 fn plan_does_not_over_request_small_recipient_input() {
     let pv = PlatformVersion::latest();
@@ -609,20 +447,14 @@ fn plan_does_not_over_request_small_recipient_input() {
     let plan = reserve_withdrawal_fee_on_largest_input(balances.clone(), 1, pv)
         .expect("both inputs clear the minimums and the origin absorbs the fee");
 
-    assert_eq!(
-        plan.inputs.get(&addr(1)).copied(),
-        Some(recipient_balance),
-        "the recipient input is planned at its true balance, never doubled"
-    );
+    assert_eq!(plan.inputs.get(&addr(1)).copied(), Some(recipient_balance));
     assert_ne!(
         plan.inputs.get(&addr(1)).copied(),
-        Some(recipient_balance * 2),
-        "the recipient input must NOT be planned at 2x its balance (ADDR-04)"
+        Some(recipient_balance * 2)
     );
     assert_eq!(
         plan.inputs.get(&addr(9)).copied(),
-        Some(origin_balance - fee),
-        "the origin (fee source) keeps fee headroom"
+        Some(origin_balance - fee)
     );
 
     // Every input is spendable against its balance — the exact property
@@ -630,12 +462,6 @@ fn plan_does_not_over_request_small_recipient_input() {
     assert_plan_spendable(&plan, &balances);
 }
 
-/// Generalised spendability: across a mix of input sizes, EVERY planned
-/// per-input amount stays ≤ that input's balance, and only the fee-source
-/// input is reduced (by exactly the fee). This is the invariant that keeps
-/// the preflight/plan from ever approving what the spend rejects, provided
-/// the balances fed in are the on-chain truth (which `plan_withdrawal` now
-/// guarantees by fetching them).
 #[test]
 fn plan_every_input_is_spendable_and_only_fee_source_is_reduced() {
     let pv = PlatformVersion::latest();
@@ -657,16 +483,9 @@ fn plan_every_input_is_spendable_and_only_fee_source_is_reduced() {
     for (addr, &requested) in plan.inputs.iter() {
         let balance = balances[addr];
         if *addr == fee_source {
-            assert_eq!(
-                requested,
-                balance - fee,
-                "the fee source is reduced by exactly the fee"
-            );
+            assert_eq!(requested, balance - fee);
         } else {
-            assert_eq!(
-                requested, balance,
-                "a non-fee-source input is withdrawn at its full balance"
-            );
+            assert_eq!(requested, balance);
         }
     }
 }

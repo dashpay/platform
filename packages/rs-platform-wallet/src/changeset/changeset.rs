@@ -2595,11 +2595,6 @@ impl Merge for PlatformWalletChangeSet {
 mod serde_compat_tests {
     use super::*;
 
-    /// A changeset serialized before `sweeps` existed must still load. The
-    /// field postdates the representation, so an older payload simply omits
-    /// it — and an empty vec is the exact reading, since nothing back then
-    /// could have carried a sweep. Without `serde(default)` the whole
-    /// deserialization fails and every pre-sweep payload becomes unreadable.
     #[test]
     fn a_pre_sweep_payload_deserializes_with_no_sweeps() {
         let json = r#"{
@@ -2620,13 +2615,6 @@ mod serde_compat_tests {
         assert_eq!(cs.synced_height, Some(900));
     }
 
-    /// The compat test above only proves a MISSING `sweeps` reads as empty.
-    /// This one proves a present one survives the trip at all: `SweepBatch`
-    /// carries `Txid` and `OutPoint` from `dashcore`, whose `Serialize` /
-    /// `Deserialize` arrive through that crate's own feature wiring — if
-    /// that wiring were wrong or absent, every sweep-carrying changeset
-    /// would silently fail to round-trip and nothing else here would catch
-    /// it.
     #[test]
     fn a_populated_sweep_batch_round_trips() {
         let loser = Txid::from_byte_array([0x11; 32]);
@@ -2643,8 +2631,7 @@ mod serde_compat_tests {
         };
 
         let encoded = serde_json::to_string(&cs).expect("a sweep-carrying changeset serializes");
-        let decoded: CoreChangeSet =
-            serde_json::from_str(&encoded).expect("and reads back identically");
+        let decoded: CoreChangeSet = serde_json::from_str(&encoded).unwrap();
 
         assert_eq!(decoded.sweeps.len(), 1);
         let batch = &decoded.sweeps[0];

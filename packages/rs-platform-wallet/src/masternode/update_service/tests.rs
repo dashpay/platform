@@ -23,7 +23,7 @@ use std::sync::{Arc, Mutex};
 const OPERATOR_SECRET: [u8; 32] = [7u8; 32];
 
 fn operator_entry(seed: u8, evo: bool) -> MasternodeListEntry {
-    let (basic, _) = bls_public_keys(&OPERATOR_SECRET).expect("valid test scalar");
+    let (basic, _) = bls_public_keys(&OPERATOR_SECRET).unwrap();
     let mut entry = if evo {
         evonode_entry(seed)
     } else {
@@ -41,17 +41,14 @@ struct RecordingBroadcaster {
 #[async_trait::async_trait]
 impl TransactionBroadcaster for RecordingBroadcaster {
     async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
-        self.sent
-            .lock()
-            .expect("broadcaster lock")
-            .push(transaction.clone());
+        self.sent.lock().unwrap().push(transaction.clone());
         Ok(transaction.txid())
     }
 }
 
 impl RecordingBroadcaster {
     fn sent_count(&self) -> usize {
-        self.sent.lock().expect("broadcaster lock").len()
+        self.sent.lock().unwrap().len()
     }
 }
 
@@ -66,7 +63,7 @@ async fn core_with_outputs(
 ) {
     let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -81,7 +78,7 @@ async fn core_with_outputs(
 fn regular_placeholder() -> ProviderUpdateServicePayload {
     let entry = operator_entry(0x44, false);
     prepare_update_service_placeholder(&entry, Network::Devnet, false, None, ScriptBuf::new())
-        .expect("placeholder")
+        .unwrap()
 }
 
 /// The version-3 ProUpServTx Dash Core v24 mined for evonode
@@ -106,20 +103,16 @@ fn core_v3_evonode_entry() -> MasternodeListEntry {
         service_address: update.service_address,
         mn_type: EntryMasternodeType::HighPerformance {
             platform_http_port: 1443,
-            platform_node_id: update.platform_node_id.expect("an evonode update"),
+            platform_node_id: update.platform_node_id.unwrap(),
         },
         ..operator_entry(0, true)
     }
 }
 
-/// The list is keyed by the wire-order proTxHash; the fixtures'
-/// `[seed; 32]` hashes read the same reversed, so the vector's real one
-/// pins the orientation. V24 comes from the whole list: a legacy target
-/// next to a version-3 entry is past V24 too.
 #[test]
 fn should_find_the_entry_in_wire_order_and_read_v24_from_the_whole_list() {
-    let display = hex::decode("a9cbebcd8f262c822146b9354ce994afe7d0974356d7223284ff510659b2a122")
-        .expect("hex");
+    let display =
+        hex::decode("a9cbebcd8f262c822146b9354ce994afe7d0974356d7223284ff510659b2a122").unwrap();
     let mut wire = [0u8; 32];
     wire.copy_from_slice(&display);
     wire.reverse();
@@ -129,33 +122,24 @@ fn should_find_the_entry_in_wire_order_and_read_v24_from_the_whole_list() {
     let legacy_hash = legacy.pro_reg_tx_hash.to_byte_array();
     let mixed = vec![legacy.clone(), v3.clone()];
 
-    let (found, v24_active) = update_service_target(&mixed, &wire).expect("found by wire order");
+    let (found, v24_active) = update_service_target(&mixed, &wire).unwrap();
     assert_eq!(found, &v3);
     assert!(v24_active);
 
-    let (found, v24_active) =
-        update_service_target(&mixed, &legacy_hash).expect("legacy entry found");
+    let (found, v24_active) = update_service_target(&mixed, &legacy_hash).unwrap();
     assert_eq!(found, &legacy);
-    assert!(
-        v24_active,
-        "a version-3 neighbour shows V24 for a legacy target"
-    );
+    assert!(v24_active);
 
     let pre_v24 = vec![legacy.clone(), operator_entry(0x33, false)];
-    let (_, v24_active) = update_service_target(&pre_v24, &legacy_hash).expect("found");
-    assert!(
-        !v24_active,
-        "no version-3 entry: the list does not show V24"
-    );
+    let (_, v24_active) = update_service_target(&pre_v24, &legacy_hash).unwrap();
+    assert!(!v24_active);
 
     let mut display_order = [0u8; 32];
     display_order.copy_from_slice(&display);
     let err = update_service_target(&mixed, &display_order)
         .expect_err("a display-order hash is not the wire-order key");
-    assert!(
-        matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("not in the masternode list")),
-        "got {err:?}"
-    );
+    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("not in the masternode list"),
+        "got {err:?}");
 }
 
 /// The vector's operator sign hash in wire order (`27fb283c…a21c72b6`
@@ -168,9 +152,7 @@ const CORE_V3_SIGN_HASH: &str = "b6721ca2ba4de4face21a4db3eae0959004914930705745
 fn legacy_core_evonode_entry(service_address: &str) -> MasternodeListEntry {
     MasternodeListEntry {
         version: 2,
-        service_address: MasternodeNetInfo::Legacy(
-            service_address.parse().expect("socket address"),
-        ),
+        service_address: MasternodeNetInfo::Legacy(service_address.parse().unwrap()),
         ..core_v3_evonode_entry()
     }
 }
@@ -192,11 +174,10 @@ fn assert_matches_core_v3_vector(mut placeholder: ProviderUpdateServicePayload) 
     let core = core_v3_update();
     placeholder.inputs_hash = core.inputs_hash;
 
-    let raw = hex::decode(EVO_PRO_UP_SERV_TX.0.trim()).expect("vector hex");
+    let raw = hex::decode(EVO_PRO_UP_SERV_TX.0.trim()).unwrap();
     assert_eq!(
         hex::encode(base_payload_bytes(&placeholder)),
-        hex::encode(&raw[raw.len() - 220..raw.len() - 96]),
-        "the base payload is Core's"
+        hex::encode(&raw[raw.len() - 220..raw.len() - 96])
     );
     assert_eq!(
         hex::encode(placeholder.base_payload_hash().as_byte_array()),
@@ -215,18 +196,14 @@ fn assert_matches_core_v3_vector(mut placeholder: ProviderUpdateServicePayload) 
 /// operator public key, over base_payload_hash — the exact convention
 /// `verify_message_digest` checks real mainnet signatures with.
 fn assert_operator_signature(payload: &ProviderUpdateServicePayload) {
-    let secret = BlsSecretKey::from_be_bytes(&OPERATOR_SECRET).expect("valid test scalar");
+    let secret = BlsSecretKey::from_be_bytes(&OPERATOR_SECRET).unwrap();
     let public_key = BlsPublicKey::from(&secret);
-    let signature = BlsSignature::from_compressed(payload.payload_sig.as_bytes())
-        .expect("compressed signature decodes");
+    let signature = BlsSignature::from_compressed(payload.payload_sig.as_bytes()).unwrap();
     signature
         .verify(&public_key, payload.base_payload_hash().as_byte_array())
         .expect("operator BLS signature verifies over base_payload_hash");
 }
 
-/// A version-3 entry is re-asserted at version 3 with its address map
-/// copied verbatim: from the list entry Core's update left behind, the
-/// wallet rebuilds that update.
 #[test]
 fn should_reassert_a_v3_evonode_entry_as_core_encoded_it() {
     let placeholder = prepare_update_service_placeholder(
@@ -240,11 +217,6 @@ fn should_reassert_a_v3_evonode_entry_as_core_encoded_it() {
     assert_matches_core_v3_vector(placeholder);
 }
 
-/// After V24 Core refuses an evonode update below version 3, so a
-/// legacy evonode's address and platform ports become a version-3
-/// address map, as `protx update_service_evo` builds one from bare
-/// ports. The vector has exactly that shape, so the conversion must
-/// reproduce Core's bytes, also from an IPv4-mapped address.
 #[test]
 fn should_convert_a_legacy_evonode_to_cores_v3_encoding_after_v24() {
     for address in ["68.67.122.237:20001", "[::ffff:68.67.122.237]:20001"] {
@@ -255,7 +227,7 @@ fn should_convert_a_legacy_evonode_to_cores_v3_encoding_after_v24() {
             Some(26656),
             ScriptBuf::new(),
         )
-        .expect("a legacy evonode is converted");
+        .unwrap();
         assert_matches_core_v3_vector(placeholder);
     }
 
@@ -267,17 +239,10 @@ fn should_convert_a_legacy_evonode_to_cores_v3_encoding_after_v24() {
         ScriptBuf::new(),
     )
     .expect_err("the converted address map needs the caller's P2P port");
-    assert!(
-        matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("requires the platform P2P port")),
-        "got {err:?}"
-    );
+    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("requires the platform P2P port"),
+        "got {err:?}");
 }
 
-/// Before version 3 Core holds a mainnet evonode to Platform P2P port
-/// 26656; the version-3 address map has no such rule. On mainnet the
-/// conversion therefore takes only 26656, so a mistyped port cannot
-/// reach the chain and stay there. Elsewhere, and on the version-2 path
-/// Core still checks, the port is left to Core.
 #[test]
 fn should_hold_a_mainnet_legacy_evonode_conversion_to_port_26656() {
     let entry = legacy_core_evonode_entry("68.67.122.237:20001");
@@ -292,16 +257,14 @@ fn should_hold_a_mainnet_legacy_evonode_conversion_to_port_26656() {
     };
 
     let err = build(Network::Mainnet, true, 26657).expect_err("another port is refused on mainnet");
-    assert!(
-        matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26657") && message.contains("26656")),
-        "got {err:?}"
-    );
+    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26657") && message.contains("26656"),
+        "got {err:?}");
 
-    let converted = build(Network::Mainnet, true, 26656).expect("26656 is converted");
+    let converted = build(Network::Mainnet, true, 26656).unwrap();
     assert_eq!(converted.version, ProTxVersion::ExtAddr as u16);
-    let off_mainnet = build(Network::Testnet, true, 36656).expect("left to Core");
+    let off_mainnet = build(Network::Testnet, true, 36656).unwrap();
     assert_eq!(off_mainnet.version, ProTxVersion::ExtAddr as u16);
-    let before_v24 = build(Network::Mainnet, false, 26657).expect("left to Core");
+    let before_v24 = build(Network::Mainnet, false, 26657).unwrap();
     assert_eq!(before_v24.version, ProTxVersion::BasicBLS as u16);
 }
 
@@ -329,12 +292,6 @@ fn convert(
     )
 }
 
-/// Dash Core v24 checks every port of a version-3 address map with
-/// `IsBadPort` and refuses the transaction (`bad-protx-netinfo-port`),
-/// a rule pre-v3 evonodes were never held to. Converting a legacy
-/// evonode with such a port would build a transaction that never
-/// confirms and keeps its inputs reserved, so the conversion refuses it
-/// first, naming the port. Only Platform HTTPS may use 443.
 #[test]
 fn should_refuse_a_legacy_evonode_conversion_with_a_port_core_v24_refuses() {
     // The system ports and Dash Core's list of well-known ports.
@@ -343,11 +300,9 @@ fn should_refuse_a_legacy_evonode_conversion_with_a_port_core_v24_refuses() {
         6668, 6669, 6697, 8332, 8333, 10080, 18332, 18333,
     ];
     let assert_refused = |result: Result<_, PlatformWalletError>, purpose: &str, port: u16| {
-        let err = result.expect_err("Core refuses the port");
-        assert!(
-            matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("{purpose} port {port},"))),
-            "{purpose} port {port}: got {err:?}"
-        );
+        let err = result.unwrap_err();
+        std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("{purpose} port {port},")),
+            "{purpose} port {port}: got {err:?}");
     };
 
     for port in core_refused.into_iter().chain([443]) {
@@ -360,33 +315,21 @@ fn should_refuse_a_legacy_evonode_conversion_with_a_port_core_v24_refuses() {
     assert_refused(convert(20001, 0, 1443), "PlatformP2P", 0);
 
     // Mainnet evonodes serve Platform HTTPS on 443.
-    let converted = convert(20001, 26656, 443).expect("Platform HTTPS may use 443");
+    let converted = convert(20001, 26656, 443).unwrap();
     assert_eq!(converted.version, ProTxVersion::ExtAddr as u16);
     convert(1024, 1025, 1026).expect("ports above the system ports are accepted");
 }
 
-/// Dash Core v24 also refuses a version-3 address map that lists one
-/// address twice (`bad-protx-dup-netinfo-entry`). The conversion gives
-/// all three services the legacy IP, so a Platform P2P port equal to the
-/// Core P2P or Platform HTTPS port repeats an address and the
-/// transaction would never confirm; the conversion refuses it first,
-/// naming the port. A pre-v3 entry cannot share its Core P2P and
-/// Platform HTTPS ports, since Core refused that already.
 #[test]
 fn should_refuse_a_legacy_evonode_conversion_that_repeats_an_address() {
     for (port, other) in [(20001, "CoreP2P"), (1443, "PlatformHttps")] {
-        let err = convert(20001, port, 1443).expect_err("Core refuses a repeated address");
-        assert!(
-            matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("port {port},")) && message.contains("PlatformP2P") && message.contains(other)),
-            "Platform P2P port {port}: got {err:?}"
-        );
+        let err = convert(20001, port, 1443).unwrap_err();
+        std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("port {port},")) && message.contains("PlatformP2P") && message.contains(other),
+            "Platform P2P port {port}: got {err:?}");
     }
-    convert(20001, 26656, 1443).expect("distinct ports are accepted");
+    convert(20001, 26656, 1443).unwrap();
 }
 
-/// A version-3 regular masternode is re-asserted at version 3 with its
-/// address map verbatim. Core also accepts a version-2 update for it,
-/// but that replaces the whole map with one address.
 #[test]
 fn should_reassert_a_v3_regular_masternode_entry_verbatim() {
     let core_p2p = |network, addr: Vec<u8>| NetInfoEntry::Service {
@@ -406,7 +349,7 @@ fn should_reassert_a_v3_regular_masternode_entry_verbatim() {
                         Bip155Network::Ipv6,
                         "2001:db8::66"
                             .parse::<std::net::Ipv6Addr>()
-                            .expect("ipv6")
+                            .unwrap()
                             .octets()
                             .to_vec(),
                     ),
@@ -434,9 +377,6 @@ fn should_reassert_a_v3_regular_masternode_entry_verbatim() {
     );
 }
 
-/// The payload's payout script replaces the on-chain one, so both
-/// version-3 paths carry the resolved script. The vector's is empty, so
-/// the byte comparisons cannot catch a dropped one.
 #[test]
 fn should_keep_the_operator_payout_script_at_version_3() {
     let payout = DashAddress::dummy(Network::Devnet, 3).script_pubkey();
@@ -450,16 +390,12 @@ fn should_keep_the_operator_payout_script_at_version_3() {
             platform_p2p_port,
             payout.clone(),
         )
-        .expect("version-3 placeholder");
+        .unwrap();
         assert_eq!(placeholder.version, ProTxVersion::ExtAddr as u16);
         assert_eq!(placeholder.script_payout, payout);
     }
 }
 
-/// Hosts cannot tell a version-3 evonode from a legacy one and pass the
-/// platform P2P port for every evonode. The on-chain port, or none, is
-/// accepted; any other is refused rather than silently ignored, since
-/// the re-asserted address map keeps the on-chain one.
 #[test]
 fn should_accept_a_v3_evonode_p2p_port_only_when_it_matches() {
     let entry = core_v3_evonode_entry();
@@ -470,10 +406,10 @@ fn should_accept_a_v3_evonode_p2p_port_only_when_it_matches() {
         Some(26656),
         ScriptBuf::new(),
     )
-    .expect("the on-chain port is accepted");
+    .unwrap();
     let without_port =
         prepare_update_service_placeholder(&entry, Network::Devnet, true, None, ScriptBuf::new())
-            .expect("no port is accepted");
+            .unwrap();
     assert_eq!(with_port, without_port);
     assert_eq!(with_port.platform_p2p_port, None);
 
@@ -484,18 +420,13 @@ fn should_accept_a_v3_evonode_p2p_port_only_when_it_matches() {
         Some(26657),
         ScriptBuf::new(),
     )
-    .expect_err("another port is refused");
-    assert!(
-        matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26657") && message.contains("26656")),
-        "the refusal names both ports, got {err:?}"
-    );
+    .unwrap_err();
+    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26657") && message.contains("26656"),
+        "the refusal names both ports, got {err:?}");
     prepare_update_service_placeholder(&entry, Network::Devnet, true, Some(1443), ScriptBuf::new())
         .expect_err("the PlatformHttps port is not a Platform P2P port");
 }
 
-/// Before V24 Core rejects version 3, so a legacy evonode keeps the
-/// version-2 payload with scalar platform ports: what mainnet and
-/// testnet build until V24 activates there.
 #[test]
 fn should_keep_version_2_for_a_legacy_evonode_before_v24() {
     let entry = operator_entry(0x22, true);
@@ -506,7 +437,7 @@ fn should_keep_version_2_for_a_legacy_evonode_before_v24() {
         Some(26656),
         ScriptBuf::new(),
     )
-    .expect("version-2 evonode placeholder");
+    .unwrap();
     assert_eq!(placeholder.version, ProTxVersion::BasicBLS as u16);
     assert_eq!(placeholder.service_address, entry.service_address);
     assert_eq!(placeholder.platform_p2p_port, Some(26656));
@@ -517,14 +448,12 @@ fn should_keep_version_2_for_a_legacy_evonode_before_v24() {
     );
 }
 
-/// Core accepts a version-2 update for a regular masternode on either
-/// side of V24, and it leaves a version-2 state at version 2.
 #[test]
 fn should_keep_version_2_for_a_legacy_regular_masternode_after_v24() {
     let entry = operator_entry(0x11, false);
     let placeholder =
         prepare_update_service_placeholder(&entry, Network::Devnet, true, None, ScriptBuf::new())
-            .expect("version-2 regular placeholder");
+            .unwrap();
     assert_eq!(placeholder.version, ProTxVersion::BasicBLS as u16);
     assert_eq!(placeholder.service_address, entry.service_address);
     assert_eq!(
@@ -578,12 +507,6 @@ async fn placeholder_for(
     .await
 }
 
-/// A list entry turns version 3 only when a version-3 ProRegTx or
-/// ProUpServTx for it is mined, so right after V24 activates every entry
-/// is still legacy, while Core already refuses an evonode service update
-/// below version 3 (`bad-protx-version-disallowed`). The coinbase shows
-/// V24 then, so reviving a banned legacy evonode must build the
-/// version-3 payload Core accepts.
 #[tokio::test]
 async fn should_revive_a_legacy_evonode_at_version_3_after_v24_before_any_v3_entry_exists() {
     let target = legacy_core_evonode_entry("68.67.122.237:20001");
@@ -593,20 +516,17 @@ async fn should_revive_a_legacy_evonode_at_version_3_after_v24_before_any_v3_ent
         operator_entry(0x22, true),
     ];
     let (entry, list_shows_v24) =
-        update_service_target(&entries, &target.pro_reg_tx_hash.to_byte_array()).expect("found");
-    assert!(!list_shows_v24, "every entry is still legacy");
+        update_service_target(&entries, &target.pro_reg_tx_hash.to_byte_array()).unwrap();
+    assert!(!list_shows_v24);
 
     let placeholder = placeholder_for(entry, list_shows_v24, Some(26656), async {
         Some(coinbase(V24_COINBASE_PAYLOAD_VERSION))
     })
     .await
-    .expect("a legacy evonode is converted");
+    .unwrap();
     assert_matches_core_v3_vector(placeholder);
 }
 
-/// The version-3 payload is checked again once the coinbase shows V24:
-/// a mainnet conversion takes only port 26656, and another port is
-/// refused rather than sent at version 2, which Core would refuse too.
 #[tokio::test]
 async fn should_refuse_a_mainnet_conversion_off_port_26656_once_the_coinbase_shows_v24() {
     let entry = legacy_core_evonode_entry("68.67.122.237:20001");
@@ -625,14 +545,10 @@ async fn should_refuse_a_mainnet_conversion_off_port_26656_once_the_coinbase_sho
     )
     .await
     .expect_err("another port is refused on mainnet");
-    assert!(
-        matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26656")),
-        "got {err:?}"
-    );
+    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26656"),
+        "got {err:?}");
 }
 
-/// Before V24 the coinbase payload is below version 4 and Core refuses
-/// version 3, so a legacy evonode keeps its version-2 payload.
 #[tokio::test]
 async fn should_keep_version_2_for_a_legacy_evonode_while_the_coinbase_shows_no_v24() {
     let entry = legacy_core_evonode_entry("68.67.122.237:20001");
@@ -640,15 +556,11 @@ async fn should_keep_version_2_for_a_legacy_evonode_while_the_coinbase_shows_no_
         Some(coinbase(V24_COINBASE_PAYLOAD_VERSION - 1))
     })
     .await
-    .expect("version-2 evonode placeholder");
+    .unwrap();
     assert_eq!(placeholder.version, ProTxVersion::BasicBLS as u16);
     assert_eq!(placeholder.platform_p2p_port, Some(26656));
 }
 
-/// Core requires coinbase payload version 4 or later exactly while V24
-/// is active, so a legacy evonode's payload follows the coinbase: the
-/// version-3 coinbase of the last block before the fork keeps version 2,
-/// and version 4, or any later version, builds version 3.
 #[tokio::test]
 async fn should_read_v24_from_the_coinbase_payload_version() {
     let entry = legacy_core_evonode_entry("68.67.122.237:20001");
@@ -661,7 +573,7 @@ async fn should_read_v24_from_the_coinbase_payload_version() {
             Some(coinbase(coinbase_version))
         })
         .await
-        .expect("evonode placeholder");
+        .unwrap();
         assert_eq!(
             placeholder.version, payload_version as u16,
             "coinbase payload version {coinbase_version}"
@@ -669,27 +581,18 @@ async fn should_read_v24_from_the_coinbase_payload_version() {
     }
 }
 
-/// Without a coinbase, as after a restart before the session's first
-/// masternode list diff, either payload may be refused by Core, so
-/// nothing is built and the caller is told to retry.
 #[tokio::test]
 async fn should_refuse_retryably_while_the_spv_client_has_no_coinbase() {
     let entry = legacy_core_evonode_entry("68.67.122.237:20001");
     let err = placeholder_for(&entry, false, Some(26656), async { None })
         .await
         .expect_err("V24 is unknown without a coinbase");
-    assert!(
-        matches!(&err, PlatformWalletError::TransactionBuild(message)
+    std::assert_matches!(&err, PlatformWalletError::TransactionBuild(message)
             if message.contains("cannot tell whether Dash Core's V24 fork is active")
-                && message.contains("try again")),
-        "got {err:?}"
-    );
+                && message.contains("try again"),
+        "got {err:?}");
 }
 
-/// Without a coinbase source the list alone decides: a legacy evonode
-/// next to only legacy entries keeps version 2, and a version-3
-/// neighbour converts it. Refusing the build instead would block every
-/// evonode update until V24 activates.
 #[tokio::test]
 async fn should_keep_the_lists_view_of_v24_without_a_coinbase_source() {
     let entry = legacy_core_evonode_entry("68.67.122.237:20001");
@@ -715,14 +618,10 @@ async fn should_keep_the_lists_view_of_v24_without_a_coinbase_source() {
     assert_eq!(before_v24.version, ProTxVersion::BasicBLS as u16);
     assert_eq!(before_v24.platform_p2p_port, Some(26656));
 
-    let shown_by_list = build(true).await.expect("a version-3 neighbour shows V24");
+    let shown_by_list = build(true).await.unwrap();
     assert_matches_core_v3_vector(shown_by_list);
 }
 
-/// Only an evonode payload below version 3 changes with V24, so only
-/// then is the coinbase read: regular and version-3 unbans never depend
-/// on it, a version-3 neighbour already proves V24, and a request the
-/// wallet refuses anyway fails on its own error first.
 #[tokio::test]
 async fn should_read_the_coinbase_only_for_a_payload_core_refuses_after_v24() {
     let legacy_evonode = legacy_core_evonode_entry("68.67.122.237:20001");
@@ -757,21 +656,16 @@ async fn should_read_the_coinbase_only_for_a_payload_core_refuses_after_v24() {
     assert_matches_core_v3_vector(v3_evonode);
     let shown_by_list = placeholder_for(&legacy_evonode, true, Some(26656), coinbase_not_read())
         .await
-        .expect("a version-3 neighbour shows V24");
+        .unwrap();
     assert_matches_core_v3_vector(shown_by_list);
 
     let err = placeholder_for(&legacy_evonode, false, None, coinbase_not_read())
         .await
         .expect_err("an evonode request without its P2P port is refused");
-    assert!(
-        matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("requires the platform P2P port")),
-        "got {err:?}"
-    );
+    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("requires the platform P2P port"),
+        "got {err:?}");
 }
 
-/// A masternode registered without addresses, or whose address map
-/// this wallet cannot read, has nothing to re-assert. It is refused
-/// before anything is funded.
 #[test]
 fn should_refuse_an_entry_with_nothing_to_reassert() {
     let mut empty_map = core_v3_evonode_entry();
@@ -781,7 +675,7 @@ fn should_refuse_an_entry_with_nothing_to_reassert() {
     });
     // An address-less registration reads back as `[::]:0`.
     let legacy = |address: &str| MasternodeListEntry {
-        service_address: MasternodeNetInfo::Legacy(address.parse().expect("socket address")),
+        service_address: MasternodeNetInfo::Legacy(address.parse().unwrap()),
         ..operator_entry(0x33, false)
     };
 
@@ -798,18 +692,12 @@ fn should_refuse_an_entry_with_nothing_to_reassert() {
             None,
             ScriptBuf::new(),
         )
-        .expect_err("nothing to re-assert");
-        assert!(
-            matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("no service address")),
-            "got {err:?}"
-        );
+        .unwrap_err();
+        std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("no service address"),
+            "got {err:?}");
     }
 }
 
-/// A version-3 payload is funded and signed like a version-2 one: it
-/// commits to the selected inputs, its operator signature verifies,
-/// and its size, which prices the fee, is the 220 bytes of Core's own
-/// version-3 payload.
 #[tokio::test]
 async fn should_size_and_sign_a_version_3_pro_up_serv_tx() {
     let (core, broadcaster, signer) = core_with_outputs(&[1_000_000]).await;
@@ -835,10 +723,7 @@ async fn should_size_and_sign_a_version_3_pro_up_serv_tx() {
     assert_eq!(payload.version, ProTxVersion::ExtAddr as u16);
     assert_eq!(payload.inputs_hash, tx.hash_inputs());
     assert_operator_signature(payload);
-    assert!(
-        !tx.output.is_empty(),
-        "a ProUpServTx always carries an output"
-    );
+    assert!(!tx.output.is_empty());
     assert_eq!(payload.size(), placeholder_size);
     assert_eq!(payload.size(), 220);
     let serialized_len = dashcore::consensus::encode::serialize(tx).len();
@@ -847,13 +732,9 @@ async fn should_size_and_sign_a_version_3_pro_up_serv_tx() {
         "fee {} pays for {serialized_len} bytes",
         prepared.fee()
     );
-    assert_eq!(broadcaster.sent_count(), 0, "preparing must not broadcast");
+    assert_eq!(broadcaster.sent_count(), 0);
 }
 
-/// A payload whose version and address form disagree cannot be
-/// encoded. The finalizer reports that as a build error, which releases
-/// the reservation, instead of panicking: a panic would abort a host
-/// app across the FFI.
 #[test]
 fn should_refuse_rather_than_panic_on_a_version_and_address_mismatch() {
     let version_3_legacy = ProviderUpdateServicePayload {
@@ -877,51 +758,42 @@ fn should_refuse_rather_than_panic_on_a_version_and_address_mismatch() {
                 TransactionPayload::ProviderUpdateServicePayloadType(mismatched),
             ),
         };
-        let err = finalize_update_service_payload(&unsigned, &OPERATOR_SECRET)
-            .expect_err("a mismatched payload is refused");
-        assert!(
-            matches!(&err, BuilderError::InvalidData(message) if message.contains("cannot be encoded")),
-            "got {err:?}"
-        );
+        let err = finalize_update_service_payload(&unsigned, &OPERATOR_SECRET).unwrap_err();
+        std::assert_matches!(&err, BuilderError::InvalidData(message) if message.contains("cannot be encoded"),
+            "got {err:?}");
     }
 }
 
-/// The placeholder re-asserts the list entry's address as a pre-v3
-/// (legacy) entry; its wire encoding is dashcore's.
 #[test]
 fn should_carry_the_entry_address_as_a_legacy_entry() {
     let entry = operator_entry(0x44, false);
     let payload =
         prepare_update_service_placeholder(&entry, Network::Devnet, false, None, ScriptBuf::new())
-            .expect("placeholder");
-    assert!(matches!(
-        entry.service_address,
-        MasternodeNetInfo::Legacy(_)
-    ));
+            .unwrap();
+    std::assert_matches!(entry.service_address, MasternodeNetInfo::Legacy(_));
     assert_eq!(payload.service_address, entry.service_address);
 }
 
 #[test]
 fn payout_rule_reward_zero_requires_no_address() {
-    let script = resolve_operator_payout_script(0, None, Network::Testnet)
-        .expect("reward 0 with no address");
-    assert!(script.is_empty(), "reward 0 always sends the empty script");
+    let script = resolve_operator_payout_script(0, None, Network::Testnet).unwrap();
+    assert!(script.is_empty());
 
     let dummy = DashAddress::dummy(Network::Testnet, 3).to_string();
     let err = resolve_operator_payout_script(0, Some(&dummy), Network::Testnet)
         .expect_err("reward 0 with an address must be refused");
-    assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
+    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
 fn payout_rule_nonzero_reward_requires_an_explicit_address() {
     let err = resolve_operator_payout_script(500, None, Network::Testnet)
         .expect_err("a non-zero reward with no address must be refused, never cleared");
-    assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
+    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let dummy = DashAddress::dummy(Network::Testnet, 3);
-    let script = resolve_operator_payout_script(500, Some(&dummy.to_string()), Network::Testnet)
-        .expect("explicit address accepted");
+    let script =
+        resolve_operator_payout_script(500, Some(&dummy.to_string()), Network::Testnet).unwrap();
     assert_eq!(script, dummy.script_pubkey());
 }
 
@@ -930,24 +802,24 @@ fn payout_rule_rejects_an_address_for_another_network() {
     let mainnet = DashAddress::dummy(Network::Mainnet, 3).to_string();
     let err = resolve_operator_payout_script(500, Some(&mainnet), Network::Testnet)
         .expect_err("network mismatch must be refused");
-    assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
+    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
 fn operator_secret_matches_basic_or_legacy_serialization_only() {
-    let (basic, legacy) = bls_public_keys(&OPERATOR_SECRET).expect("valid test scalar");
+    let (basic, legacy) = bls_public_keys(&OPERATOR_SECRET).unwrap();
 
-    verify_operator_secret(&basic, &OPERATOR_SECRET).expect("basic serialization matches");
-    verify_operator_secret(&legacy, &OPERATOR_SECRET).expect("legacy serialization matches");
+    verify_operator_secret(&basic, &OPERATOR_SECRET).unwrap();
+    verify_operator_secret(&legacy, &OPERATOR_SECRET).unwrap();
 
     let err = verify_operator_secret(&[0x42; 48], &OPERATOR_SECRET)
         .expect_err("a different operator key must be refused");
-    assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
+    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     // 0xFF.. exceeds the BLS12-381 scalar field order.
     let err = verify_operator_secret(&basic, &[0xFF; 32])
         .expect_err("an out-of-range scalar must be refused");
-    assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
+    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -955,7 +827,7 @@ fn placeholder_for_a_regular_masternode_omits_the_platform_fields() {
     let entry = operator_entry(0x11, false);
     let payload =
         prepare_update_service_placeholder(&entry, Network::Devnet, false, None, ScriptBuf::new())
-            .expect("regular placeholder");
+            .unwrap();
     assert_eq!(
         payload.version,
         ProviderUpdateServicePayload::CURRENT_VERSION
@@ -982,7 +854,7 @@ fn placeholder_for_a_regular_masternode_omits_the_platform_fields() {
         ScriptBuf::new(),
     )
     .expect_err("a platform P2P port on a regular masternode must be refused");
-    assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
+    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -1002,7 +874,7 @@ fn placeholder_for_an_evonode_requires_and_carries_the_platform_triplet() {
         Some(26656),
         ScriptBuf::new(),
     )
-    .expect("evonode placeholder");
+    .unwrap();
     assert_eq!(
         payload.mn_type,
         Some(ProviderMasternodeType::HighPerformance as u16)
@@ -1014,7 +886,7 @@ fn placeholder_for_an_evonode_requires_and_carries_the_platform_triplet() {
     let err =
         prepare_update_service_placeholder(&entry, Network::Devnet, false, None, ScriptBuf::new())
             .expect_err("an evonode payload without the P2P port must be refused");
-    assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
+    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 fn registration_transaction(operator_reward: u16) -> Transaction {
@@ -1036,9 +908,7 @@ fn registration_transaction(operator_reward: u16) -> Transaction {
                     txid: Txid::all_zeros(),
                     vout: 0,
                 },
-                service_address: MasternodeNetInfo::Legacy(
-                    "10.0.0.1:9999".parse().expect("socket address"),
-                ),
+                service_address: MasternodeNetInfo::Legacy("10.0.0.1:9999".parse().unwrap()),
                 owner_key_hash: PubkeyHash::from_byte_array([1; 20]),
                 operator_public_key: BLSPublicKey::from([2; 48]),
                 voting_key_hash: PubkeyHash::from_byte_array([3; 20]),
@@ -1056,9 +926,6 @@ fn registration_transaction(operator_reward: u16) -> Transaction {
     }
 }
 
-/// The DAPI get-transaction reply is unauthenticated: the payload is
-/// trusted only after the decoded transaction hashes to the requested
-/// proTxHash.
 #[test]
 fn operator_reward_binds_the_fetched_transaction_to_the_request() {
     let transaction = registration_transaction(500);
@@ -1070,7 +937,7 @@ fn operator_reward_binds_the_fetched_transaction_to_the_request() {
 
     let err = operator_reward_from_registration(&[0x99; 32], &transaction)
         .expect_err("a transaction that does not hash to the request must be refused");
-    assert!(matches!(err, PlatformWalletError::InvalidIdentityData(_)));
+    std::assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
 
     // The right txid but not a ProRegTx payload.
     let mut not_registration = registration_transaction(0);
@@ -1078,14 +945,14 @@ fn operator_reward_binds_the_fetched_transaction_to_the_request() {
     let plain_txid = not_registration.txid().to_byte_array();
     let err = operator_reward_from_registration(&plain_txid, &not_registration)
         .expect_err("a non-registration transaction must be refused");
-    assert!(matches!(err, PlatformWalletError::InvalidParameter(_)));
+    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[tokio::test]
 async fn builds_signs_and_broadcasts_a_pro_up_serv_tx() {
     let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -1103,53 +970,36 @@ async fn builds_signs_and_broadcasts_a_pro_up_serv_tx() {
         Some(26656),
         ScriptBuf::new(),
     )
-    .expect("placeholder");
+    .unwrap();
 
     let prepared =
         build_sign_update_service(&core, placeholder, Zeroizing::new(OPERATOR_SECRET), &signer)
             .await
-            .expect("update service builds and signs");
+            .unwrap();
 
     // Building signs but must not send: the preview flow shows this exact
     // transaction before the user decides.
-    assert!(
-        broadcaster
-            .sent
-            .lock()
-            .expect("broadcaster lock")
-            .is_empty(),
-        "preparing must not broadcast"
-    );
+    assert!(broadcaster.sent.lock().unwrap().is_empty());
 
     let txid = core
         .broadcast_finalized_transaction(&prepared)
         .await
-        .expect("prepared transaction broadcasts");
+        .unwrap();
 
-    let sent = broadcaster.sent.lock().expect("broadcaster lock");
-    assert_eq!(sent.len(), 1, "exactly one transaction broadcast");
+    let sent = broadcaster.sent.lock().unwrap();
+    assert_eq!(sent.len(), 1);
     let tx = &sent[0];
     assert_eq!(tx.txid(), txid);
     assert_eq!(tx.version, 3);
-    assert!(
-        !tx.output.is_empty(),
-        "a ProUpServTx always carries an output"
-    );
-    assert!(
-        tx.input.iter().all(|input| !input.script_sig.is_empty()),
-        "every funding input is ECDSA-signed"
-    );
+    assert!(!tx.output.is_empty());
+    assert!(tx.input.iter().all(|input| !input.script_sig.is_empty()));
 
     let Some(TransactionPayload::ProviderUpdateServicePayloadType(payload)) =
         &tx.special_transaction_payload
     else {
         panic!("the broadcast transaction must carry the ProUpServTx payload");
     };
-    assert_eq!(
-        payload.inputs_hash,
-        tx.hash_inputs(),
-        "inputs_hash commits to the selected inputs"
-    );
+    assert_eq!(payload.inputs_hash, tx.hash_inputs());
     assert_eq!(
         payload.mn_type,
         Some(ProviderMasternodeType::HighPerformance as u16)
@@ -1164,9 +1014,6 @@ async fn builds_signs_and_broadcasts_a_pro_up_serv_tx() {
     assert_operator_signature(payload);
 }
 
-/// A lone 600-duff UTXO covers the fee but leaves less than the dust
-/// limit over, so no change output is added. The zero-value data output
-/// still gives the transaction an output.
 #[tokio::test]
 async fn should_carry_an_output_when_the_only_utxo_leaves_no_change() {
     let (core, broadcaster, signer) = core_with_outputs(&[600]).await;
@@ -1178,19 +1025,17 @@ async fn should_carry_an_output_when_the_only_utxo_leaves_no_change() {
         &signer,
     )
     .await
-    .expect("600 duffs pay the fee");
+    .unwrap();
 
     let tx = prepared.transaction();
     assert_eq!(tx.input.len(), 1);
-    assert_eq!(tx.output.len(), 1, "one output even with no change");
+    assert_eq!(tx.output.len(), 1);
     assert!(tx.output[0].script_pubkey.is_op_return());
-    assert_eq!(tx.output[0].value, 0, "the data output moves no value");
-    assert_eq!(prepared.fee(), 600, "the sub-dust surplus is the fee");
-    assert_eq!(broadcaster.sent_count(), 0, "preparing must not broadcast");
+    assert_eq!(tx.output[0].value, 0);
+    assert_eq!(prepared.fee(), 600);
+    assert_eq!(broadcaster.sent_count(), 0);
 }
 
-/// Branch-and-bound prefers the small UTXO, whose surplus is booked as
-/// fee; the transaction still carries an output.
 #[tokio::test]
 async fn should_carry_an_output_when_selection_prefers_the_small_utxo() {
     let (core, _broadcaster, signer) = core_with_outputs(&[1_000_000_000, 600]).await;
@@ -1202,13 +1047,10 @@ async fn should_carry_an_output_when_selection_prefers_the_small_utxo() {
         &signer,
     )
     .await
-    .expect("update service builds");
+    .unwrap();
 
     let tx = prepared.transaction();
-    assert!(
-        !tx.output.is_empty(),
-        "a ProUpServTx always carries an output"
-    );
+    assert!(!tx.output.is_empty());
     let Some(TransactionPayload::ProviderUpdateServicePayloadType(payload)) =
         &tx.special_transaction_payload
     else {
@@ -1217,8 +1059,6 @@ async fn should_carry_an_output_when_selection_prefers_the_small_utxo() {
     assert_eq!(payload.inputs_hash, tx.hash_inputs());
 }
 
-/// A wallet that cannot cover the fee fails in coin selection, before
-/// anything is reserved, signed or sent.
 #[tokio::test]
 async fn should_fail_before_broadcast_when_the_fee_cannot_be_covered() {
     let (core, broadcaster, signer) = core_with_outputs(&[200]).await;
@@ -1230,19 +1070,16 @@ async fn should_fail_before_broadcast_when_the_fee_cannot_be_covered() {
         &signer,
     )
     .await
-    .expect_err("200 duffs cannot pay the fee");
+    .unwrap_err();
 
-    assert!(
-        matches!(err, PlatformWalletError::CorePooledInsufficientFunds { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::CorePooledInsufficientFunds { .. },
         "an insufficient-funds error, got {err:?}"
     );
-    assert_eq!(broadcaster.sent_count(), 0, "nothing is broadcast");
+    assert_eq!(broadcaster.sent_count(), 0);
 }
 
-/// Without the data output a lone 600-duff UTXO assembles into a
-/// transaction with no outputs. The finalizer refuses it before signing,
-/// and the refusal releases the reservation: the same UTXO funds the
-/// next build.
 #[tokio::test]
 async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
     let (core, broadcaster, signer) = core_with_outputs(&[600]).await;
@@ -1257,11 +1094,9 @@ async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
         .finalize_transaction(without_output, &SEND_FUNDING_SOURCES, 0, &signer)
         .await
         .expect_err("a transaction with no outputs is refused");
-    assert!(
-        matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs")),
-        "the refusal names the missing outputs, got {err:?}"
-    );
-    assert_eq!(broadcaster.sent_count(), 0, "nothing is broadcast");
+    std::assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"),
+        "the refusal names the missing outputs, got {err:?}");
+    assert_eq!(broadcaster.sent_count(), 0);
 
     let rebuilt = build_sign_update_service(
         &core,

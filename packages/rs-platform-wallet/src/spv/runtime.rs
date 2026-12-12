@@ -1089,7 +1089,7 @@ mod masternodes_by_voting_key_tests {
         // Iteration is BTreeMap (proTxHash) order; sort on the seed byte so the
         // assert does not depend on it.
         matched.sort_by_key(|hash| hash[0]);
-        assert_eq!(matched.len(), 2, "both key-A masternodes must be returned");
+        assert_eq!(matched.len(), 2);
         assert_eq!(matched[0][0], 1);
         assert_eq!(matched[1][0], 3);
     }
@@ -1110,10 +1110,7 @@ mod masternodes_by_voting_key_tests {
         let list = list_from(vec![(1, [0xAAu8; 20]), (2, [0xBBu8; 20])]);
 
         let matched = masternodes_by_voting_key(&list, &PubkeyHash::from_byte_array([0xCCu8; 20]));
-        assert!(
-            matched.is_empty(),
-            "an unused voting key must match nothing"
-        );
+        assert!(matched.is_empty());
     }
 
     #[test]

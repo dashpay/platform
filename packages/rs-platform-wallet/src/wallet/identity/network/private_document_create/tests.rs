@@ -35,16 +35,13 @@ async fn serve_bob(wallet: &PlatformWallet, bob: Identity) {
     sdk.mock()
         .expect_fetch(Identifier::from(BOB), Some(bob))
         .await
-        .expect("identity expectation");
+        .unwrap();
 }
 
 fn alice_crypto() -> SeedCryptoProvider {
     SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet)
 }
 
-/// An entry Alice seals to Bob opens with Bob's decryption key, names
-/// Alice's encryption key with a MAC that verifies, and a read of the
-/// store by Alice's wallet recovers it as sent, with its properties.
 #[tokio::test]
 async fn should_seal_an_entry_the_recipient_opens_and_the_sender_s_read_recovers() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -58,7 +55,7 @@ async fn should_seal_an_entry_the_recipient_opens_and_the_sender_s_read_recovers
             &new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob"),
         )
         .await
-        .expect("the entry seals");
+        .unwrap();
     assert_eq!(sealed.entry.len(), ENTRY_SIZE);
     assert_eq!(sealed.sender_key_id, ENCRYPTION_KEY_ID);
     assert_eq!(&sealed.entry.as_slice()[..32], &sealed.commitment);
@@ -70,8 +67,8 @@ async fn should_seal_an_entry_the_recipient_opens_and_the_sender_s_read_recovers
     let opened =
         PrivateDocumentRecipientKeys::new(&[identity_secret_key(BOB_PHRASE, DECRYPTION_KEY_ID)])
             .open(sealed.entry.as_slice(), &target, &BOB)
-            .expect("the entry opens")
-            .expect("for Bob");
+            .unwrap()
+            .unwrap();
     assert_eq!(opened.auth_mode(), PrivateDocumentAuthMode::DeniableMac);
     assert_eq!(opened.sender_identity_id(), &ALICE);
     assert_eq!(opened.sender_key_id(), ENCRYPTION_KEY_ID);
@@ -93,7 +90,7 @@ async fn should_seal_an_entry_the_recipient_opens_and_the_sender_s_read_recovers
             usize::MAX,
         )
         .await
-        .expect("the store reads");
+        .unwrap();
     assert_eq!(read.entries.len(), 1);
     let sent = &read.entries[0];
     assert_eq!(sent.direction, PrivateDocumentDirection::Sent);
@@ -104,14 +101,13 @@ async fn should_seal_an_entry_the_recipient_opens_and_the_sender_s_read_recovers
         sent.claimed_sender,
         Some((Identifier::from(ALICE), ENCRYPTION_KEY_ID))
     );
-    let properties = sent.properties.as_ref().expect("the payload reads");
+    let properties = sent.properties.as_ref().unwrap();
     assert_eq!(
         properties.get("text"),
         Some(&Value::Text("hello Bob".to_string()))
     );
 }
 
-/// An anonymous entry names nobody.
 #[tokio::test]
 async fn should_seal_an_anonymous_entry() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -125,7 +121,7 @@ async fn should_seal_an_anonymous_entry() {
             &new_entry(PrivateDocumentSenderAuth::Anonymous, "anonymous"),
         )
         .await
-        .expect("the entry seals");
+        .unwrap();
     let opened =
         PrivateDocumentRecipientKeys::new(&[identity_secret_key(BOB_PHRASE, DECRYPTION_KEY_ID)])
             .open(
@@ -136,14 +132,11 @@ async fn should_seal_an_anonymous_entry() {
                 },
                 &BOB,
             )
-            .expect("the entry opens")
-            .expect("for Bob");
+            .unwrap()
+            .unwrap();
     assert_eq!(opened.auth_mode(), PrivateDocumentAuthMode::Anonymous);
 }
 
-/// A sender without an encryption key is refused before the signer is
-/// asked, and so is a recipient key an entry cannot be sealed to and
-/// properties the type's schema refuses.
 #[tokio::test]
 async fn should_refuse_what_cannot_be_sealed_before_the_signer() {
     // Alice with her signing key only.
@@ -156,12 +149,10 @@ async fn should_refuse_what_cannot_be_sealed_before_the_signer() {
             &new_entry(PrivateDocumentSenderAuth::Anonymous, "hello"),
         )
         .await
-        .expect_err("refused");
-    assert!(
-        matches!(&refused, PlatformWalletError::InvalidParameter(message)
-            if message.contains("no enabled ECDSA_SECP256K1 ENCRYPTION key")),
-        "{refused}"
-    );
+        .unwrap_err();
+    std::assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
+            if message.contains("no enabled ECDSA_SECP256K1 ENCRYPTION key"),
+        "{refused}");
 
     let alice = identity(ALICE_PHRASE, ALICE, true);
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
@@ -185,18 +176,12 @@ async fn should_refuse_what_cannot_be_sealed_before_the_signer() {
             .identity()
             .seal_private_document_entry(&NoKeys, &new)
             .await
-            .expect_err("refused");
-        assert!(
-            matches!(&refused, PlatformWalletError::InvalidParameter(message)
-                if message.contains(expected)),
-            "{refused:?}"
-        );
+            .unwrap_err();
+        std::assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
+                if message.contains(expected));
     }
 }
 
-/// Properties that are not JSON, or not a JSON object, are the caller's
-/// to fix: `InvalidParameter`, before the recipient is fetched or the
-/// signer asked.
 #[tokio::test]
 async fn should_refuse_malformed_properties_json_as_an_invalid_parameter() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
@@ -212,32 +197,26 @@ async fn should_refuse_malformed_properties_json_as_an_invalid_parameter() {
             .identity()
             .seal_private_document_entry(&NoKeys, &new)
             .await
-            .expect_err("refused");
-        assert!(
-            matches!(&refused, PlatformWalletError::InvalidParameter(message)
-                if message.contains(expected)),
-            "{refused:?}"
-        );
+            .unwrap_err();
+        std::assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
+                if message.contains(expected));
     }
 }
 
-/// A sender the wallet does not hold is not found.
 #[tokio::test]
 async fn should_refuse_a_sender_the_wallet_does_not_hold() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
     let mut new = new_entry(PrivateDocumentSenderAuth::Anonymous, "hello");
     new.sender_identity_id = Identifier::from(BOB);
-    assert!(matches!(
+    std::assert_matches!(
         wallet
             .identity()
             .seal_private_document_entry(&NoKeys, &new)
             .await,
-        Err(PlatformWalletError::IdentityNotFound(id)) if id == Identifier::from(BOB)
-    ));
+        Err(PlatformWalletError::IdentityNotFound(id)) if id == Identifier::from(BOB));
 }
 
-/// The choices are the enabled decryption and encryption keys.
 #[test]
 fn should_offer_only_the_keys_an_entry_can_be_sealed_to() {
     let mut bob = identity(BOB_PHRASE, BOB, true);
@@ -275,35 +254,31 @@ fn should_offer_only_the_keys_an_entry_can_be_sealed_to() {
     );
 }
 
-/// The preview is the fee of the spend at two actions, for the type's
-/// entry size, and refuses what one create cannot append.
 #[test]
 fn should_preview_the_fee_a_create_reserves_at_two_actions() {
     let contract = contract();
     let version = PlatformVersion::latest();
     for entry_count in [1, 3, 16] {
         assert_eq!(
-            private_document_create_fee_for(&contract, TYPE_NAME, entry_count, version)
-                .expect("a fee"),
+            private_document_create_fee_for(&contract, TYPE_NAME, entry_count, version).unwrap(),
             compute_private_document_create_from_shielded_pool_fee(
                 2,
                 entry_count,
                 ENTRY_SIZE as u32,
                 version
             )
-            .expect("a fee")
+            .unwrap()
         );
     }
     for entry_count in [0, 17] {
-        assert!(matches!(
+        std::assert_matches!(
             private_document_create_fee_for(&contract, TYPE_NAME, entry_count, version),
             Err(PlatformWalletError::InvalidParameter(_))
-        ));
+        );
     }
-    assert!(matches!(
+    std::assert_matches!(
         private_document_create_fee_for(&contract, "note", 1, version),
-        Err(PlatformWalletError::InvalidParameter(message)) if message.contains("not private")
-    ));
+        Err(PlatformWalletError::InvalidParameter(message)) if message.contains("not private"));
 }
 
 #[cfg(feature = "shielded")]
@@ -327,7 +302,7 @@ mod create {
     /// A shielded coordinator on a fresh store under `dir`.
     fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
         let db_path = dir.join("tree.sqlite");
-        let store = FileBackedShieldedStore::open_path(&db_path, 100).expect("open file store");
+        let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
         Arc::new(NetworkShieldedCoordinator::new(
             Arc::new(dash_sdk::Sdk::new_mock()),
             Network::Testnet,
@@ -365,17 +340,13 @@ mod create {
         let store = coordinator.store().read().await;
         store
             .pending_redrives_for_wallet(wallet.wallet_id())
-            .expect("the store reads")
+            .unwrap()
             .is_empty()
     }
 
-    /// A request the check refuses (a recipient key no entry is sealed
-    /// to, properties the schema refuses, properties that are not a JSON
-    /// object) is refused as the caller's before the signer is asked:
-    /// nothing is reserved, recorded, proved or broadcast.
     #[tokio::test]
     async fn should_refuse_a_create_the_check_refuses_before_anything_is_paid() {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let coordinator = coordinator_at(dir.path());
         let alice = identity(ALICE_PHRASE, ALICE, true);
         let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
@@ -389,21 +360,14 @@ mod create {
         for new in [signing_key, too_short, not_json] {
             // `NoKeys` and `UnreachableProver` panic if reached.
             let refused = create(&wallet, &coordinator, &NoKeys, &new).await;
-            assert!(
-                matches!(refused, Err(PlatformWalletError::InvalidParameter(_))),
-                "{refused:?}"
-            );
+            std::assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
         }
         assert!(records_nothing(&coordinator, &wallet).await);
     }
 
-    /// A handle to a wallet removed, or re-created under the same id,
-    /// since it was taken creates nothing: it is refused with
-    /// `WalletRemovedBeforeSend` before the seal, and nothing is
-    /// recorded. The current wallet's create goes past the check.
     #[tokio::test]
     async fn should_refuse_a_create_from_a_wallet_no_longer_current() {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let coordinator = coordinator_at(dir.path());
         let alice = identity(ALICE_PHRASE, ALICE, true);
         let (manager, removed) = wallet(ALICE_PHRASE, &alice).await;
@@ -411,13 +375,10 @@ mod create {
         let new = new_entry(PrivateDocumentSenderAuth::Anonymous, "hello");
         let wallet_id = removed.wallet_id();
 
-        manager.remove_wallet(&wallet_id).await.expect("removed");
+        manager.remove_wallet(&wallet_id).await.unwrap();
         let refused = create(&removed, &coordinator, &NoKeys, &new).await;
-        assert!(
-            matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
-                if *id == hex::encode(wallet_id)),
-            "{refused:?}"
-        );
+        std::assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
+                if *id == hex::encode(wallet_id));
 
         let recreated = manager
             .create_wallet_from_seed_bytes(
@@ -427,26 +388,19 @@ mod create {
                 Some(0),
             )
             .await
-            .expect("re-created");
+            .unwrap();
         assert_eq!(recreated.wallet_id(), wallet_id);
         let refused = create(&removed, &coordinator, &NoKeys, &new).await;
-        assert!(
-            matches!(
-                refused,
-                Err(PlatformWalletError::WalletRemovedBeforeSend(_))
-            ),
-            "{refused:?}"
+        std::assert_matches!(
+            refused,
+            Err(PlatformWalletError::WalletRemovedBeforeSend(_))
         );
         assert!(records_nothing(&coordinator, &removed).await);
     }
 
-    /// A current wallet's create that the check accepts is sealed, passes
-    /// the liveness check and reaches the spend, which refuses it here
-    /// before anything is reserved: this wallet's shielded account is
-    /// not bound.
     #[tokio::test]
     async fn should_take_a_current_wallet_s_create_past_the_liveness_check() {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let coordinator = coordinator_at(dir.path());
         let alice = identity(ALICE_PHRASE, ALICE, true);
         let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
@@ -458,10 +412,7 @@ mod create {
             &new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob"),
         )
         .await;
-        assert!(
-            matches!(current, Err(PlatformWalletError::ShieldedNotBound)),
-            "{current:?}"
-        );
+        std::assert_matches!(current, Err(PlatformWalletError::ShieldedNotBound));
         assert!(records_nothing(&coordinator, &wallet).await);
     }
 
@@ -487,24 +438,18 @@ mod create {
         manager
             .configure_shielded(dir.join("tree.sqlite"))
             .await
-            .expect("configured");
-        let coordinator = manager.shielded_coordinator().await.expect("coordinator");
+            .unwrap();
+        let coordinator = manager.shielded_coordinator().await.unwrap();
         wallet
             .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
             .await
-            .expect("bound");
+            .unwrap();
         (manager, wallet, coordinator)
     }
 
-    /// A create that was sealed and admitted holds the wallet
-    /// generation's lifecycle gate and the coordinator's operation
-    /// admission until it returns, as a credit pool spend does: a removal
-    /// of the wallet waits for it, and a Clear issued meanwhile is
-    /// refused at once and changes nothing. The create is held here at
-    /// the key slot, the first wallet lock it takes after its admission.
     #[tokio::test]
     async fn should_hold_removal_and_refuse_a_clear_until_a_create_returns() {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
 
         let keys = wallet.shielded().keys.write().await;
@@ -523,10 +468,7 @@ mod create {
         };
         let deadline = tokio::time::Instant::now() + REACHED;
         while !coordinator.has_admitted_operation() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the create was never admitted"
-            );
+            assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
         let removal_waits = || async {
@@ -537,21 +479,15 @@ mod create {
             .await
             .is_err()
         };
-        assert!(
-            removal_waits().await,
-            "a removal waits for the create in flight"
-        );
+        assert!(removal_waits().await);
         let refused = tokio::time::timeout(REACHED, coordinator.clear())
             .await
             .expect("a Clear does not wait for the create");
-        assert!(
-            matches!(
-                refused,
-                Err(PlatformWalletError::ShieldedOperationInProgress)
-            ),
-            "{refused:?}"
+        std::assert_matches!(
+            refused,
+            Err(PlatformWalletError::ShieldedOperationInProgress)
         );
-        assert!(!running.is_finished(), "held at the key slot");
+        assert!(!running.is_finished());
         // Not taken: a bind of this wallet does not wait for the proof
         // and the result of the create.
         assert!(wallet.shielded().config.try_lock().is_ok());
@@ -560,7 +496,7 @@ mod create {
         let returned = tokio::time::timeout(REACHED, running)
             .await
             .expect("the refused Clear does not hold the create up")
-            .expect("create task");
+            .unwrap();
         assert!(
             !matches!(
                 returned,
@@ -570,10 +506,7 @@ mod create {
             "the wallet was current and bound when it was checked, and the refused Clear \
              changed nothing: {returned:?}"
         );
-        assert!(
-            !coordinator.has_admitted_operation(),
-            "the admission is released with the create"
-        );
+        assert!(!coordinator.has_admitted_operation());
         assert!(!removal_waits().await);
         coordinator
             .clear()
@@ -581,16 +514,9 @@ mod create {
             .expect("a Clear goes through once the create has returned");
     }
 
-    /// The admission outlives the create's first locks, through the
-    /// interval a Clear would damage: a create that has reserved a funded
-    /// note still refuses a Clear, and the note is still there for its
-    /// rollback to release. The create is handed the shielded store one
-    /// acquisition at a time until the note is seen reserved; the mock
-    /// then refuses its network read, so it waits for the store again to
-    /// roll back.
     #[tokio::test]
     async fn should_refuse_a_clear_while_a_create_holds_a_reserved_note() {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
         let id = SubwalletId::new(wallet.wallet_id(), 0);
         let note = ShieldedNote {
@@ -607,16 +533,16 @@ mod create {
             .write()
             .await
             .save_note(id, &note)
-            .expect("a funded note");
+            .unwrap();
         let crypto = alice_crypto();
         let new = new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob");
 
         let mut held = coordinator.store().write().await;
         let mut creating = Box::pin(create(&wallet, &coordinator, &crypto, &new));
         let mut steps = 0;
-        while !held.get_unspent_notes(id).expect("notes").is_empty() {
+        while !held.get_unspent_notes(id).unwrap().is_empty() {
             steps += 1;
-            assert!(steps <= 16, "the create never reserved its note");
+            assert!(steps <= 16);
             // Driven to its next wait for the store: the seal first, which
             // takes no lock of the store.
             if let std::task::Poll::Ready(created) = futures::poll!(&mut creating) {
@@ -635,29 +561,18 @@ mod create {
                 .expect("the store passes on after the create's step");
         }
 
-        assert!(
-            coordinator.has_admitted_operation(),
-            "still admitted with its note reserved"
-        );
+        assert!(coordinator.has_admitted_operation());
         let refused = tokio::time::timeout(REACHED, coordinator.clear())
             .await
             .expect("a Clear does not wait for the create");
-        assert!(
-            matches!(
-                refused,
-                Err(PlatformWalletError::ShieldedOperationInProgress)
-            ),
-            "{refused:?}"
+        std::assert_matches!(
+            refused,
+            Err(PlatformWalletError::ShieldedOperationInProgress)
         );
-        assert!(
-            held.get_unspent_notes(id).expect("notes").is_empty(),
-            "the refused Clear left the reservation alone"
-        );
+        assert!(held.get_unspent_notes(id).unwrap().is_empty());
 
         drop(held);
-        let created = tokio::time::timeout(REACHED, creating)
-            .await
-            .expect("the create returns");
+        let created = tokio::time::timeout(REACHED, creating).await.unwrap();
         assert!(
             created.is_err(),
             "the mock serves no network read: {created:?}"
@@ -668,12 +583,11 @@ mod create {
                 .read()
                 .await
                 .get_unspent_notes(id)
-                .expect("notes")
+                .unwrap()
                 .iter()
                 .map(|note| note.nullifier)
                 .collect::<Vec<_>>(),
-            vec![note.nullifier],
-            "the create released the note it reserved, in the store it reserved it in"
+            vec![note.nullifier]
         );
         assert!(!coordinator.has_admitted_operation());
         coordinator
@@ -682,14 +596,9 @@ mod create {
             .expect("a Clear goes through once the create has returned");
     }
 
-    /// A create does not wait for a bind of its wallet, nor for what that
-    /// bind waits for: an asset-lock funding holds `ShieldedSession::funding` across
-    /// a ChainLock wait with no deadline, and a bind that arrives then
-    /// waits for the guard holding the configuration lock. The create
-    /// returns all the same, with the guard still held.
     #[tokio::test]
     async fn should_not_hold_a_create_behind_a_bind_queued_on_a_funding() {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
 
         // As an asset-lock funding waiting for its ChainLock.
@@ -706,10 +615,7 @@ mod create {
         // The bind has the configuration lock, and waits for the guard.
         let deadline = tokio::time::Instant::now() + REACHED;
         while wallet.shielded().config.try_lock().is_ok() {
-            assert!(
-                tokio::time::Instant::now() < deadline,
-                "the bind never took the configuration lock"
-            );
+            assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
 
@@ -732,42 +638,33 @@ mod create {
             ),
             "the wallet was current and bound: {returned:?}"
         );
-        assert!(!bind.is_finished(), "the bind still waits");
+        assert!(!bind.is_finished());
 
         drop(funding);
         tokio::time::timeout(REACHED, bind)
             .await
-            .expect("the bind returns")
-            .expect("bind task")
-            .expect("bound");
+            .unwrap()
+            .unwrap()
+            .unwrap();
         assert!(!coordinator.has_admitted_operation());
     }
 
-    /// A Clear drops the wallet's registration but not the keys its
-    /// handle holds. A create admitted after a Clear is refused before it
-    /// reads a key or a note, until the wallet is bound again.
     #[tokio::test]
     async fn should_refuse_a_create_after_a_clear_until_the_wallet_is_bound_again() {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
         let new = new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob");
 
-        coordinator.clear().await.expect("cleared");
-        assert!(
-            wallet.is_shielded_bound().await,
-            "the handle keeps its keys across a Clear"
-        );
+        coordinator.clear().await.unwrap();
+        assert!(wallet.is_shielded_bound().await);
         let refused = create(&wallet, &coordinator, &alice_crypto(), &new).await;
-        assert!(
-            matches!(refused, Err(PlatformWalletError::ShieldedNotBound)),
-            "{refused:?}"
-        );
+        std::assert_matches!(refused, Err(PlatformWalletError::ShieldedNotBound));
         assert!(!coordinator.has_admitted_operation());
 
         wallet
             .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
             .await
-            .expect("bound again");
+            .unwrap();
         let admitted = create(&wallet, &coordinator, &alice_crypto(), &new).await;
         assert!(
             !matches!(

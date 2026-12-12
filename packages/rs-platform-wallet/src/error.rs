@@ -1855,18 +1855,16 @@ mod token_operation_failed_tests {
             broadcast_rejection(already_claimed()),
         );
 
-        let consensus_error = error.consensus_error().expect("consensus error kept");
+        let consensus_error = error.consensus_error().unwrap();
         assert_eq!(consensus_error.code(), 40722);
-        assert!(matches!(
+        std::assert_matches!(
             consensus_error,
             ConsensusError::StateError(
                 StateError::TokenOncePerIdentityDistributionAlreadyClaimedError(_)
             )
-        ));
+        );
     }
 
-    /// The CheckTx shape, and the dapi-client's exhausted-retry envelope
-    /// around it.
     #[test]
     fn should_find_the_consensus_error_in_every_sdk_error_shape() {
         let check_tx = dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
@@ -1886,8 +1884,6 @@ mod token_operation_failed_tests {
         assert_eq!(propagated.consensus_error().map(|e| e.code()), Some(40722));
     }
 
-    /// Hosts and logs already see this text for a failed token operation, so
-    /// keeping the SDK error must not reword it.
     #[test]
     fn should_render_the_text_token_error_rendered() {
         let source = || dash_sdk::Error::Generic("boom".to_string());
@@ -1912,7 +1908,6 @@ mod token_operation_failed_tests {
         assert!(stringified.consensus_error().is_none());
     }
 
-    /// The key-unavailable signer failure keeps its own route to code 31.
     #[test]
     fn should_leave_a_key_unavailable_signer_failure_under_sdk() {
         let error = PlatformWalletError::token_operation_failed(
@@ -1921,7 +1916,7 @@ mod token_operation_failed_tests {
                 "{SIGNER_KEY_UNAVAILABLE_PREFIX}no private key stored for 02abcd"
             ))),
         );
-        assert!(matches!(error, PlatformWalletError::Sdk(_)));
+        std::assert_matches!(error, PlatformWalletError::Sdk(_));
     }
 }
 
@@ -1929,10 +1924,6 @@ mod token_operation_failed_tests {
 mod signer_key_unavailable_tests {
     use super::*;
 
-    /// A structured key-unavailable signer completion (the reserved marker at
-    /// the start of a `ProtocolError::Generic` payload) is preserved verbatim
-    /// under `Sdk` so the FFI boundary can restore code 31 — the operation
-    /// wrapper is NOT applied.
     #[test]
     fn preserves_structured_key_unavailable_error() {
         let error = dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(format!(
@@ -1949,7 +1940,6 @@ mod signer_key_unavailable_tests {
         }
     }
 
-    /// An unrelated SDK error is handed to the caller's wrapper unchanged.
     #[test]
     fn wraps_unrelated_error() {
         let error = dash_sdk::Error::Generic("boom".to_string());
@@ -1965,9 +1955,6 @@ mod signer_key_unavailable_tests {
         }
     }
 
-    /// The marker only counts at position 0: a generic error that merely
-    /// mentions it mid-message is wrapped, never preserved as the typed
-    /// key-unavailable shape.
     #[test]
     fn substring_marker_is_not_preserved() {
         let error = dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(format!(
@@ -1976,10 +1963,7 @@ mod signer_key_unavailable_tests {
         let mapped = preserve_signer_key_unavailable_or(error, |e| {
             PlatformWalletError::InvalidIdentityData(format!("Failed to replace document: {e}"))
         });
-        assert!(
-            matches!(mapped, PlatformWalletError::InvalidIdentityData(_)),
-            "a mid-message marker must be wrapped, not preserved"
-        );
+        std::assert_matches!(mapped, PlatformWalletError::InvalidIdentityData(_));
     }
 }
 
@@ -2026,7 +2010,7 @@ mod identity_insufficient_balance_tests {
         let err = dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
             insufficient_balance(),
         )));
-        assert_promoted(promote_identity_insufficient_balance(&err).expect("must promote"));
+        assert_promoted(promote_identity_insufficient_balance(&err).unwrap());
     }
 
     #[test]
@@ -2049,15 +2033,9 @@ mod identity_insufficient_balance_tests {
         let wrapped = promote_identity_insufficient_balance_or(err, |e| {
             PlatformWalletError::InvalidIdentityData(format!("Failed to withdraw credits: {e}"))
         });
-        assert!(matches!(
-            wrapped,
-            PlatformWalletError::InvalidIdentityData(_)
-        ));
+        std::assert_matches!(wrapped, PlatformWalletError::InvalidIdentityData(_));
     }
 
-    /// The withdrawal and transfer-to-addresses call sites reach code 31
-    /// through this wrapper, so a key-unavailable signer failure must come
-    /// back under `Sdk`, not promoted and not handed to the fallback.
     #[test]
     fn keeps_a_key_unavailable_signer_failure_under_sdk() {
         let err = dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(format!(
@@ -2080,19 +2058,15 @@ mod identity_insufficient_balance_tests {
 mod invitation_error_mapping_tests {
     use super::*;
 
-    /// The retry-later signal keeps its own wallet variant, apart from a link
-    /// that is simply invalid, so hosts can tell "try again" from "reject".
     #[test]
     fn should_map_each_invitation_error_to_its_wallet_variant() {
-        assert!(matches!(
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::Invalid("bad link".to_string())),
-            PlatformWalletError::InvalidIdentityData(message) if message == "bad link"
-        ));
-        assert!(matches!(
+            PlatformWalletError::InvalidIdentityData(message) if message == "bad link");
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::NotChainLocked("later".to_string())),
-            PlatformWalletError::AssetLockNotChainLocked(message) if message == "later"
-        ));
-        assert!(matches!(
+            PlatformWalletError::AssetLockNotChainLocked(message) if message == "later");
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::NetworkMismatch {
                 invitation: Network::Testnet,
                 wallet: Network::Mainnet,
@@ -2101,13 +2075,12 @@ mod invitation_error_mapping_tests {
                 invitation: Network::Testnet,
                 wallet: Network::Mainnet,
             }
-        ));
-        assert!(matches!(
+        );
+        std::assert_matches!(
             PlatformWalletError::from(InvitationError::Sdk(dash_sdk::Error::Generic(
                 "boom".to_string()
             ))),
-            PlatformWalletError::Sdk(dash_sdk::Error::Generic(message)) if message == "boom"
-        ));
+            PlatformWalletError::Sdk(dash_sdk::Error::Generic(message)) if message == "boom");
     }
 }
 
@@ -2116,8 +2089,6 @@ mod quorum_lookup_context_error_tests {
     use super::*;
     use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
 
-    /// An unverified key is the trusted source's gap, not the node's fault,
-    /// so it maps to the SDK's non-ban class and keeps its diagnostic text.
     #[test]
     fn should_map_an_unverified_quorum_to_quorum_source_unavailable() {
         let error = PlatformWalletError::QuorumNotVerified {
@@ -2138,8 +2109,6 @@ mod quorum_lookup_context_error_tests {
         }
     }
 
-    /// A missing quorum keeps the failed-proof class: the node named a quorum
-    /// the trusted source does not hold.
     #[test]
     fn should_map_a_missing_quorum_to_a_generic_error() {
         let error = PlatformWalletError::SpvError("Quorum not found".to_string());

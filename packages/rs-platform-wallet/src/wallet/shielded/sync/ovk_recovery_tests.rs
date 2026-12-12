@@ -69,7 +69,7 @@ fn make_outgoing_wire_note(
     let value = NoteValue::from_raw(value_credits);
     let note = Note::from_parts(recipient, value, rho, rseed)
         .into_option()
-        .expect("valid note parts");
+        .unwrap();
     let cmx = ExtractedNoteCommitment::from(note.commitment());
 
     // A valid value commitment. The SAME `cv` feeds both the
@@ -98,7 +98,7 @@ fn make_outgoing_wire_note(
     encrypted_note.extend_from_slice(&epk.0);
     encrypted_note.extend_from_slice(enc.as_ref());
     encrypted_note.extend_from_slice(&out);
-    assert_eq!(encrypted_note.len(), 216, "wire note must be 216 bytes");
+    assert_eq!(encrypted_note.len(), 216);
 
     ShieldedEncryptedNote {
         cmx: cmx.to_bytes().to_vec(),
@@ -108,10 +108,6 @@ fn make_outgoing_wire_note(
     }
 }
 
-/// THE core stage-3 guarantee: a note the wallet SENT (encrypted with
-/// the wallet's own OVK) is recovered — recipient, value, memo — by
-/// the scan's OVK-recovery primitive, and lands in the outgoing-note
-/// store with the correct fields.
 #[test]
 fn sent_note_round_trips_through_ovk_recovery() {
     let sender = keyset(&RECIPIENT_SEED);
@@ -132,13 +128,12 @@ fn sent_note_round_trips_through_ovk_recovery() {
     let (note, recovered_recipient, recovered_memo) =
         try_recover_outgoing_note(&sender.outgoing_viewing_key, &wire)
             .expect("the wallet's own OVK must recover the note it sent");
-    assert_eq!(note.value().inner(), value, "recovered value mismatch");
+    assert_eq!(note.value().inner(), value);
     assert_eq!(
         recovered_recipient.to_raw_address_bytes(),
-        recipient_addr.to_raw_address_bytes(),
-        "recovered recipient mismatch"
+        recipient_addr.to_raw_address_bytes()
     );
-    assert_eq!(&recovered_memo[..], &memo[..], "recovered memo mismatch");
+    assert_eq!(&recovered_memo[..], &memo[..]);
 
     // 2) The store record path (exactly what `sync_notes_across`
     //    drives) persists it as a `ShieldedOutgoingNote`.
@@ -152,14 +147,11 @@ fn sent_note_round_trips_through_ovk_recovery() {
         memo: recovered_memo.to_vec(),
         block_height: 42,
     };
-    assert!(
-        store.record_outgoing_note(id, &outgoing).unwrap(),
-        "first record of a sent note must be newly stored"
-    );
+    assert!(store.record_outgoing_note(id, &outgoing).unwrap());
     changeset.record_outgoing_note(id, outgoing);
 
     let stored = store.get_outgoing_notes(id).unwrap();
-    assert_eq!(stored.len(), 1, "one outgoing note must be stored");
+    assert_eq!(stored.len(), 1);
     assert_eq!(stored[0].value, value);
     assert_eq!(
         stored[0].recipient.as_slice(),
@@ -172,10 +164,6 @@ fn sent_note_round_trips_through_ovk_recovery() {
     assert_eq!(changeset.outgoing_notes.get(&id).map(Vec::len), Some(1));
 }
 
-/// No false positives: a note encrypted with a DIFFERENT wallet's OVK
-/// does NOT recover under our OVK. (A note the wallet merely received
-/// — its `out_ciphertext` keyed to the *sender's* OVK — is exactly
-/// this case, so it stays out of our send history.)
 #[test]
 fn note_sent_with_a_different_ovk_does_not_recover() {
     let us = keyset(&RECIPIENT_SEED);
@@ -189,14 +177,9 @@ fn note_sent_with_a_different_ovk_does_not_recover() {
         [0u8; 36],
     );
 
-    assert!(
-        try_recover_outgoing_note(&us.outgoing_viewing_key, &wire).is_none(),
-        "a note sent under a different OVK must not OVK-recover under ours"
-    );
+    assert!(try_recover_outgoing_note(&us.outgoing_viewing_key, &wire).is_none());
 }
 
-/// Idempotency: re-recording the same recovered note (a re-scan of
-/// the same chunk) is a no-op keyed by `cmx`.
 #[test]
 fn re_recording_a_sent_note_is_idempotent() {
     let sender = keyset(&RECIPIENT_SEED);
@@ -219,17 +202,7 @@ fn re_recording_a_sent_note_is_idempotent() {
         block_height: 1,
     };
 
-    assert!(
-        store.record_outgoing_note(id, &outgoing).unwrap(),
-        "first record is new"
-    );
-    assert!(
-        !store.record_outgoing_note(id, &outgoing).unwrap(),
-        "re-recording the same cmx must be a no-op"
-    );
-    assert_eq!(
-        store.get_outgoing_notes(id).unwrap().len(),
-        1,
-        "idempotent re-record must not duplicate the row"
-    );
+    assert!(store.record_outgoing_note(id, &outgoing).unwrap());
+    assert!(!store.record_outgoing_note(id, &outgoing).unwrap());
+    assert_eq!(store.get_outgoing_notes(id).unwrap().len(), 1);
 }

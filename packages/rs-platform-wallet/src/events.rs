@@ -372,10 +372,7 @@ mod tests {
 
     impl PlatformEventHandler for RecordingHandler {
         fn on_shielded_balance_changed(&self, update: &ShieldedBalanceUpdate) {
-            self.revisions
-                .lock()
-                .expect("recorder")
-                .push(update.revision);
+            self.revisions.lock().unwrap().push(update.revision);
         }
     }
 

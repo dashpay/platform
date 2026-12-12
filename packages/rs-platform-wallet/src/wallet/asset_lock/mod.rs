@@ -88,9 +88,6 @@ mod tests {
     use dpp::tests::fixtures::instant_asset_lock_proof_transaction_fixture_with_inputs;
     use dpp::version::PlatformVersion;
 
-    /// Dash Core does not relay an asset lock over the input cap, whether or not Platform could
-    /// redeem it with a chain proof, so the wallet keeps refusing to send one at the latest
-    /// protocol version, where the cap holds only instant proofs.
     #[test]
     fn should_refuse_an_asset_lock_over_the_input_cap_at_the_latest_protocol_version() {
         let over_cap = instant_asset_lock_proof_transaction_fixture_with_inputs(None, None, 101);

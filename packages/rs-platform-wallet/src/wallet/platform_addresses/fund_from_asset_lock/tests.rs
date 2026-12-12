@@ -104,10 +104,6 @@ fn check(
     validate_recipient_map(addresses, ownership, 0, owned(owned_tags))
 }
 
-/// Legacy behaviour is untouched: an explicit-amount output the
-/// sender does not own is still rejected before anything is
-/// broadcast. This is the safety property that motivated adding a
-/// second entry point rather than relaxing this one.
 #[test]
 fn all_owned_rejects_external_explicit_recipient() {
     let mut addresses = BTreeMap::new();
@@ -131,8 +127,6 @@ fn all_owned_accepts_fully_owned_recipient_set() {
         .expect("fully-owned set must pass in legacy mode");
 }
 
-/// The feature: Alice pays Bob an exact amount and keeps the
-/// remainder on an address of her own.
 #[test]
 fn external_accepts_external_explicit_with_owned_remainder() {
     let mut addresses = BTreeMap::new();
@@ -146,9 +140,6 @@ fn external_accepts_external_explicit_with_owned_remainder() {
     .expect("external explicit recipient with owned remainder must pass");
 }
 
-/// Multiple third-party payees in a single asset lock are fine —
-/// consensus places no cap on output count beyond the versioned
-/// maximum, and none of them need to be ours.
 #[test]
 fn external_accepts_several_external_explicit_recipients() {
     let mut addresses = BTreeMap::new();
@@ -163,10 +154,6 @@ fn external_accepts_several_external_explicit_recipients() {
     .expect("multiple external recipients must pass");
 }
 
-/// The one ownership rule the external variant keeps: change comes
-/// home. A caller bug that put the third party in the remainder
-/// slot would hand them the WHOLE lock value, not the intended
-/// payment, so this stays a hard error.
 #[test]
 fn external_rejects_external_remainder() {
     let mut addresses = BTreeMap::new();
@@ -179,8 +166,9 @@ fn external_rejects_external_remainder() {
     )
     .expect_err("an unowned remainder must be rejected");
     let msg = format!("{err}");
-    assert!(
-        matches!(err, PlatformWalletError::AddressNotFound(_)),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::AddressNotFound(_),
         "expected AddressNotFound, got: {msg}"
     );
     assert!(
@@ -189,8 +177,6 @@ fn external_rejects_external_remainder() {
     );
 }
 
-/// A recipient set with no owned address at all still fails on the
-/// remainder rule — there is no path to "send everything away".
 #[test]
 fn external_rejects_when_nothing_is_owned() {
     let mut addresses = BTreeMap::new();
@@ -249,8 +235,7 @@ fn rejects_two_remainders() {
         RecipientOwnership::AllOwned,
         RecipientOwnership::ExternalExplicitOutputs,
     ] {
-        let err = check(&addresses, ownership, &[0xAA, 0xBB])
-            .expect_err("two remainders must be rejected");
+        let err = check(&addresses, ownership, &[0xAA, 0xBB]).unwrap_err();
         assert!(
             format!("{err}").contains("found 2"),
             "unexpected error: {err}"
@@ -274,19 +259,6 @@ fn rejects_empty_recipient_map() {
     }
 }
 
-/// The consensus contract this whole flow hangs on:
-/// `ReduceOutput(i)` is resolved by consensus against the outputs
-/// `BTreeMap`'s key order (`PlatformAddress`'s derived `Ord`), and
-/// `remainder_fee_strategy` must name the `None` output's position
-/// in exactly that order.
-///
-/// Both arrangements are pinned, because the hazard is asymmetric:
-/// a caller computing the index from its own array order happens to
-/// be right whenever the remainder is also first lexicographically,
-/// and silently wrong otherwise. The second case below is the one a
-/// list-order index gets wrong — with a third-party payee in the set
-/// it would charge the fee to the payee's explicit amount instead of
-/// the sender's change.
 #[test]
 fn remainder_fee_strategy_targets_the_remainder_output() {
     let alice = p2pkh(0x0A);
@@ -301,13 +273,9 @@ fn remainder_fee_strategy_targets_the_remainder_output() {
     addresses.insert(alice, None);
 
     let keys: Vec<PlatformAddress> = addresses.keys().copied().collect();
-    assert_eq!(
-        keys,
-        vec![alice, bob, carol],
-        "BTreeMap must order by PlatformAddress's derived Ord"
-    );
+    assert_eq!(keys, vec![alice, bob, carol]);
 
-    let strategy = remainder_fee_strategy(&addresses).expect("one remainder");
+    let strategy = remainder_fee_strategy(&addresses).unwrap();
     assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(0)]);
 
     // Case 2: the remainder sorts LAST while the caller listed it
@@ -319,7 +287,7 @@ fn remainder_fee_strategy_targets_the_remainder_output() {
     addresses.insert(alice, Some(500));
     addresses.insert(bob, Some(700));
 
-    let strategy = remainder_fee_strategy(&addresses).expect("one remainder");
+    let strategy = remainder_fee_strategy(&addresses).unwrap();
     assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(2)]);
 
     // Resolve the emitted index the way consensus does and confirm
@@ -332,9 +300,6 @@ fn remainder_fee_strategy_targets_the_remainder_output() {
     assert_eq!(addresses[&keys[index as usize]], None);
 }
 
-/// The remainder sitting in the MIDDLE of the lexicographic order —
-/// an index that is neither 0 nor `len - 1`, so it cannot be
-/// produced by an off-by-one or a "first"/"last" shortcut.
 #[test]
 fn remainder_fee_strategy_handles_a_middle_remainder() {
     let mut addresses = BTreeMap::new();
@@ -343,18 +308,13 @@ fn remainder_fee_strategy_handles_a_middle_remainder() {
     addresses.insert(p2pkh(0xBB), None);
     addresses.insert(p2pkh(0xDD), Some(900));
 
-    let strategy = remainder_fee_strategy(&addresses).expect("one remainder");
+    let strategy = remainder_fee_strategy(&addresses).unwrap();
     assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(1)]);
 
     let keys: Vec<PlatformAddress> = addresses.keys().copied().collect();
     assert_eq!(addresses[&keys[1]], None);
 }
 
-/// P2SH sorts after every P2PKH (variant discriminant first), which
-/// is part of the ordering contract even though the pre-flight
-/// rejects P2SH recipients today. Pinned directly on the ordering
-/// helper so the rule survives any future relaxation of the
-/// address-type restriction.
 #[test]
 fn remainder_fee_strategy_orders_p2pkh_before_p2sh() {
     let mut addresses = BTreeMap::new();
@@ -364,19 +324,17 @@ fn remainder_fee_strategy_orders_p2pkh_before_p2sh() {
     let keys: Vec<PlatformAddress> = addresses.keys().copied().collect();
     assert_eq!(keys, vec![p2pkh(0xFF), PlatformAddress::P2sh([0x01; 20])]);
 
-    let strategy = remainder_fee_strategy(&addresses).expect("one remainder");
+    let strategy = remainder_fee_strategy(&addresses).unwrap();
     assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(0)]);
 }
 
-/// No remainder at all is a typed error, never a panic and never a
-/// silent `ReduceOutput(0)` aimed at whichever payee sorts first.
 #[test]
 fn remainder_fee_strategy_rejects_a_map_with_no_remainder() {
     let mut addresses = BTreeMap::new();
     addresses.insert(p2pkh(0x0A), Some(500));
     addresses.insert(p2pkh(0xBB), Some(700));
 
-    let err = remainder_fee_strategy(&addresses).expect_err("no remainder must be rejected");
+    let err = remainder_fee_strategy(&addresses).unwrap_err();
     assert!(
         format!("{err}").contains("exactly one remainder"),
         "unexpected error: {err}"
@@ -438,13 +396,12 @@ fn fresh_asset_lock_floor_accepts_exact_minimum() {
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
             .expect("DPP rejects only amounts below the admission floor");
 
-    assert!(matches!(
+    std::assert_matches!(
         funding,
         AssetLockFunding::FromWalletBalance {
             amount_duffs,
             account_index: 0
-        } if amount_duffs == required
-    ));
+        } if amount_duffs == required);
 }
 
 #[test]
@@ -503,19 +460,18 @@ fn address_funding_floor_does_not_block_existing_asset_lock_resume() {
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
             .expect("existing locks are resumed rather than pre-sized");
 
-    assert!(matches!(
+    std::assert_matches!(
         funding,
         AssetLockFunding::FromExistingAssetLock {
             out_point,
             consume_invitation_voucher: false
-        } if out_point == dashcore::OutPoint::null()
-    ));
+        } if out_point == dashcore::OutPoint::null());
 }
 
 #[tokio::test]
 async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let address = wallet
         .platform()
         .next_unused_receive_address(
@@ -525,7 +481,7 @@ async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
             },
         )
         .await
-        .expect("owned platform payment address");
+        .unwrap();
     let required = minimum_address_funding_asset_lock_duffs(1, LATEST_PLATFORM_VERSION);
     let mut addresses = BTreeMap::new();
     addresses.insert(address, None);
@@ -560,14 +516,10 @@ async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
     }
 }
 
-/// The public entry point hands its `on_asset_lock_built` to the lock
-/// builder: the caller hears the outpoint of the lock it built, here one
-/// the never-started SPV client refuses to send, so the lock is untracked
-/// again when the call fails.
 #[tokio::test]
 async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
     let address = wallet
         .platform()
@@ -576,7 +528,7 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
             key_class: 0,
         })
         .await
-        .expect("owned platform payment address");
+        .unwrap();
     let mut addresses = BTreeMap::new();
     addresses.insert(address, None);
     let seen = Mutex::new(Vec::new());
@@ -603,16 +555,14 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
     let seen = seen.into_inner().unwrap();
     assert_eq!(seen.len(), 1, "{error:?}");
     let wm = wallet.wallet_manager().read().await;
-    let info = wm.get_wallet_info(&wallet_id).expect("wallet registered");
+    let info = wm.get_wallet_info(&wallet_id).unwrap();
     assert!(!info.tracked_asset_locks.contains_key(&seen[0]));
 }
 
-/// The same pass-through for the third-party entry point, whose
-/// remainder output is the wallet's own address.
 #[tokio::test]
 async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_external() {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.expect("wallet handle");
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
     let address = wallet
         .platform()
@@ -621,7 +571,7 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_exte
             key_class: 0,
         })
         .await
-        .expect("owned platform payment address");
+        .unwrap();
     let mut addresses = BTreeMap::new();
     addresses.insert(address, None);
     let seen = Mutex::new(Vec::new());
@@ -647,7 +597,7 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_exte
     let seen = seen.into_inner().unwrap();
     assert_eq!(seen.len(), 1, "{error:?}");
     let wm = wallet.wallet_manager().read().await;
-    let info = wm.get_wallet_info(&wallet_id).expect("wallet registered");
+    let info = wm.get_wallet_info(&wallet_id).unwrap();
     assert!(!info.tracked_asset_locks.contains_key(&seen[0]));
 }
 
@@ -675,8 +625,7 @@ fn rejects_recipient_with_none_address_info() {
     addresses.insert(p2pkh(1), None);
     let mut address_infos: AddressInfos = AddressInfos::new();
     address_infos.insert(p2pkh(1), None);
-    let err = validate_address_infos_complete(&addresses, &address_infos)
-        .expect_err("None info must be rejected");
+    let err = validate_address_infos_complete(&addresses, &address_infos).unwrap_err();
     let msg = format!("{}", err);
     assert!(
         msg.contains("omitted usable AddressInfo"),
@@ -712,5 +661,5 @@ fn accepts_every_recipient_with_some_address_info() {
     let mut address_infos: AddressInfos = AddressInfos::new();
     address_infos.insert(p2pkh(1), Some(info(p2pkh(1))));
     address_infos.insert(p2pkh(2), Some(info(p2pkh(2))));
-    validate_address_infos_complete(&addresses, &address_infos).expect("complete proof must pass");
+    validate_address_infos_complete(&addresses, &address_infos).unwrap();
 }

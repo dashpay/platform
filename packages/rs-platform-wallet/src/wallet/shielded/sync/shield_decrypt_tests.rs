@@ -115,11 +115,7 @@ async fn shield_built_note_is_trial_decryptable_by_own_ivk() {
     };
 
     // Output-only bundles pad to exactly 2 actions.
-    assert_eq!(
-        v0.actions.len(),
-        2,
-        "output-only shield bundle must carry exactly 2 padded actions"
-    );
+    assert_eq!(v0.actions.len(), 2);
 
     // Reassemble each action exactly as the chain stores and the sync
     // stream re-parses it, then trial-decrypt with the same keyset's
@@ -139,23 +135,10 @@ async fn shield_built_note_is_trial_decryptable_by_own_ivk() {
         })
         .collect();
 
-    assert_eq!(
-        decrypted.len(),
-        1,
-        "exactly one action (the real recipient output) must trial-decrypt; \
-         0 means the scanner can never see shielded funds, 2 means padding leaked"
-    );
-    assert_eq!(
-        decrypted[0], amount,
-        "decrypted note value must equal the shielded amount"
-    );
+    assert_eq!(decrypted.len(), 1);
+    assert_eq!(decrypted[0], amount);
 }
 
-/// Shield to an EXTERNAL recipient (`shielded_shield_from_account_to_recipient`):
-/// the note must be spendable by the recipient's wallet, invisible to the
-/// sender's IVK, and recoverable as outgoing history under the sender's OVK
-/// (with the recipient address and memo intact) — the exact triple the
-/// scan relies on for the recipient's balance and the sender's `Sent` row.
 #[tokio::test]
 async fn shield_to_external_recipient_decrypts_for_recipient_and_recovers_for_sender() {
     use dash_sdk::platform::shielded::try_recover_outgoing_note;
@@ -218,20 +201,13 @@ async fn shield_to_external_recipient_decrypts_for_recipient_and_recovers_for_se
         .iter()
         .filter_map(|w| try_decrypt_note(&recipient_ivk, w).map(|(note, _)| note.value().inner()))
         .collect();
-    assert_eq!(
-        for_recipient,
-        vec![amount],
-        "exactly the real output must decrypt for the recipient, at the sent amount"
-    );
+    assert_eq!(for_recipient, vec![amount]);
 
     // The sender's IVK sees nothing — the note is not ours to spend.
     let sender_ivk = sender_keys.prepared_ivk();
-    assert!(
-        wires
-            .iter()
-            .all(|w| try_decrypt_note(&sender_ivk, w).is_none()),
-        "no action may IVK-decrypt for the sender (the note belongs to the recipient)"
-    );
+    assert!(wires
+        .iter()
+        .all(|w| try_decrypt_note(&sender_ivk, w).is_none()));
 
     // The sender's OVK recovers the send — recipient and memo intact —
     // which is what drives the pending-row confirmation and the
@@ -240,21 +216,9 @@ async fn shield_to_external_recipient_decrypts_for_recipient_and_recovers_for_se
         .iter()
         .filter_map(|w| try_recover_outgoing_note(&sender_keys.outgoing_viewing_key, w))
         .collect();
-    assert_eq!(
-        recovered.len(),
-        1,
-        "exactly the real output must OVK-recover for the sender"
-    );
+    assert_eq!(recovered.len(), 1);
     let (note, recovered_recipient, recovered_memo) = &recovered[0];
     assert_eq!(note.value().inner(), amount);
-    assert_eq!(
-        recovered_recipient.to_raw_address_bytes(),
-        recipient_raw,
-        "OVK recovery must surface the external recipient's address"
-    );
-    assert_eq!(
-        &recovered_memo[..],
-        &memo[..],
-        "the 36-byte memo must round-trip through OVK recovery"
-    );
+    assert_eq!(recovered_recipient.to_raw_address_bytes(), recipient_raw);
+    assert_eq!(&recovered_memo[..], &memo[..]);
 }

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::mock_testnet;
 use crate::test_support::noop_persistence;
 
 #[test]
@@ -36,10 +37,10 @@ fn existing_lock_role_validation_binds_identity_funding() {
             0,
         ),
     ] {
-        assert!(matches!(
+        std::assert_matches!(
             error,
             Err(PlatformWalletError::AssetLockFundingMismatch { .. })
-        ));
+        );
     }
 
     assert!(validate_existing_asset_lock_role(
@@ -58,7 +59,7 @@ fn existing_lock_role_validation_binds_identity_funding() {
         999,
     )
     .is_ok());
-    assert!(matches!(
+    std::assert_matches!(
         validate_existing_asset_lock_role(
             out_point,
             AssetLockFundingType::IdentityTopUp,
@@ -67,7 +68,7 @@ fn existing_lock_role_validation_binds_identity_funding() {
             12,
         ),
         Err(PlatformWalletError::AssetLockFundingMismatch { .. })
-    ));
+    );
 }
 
 #[test]
@@ -172,18 +173,13 @@ impl PlatformWalletPersistence for FailingLookupPersister {
 async fn instant_reconciliation_context_with(
     persistence: Arc<dyn PlatformWalletPersistence>,
 ) -> InstantReconciliationContext {
-    use dashcore::{InstantLock, Network};
+    use dashcore::InstantLock;
     use key_wallet::account::account_type::StandardAccountType;
     use tokio::sync::Notify;
 
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .expect("mock sdk"),
-    );
+    let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -201,7 +197,7 @@ async fn instant_reconciliation_context_with(
             &signer,
         )
         .await
-        .expect("build asset lock");
+        .unwrap();
     let out_point = OutPoint::new(transaction.txid(), 0);
 
     // An INSTANT proof: this is what selects the `upgrade_to_chain_lock_proof`
@@ -214,7 +210,7 @@ async fn instant_reconciliation_context_with(
     {
         let mut wm = wallet_manager.write().await;
         wm.get_wallet_info_mut(&wallet_id)
-            .expect("wallet must remain registered")
+            .unwrap()
             .tracked_asset_locks
             .insert(
                 out_point,
@@ -274,54 +270,23 @@ async fn assert_downgraded_to_already_consumed(ctx: &InstantReconciliationContex
         .await
         .expect_err("an already-consumed report always ends as a typed error");
 
-    assert!(
-        matches!(
+    std::assert_matches!(
             error,
-            PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point
-        ),
+            PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point,
         "a failed IS→CL promotion must DOWNGRADE to the code-24 signal the hosts \
-         branch on — not propagate the promotion's own error, got {error:?}"
-    );
+         branch on — not propagate the promotion's own error, got {error:?}");
 
     let wm = ctx.wallet_manager.read().await;
     let lock = wm
         .get_wallet_info(&ctx.wallet_id)
-        .expect("wallet")
+        .unwrap()
         .tracked_asset_locks
         .get(&ctx.out_point)
-        .expect("lock stays tracked");
-    assert_eq!(
-        lock.status,
-        AssetLockStatus::InstantSendLocked,
-        "without a chain proof the lock must NOT be promoted to RecoveredFromChain"
-    );
-    assert_eq!(
-        lock.proof,
-        Some(ctx.instant_proof.clone()),
-        "the tracked proof must be untouched by a failed promotion"
-    );
+        .unwrap();
+    assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
+    assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
 }
 
-/// Regression: the already-consumed reconciliation must TERMINATE when
-/// the ChainLock it wants never arrives.
-///
-/// Shape: the funding transaction is present and tracked and its record
-/// is registered but not in a chain-locked block, the effective proof
-/// is an InstantSend proof (so the IS→CL promotion runs and dispatches
-/// to `wait_for_chain_lock`), and no SPV chainlock is ever delivered.
-///
-/// Before the fix a `None` reconciliation timeout meant "wait forever"
-/// and this future never resolved. Under FFI that is a permanently
-/// pinned host thread, since every production call site is reached
-/// through `runtime().block_on(...)`. The realistic trigger is
-/// ordinary: a lock consumed seconds after broadcast is IS-locked but
-/// not yet chain-locked (~2.5 min away), and never chain-locked at all
-/// when the device is offline.
-///
-/// `start_paused` lets the runtime auto-advance the bounded sleep, so
-/// the assertion is that the call resolves at all — and resolves as the
-/// typed code-24 `AssetLockAlreadyConsumed` the hosts branch on, not as
-/// the `FinalityTimeout` of the failed promotion.
 #[tokio::test(start_paused = true)]
 async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
     use key_wallet::account::account_type::StandardAccountType;
@@ -354,7 +319,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
         );
         let mut wm = ctx.wallet_manager.write().await;
         wm.get_wallet_info_mut(&ctx.wallet_id)
-            .expect("wallet must remain registered")
+            .unwrap()
             .core_wallet
             .accounts
             .standard_bip44_accounts
@@ -373,39 +338,14 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
         .expect_err("no ChainLock ever arrives: the promotion must fail");
-    assert!(
-        matches!(
+    std::assert_matches!(
             promotion_err,
-            PlatformWalletError::FinalityTimeout(actual) if actual == ctx.out_point
-        ),
-        "expected the promotion to time out waiting for a ChainLock, got {promotion_err:?}"
-    );
+            PlatformWalletError::FinalityTimeout(actual) if actual == ctx.out_point,
+        "expected the promotion to time out waiting for a ChainLock, got {promotion_err:?}");
 
     assert_downgraded_to_already_consumed(&ctx).await;
 }
 
-/// Companion regression pinning the DELIBERATE breadth of the
-/// promotion's `Err` catch-all in `reconcile_asset_lock_submit_result`
-/// (see the comment on that arm): a NON-timeout promotion failure must
-/// be downgraded to the code-24 signal exactly like a timeout, because
-/// the already-consumed classification came from Platform's
-/// outpoint-matched consensus error — a failed local lookup does not
-/// invalidate it, and the non-timeout failures occur precisely in the
-/// degraded-local-state scenarios where the host's code-24 branch is
-/// the only path that can still resolve the operation.
-///
-/// Shape: the lock is tracked, its transaction record is not in memory
-/// (the fixture never broadcasts), and the persister's record lookup
-/// fails. The promotion fails at once with `AssetLockProofWait` instead
-/// of waiting. (A lookup that answers `Ok(None)` is not this shape: the
-/// promotion then waits for the ChainLock through the mined-height
-/// locator, and ends in `FinalityTimeout` at the bound.)
-///
-/// "Fixing" the catch-all to propagate everything but
-/// `FinalityTimeout` turns the reconcile result below into
-/// `AssetLockProofWait` and fails this test — that narrowing was
-/// proposed and declined in review (finding 9237664c50df); this test
-/// keeps the decision from silently regressing.
 #[tokio::test(start_paused = true)]
 async fn already_consumed_reconciliation_downgrades_non_timeout_promotion_failure() {
     let ctx = instant_reconciliation_context_with(Arc::new(FailingLookupPersister)).await;
@@ -419,8 +359,9 @@ async fn already_consumed_reconciliation_downgrades_non_timeout_promotion_failur
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
         .expect_err("record lookup failed: the promotion must fail");
-    assert!(
-        matches!(promotion_err, PlatformWalletError::AssetLockProofWait(_)),
+    std::assert_matches!(
+        promotion_err,
+        PlatformWalletError::AssetLockProofWait(_),
         "expected the non-timeout AssetLockProofWait fast-fail, got {promotion_err:?}"
     );
 

@@ -160,10 +160,10 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
 
     // A mainnet address on this testnet wallet, and no address at all.
     for address in ["XoJA8qE3N2Y3jMLEtZ3vcN42qseZ8LvFf5", "not an address"] {
-        assert!(matches!(
+        std::assert_matches!(
             wallet.find_bip44_address_path(address),
             Err(PlatformWalletError::AddressOperation(_))
-        ));
+        );
     }
 
     // A wallet without BIP-44 account 0 has no account xpub and cannot run
@@ -177,14 +177,14 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
             Some(0),
         ))
         .unwrap();
-    assert!(matches!(
+    std::assert_matches!(
         no_bip44.bip44_account_xpub(),
         Err(PlatformWalletError::AccountNotFound(_))
-    ));
-    assert!(matches!(
+    );
+    std::assert_matches!(
         no_bip44.find_bip44_address_path(&tracked_address),
         Err(PlatformWalletError::AccountNotFound(_))
-    ));
+    );
     assert!(matches!(
         no_bip44.bip44_address_private_key(&tracked_address, supply(&master, &calls)),
         Err(CoreAddressKeyError::Wallet(
@@ -244,14 +244,14 @@ fn should_report_a_removed_wallet_as_missing() {
     assert!(wallet.find_bip44_address_path(&address).unwrap().is_some());
     runtime.block_on(manager.remove_wallet(&wallet_id)).unwrap();
 
-    assert!(matches!(
+    std::assert_matches!(
         wallet.find_bip44_address_path(&address),
         Err(PlatformWalletError::WalletNotFound(_))
-    ));
-    assert!(matches!(
+    );
+    std::assert_matches!(
         wallet.bip44_account_xpub(),
         Err(PlatformWalletError::WalletNotFound(_))
-    ));
+    );
     let unused = || -> Result<ExtendedPrivKey, Infallible> { unreachable!() };
     assert!(matches!(
         wallet.bip44_address_private_key(&address, unused),

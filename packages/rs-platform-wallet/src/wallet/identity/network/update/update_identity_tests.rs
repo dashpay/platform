@@ -32,11 +32,7 @@ async fn wallet_at_revision_on<P: PlatformWalletPersistence + 'static>(
     revision: u64,
     persistence: Arc<P>,
 ) -> Arc<PlatformWallet> {
-    let wallet = wallet_with_signing_keys_on(
-        dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-        persistence,
-    )
-    .await;
+    let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), persistence).await;
     {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.core.wallet_manager.write().await;
@@ -130,11 +126,6 @@ async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
     }
 }
 
-/// An update at 5 added key 3, a later one at 6 disabled it, and the
-/// cache was refreshed to 6 before the confirmation of 5 came back: key
-/// 3 stays disabled, and is stored that way with the breadcrumb the
-/// update gives it (a refresh stores its rows without one). A cache at
-/// the transition that lacks the added key takes the update's copy.
 #[tokio::test]
 async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead() {
     let identity_id = Identifier::default();
@@ -160,7 +151,7 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
     let identity = cached_identity(wallet, &identity_id).await;
     assert_eq!(identity.revision(), 6);
     assert_eq!(identity.public_keys()[&3], disabled);
-    let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+    let stored = store.stored_key(identity_id, 3).unwrap();
     assert_eq!(stored.public_key, disabled);
     assert_eq!(stored.wallet_id, Some(wallet.core.wallet_id));
     assert_eq!(
@@ -180,15 +171,10 @@ async fn should_store_an_added_key_with_its_breadcrumb_when_the_cache_is_ahead()
     let identity = cached_identity(wallet, &identity_id).await;
     assert_eq!(identity.revision(), 5);
     assert_eq!(identity.public_keys().get(&3), Some(&key_3()));
-    let stored = store.stored_key(identity_id, 3).expect("key 3 stored");
+    let stored = store.stored_key(identity_id, 3).unwrap();
     assert!(stored.derivation_indices.is_some());
 }
 
-/// A disable-only update at 5 whose confirmation finds the cache already
-/// at 5 with the disable (a concurrent fetch's fold whose store failed):
-/// the disabled key and the scalar snapshot are stored now, so a restart
-/// does not bring the key back active. With no key matched, the snapshot
-/// is still stored.
 #[tokio::test]
 async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_comes_back() {
     let identity_id = Identifier::default();
@@ -212,29 +198,22 @@ async fn should_store_a_disable_the_cache_already_holds_when_the_confirmation_co
         .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
         .await
         .unwrap();
-    let stored = store.stored_key(identity_id, 1).expect("key 1 stored");
-    assert_eq!(stored.public_key.disabled_at(), Some(7), "the cache's copy");
+    let stored = store.stored_key(identity_id, 1).unwrap();
+    assert_eq!(stored.public_key.disabled_at(), Some(7));
     assert_eq!(stored.derivation_indices, None);
     let changesets = store.take();
     assert_eq!(changesets.len(), 1);
-    assert!(
-        changesets[0].identities.is_some(),
-        "with the scalar snapshot"
-    );
+    assert!(changesets[0].identities.is_some());
 
     wallet
         .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![9])
         .await
         .unwrap();
     let changesets = store.take();
-    assert_eq!(changesets.len(), 1, "the snapshot alone");
+    assert_eq!(changesets.len(), 1);
     assert!(changesets[0].identities.is_some());
 }
 
-/// A cache at 4 behind an update that landed at 5 stores the landed
-/// revision with the update's keys as one write: an added key with a
-/// disable, and a disable of a key the cache lacks, which stores the
-/// snapshot alone. A failed store is returned.
 #[tokio::test]
 async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
     let identity_id = Identifier::default();
@@ -277,10 +256,7 @@ async fn should_store_a_landed_revision_with_its_keys_in_one_write() {
         .apply_landed_update(&identity_id, Some(0), 5, vec![], vec![1])
         .await
         .unwrap_err();
-    assert!(
-        matches!(&error, PlatformWalletError::Persistence(text) if text.contains("do not resubmit")),
-        "{error:?}"
-    );
+    std::assert_matches!(&error, PlatformWalletError::Persistence(text) if text.contains("do not resubmit"));
 }
 
 /// Refuses every store once set.
@@ -321,11 +297,6 @@ fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash
     }
 }
 
-/// A cache one past the chain (6 over Drive's 5, which a build before
-/// this one could leave) is refused on every update, and no fetch heals
-/// it: each comes back older. Drive's refusal carries 5, the cache takes
-/// it and stores it with the scalar snapshot, keys untouched, so the
-/// next update is built at 6.
 #[tokio::test]
 async fn should_take_drives_revision_from_an_update_refused_for_its_revision() {
     let identity_id = Identifier::default();
@@ -349,7 +320,7 @@ async fn should_take_drives_revision_from_an_update_refused_for_its_revision() {
             .identities
             .as_ref()
             .and_then(|cs| cs.identities.get(&identity_id))
-            .expect("the scalar snapshot");
+            .unwrap();
         assert_eq!(stored.revision, 5);
         assert_eq!(
             update_revision(&identity_id, identity.revision()).unwrap(),
@@ -358,12 +329,6 @@ async fn should_take_drives_revision_from_an_update_refused_for_its_revision() {
     }
 }
 
-/// The cache is left alone when the refusal does not show it ahead of
-/// Drive: Drive at the cache's revision or above it (raising the cache
-/// would take no keys, and a lying node could lock it ahead), a cache
-/// that moved after the refused transition was built (a later update
-/// landed, or a fetch took a newer identity), a refusal for another
-/// identity, or another error.
 #[tokio::test]
 async fn should_keep_the_cached_revision_unless_drive_holds_a_lower_one() {
     let identity_id = Identifier::default();

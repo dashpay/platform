@@ -241,8 +241,6 @@ mod activity_changeset_tests {
         }
     }
 
-    /// A default `ShieldedChangeSet` (no activity) stays empty — the new
-    /// field must not perturb the old flush short-circuit.
     #[test]
     fn default_changeset_with_no_activity_is_empty() {
         let cs = ShieldedChangeSet::default();
@@ -250,8 +248,6 @@ mod activity_changeset_tests {
         assert!(crate::changeset::merge::Merge::is_empty(&cs));
     }
 
-    /// Recording an activity entry makes the changeset non-empty so it
-    /// rides the existing flush.
     #[test]
     fn recording_activity_makes_changeset_nonempty() {
         let mut cs = ShieldedChangeSet::default();
@@ -260,9 +256,6 @@ mod activity_changeset_tests {
         assert_eq!(cs.activity_entries.get(&sub(0)).map(|v| v.len()), Some(1));
     }
 
-    /// Merge appends activity entries; the persister upserts by id, so a
-    /// later Confirmed re-emit of the same id appears after the Pending
-    /// one and wins at persist time.
     #[test]
     fn merge_appends_activity_entries_in_order() {
         let mut a = ShieldedChangeSet::default();
@@ -271,21 +264,12 @@ mod activity_changeset_tests {
         b.record_activity_entry(sub(0), entry(7, ShieldedActivityStatus::Confirmed));
 
         crate::changeset::merge::Merge::merge(&mut a, b);
-        let entries = a.activity_entries.get(&sub(0)).expect("entries present");
-        assert_eq!(
-            entries.len(),
-            2,
-            "merge appends both (upsert-by-id at flush)"
-        );
+        let entries = a.activity_entries.get(&sub(0)).unwrap();
+        assert_eq!(entries.len(), 2);
         assert_eq!(entries[0].status, ShieldedActivityStatus::Pending);
-        assert_eq!(
-            entries[1].status,
-            ShieldedActivityStatus::Confirmed,
-            "the Confirmed re-emit lands after the Pending one"
-        );
+        assert_eq!(entries[1].status, ShieldedActivityStatus::Confirmed);
     }
 
-    /// `split_by_wallet_id` routes activity entries to the owning wallet.
     #[test]
     fn split_by_wallet_id_routes_activity() {
         let wallet_a = [0x01; 32];

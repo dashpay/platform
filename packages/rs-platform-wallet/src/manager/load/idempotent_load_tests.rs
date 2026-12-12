@@ -67,7 +67,7 @@ fn spend_to(previous_output: dashcore::OutPoint, value: u64) -> dashcore::Transa
             script_pubkey: dashcore::ScriptBuf::from_hex(
                 "76a914000000000000000000000000000000000000000088ac",
             )
-            .expect("static foreign p2pkh script"),
+            .unwrap(),
         }],
         special_transaction_payload: None,
     }
@@ -143,7 +143,7 @@ impl PlatformWalletPersistence for MismatchedSecondWalletPersister {
 fn make_manager(
     persister: SingleWalletPersister,
 ) -> Arc<PlatformWalletManager<SingleWalletPersister>> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     Arc::new(PlatformWalletManager::new(
         sdk,
@@ -176,7 +176,7 @@ impl crate::broadcaster::TransactionBroadcaster for CountingBroadcaster {
         transaction: &dashcore::Transaction,
     ) -> Result<dashcore::Txid, BroadcastError> {
         let txid = transaction.txid();
-        self.sent.lock().expect("sent mutex").push(txid);
+        self.sent.lock().unwrap().push(txid);
         // The answer the orphaned case actually gets: the bytes went out
         // and nothing echoed them back. `resend_one` must treat this as a
         // dispatch, not a failure.
@@ -190,10 +190,6 @@ impl crate::broadcaster::TransactionBroadcaster for CountingBroadcaster {
     }
 }
 
-/// A wallet still registered under the generation the resend was created
-/// for gets its transaction put on the wire. `MaybeSent` is the expected
-/// answer here and still counts as dispatched — treating it as a failure
-/// is what made the healthy path look broken in the logs.
 #[tokio::test]
 async fn resend_dispatches_while_the_wallet_is_still_registered() {
     let ctx = TestWalletContext::new_random();
@@ -202,17 +198,8 @@ async fn resend_dispatches_while_the_wallet_is_still_registered() {
         wallet: ctx.wallet,
         managed: ctx.managed_wallet,
     });
-    manager
-        .load_from_persistor()
-        .await
-        .expect("the wallet must load");
-    let generation = Arc::clone(
-        manager
-            .get_wallet(&wallet_id)
-            .await
-            .expect("registered")
-            .generation(),
-    );
+    manager.load_from_persistor().await.unwrap();
+    let generation = Arc::clone(manager.registered_wallet(&wallet_id).await.generation());
 
     let broadcaster = CountingBroadcaster::new();
     let sent = Arc::clone(&broadcaster.sent);
@@ -220,7 +207,7 @@ async fn resend_dispatches_while_the_wallet_is_still_registered() {
         dashcore::OutPoint {
             txid: "0000000000000000000000000000000000000000000000000000000000000001"
                 .parse()
-                .expect("static txid"),
+                .unwrap(),
             vout: 0,
         },
         10_000,
@@ -236,20 +223,9 @@ async fn resend_dispatches_while_the_wallet_is_still_registered() {
     .await;
 
     assert_eq!(outcome, super::ResendOutcome::Dispatched);
-    assert_eq!(
-        *sent.lock().expect("sent mutex"),
-        vec![tx.txid()],
-        "the transaction must reach the broadcaster"
-    );
+    assert_eq!(*sent.lock().unwrap(), vec![tx.txid()]);
 }
 
-/// A broadcaster that proves nothing was sent must not be reported as a
-/// dispatch.
-///
-/// `Rejected` means no bytes reached the network, so dash-spv never took
-/// the transaction into its rebroadcast set and nothing will retry it on
-/// its own. Reporting it as dispatched would also let the caller continue
-/// a dependent batch against an output the network has never seen.
 #[tokio::test]
 async fn resend_reports_not_sent_when_the_broadcaster_refuses() {
     let ctx = TestWalletContext::new_random();
@@ -258,24 +234,15 @@ async fn resend_reports_not_sent_when_the_broadcaster_refuses() {
         wallet: ctx.wallet,
         managed: ctx.managed_wallet,
     });
-    manager
-        .load_from_persistor()
-        .await
-        .expect("the wallet must load");
-    let generation = Arc::clone(
-        manager
-            .get_wallet(&wallet_id)
-            .await
-            .expect("registered")
-            .generation(),
-    );
+    manager.load_from_persistor().await.unwrap();
+    let generation = Arc::clone(manager.registered_wallet(&wallet_id).await.generation());
 
     let broadcaster = RejectingBroadcaster;
     let tx = spend_to(
         dashcore::OutPoint {
             txid: "0000000000000000000000000000000000000000000000000000000000000003"
                 .parse()
-                .expect("static txid"),
+                .unwrap(),
             vout: 0,
         },
         10_000,
@@ -290,11 +257,7 @@ async fn resend_reports_not_sent_when_the_broadcaster_refuses() {
     )
     .await;
 
-    assert_eq!(
-        outcome,
-        super::ResendOutcome::NotSent,
-        "a provably unsent transaction has no owner and must say so"
-    );
+    assert_eq!(outcome, super::ResendOutcome::NotSent);
 }
 
 /// Broadcaster that refuses every send the way zero connected peers does.
@@ -316,14 +279,6 @@ impl crate::broadcaster::TransactionBroadcaster for RejectingBroadcaster {
     }
 }
 
-/// The guard this exists for: a wallet removed while the resend was
-/// waiting must not have its transaction broadcast.
-///
-/// Without the liveness check — or with it taken outside the lifecycle
-/// gate, where teardown can slip past it — this sends on behalf of a
-/// wallet the manager no longer has. Asserting on the broadcaster rather
-/// than on a log line is the point: the check can be deleted and every
-/// other test here still passes.
 #[tokio::test]
 async fn resend_is_abandoned_once_the_wallet_is_gone() {
     let ctx = TestWalletContext::new_random();
@@ -332,17 +287,8 @@ async fn resend_is_abandoned_once_the_wallet_is_gone() {
         wallet: ctx.wallet,
         managed: ctx.managed_wallet,
     });
-    manager
-        .load_from_persistor()
-        .await
-        .expect("the wallet must load");
-    let generation = Arc::clone(
-        manager
-            .get_wallet(&wallet_id)
-            .await
-            .expect("registered")
-            .generation(),
-    );
+    manager.load_from_persistor().await.unwrap();
+    let generation = Arc::clone(manager.registered_wallet(&wallet_id).await.generation());
 
     // The registration the resend was created for is gone.
     manager
@@ -358,7 +304,7 @@ async fn resend_is_abandoned_once_the_wallet_is_gone() {
         dashcore::OutPoint {
             txid: "0000000000000000000000000000000000000000000000000000000000000002"
                 .parse()
-                .expect("static txid"),
+                .unwrap(),
             vout: 0,
         },
         10_000,
@@ -374,28 +320,9 @@ async fn resend_is_abandoned_once_the_wallet_is_gone() {
     .await;
 
     assert_eq!(outcome, super::ResendOutcome::Abandoned);
-    assert!(
-        sent.lock().expect("sent mutex").is_empty(),
-        "nothing may be broadcast for a wallet that is no longer registered"
-    );
+    assert!(sent.lock().unwrap().is_empty());
 }
 
-/// A send the host still holds as unconfirmed has to be replayed at
-/// load, or the coin it spent comes back as spendable.
-///
-/// The spend effect is never persisted — `isSpent` stays false on the
-/// input row until the spending transaction reaches a block, because a
-/// mempool-only sighting is reversible by eviction — so the restored
-/// UTXO set hands that input straight back. A running app is still
-/// correct, holding the effect in memory; across a restart it used to
-/// be recovered only by re-observing the transaction on the network,
-/// which never happens for a send that did not reach the network. The
-/// balance then re-counted the coin, permanently (support ticket
-/// 32189).
-///
-/// Asserting on `balance()` rather than on the account internals is
-/// deliberate: that is the number the UI reads, and it is mirrored
-/// from the replayed state a few lines after the replay runs.
 #[tokio::test]
 async fn load_replays_an_unconfirmed_outgoing_send() {
     let (ctx, funding) = TestWalletContext::new_random()
@@ -416,15 +343,9 @@ async fn load_replays_an_unconfirmed_outgoing_send() {
         pending: vec![spend],
     });
 
-    manager
-        .load_from_persistor()
-        .await
-        .expect("the wallet must load");
+    manager.load_from_persistor().await.unwrap();
 
-    let wallet = manager
-        .get_wallet(&wallet_id)
-        .await
-        .expect("the loaded wallet must be registered");
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let balance = wallet.balance();
     let total = balance.confirmed() + balance.unconfirmed();
     assert_eq!(
@@ -438,7 +359,7 @@ async fn load_replays_an_unconfirmed_outgoing_send() {
 fn make_pending_manager(
     persister: PendingSendPersister,
 ) -> Arc<PlatformWalletManager<PendingSendPersister>> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     Arc::new(PlatformWalletManager::new(
         sdk,
@@ -447,12 +368,6 @@ fn make_pending_manager(
     ))
 }
 
-/// The app re-activates its per-network manager on every SDK emission,
-/// which re-runs `load_from_persistor` against a manager that already
-/// holds the persisted wallet. The second (and every later) call must
-/// be a no-op `Ok(())` — NOT a `WalletExists`-wrapped
-/// `WalletCreation` error, which crashes the app on the main
-/// thread. Exactly one wallet stays registered across the calls.
 #[tokio::test]
 async fn repeated_load_from_persistor_is_idempotent() {
     let ctx = TestWalletContext::new_random();
@@ -466,11 +381,7 @@ async fn repeated_load_from_persistor_is_idempotent() {
         .load_from_persistor()
         .await
         .expect("first load registers the persisted wallet");
-    assert_eq!(
-        manager.wallet_ids().await,
-        vec![expected_id],
-        "first load must register exactly the persisted wallet"
-    );
+    assert_eq!(manager.wallet_ids().await, vec![expected_id]);
 
     // Re-hydrating with the wallet already present must be a silent
     // no-op, not `Failed to register persisted wallet in WalletManager:
@@ -484,26 +395,9 @@ async fn repeated_load_from_persistor_is_idempotent() {
         .await
         .expect("third load must also be idempotent");
 
-    assert_eq!(
-        manager.wallet_ids().await,
-        vec![expected_id],
-        "idempotent reloads must not duplicate or drop the wallet"
-    );
+    assert_eq!(manager.wallet_ids().await, vec![expected_id]);
 }
 
-/// Lifecycle hazard: a rollback must not remove a registration it did not
-/// make.
-///
-/// The interleaving: this load publishes generation G1 under an id, a
-/// concurrent `remove_wallet` frees that id, a registration publishes G2
-/// under it, and only then does a later iteration of this load fail and
-/// reach the rollback. Removing by id alone deletes G2 — a live wallet
-/// whose owner is still using it, and one this call never created.
-///
-/// Both halves are pinned: the entry is reclaimed while it is still ours,
-/// and refused once it is not. The inner-manager rollback keys off this
-/// same answer, so a wallet left in `self.wallets` is never stripped of
-/// its backing either.
 #[tokio::test]
 async fn rollback_only_reclaims_the_generation_this_load_published() {
     let ctx = TestWalletContext::new_random();
@@ -512,50 +406,29 @@ async fn rollback_only_reclaims_the_generation_this_load_published() {
         wallet: ctx.wallet,
         managed: ctx.managed_wallet,
     });
-    manager
-        .load_from_persistor()
-        .await
-        .expect("first load succeeds");
+    manager.load_from_persistor().await.unwrap();
 
     let published = manager.wallets.load();
-    let wallet = published
-        .get(&expected_id)
-        .expect("the load registered the wallet");
+    let wallet = published.get(&expected_id).unwrap();
     let ours = Arc::clone(wallet.generation());
 
     assert_eq!(
         rollback_targets(&[(expected_id, Arc::clone(&ours))], &published),
-        vec![expected_id],
-        "a registration still holding this load's generation is ours to roll back"
+        vec![expected_id]
     );
 
     // The same id, a different generation — what a removal plus a
     // re-registration leaves behind.
     let superseding = Arc::new(WalletGeneration::new());
-    assert!(
-        !Arc::ptr_eq(&ours, &superseding),
-        "the fixture must model two distinct generations"
-    );
-    assert!(
-        rollback_targets(&[(expected_id, superseding)], &published).is_empty(),
-        "a generation this load never published must survive its rollback"
-    );
+    assert!(!Arc::ptr_eq(&ours, &superseding));
+    assert!(rollback_targets(&[(expected_id, superseding)], &published).is_empty());
 }
 
-/// Drives the rollback itself, not just the predicate it consults.
-///
-/// `rollback_only_reclaims_the_generation_this_load_published` covers
-/// `rollback_targets` in isolation; this one fails a load AFTER a wallet
-/// has been published, so the `rcu` closure, the per-attempt verdict
-/// hand-off, and the branch that decides whether the inner manager entry
-/// is removed all execute. Inverting that decision leaves the sibling
-/// test green while stripping a live wallet of its backing, so the two
-/// are not redundant.
 #[tokio::test]
 async fn a_failed_load_rolls_back_the_wallet_it_had_already_published() {
     let ctx = TestWalletContext::new_random();
     let expected_id = ctx.wallet.compute_wallet_id();
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -567,22 +440,13 @@ async fn a_failed_load_rolls_back_the_wallet_it_had_already_published() {
     ));
 
     let result = manager.load_from_persistor().await;
-    assert!(
-        result.is_err(),
-        "the id-mismatched second entry must fail the load"
-    );
+    assert!(result.is_err());
 
-    assert!(
-        manager.get_wallet(&expected_id).await.is_none(),
-        "the wallet published before the failure must be rolled back out of the map"
-    );
-    assert!(
-        manager
-            .wallet_manager
-            .read()
-            .await
-            .get_wallet(&expected_id)
-            .is_none(),
-        "and out of the inner manager, so a retry can re-insert it"
-    );
+    assert!(manager.get_wallet(&expected_id).await.is_none());
+    assert!(manager
+        .wallet_manager
+        .read()
+        .await
+        .get_wallet(&expected_id)
+        .is_none());
 }

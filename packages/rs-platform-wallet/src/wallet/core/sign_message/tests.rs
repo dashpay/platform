@@ -30,7 +30,7 @@ fn core_wallet(
     >,
     wallet_id: WalletId,
 ) -> CoreWallet<AlwaysRejectedBroadcaster> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     CoreWallet::new(
         sdk,
         wallet_manager,
@@ -52,42 +52,18 @@ fn verifies_for(signature_base64: &str, address: &DashAddress) -> bool {
     .expect("P2PKH address is a supported verification target")
 }
 
-/// **Cross-implementation parity.** A signature produced by dashj
-/// (`ECKeyTest.verifyMessage`) must verify under this crate's
-/// `signed_msg_hash` + `sign_message`, proving the two agree on the
-/// `"\x19DarkCoin Signed Message:\n"` prefix, the varint length prefix, the
-/// double-SHA256, the 65-byte header encoding, and the compressed-key flag.
-///
-/// This is the anchor the golden vector in
-/// [`roundtrip_signature_is_a_stable_golden`] is meaningful against: without
-/// it, a self-consistent but format-divergent implementation would pass
-/// every other test here and still be rejected by CrowdNode.
 #[test]
 fn dashj_vector_verifies() {
     let address = DashAddress::from_str("Xt5QmmzX2LaMgt81dcXGHhdf8pAhaVJKUW")
-        .expect("valid mainnet P2PKH address")
+        .unwrap()
         .require_network(Network::Mainnet)
-        .expect("mainnet address on mainnet");
-    assert!(
-        verifies_for(
-            "HPygR8+G/HJ0kSp0azMeW6bvzd1tGg0Nx1mCJ/ls5Yh2Z1WgA10Nc/yPbVYU4HbF8Z98vvXFC8iqGTGsdDgqfe4=",
-            &address,
-        ),
-        "dashj's ECKeyTest.verifyMessage signature must verify here — a failure means the \
-         signed-message format has diverged and CrowdNode will reject our signatures"
-    );
+        .unwrap();
+    assert!(verifies_for(
+        "HPygR8+G/HJ0kSp0azMeW6bvzd1tGg0Nx1mCJ/ls5Yh2Z1WgA10Nc/yPbVYU4HbF8Z98vvXFC8iqGTGsdDgqfe4=",
+        &address,
+    ));
 }
 
-/// **The empty message is signable.** Nothing about the format excludes it —
-/// the digest length-prefixes the message, so `""` prefixes as `varint(0)`
-/// and hashes to a perfectly ordinary digest.
-///
-/// This is a contract the boundary layers depend on, not a curiosity: an
-/// empty Swift `String` marshals to a **nil** base address with length 0, so
-/// the FFI must accept a null `message_ptr` at `message_len == 0` rather
-/// than rejecting it as a null-pointer error. Signing `""` end-to-end here
-/// pins the semantic half of that contract; `empty_message_is_not_a_null_
-/// pointer_error` in the FFI crate pins the boundary half.
 #[tokio::test]
 async fn empty_message_is_signable() {
     let (wm, wallet_id, signer, address) =
@@ -97,23 +73,17 @@ async fn empty_message_is_signable() {
     let signature = core
         .sign_message(&address.to_string(), "", &signer)
         .await
-        .expect("the empty message is signable");
+        .unwrap();
 
-    assert!(
-        sign_message::is_signed_by_address(
-            &sign_message::from_base64(&signature)
-                .expect("valid base64 of a 65-byte recoverable signature"),
-            &address,
-            signed_msg_hash("")
-        )
-        .expect("P2PKH address is a supported verification target"),
-        "a signature over the empty message must verify against signed_msg_hash(\"\")"
-    );
+    assert!(sign_message::is_signed_by_address(
+        &sign_message::from_base64(&signature)
+            .expect("valid base64 of a 65-byte recoverable signature"),
+        &address,
+        signed_msg_hash("")
+    )
+    .expect("P2PKH address is a supported verification target"));
 }
 
-/// A signature over one of the wallet's own receive addresses verifies
-/// against that address — the end-to-end contract, checked through the
-/// public verification path rather than by re-deriving the key.
 #[tokio::test]
 async fn signature_verifies_for_the_signing_address() {
     let (wm, wallet_id, signer, address) =
@@ -131,17 +101,6 @@ async fn signature_verifies_for_the_signing_address() {
     );
 }
 
-/// RFC6979-deterministic golden. The signer signs deterministically and the
-/// mnemonic is fixed, so this exact base64 is stable across runs, platforms,
-/// and rebuilds — a change here means the digest construction, the
-/// derivation path, or the signature encoding moved.
-///
-/// Cross-check against dashj by importing
-/// [`MESSAGE_SIGNING_TEST_MNEMONIC`], deriving `m/44'/1'/0'/0/0` (testnet
-/// coin type 1), and calling `ECKey.signMessage("hello")`; the strings must
-/// be identical. Verified 2026-07-31 against dashj (`HDKeyDerivation` +
-/// `ECKey.signMessage`, dashj-core test run): dashj produced this exact
-/// base64 for this address, byte-for-byte.
 #[tokio::test]
 async fn roundtrip_signature_is_a_stable_golden() {
     let (wm, wallet_id, signer, address) =
@@ -152,27 +111,19 @@ async fn roundtrip_signature_is_a_stable_golden() {
     // pinned alongside the signature so a derivation change fails loudly
     // here rather than silently producing a valid signature for a
     // different address.
-    assert_eq!(
-        address.to_string(),
-        "yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt",
-        "fixture address drifted — the golden signature below is for the old address"
-    );
+    assert_eq!(address.to_string(), "yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt");
 
     let signature = core
         .sign_message(&address.to_string(), MESSAGE, &signer)
         .await
-        .expect("fixture address is signable");
+        .unwrap();
 
     assert_eq!(
         signature,
-        "HzW1qnS7pYhopcbz1ZbiQY+axMMDQ2cMXBjey37IQS15OOluF6l/rfEre7Bl8AzUOwYdANkLYRelpKJmIH4kfZM=",
-        "RFC6979-deterministic golden vector"
+        "HzW1qnS7pYhopcbz1ZbiQY+axMMDQ2cMXBjey37IQS15OOluF6l/rfEre7Bl8AzUOwYdANkLYRelpKJmIH4kfZM="
     );
 }
 
-/// An address the wallet does not own is refused as
-/// `MessageSigningKeyUnavailable` (FFI code 31), not as a generic failure —
-/// the host routes that code to key repair / address correction.
 #[tokio::test]
 async fn unknown_address_is_key_unavailable() {
     let (wm, wallet_id, signer, _) = mnemonic_wallet_manager(MESSAGE_SIGNING_TEST_MNEMONIC).await;
@@ -196,10 +147,6 @@ async fn unknown_address_is_key_unavailable() {
     }
 }
 
-/// A mainnet address against a testnet wallet is rejected at the network
-/// check, before any account lookup — so a mainnet address that happens to
-/// share a payload with a testnet address the wallet owns can never be
-/// signed for.
 #[tokio::test]
 async fn wrong_network_address_is_rejected() {
     let (wm, wallet_id, signer, _) = mnemonic_wallet_manager(MESSAGE_SIGNING_TEST_MNEMONIC).await;
@@ -283,15 +230,6 @@ impl Signer for KeyUnavailableSigner {
     }
 }
 
-/// **The signer-reported missing key is a typed condition.** A signer whose
-/// failure rendering starts with the reserved key-unavailable marker maps
-/// to `MessageSigningKeyUnavailable` — FFI code 31, the host's key-repair
-/// route — never to `MessageSigningFailed`, whose context prefix would bury
-/// the marker mid-string and flatten the condition to `ErrorUnknown`.
-///
-/// The promotion is `sign_message`'s own position-0 check on the signer's
-/// rendering BEFORE any context is added; the FFI boundary maps the typed
-/// variant and parses nothing.
 #[tokio::test]
 async fn signer_key_unavailable_is_typed_during_message_signing() {
     let (wm, wallet_id, _, address) = mnemonic_wallet_manager(MESSAGE_SIGNING_TEST_MNEMONIC).await;
@@ -338,10 +276,6 @@ impl Signer for MidStringMarkerSigner {
     }
 }
 
-/// The marker only counts at position 0 of the signer's rendering: a
-/// mid-string mention stays `MessageSigningFailed`, never key-unavailable —
-/// promoting it would be a substring sniff, and would misroute a generic
-/// failure into the host's key repair.
 #[tokio::test]
 async fn mid_string_marker_is_not_promoted_during_message_signing() {
     let (wm, wallet_id, _, address) = mnemonic_wallet_manager(MESSAGE_SIGNING_TEST_MNEMONIC).await;
@@ -362,16 +296,6 @@ async fn mid_string_marker_is_not_promoted_during_message_signing() {
     }
 }
 
-/// **Capability dispatch.** `Signer` assigns method dispatch to the caller,
-/// and documents `sign_ecdsa` as valid only when the backend advertises
-/// `SignerMethod::Digest`. A transaction-only backend must therefore be
-/// refused with a typed error *before* it is invoked — the fixture's
-/// `sign_ecdsa` panics, so a regression that drops the guard fails loudly
-/// here rather than blind-signing on a device whose policy forbids it.
-///
-/// The address is one the wallet genuinely owns, so the refusal cannot be
-/// mistaken for the key-unavailable path: this pins the capability check
-/// specifically.
 #[tokio::test]
 async fn transaction_only_signer_is_refused_before_signing() {
     let (wm, wallet_id, _, address) = mnemonic_wallet_manager(MESSAGE_SIGNING_TEST_MNEMONIC).await;

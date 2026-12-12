@@ -70,11 +70,6 @@ fn is_unconfirmed(settled: &Result<u64, PlatformWalletError>) -> bool {
     )
 }
 
-/// Once a dispatch may have reached a node, a withdrawal whose result is
-/// not proved is unconfirmed, never failed: a node's refusal of the
-/// broadcast and a consensus verdict on either call included, as no proof
-/// backs an endpoint's answer and a retry signs a second withdrawal. The
-/// reason keeps what the wait and the broadcast were answered with.
 #[tokio::test]
 async fn should_report_a_masternode_withdrawal_unconfirmed_once_a_dispatch_may_have_reached_a_node()
 {
@@ -124,8 +119,6 @@ async fn should_report_a_masternode_withdrawal_unconfirmed_once_a_dispatch_may_h
     }
 }
 
-/// Only a withdrawal whose transition never left the wallet is an
-/// ordinary, retryable failure, and nothing waits for its result.
 #[tokio::test]
 async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent() {
     let waited = Cell::new(false);
@@ -141,16 +134,10 @@ async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent
         },
     )
     .await;
-    assert!(
-        matches!(settled, Err(PlatformWalletError::InvalidIdentityData(_))),
-        "{settled:?}"
-    );
-    assert!(!waited.get(), "nothing was sent, so nothing is waited for");
+    std::assert_matches!(settled, Err(PlatformWalletError::InvalidIdentityData(_)));
+    assert!(!waited.get());
 }
 
-/// A proved result returns the identity's remaining balance, whatever the
-/// broadcast answered; a proof that carries no balance leaves the
-/// withdrawal unconfirmed.
 #[tokio::test]
 async fn should_return_a_masternode_withdrawal_s_proved_balance() {
     for delivery in [
@@ -164,7 +151,7 @@ async fn should_return_a_masternode_withdrawal_s_proved_balance() {
             || std::future::ready(Ok(proved_balance(Some(7)))),
         )
         .await;
-        assert!(matches!(settled, Ok(7)), "{settled:?}");
+        std::assert_matches!(settled, Ok(7));
     }
     let settled = settle_masternode_withdrawal(
         Identifier::from(WITHDRAWN_FROM),
@@ -176,10 +163,6 @@ async fn should_return_a_masternode_withdrawal_s_proved_balance() {
     assert!(is_unconfirmed(&settled), "{settled:?}");
 }
 
-/// The broadcast of a signed withdrawal through a network SDK: a node that
-/// refuses the connection leaves it unconfirmed, as a transport failure
-/// cannot show that nothing was sent, and an SDK with no address to send
-/// to leaves it failed.
 #[tokio::test]
 async fn should_report_a_masternode_withdrawal_unconfirmed_when_its_node_refuses_the_connection() {
     let transition: StateTransition = IdentityCreditWithdrawalTransitionV1 {
@@ -207,10 +190,7 @@ async fn should_report_a_masternode_withdrawal_unconfirmed_when_its_node_refuses
         WITHDRAWN,
     )
     .await;
-    assert!(
-        matches!(never_sent, Err(PlatformWalletError::InvalidIdentityData(_))),
-        "{never_sent:?}"
-    );
+    std::assert_matches!(never_sent, Err(PlatformWalletError::InvalidIdentityData(_)));
 }
 
 /// Test signer: one fixed secp256k1 key regardless of path.
@@ -246,7 +226,7 @@ impl CoreSigner for FixedKeySigner {
 }
 
 fn fixture() -> (FixedKeySigner, [u8; 20], IdentityPublicKey) {
-    let secret = SecretKey::from_bytes(&[0x42u8; 32]).expect("valid scalar");
+    let secret = SecretKey::from_bytes(&[0x42u8; 32]).unwrap();
     let pubkey = secret.public_key();
     let hash: [u8; 20] = hash160::Hash::hash(&pubkey.to_compressed()).to_byte_array();
     let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
@@ -273,7 +253,7 @@ async fn signature_verifies_against_the_identity_key_hash() {
     assert!(adapter.can_sign_with(&key));
 
     let data = b"identity credit withdrawal signable bytes";
-    let signature = adapter.sign(&key, data).await.expect("signs");
+    let signature = adapter.sign(&key, data).await.unwrap();
     assert_eq!(signature.len(), 65);
     // Same contract as `dashcore::signer::verify_hash_signature`: recover
     // from double-SHA256(data) and compare hash160s.

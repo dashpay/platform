@@ -18,9 +18,6 @@ fn spending(outpoint: OutPoint) -> Transaction {
     }
 }
 
-/// A transaction paying this wallet one output and a stranger another,
-/// and a ChainLocked transaction spending both. Only the wallet's coin is
-/// kept, by either path that drops the spender's record.
 #[tokio::test]
 async fn should_keep_only_the_wallets_own_coins_a_finalized_spender_spent() {
     use crate::manager::accessors::txo_inventory_tests::{in_block, manager_with};
@@ -28,7 +25,7 @@ async fn should_keep_only_the_wallets_own_coins_a_finalized_spender_spent() {
     for first_seen_chain_locked in [false, true] {
         let mut ctx = TestWalletContext::new_random();
         let mut paid = spending(OutPoint {
-            txid: Txid::from_slice(&[0x51; 32]).expect("valid txid"),
+            txid: Txid::from_slice(&[0x51; 32]).unwrap(),
             vout: 0,
         });
         paid.output = vec![
@@ -54,10 +51,10 @@ async fn should_keep_only_the_wallets_own_coins_a_finalized_spender_spent() {
             ..Default::default()
         });
         let (mut wm, wallet_id) = manager_with(ctx);
-        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).expect("wallet");
+        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
 
         if first_seen_chain_locked {
-            let block = in_block(101).block_info().copied().expect("mined");
+            let block = in_block(101).block_info().copied().unwrap();
             let context = TransactionContext::InChainLockedBlock(block);
             assert!(
                 info.check_core_transaction(&spend, context, wallet, true, true)
@@ -85,10 +82,6 @@ async fn should_keep_only_the_wallets_own_coins_a_finalized_spender_spent() {
     }
 }
 
-/// A mempool spender seen before its funding is handed back in
-/// `updated_records` when the funding arrives ChainLocked, with its own
-/// context still Mempool. That spender is not final, so its input must
-/// not be kept as a finalized spend: the coin is no verdict yet.
 #[tokio::test]
 async fn should_not_finalize_a_mempool_spender_attributed_by_a_chain_locked_funding() {
     use crate::manager::accessors::classify_outpoints;
@@ -107,13 +100,13 @@ async fn should_not_finalize_a_mempool_spender_attributed_by_a_chain_locked_fund
     }];
     let (mut wm, wallet_id) = manager_with(ctx);
     {
-        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).expect("wallet");
+        let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
         assert!(
             info.check_core_transaction(&spender, TransactionContext::Mempool, wallet, true, true)
                 .await
                 .is_relevant
         );
-        let block = in_block(100).block_info().copied().expect("mined");
+        let block = in_block(100).block_info().copied().unwrap();
         let result = info
             .check_core_transaction(
                 &funded,
@@ -124,17 +117,11 @@ async fn should_not_finalize_a_mempool_spender_attributed_by_a_chain_locked_fund
             )
             .await;
         assert!(result.is_relevant);
-        assert!(
-            result
-                .updated_records
-                .iter()
-                .any(|record| record.txid == spender.txid() && !record.context.is_chain_locked()),
-            "the funding attributes its input to the mempool spender"
-        );
-        assert!(
-            !info.finalized_spends.contains(&coin),
-            "a mempool spender's input is not a finalized spend"
-        );
+        assert!(result
+            .updated_records
+            .iter()
+            .any(|record| record.txid == spender.txid() && !record.context.is_chain_locked()));
+        assert!(!info.finalized_spends.contains(&coin));
     }
     assert_eq!(
         classify_outpoints(&wm, &wallet_id, &[query(bip44_account_0(), coin, &script)]),
@@ -142,9 +129,6 @@ async fn should_not_finalize_a_mempool_spender_attributed_by_a_chain_locked_fund
     );
 }
 
-/// A spend drawing on two funds accounts names each coin once: each
-/// account's record lists only its own inputs, and nothing walks the
-/// transaction again per account.
 #[tokio::test]
 async fn should_name_each_coin_of_a_multi_account_spend_once() {
     use crate::manager::accessors::txo_inventory_tests::{funding, in_block, manager_with};
@@ -155,14 +139,14 @@ async fn should_name_each_coin_of_a_multi_account_spend_once() {
         .accounts
         .standard_bip32_accounts
         .get(&0)
-        .expect("BIP32 account")
+        .unwrap()
         .account_xpub;
     let bip32_address = ctx
         .managed_wallet
         .first_bip32_managed_account_mut()
-        .expect("BIP32 account")
+        .unwrap()
         .next_receive_address(Some(&bip32_xpub), true)
-        .expect("address");
+        .unwrap();
     let to_bip44 = funding(ctx.receive_address.script_pubkey(), 0x52, 6_000);
     let to_bip32 = funding(bip32_address.script_pubkey(), 0x53, 7_000);
     assert!(
@@ -185,12 +169,12 @@ async fn should_name_each_coin_of_a_multi_account_spend_once() {
         ..Default::default()
     });
     let (mut wm, wallet_id) = manager_with(ctx);
-    let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).expect("wallet");
+    let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
 
     let result = info
         .check_core_transaction(&spend, in_block(101), wallet, true, true)
         .await;
-    assert_eq!(result.new_records.len(), 2, "one record per account");
+    assert_eq!(result.new_records.len(), 2);
     let mut named: Vec<OutPoint> =
         owned_spends(result.new_records.iter().chain(&result.updated_records)).collect();
     named.sort();
@@ -198,13 +182,10 @@ async fn should_name_each_coin_of_a_multi_account_spend_once() {
     assert_eq!(named, coins);
 }
 
-/// dash-spv notes a chain-lock height during the initial sync, before a
-/// chain lock is applied. Spends observed at or below the synced height
-/// are final from then on and are forgotten.
 #[tokio::test]
 async fn should_prune_final_observed_spends_when_a_chain_lock_height_is_noted() {
-    let mut wallet = Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::None)
-        .expect("test wallet");
+    let mut wallet =
+        Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::None).unwrap();
     let mut info = PlatformWalletInfo::from_wallet(&wallet, 0);
     let final_spend = OutPoint::new(Txid::from([0x01; 32]), 0);
     let open_spend = OutPoint::new(Txid::from([0x03; 32]), 0);
@@ -225,36 +206,25 @@ async fn should_prune_final_observed_spends_when_a_chain_lock_height_is_noted() 
     info.note_chain_lock_height(200);
 
     let observed = info.core_wallet.observed_spent_outpoints();
-    assert!(
-        !observed.contains_key(&final_spend),
-        "a spend at height 50 is final below synced height 100"
-    );
-    assert!(
-        observed.contains_key(&open_spend),
-        "a spend at height 150 is above synced height 100"
-    );
+    assert!(!observed.contains_key(&final_spend));
+    assert!(observed.contains_key(&open_spend));
 }
 
-/// Following a fork can lower the scan cursor in memory, and only a
-/// truncation that lowered it is a rewind to account for: it arms the
-/// barrier and owes the host the fork height. A truncation refused below
-/// the chain lock, or one above the cursor, leaves both untouched.
 #[test]
 fn should_note_a_truncation_only_when_it_lowers_the_scan_cursor() {
-    let wallet = Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::None)
-        .expect("test wallet");
+    let wallet = Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::None).unwrap();
     let mut info = PlatformWalletInfo::from_wallet(&wallet, 0);
     info.core_wallet.metadata.last_processed_height = 1_000;
     info.core_wallet.update_synced_height(1_000);
     info.apply_chain_lock(ChainLock::dummy(950));
 
-    assert!(info.truncate_above(949).is_err(), "below the chain lock");
-    info.truncate_above(1_000).expect("a fork at the cursor");
+    assert!(info.truncate_above(949).is_err());
+    info.truncate_above(1_000).unwrap();
     assert_eq!(info.synced_height(), 1_000);
     assert_eq!(info.rewind_barrier.epoch(), 0);
     assert_eq!(info.dashpay_backfill.unpersisted_cursor, None);
 
-    info.truncate_above(960).expect("a fork below the cursor");
+    info.truncate_above(960).unwrap();
     assert_eq!(info.synced_height(), 960);
     assert_eq!(info.rewind_barrier.epoch(), 1);
     assert_eq!(info.dashpay_backfill.unpersisted_cursor, Some(960));
@@ -298,18 +268,10 @@ fn manager_holding(ctx: TestWalletContext) -> (WalletManager<PlatformWalletInfo>
     let mut info = PlatformWalletInfo::from_wallet(&ctx.wallet, 0);
     info.core_wallet = ctx.managed_wallet;
     let mut manager = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
-    let wallet_id = manager
-        .insert_wallet(ctx.wallet, info)
-        .expect("insert wallet");
+    let wallet_id = manager.insert_wallet(ctx.wallet, info).unwrap();
     (manager, wallet_id)
 }
 
-/// During the initial sync dash-spv holds chainlocks back and only
-/// passes their height on. That exact height must reach the inner
-/// wallet, which then forgets the spends it observed at or below both
-/// the noted height and its synced height; otherwise a restore keeps
-/// every spend it saw in memory until the sync completes. The synced
-/// height is set above the noted one so the noted height is the cap.
 #[tokio::test]
 async fn should_prune_observed_spends_up_to_a_noted_chain_lock_height() {
     let mut ctx = TestWalletContext::new_random();
@@ -324,33 +286,14 @@ async fn should_prune_observed_spends_up_to_a_noted_chain_lock_height() {
 
     manager.note_chain_lock_height(100);
 
-    let core = &manager
-        .get_wallet_info(&wallet_id)
-        .expect("wallet info")
-        .core_wallet;
+    let core = &manager.get_wallet_info(&wallet_id).unwrap().core_wallet;
     let observed = core.observed_spent_outpoints();
-    assert!(
-        !observed.contains_key(&below),
-        "a spend below the noted chainlock height is final"
-    );
-    assert!(
-        !observed.contains_key(&at),
-        "a spend at the noted chainlock height is final"
-    );
-    assert!(
-        observed.contains_key(&above),
-        "a spend above the noted chainlock height is not final yet"
-    );
-    assert!(
-        core.last_applied_chain_lock().is_none(),
-        "a noted height is not an applied chainlock"
-    );
+    assert!(!observed.contains_key(&below));
+    assert!(!observed.contains_key(&at));
+    assert!(observed.contains_key(&above));
+    assert!(core.last_applied_chain_lock().is_none());
 }
 
-/// A block that spends a coin can be processed before the block that
-/// funds it; the spend then matched nothing and was not recorded. When
-/// the funding block lands, the manager must name the spend's block for
-/// dash-spv to apply again, and applying it records the spend.
 #[tokio::test]
 async fn should_ask_to_reapply_the_block_of_a_spend_seen_before_its_funding() {
     let ctx = TestWalletContext::new_random();
@@ -375,12 +318,10 @@ async fn should_ask_to_reapply_the_block_of_a_spend_seen_before_its_funding() {
     manager
         .process_block_for_wallets(&spend_block, spend_block.block_hash(), 200, &wallets)
         .await;
-    let info = manager.get_wallet_info(&wallet_id).expect("wallet info");
-    assert!(
-        info.transaction_history()
-            .iter()
-            .any(|record| record.txid == spend.txid()),
-        "applying the block again records the spend"
-    );
+    let info = manager.get_wallet_info(&wallet_id).unwrap();
+    assert!(info
+        .transaction_history()
+        .iter()
+        .any(|record| record.txid == spend.txid()));
     assert!(info.unrecorded_spend_heights(&funding).is_empty());
 }

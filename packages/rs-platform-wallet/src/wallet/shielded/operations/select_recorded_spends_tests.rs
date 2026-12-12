@@ -42,19 +42,19 @@ fn real_note(position: u64) -> ShieldedNote {
             b[0..2].copy_from_slice(&n.to_le_bytes());
             Rho::from_bytes(&b).into_option()
         })
-        .expect("a canonical rho exists");
+        .unwrap();
     let rseed = (1u16..=u16::MAX)
         .find_map(|m| {
             let mut b = [0u8; 32];
             b[2..4].copy_from_slice(&m.to_le_bytes());
             RandomSeed::from_bytes(b, &rho).into_option()
         })
-        .expect("a canonical rseed exists");
+        .unwrap();
 
     let value = NoteValue::from_raw(100_000);
     let note = Note::from_parts(recipient, value, rho, rseed)
         .into_option()
-        .expect("valid note parts");
+        .unwrap();
     let cmx = ExtractedNoteCommitment::from(note.commitment()).to_bytes();
 
     // `recipient(43) || value(8 LE) || rho(32) || rseed(32)` — the exact
@@ -76,10 +76,6 @@ fn real_note(position: u64) -> ShieldedNote {
     }
 }
 
-/// Mid-block: the wallet's depth-0 root is not recorded, but a prior
-/// block-boundary checkpoint is — the probe must select that older recorded
-/// anchor (the shallowest one), never the mid-block depth-0 root Platform
-/// never recorded.
 #[test]
 fn mid_block_selects_prior_recorded_checkpoint_not_depth0() {
     let path = temp_tree_path("midblock");
@@ -119,25 +115,12 @@ fn mid_block_selects_prior_recorded_checkpoint_not_depth0() {
 
     let _ = std::fs::remove_file(&path);
 
-    assert_eq!(spends.len(), 1, "the single owned note is spendable");
-    assert!(
-        recorded.contains(&anchor.to_bytes()),
-        "the selected anchor must be a Platform-recorded root"
-    );
-    assert_eq!(
-        anchor.to_bytes(),
-        root_block2,
-        "must pick the shallowest recorded checkpoint (block 2 / depth 1), not a deeper one"
-    );
-    assert_ne!(
-        anchor.to_bytes(),
-        root_depth0,
-        "must NOT use the mid-block depth-0 root drive never recorded"
-    );
+    assert_eq!(spends.len(), 1);
+    assert!(recorded.contains(&anchor.to_bytes()));
+    assert_eq!(anchor.to_bytes(), root_block2);
+    assert_ne!(anchor.to_bytes(), root_depth0);
 }
 
-/// Fully synced: the wallet's depth-0 root IS recorded, so the probe takes
-/// the fast path and returns the depth-0 anchor without walking deeper.
 #[test]
 fn fully_synced_returns_depth0_anchor() {
     let path = temp_tree_path("fastpath");
@@ -155,21 +138,15 @@ fn fully_synced_returns_depth0_anchor() {
 
     let recorded: HashSet<[u8; 32]> = [root_depth0].into_iter().collect();
 
-    let (spends, anchor) = select_recorded_spends(&store, std::slice::from_ref(&note), &recorded)
-        .expect("depth-0 root is recorded");
+    let (spends, anchor) =
+        select_recorded_spends(&store, std::slice::from_ref(&note), &recorded).unwrap();
 
     let _ = std::fs::remove_file(&path);
 
     assert_eq!(spends.len(), 1);
-    assert_eq!(
-        anchor.to_bytes(),
-        root_depth0,
-        "the fully-synced fast path returns the depth-0 anchor"
-    );
+    assert_eq!(anchor.to_bytes(), root_depth0);
 }
 
-/// No checkpoint root is recorded: the probe exhausts every depth and
-/// returns the retryable `ShieldedNoRecordedAnchor` — nothing is broadcast.
 #[test]
 fn no_recorded_checkpoint_returns_retryable_error() {
     let path = temp_tree_path("none");
@@ -199,14 +176,6 @@ fn no_recorded_checkpoint_returns_retryable_error() {
     }
 }
 
-/// A selected note that post-dates the only recorded checkpoint. Depth 0
-/// (which contains the note) isn't recorded; at depth 1 the note is not yet
-/// in the tree, so the probe's early-termination fires (a deeper checkpoint
-/// is older still and can't contain it) and the retryable error is returned
-/// — even though a recorded anchor exists, it doesn't cover this note. This
-/// pins the walk's break arm and the value-selection trade-off (a mid-block
-/// wallet whose selected note is newer than every recorded checkpoint waits
-/// for the next sync rather than spending).
 #[test]
 fn note_newer_than_recorded_checkpoint_breaks_and_returns_retryable_error() {
     let path = temp_tree_path("toonew");

@@ -28,8 +28,6 @@ fn failing_persister() -> WalletPersister {
     WalletPersister::new([0u8; 32], Arc::new(Failing))
 }
 
-/// The private scan state replayed last decides an identity's load-time
-/// hold: a later record cleared lifts an earlier marked one.
 #[test]
 fn should_take_the_last_replayed_private_payment_marker() {
     let mut managed = create_test_identity([0x31; 32]);
@@ -86,7 +84,7 @@ fn test_add_sent_contact_request_without_reciprocal() {
 
     managed
         .add_sent_contact_request(request.clone(), &p)
-        .expect("setup persists");
+        .unwrap();
 
     // Should be in sent requests
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
@@ -98,14 +96,6 @@ fn test_add_sent_contact_request_without_reciprocal() {
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 }
 
-/// **Blocking — ignore must DELETE the persisted incoming row, not only
-/// record the suppression.** The Rust SQLite contacts writer issues
-/// `DELETE FROM contacts` only on a `removed_incoming` changeset entry;
-/// its `ignored` branch upserts solely the ignored-senders table. So if
-/// `ignore_sender` emits only `ignored`, the `state='received'` row
-/// survives in SQLite and the ignored request rehydrates as live on the
-/// next load — the user's ignore silently undone on that backend. Pin
-/// that BOTH are emitted.
 #[test]
 fn ignore_sender_emits_removed_incoming_so_sqlite_deletes_the_row() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -115,36 +105,21 @@ fn ignore_sender_emits_removed_incoming_so_sqlite_deletes_the_row() {
 
     managed
         .add_incoming_contact_request(create_contact_request(sender_id, owner_id, 1234), &p)
-        .expect("setup persists");
+        .unwrap();
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
 
     let cs = managed.ignore_sender(&sender_id);
 
     // The per-sender ignore is recorded...
-    assert!(
-        cs.ignored.contains(&(owner_id, sender_id)),
-        "ignore must record the per-sender suppression"
-    );
+    assert!(cs.ignored.contains(&(owner_id, sender_id)));
     // ...AND the incoming-row deletion is emitted, so the SQLite writer
     // actually removes the persisted `state='received'` row.
-    assert!(
-        cs.removed_incoming.contains(&ReceivedContactRequestKey {
-            owner_id,
-            sender_id,
-        }),
-        "ignore must emit removed_incoming so the persisted contacts row is DELETEd"
-    );
+    assert!(cs.removed_incoming.contains(&ReceivedContactRequestKey {
+        owner_id,
+        sender_id,
+    }));
 }
 
-/// **Ignore of a sender with NO pending incoming entry must not emit a
-/// `removed_incoming` tombstone.** The contacts table is one row per
-/// pair, so a tombstone for an ESTABLISHED contact (ignore tapped after
-/// auto-establish, or on an established pair directly) would DELETE the
-/// established row — both request blobs plus the user's
-/// alias/note/hidden/accepted-accounts — while memory keeps the contact
-/// established. Mirrors the `removed.is_some()` guard already used by
-/// `remove_incoming_contact_request`. Was red against the unconditional
-/// emission.
 #[test]
 fn ignore_sender_without_pending_incoming_emits_no_tombstone() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -156,26 +131,20 @@ fn ignore_sender_without_pending_incoming_emits_no_tombstone() {
     // pending incoming entry.
     managed
         .add_incoming_contact_request(create_contact_request(contact_id, owner_id, 1), &p)
-        .expect("setup persists");
+        .unwrap();
     managed
         .add_sent_contact_request(create_contact_request(owner_id, contact_id, 2), &p)
-        .expect("setup persists");
+        .unwrap();
     assert_eq!(managed.dashpay.established_contacts.len(), 1);
     assert!(managed.dashpay.incoming_contact_requests.is_empty());
 
     let cs = managed.ignore_sender(&contact_id);
 
     // The suppression is recorded...
-    assert!(
-        cs.ignored.contains(&(owner_id, contact_id)),
-        "ignore must record the per-sender suppression"
-    );
+    assert!(cs.ignored.contains(&(owner_id, contact_id)));
     // ...but NO row tombstone is emitted — nothing pending was removed,
     // and an unconditional tombstone would destroy the established row.
-    assert!(
-        cs.removed_incoming.is_empty(),
-        "no pending incoming entry was removed, so no tombstone may be emitted"
-    );
+    assert!(cs.removed_incoming.is_empty());
     // The established contact survives in memory untouched.
     assert_eq!(managed.dashpay.established_contacts.len(), 1);
 }
@@ -191,7 +160,7 @@ fn test_add_incoming_contact_request_without_reciprocal() {
 
     managed
         .add_incoming_contact_request(request.clone(), &p)
-        .expect("setup persists");
+        .unwrap();
 
     // Should be in incoming requests
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
@@ -203,8 +172,6 @@ fn test_add_incoming_contact_request_without_reciprocal() {
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 }
 
-/// A request's account reference stays issued once its contact
-/// establishes, when the request moves out of the pending map.
 #[test]
 fn should_list_the_references_sent_to_pending_and_established_contacts() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -215,11 +182,11 @@ fn should_list_the_references_sent_to_pending_and_established_contacts() {
     for contact in [pending_id, established_id] {
         managed
             .add_sent_contact_request(create_contact_request(our_id, contact, 1), &p)
-            .expect("setup persists");
+            .unwrap();
     }
     managed
         .add_incoming_contact_request(create_contact_request(established_id, our_id, 2), &p)
-        .expect("setup persists");
+        .unwrap();
     assert!(managed
         .dashpay
         .established_contacts
@@ -238,8 +205,6 @@ fn should_list_the_references_sent_to_pending_and_established_contacts() {
     );
 }
 
-/// A request held after its broadcast, with no proof of the outcome yet,
-/// may already be on Platform: its account reference counts as issued.
 #[test]
 fn should_list_the_reference_of_a_request_whose_broadcast_is_not_settled() {
     use dpp::state_transition::batch_transition::BatchTransition;
@@ -247,7 +212,7 @@ fn should_list_the_reference_of_a_request_whose_broadcast_is_not_settled() {
     use key_wallet::Network;
     let mut managed = create_test_identity([1u8; 32]);
     let unsettled_id = Identifier::from([4u8; 32]);
-    let master = ExtendedPrivKey::new_master(Network::Testnet, &[42u8; 32]).expect("a key");
+    let master = ExtendedPrivKey::new_master(Network::Testnet, &[42u8; 32]).unwrap();
     managed.hold_unconfirmed_public_request(
         unsettled_id,
         StateTransition::Batch(BatchTransition::V0(Default::default())),
@@ -274,18 +239,14 @@ fn test_add_sent_then_incoming_auto_establishes() {
 
     // Add sent request first
     let outgoing = create_contact_request(our_id, contact_id, 1234567890);
-    managed
-        .add_sent_contact_request(outgoing, &p)
-        .expect("setup persists");
+    managed.add_sent_contact_request(outgoing, &p).unwrap();
 
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 
     // Add incoming request - should auto-establish
     let incoming = create_contact_request(contact_id, our_id, 1234567891);
-    managed
-        .add_incoming_contact_request(incoming, &p)
-        .expect("setup persists");
+    managed.add_incoming_contact_request(incoming, &p).unwrap();
 
     // Requests should be moved to established contacts
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 0);
@@ -298,13 +259,6 @@ fn test_add_sent_then_incoming_auto_establishes() {
 }
 
 /// DIP-15 §8.5 receive-side label: a contact's account label is derived
-/// from their incoming request, so a rotation (new incoming request →
-/// new key material, stale external account torn down + rebuilt) MUST
-/// drop the old label — otherwise the rebuilt channel would show the old
-/// contact's label. Pins that the in-place rotation path clears
-/// `contact_account_label` where it clears `payment_channel_broken` (the
-/// constructor-based reset is unreachable for an already-established
-/// contact, so this is the load-bearing reset).
 #[test]
 fn rotation_resets_contact_account_label() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -325,32 +279,18 @@ fn rotation_resets_contact_account_label() {
 
     // A superseding incoming request rotates the relationship.
     let rotated = create_contact_request(contact_id, our_id, 2000);
-    let rekeyed = managed
-        .apply_rotated_incoming_request(rotated, &p)
-        .expect("rotation persists in test");
+    let rekeyed = managed.apply_rotated_incoming_request(rotated, &p).unwrap();
 
-    assert!(
-        rekeyed,
-        "a superseding incoming request must re-key the established contact"
-    );
+    assert!(rekeyed);
     let contact = managed
         .dashpay
         .established_contacts
         .get(&contact_id)
         .expect("still established after rotation");
-    assert_eq!(
-        contact.contact_account_label, None,
-        "rotation must drop the stale label so it re-derives from the new request"
-    );
-    assert!(
-        !contact.payment_channel_broken,
-        "rotation clears the broken flag (existing behavior, regression guard)"
-    );
+    assert_eq!(contact.contact_account_label, None);
+    assert!(!contact.payment_channel_broken);
 }
 
-/// A failed metadata persist must SURFACE as `Err`, not return `Ok(true)` —
-/// else the alias/note is lost on restart AND the drain clears the only
-/// retry hook. The pre-fix `set_contact_metadata` logged + returned `true`.
 #[test]
 fn set_contact_metadata_surfaces_persist_failure() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -373,18 +313,9 @@ fn set_contact_metadata_surfaces_persist_failure() {
         },
         &failing_persister(),
     );
-    assert!(
-        result.is_err(),
-        "a failed metadata persist must surface, not report success"
-    );
+    assert!(result.is_err());
 }
 
-/// A rotation supersede whose persist fails must leave the in-memory
-/// `outgoing_request` on the OLD reference — else the retry hits the
-/// same-reference no-op guard and the rotation is silently lost from disk
-/// for the process lifetime (only a restart re-fetching from platform
-/// would heal it). Mirror of the `set_contact_metadata` persist-order
-/// tests below.
 #[test]
 fn rotation_supersede_failed_persist_leaves_memory_on_old_reference() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -402,35 +333,27 @@ fn rotation_supersede_failed_persist_leaves_memory_on_old_reference() {
     rotated.account_reference = outgoing.account_reference + 1;
 
     let result = managed.add_sent_contact_request(rotated.clone(), &failing_persister());
-    assert!(result.is_err(), "a failed supersede persist must surface");
+    assert!(result.is_err());
     assert_eq!(
         managed.dashpay.established_contacts[&contact_id]
             .outgoing_request
             .account_reference,
-        outgoing.account_reference,
-        "memory must stay on the old reference so the retry re-persists"
+        outgoing.account_reference
     );
 
     // The retry against a working persister must take the supersede path
     // (not the same-reference no-op) and commit the rotation.
     managed
         .add_sent_contact_request(rotated.clone(), &noop_persister())
-        .expect("retry persists");
+        .unwrap();
     assert_eq!(
         managed.dashpay.established_contacts[&contact_id]
             .outgoing_request
             .account_reference,
-        rotated.account_reference,
-        "the retried rotation must land in memory"
+        rotated.account_reference
     );
 }
 
-/// A retry after a failed metadata persist must actually re-store — it must
-/// NOT be swallowed by the unchanged-equality short-circuit. Pre-fix,
-/// `set_contact_metadata` mutated memory BEFORE persisting, so a failed
-/// store left memory == metadata; the next retry hit the equality
-/// short-circuit and returned `Ok(true)` WITHOUT persisting, permanently
-/// losing the alias/note.
 #[test]
 fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
     use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
@@ -468,10 +391,7 @@ fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
 
     // First attempt fails to persist → surfaces as Err.
     let r1 = managed.set_contact_metadata(&contact_id, meta.clone(), &failing_persister());
-    assert!(
-        r1.is_err(),
-        "first attempt must surface the persist failure"
-    );
+    assert!(r1.is_err());
 
     // Retry with the SAME metadata against a working persister. The fix
     // (persist-before-commit) leaves memory unchanged on the failed
@@ -479,13 +399,8 @@ fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
     let count = Arc::new(AtomicUsize::new(0));
     let working = WalletPersister::new([0u8; 32], Arc::new(Counting(count.clone())));
     let r2 = managed.set_contact_metadata(&contact_id, meta, &working);
-    assert!(r2.is_ok(), "retry must succeed");
-    assert_eq!(
-        count.load(Ordering::SeqCst),
-        1,
-        "retry after a failed persist must actually re-store, not be swallowed \
-         by the unchanged-equality short-circuit"
-    );
+    assert!(r2.is_ok());
+    assert_eq!(count.load(Ordering::SeqCst), 1);
     assert_eq!(
         managed
             .dashpay
@@ -494,8 +409,7 @@ fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
             .unwrap()
             .alias
             .as_deref(),
-        Some("New alias"),
-        "memory must reflect the persisted alias after a successful retry"
+        Some("New alias")
     );
 }
 
@@ -508,18 +422,14 @@ fn test_add_incoming_then_sent_auto_establishes() {
 
     // Add incoming request first
     let incoming = create_contact_request(contact_id, our_id, 1234567890);
-    managed
-        .add_incoming_contact_request(incoming, &p)
-        .expect("setup persists");
+    managed.add_incoming_contact_request(incoming, &p).unwrap();
 
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 
     // Add sent request - should auto-establish
     let outgoing = create_contact_request(our_id, contact_id, 1234567891);
-    managed
-        .add_sent_contact_request(outgoing, &p)
-        .expect("setup persists");
+    managed.add_sent_contact_request(outgoing, &p).unwrap();
 
     // Requests should be moved to established contacts
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 0);
@@ -541,7 +451,7 @@ fn test_remove_sent_contact_request() {
     let request = create_contact_request(sender_id, recipient_id, 1234567890);
     managed
         .add_sent_contact_request(request.clone(), &p)
-        .expect("setup persists");
+        .unwrap();
 
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
 
@@ -576,7 +486,7 @@ fn test_remove_incoming_contact_request() {
     let request = create_contact_request(sender_id, recipient_id, 1234567890);
     managed
         .add_incoming_contact_request(request.clone(), &p)
-        .expect("setup persists");
+        .unwrap();
 
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
 
@@ -683,9 +593,6 @@ fn test_accept_incoming_request_missing_outgoing() {
     assert!(<ContactChangeSet as crate::changeset::Merge>::is_empty(&cs));
 }
 
-/// Re-ingesting one's own already-tracked sent request must be a
-/// no-op — no phantom pending-sent row, no second changeset write. The
-/// sent-side guard mirrors the received-side dedup.
 #[test]
 fn test_add_sent_contact_request_is_idempotent_when_already_tracked() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -696,25 +603,16 @@ fn test_add_sent_contact_request_is_idempotent_when_already_tracked() {
     let request = create_contact_request(our_id, recipient_id, 1234567890);
     managed
         .add_sent_contact_request(request.clone(), &p)
-        .expect("setup persists");
+        .unwrap();
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
 
     // Re-ingest the SAME sent request (recurring sweep). It must not
     // create a duplicate / phantom row.
-    managed
-        .add_sent_contact_request(request, &p)
-        .expect("setup persists");
-    assert_eq!(
-        managed.dashpay.sent_contact_requests.len(),
-        1,
-        "re-ingesting an already-tracked sent request must not duplicate it"
-    );
+    managed.add_sent_contact_request(request, &p).unwrap();
+    assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 }
 
-/// Re-ingesting a sent request to an ALREADY-established contact
-/// must be a no-op — it must NOT wipe the existing contact's user
-/// metadata (alias/note/is_hidden/accepted_accounts).
 #[test]
 fn test_add_sent_contact_request_preserves_established_metadata() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -725,10 +623,10 @@ fn test_add_sent_contact_request_preserves_established_metadata() {
     // Establish a contact and attach user metadata.
     managed
         .add_incoming_contact_request(create_contact_request(contact_id, our_id, 1), &p)
-        .expect("setup persists");
+        .unwrap();
     managed
         .add_sent_contact_request(create_contact_request(our_id, contact_id, 2), &p)
-        .expect("setup persists");
+        .unwrap();
     assert_eq!(managed.dashpay.established_contacts.len(), 1);
     let established = managed
         .dashpay
@@ -743,7 +641,7 @@ fn test_add_sent_contact_request_preserves_established_metadata() {
     // established contact — must not reset metadata.
     managed
         .add_sent_contact_request(create_contact_request(our_id, contact_id, 3), &p)
-        .expect("setup persists");
+        .unwrap();
 
     let established = managed
         .dashpay
@@ -755,15 +653,6 @@ fn test_add_sent_contact_request_preserves_established_metadata() {
     assert_eq!(established.is_hidden, true);
 }
 
-/// Sent-side rotation supersede: re-sending to an already-established
-/// contact with a DIFFERENT outgoing `accountReference` must advance
-/// the established contact's `outgoing_request` in place (mirroring the
-/// receive-side `apply_rotated_incoming_request`) while preserving user
-/// metadata. Without this the tracked outgoing reference freezes at the
-/// first send and the next rotation re-derives the same reference,
-/// colliding on the contract's unique index. Two consecutive rotation
-/// re-sends must therefore be tracked with DISTINCT references, and the
-/// tracked reference must match the newest re-send.
 #[test]
 fn add_sent_contact_request_rotation_supersedes_outgoing_reference() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -774,12 +663,10 @@ fn add_sent_contact_request_rotation_supersedes_outgoing_reference() {
     // Establish, then attach user metadata.
     managed
         .add_incoming_contact_request(create_contact_request(contact_id, our_id, 1), &p)
-        .expect("setup persists");
+        .unwrap();
     let mut first_send = create_contact_request(our_id, contact_id, 2);
     first_send.account_reference = 100; // R0
-    managed
-        .add_sent_contact_request(first_send, &p)
-        .expect("setup persists");
+    managed.add_sent_contact_request(first_send, &p).unwrap();
     assert_eq!(managed.dashpay.established_contacts.len(), 1);
     let est = managed
         .dashpay
@@ -793,9 +680,7 @@ fn add_sent_contact_request_rotation_supersedes_outgoing_reference() {
     // Rotation #1: re-send with a bumped reference R1.
     let mut rotation1 = create_contact_request(our_id, contact_id, 3);
     rotation1.account_reference = 101; // R1
-    managed
-        .add_sent_contact_request(rotation1, &p)
-        .expect("rotation #1 persists");
+    managed.add_sent_contact_request(rotation1, &p).unwrap();
     assert_eq!(
         managed
             .dashpay
@@ -804,29 +689,20 @@ fn add_sent_contact_request_rotation_supersedes_outgoing_reference() {
             .unwrap()
             .outgoing_request
             .account_reference,
-        101,
-        "rotation #1 must advance the tracked outgoing reference (not freeze at R0)"
+        101
     );
-    assert!(
-        !managed.dashpay.rescan_triggered.contains(&contact_id),
-        "a new outgoing request must make the receiving account eligible for rescan"
-    );
+    assert!(!managed.dashpay.rescan_triggered.contains(&contact_id));
 
     // Rotation #2: re-send with another bumped reference R2.
     let mut rotation2 = create_contact_request(our_id, contact_id, 4);
     rotation2.account_reference = 102; // R2
-    managed
-        .add_sent_contact_request(rotation2, &p)
-        .expect("rotation #2 persists");
+    managed.add_sent_contact_request(rotation2, &p).unwrap();
     let est = managed
         .dashpay
         .established_contacts
         .get(&contact_id)
         .unwrap();
-    assert_eq!(
-        est.outgoing_request.account_reference, 102,
-        "rotation #2 must advance to the newest reference — distinct across sends"
-    );
+    assert_eq!(est.outgoing_request.account_reference, 102);
     // User metadata survives the rotations.
     assert_eq!(est.alias, Some("Carol".to_string()));
     // Re-ingesting the SAME (newest) reference is a metadata-preserving
@@ -844,18 +720,9 @@ fn add_sent_contact_request_rotation_supersedes_outgoing_reference() {
         .unwrap();
     assert_eq!(est.outgoing_request.account_reference, 102);
     assert_eq!(est.alias, Some("Carol".to_string()));
-    assert!(
-        managed.dashpay.rescan_triggered.contains(&contact_id),
-        "duplicate ingestion must preserve the completed-rescan guard"
-    );
+    assert!(managed.dashpay.rescan_triggered.contains(&contact_id));
 }
 
-/// The identity keeps the order of a pair's sent requests itself: a
-/// request older than the one tracked for its recipient is passed over,
-/// whoever hands it in, while the recipient is pending and once the
-/// contact is established alike. The tracked request stays, nothing is
-/// written, and the answer says so. A newer one is recorded, and the one
-/// tracked answers as already tracked.
 #[test]
 fn should_pass_over_a_sent_request_older_than_the_one_tracked() {
     let our_id = Identifier::from([1u8; 32]);
@@ -872,12 +739,12 @@ fn should_pass_over_a_sent_request_older_than_the_one_tracked() {
         if established {
             managed
                 .add_incoming_contact_request(create_contact_request(contact_id, our_id, 1), &p)
-                .expect("setup persists");
+                .unwrap();
         }
         assert_eq!(
             managed
                 .track_sent_contact_request(request(5, 101), &p)
-                .expect("no store fails"),
+                .unwrap(),
             SentContactRequestOutcome::Recorded,
             "established: {established}"
         );
@@ -886,7 +753,7 @@ fn should_pass_over_a_sent_request_older_than_the_one_tracked() {
         assert_eq!(
             managed
                 .track_sent_contact_request(request(4, 100), &p)
-                .expect("no store fails"),
+                .unwrap(),
             SentContactRequestOutcome::Superseded,
             "established: {established}"
         );
@@ -898,20 +765,20 @@ fn should_pass_over_a_sent_request_older_than_the_one_tracked() {
         // The public entry point keeps the same order.
         managed
             .add_sent_contact_request(request(4, 100), &p)
-            .expect("passed over");
+            .unwrap();
         assert_eq!(managed.prior_sent_account_reference(&contact_id), Some(101));
 
         assert_eq!(
             managed
                 .track_sent_contact_request(request(5, 101), &p)
-                .expect("no store fails"),
+                .unwrap(),
             SentContactRequestOutcome::AlreadyTracked,
             "established: {established}"
         );
         assert_eq!(
             managed
                 .track_sent_contact_request(request(6, 102), &p)
-                .expect("no store fails"),
+                .unwrap(),
             SentContactRequestOutcome::Recorded,
             "established: {established}"
         );
@@ -919,15 +786,6 @@ fn should_pass_over_a_sent_request_older_than_the_one_tracked() {
     }
 }
 
-/// Pending-branch rotation supersede: re-sending to a recipient who
-/// has NOT yet reciprocated (still in the pending sent map) with a
-/// DIFFERENT outgoing `accountReference` must advance the pending
-/// entry — the pending mirror of
-/// [`add_sent_contact_request_rotation_supersedes_outgoing_reference`].
-/// Without it the pending map (and `prior_sent_account_reference`)
-/// stays frozen at the first send, so the next rotation re-derives the
-/// already-broadcast reference and collides on the contract's unique
-/// index. Was red against the `contains_key` no-op guard.
 #[test]
 fn add_sent_contact_request_rotation_supersedes_pending_reference() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -938,23 +796,15 @@ fn add_sent_contact_request_rotation_supersedes_pending_reference() {
     // First send to a recipient with no incoming request → pending.
     let mut first_send = create_contact_request(our_id, contact_id, 1);
     first_send.account_reference = 100; // R0
-    managed
-        .add_sent_contact_request(first_send, &p)
-        .expect("setup persists");
+    managed.add_sent_contact_request(first_send, &p).unwrap();
     assert!(managed.dashpay.established_contacts.is_empty());
     assert_eq!(managed.prior_sent_account_reference(&contact_id), Some(100));
 
     // Rotation re-send while STILL pending: bumped reference R1.
     let mut rotation = create_contact_request(our_id, contact_id, 2);
     rotation.account_reference = 101; // R1
-    managed
-        .add_sent_contact_request(rotation, &p)
-        .expect("pending rotation persists");
-    assert_eq!(
-        managed.prior_sent_account_reference(&contact_id),
-        Some(101),
-        "pending rotation must advance the tracked reference (not freeze at R0)"
-    );
+    managed.add_sent_contact_request(rotation, &p).unwrap();
+    assert_eq!(managed.prior_sent_account_reference(&contact_id), Some(101));
     // Still pending — the supersede must not fabricate an establishment.
     assert!(managed.dashpay.established_contacts.is_empty());
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
@@ -972,23 +822,15 @@ fn add_sent_contact_request_rotation_supersedes_pending_reference() {
     // the NEWEST outgoing reference, not the original.
     managed
         .add_incoming_contact_request(create_contact_request(contact_id, our_id, 4), &p)
-        .expect("reciprocal persists");
+        .unwrap();
     let est = managed
         .dashpay
         .established_contacts
         .get(&contact_id)
-        .expect("reciprocal establishes");
-    assert_eq!(
-        est.outgoing_request.account_reference, 101,
-        "establishment must adopt the superseded (newest) outgoing reference"
-    );
+        .unwrap();
+    assert_eq!(est.outgoing_request.account_reference, 101);
 }
 
-/// When a sent request auto-establishes against a pre-existing
-/// incoming, but the pair was previously established and we carry
-/// forward metadata — the re-establish must preserve it. (Covers the
-/// case where the incoming map still holds a request because a sweep
-/// re-ingested it.)
 #[test]
 fn test_reestablish_via_incoming_preserves_metadata() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -999,10 +841,10 @@ fn test_reestablish_via_incoming_preserves_metadata() {
     // Establish, then attach metadata.
     managed
         .add_incoming_contact_request(create_contact_request(contact_id, our_id, 1), &p)
-        .expect("setup persists");
+        .unwrap();
     managed
         .add_sent_contact_request(create_contact_request(our_id, contact_id, 2), &p)
-        .expect("setup persists");
+        .unwrap();
     let est = managed
         .dashpay
         .established_contacts
@@ -1018,24 +860,16 @@ fn test_reestablish_via_incoming_preserves_metadata() {
         .insert(contact_id, create_contact_request(our_id, contact_id, 4));
     managed
         .add_incoming_contact_request(create_contact_request(contact_id, our_id, 5), &p)
-        .expect("setup persists");
+        .unwrap();
 
     let est = managed
         .dashpay
         .established_contacts
         .get(&contact_id)
         .unwrap();
-    assert_eq!(
-        est.alias,
-        Some("Bob".to_string()),
-        "re-establish must preserve the alias"
-    );
+    assert_eq!(est.alias, Some("Bob".to_string()));
 }
 
-/// Ignoring a sender drops the pending incoming entry and records the
-/// sender in `ignored_senders` — per-sender, NOT per-accountReference.
-/// A rotated request (bumped `accountReference`) from the same sender
-/// is ALSO suppressed (the per-sender semantics).
 #[test]
 fn test_ignore_sender_suppresses_sender_per_sender() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -1045,9 +879,7 @@ fn test_ignore_sender_suppresses_sender_per_sender() {
 
     let mut request = create_contact_request(sender_id, our_id, 1);
     request.account_reference = 0;
-    managed
-        .add_incoming_contact_request(request, &p)
-        .expect("setup persists");
+    managed.add_incoming_contact_request(request, &p).unwrap();
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
 
     let cs = managed.ignore_sender(&sender_id);
@@ -1061,11 +893,6 @@ fn test_ignore_sender_suppresses_sender_per_sender() {
     assert!(managed.is_sender_ignored(&sender_id));
 }
 
-/// Un-ignoring a sender removes them from `ignored_senders`, rewinds
-/// the received high-water cursor to `None` (so the next sweep
-/// re-fetches their requests), and emits the un-ignore changeset.
-/// Un-ignoring a sender who wasn't ignored is a no-op (empty
-/// changeset, cursor untouched).
 #[test]
 fn test_unignore_sender_clears_cursor_and_removes() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -1082,19 +909,15 @@ fn test_unignore_sender_clears_cursor_and_removes() {
 
     assert!(!managed.is_sender_ignored(&sender_id));
     assert!(cs.unignored.contains(&(our_id, sender_id)));
-    assert_eq!(
-        managed.dashpay.high_water_received_ms, None,
-        "un-ignore must rewind the receive cursor so the sender's requests re-fetch"
-    );
+    assert_eq!(managed.dashpay.high_water_received_ms, None);
 
     // Un-ignoring again (no longer ignored) is a no-op and does NOT
     // touch the cursor a second time.
     managed.dashpay.high_water_received_ms = Some(999);
     let cs2 = managed.unignore_sender(&sender_id);
-    assert!(
-        <ContactChangeSet as crate::changeset::Merge>::is_empty(&cs2),
-        "un-ignoring a non-ignored sender must be a no-op"
-    );
+    assert!(<ContactChangeSet as crate::changeset::Merge>::is_empty(
+        &cs2
+    ));
     assert_eq!(managed.dashpay.high_water_received_ms, Some(999));
 }
 
@@ -1110,15 +933,15 @@ fn test_multiple_contact_requests() {
     // Add multiple sent requests
     managed
         .add_sent_contact_request(create_contact_request(our_id, contact1_id, 1234567890), &p)
-        .expect("setup persists");
+        .unwrap();
     managed
         .add_sent_contact_request(create_contact_request(our_id, contact2_id, 1234567891), &p)
-        .expect("setup persists");
+        .unwrap();
 
     // Add incoming request that doesn't match sent
     managed
         .add_incoming_contact_request(create_contact_request(contact3_id, our_id, 1234567892), &p)
-        .expect("setup persists");
+        .unwrap();
 
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 2);
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
@@ -1127,7 +950,7 @@ fn test_multiple_contact_requests() {
     // Add incoming from contact1 - should establish
     managed
         .add_incoming_contact_request(create_contact_request(contact1_id, our_id, 1234567893), &p)
-        .expect("setup persists");
+        .unwrap();
 
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1); // Only contact2 left
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1); // Only contact3 left
@@ -1138,12 +961,6 @@ fn test_multiple_contact_requests() {
         .contains_key(&contact1_id));
 }
 
-/// A structurally-valid but cryptographically-garbage `autoAcceptProof`
-/// on an attacker-published contact request must be enqueued at most once:
-/// after the drain marks it verify-failed, the next sweep's enqueue gate
-/// must NOT re-pick it — otherwise the "waiting to finish setup" banner is
-/// permanently re-tripped. A DIFFERENT proof from the same sender is not
-/// suppressed by the prior bad one.
 #[test]
 fn verify_failed_auto_accept_proof_is_not_re_enqueued() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -1163,20 +980,14 @@ fn verify_failed_auto_accept_proof_is_not_re_enqueued() {
     });
 
     // First sweep: structurally valid + unmarked → enqueue.
-    assert!(
-        managed.should_enqueue_auto_accept(&sender_id, &garbage),
-        "a structurally-valid, unmarked proof must enqueue"
-    );
+    assert!(managed.should_enqueue_auto_accept(&sender_id, &garbage));
 
     // The drain fails cryptographic verification and marks it.
     let proof_bytes = garbage.auto_accept_proof.clone().unwrap();
     managed.mark_auto_accept_verify_failed(&sender_id, &proof_bytes);
 
     // Next sweep: the same bad proof must NOT be re-enqueued.
-    assert!(
-        !managed.should_enqueue_auto_accept(&sender_id, &garbage),
-        "a proof a prior drain rejected must not be re-enqueued"
-    );
+    assert!(!managed.should_enqueue_auto_accept(&sender_id, &garbage));
 
     // A DIFFERENT proof from the SAME sender still enqueues — the marker
     // is keyed by (sender, proof), not the sender alone.
@@ -1185,16 +996,9 @@ fn verify_failed_auto_accept_proof_is_not_re_enqueued() {
         p[0] = 0x00;
         p
     });
-    assert!(
-        managed.should_enqueue_auto_accept(&sender_id, &different),
-        "a different proof from the same sender must still enqueue"
-    );
+    assert!(managed.should_enqueue_auto_accept(&sender_id, &different));
 }
 
-/// Advancing never moves a cursor backward (guards out-of-order /
-/// stale-max sweeps and restore over-shoot), and a zero-doc sweep leaves
-/// it unchanged. Exercises the public methods so the pinned behavior is
-/// the one callers actually get.
 #[test]
 fn advance_never_goes_backward_and_zero_doc_is_noop() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -1227,9 +1031,6 @@ fn advance_never_goes_backward_and_zero_doc_is_noop() {
     assert_eq!(untouched.dashpay().high_water_sent_ms(), None);
 }
 
-/// Compare-and-advance: a concurrent `unignore_sender` reset (cursor no
-/// longer equals the snapshot) must NOT be clobbered by this sweep's stale
-/// max — otherwise the un-ignored sender stays invisible until a restart.
 #[test]
 fn advance_respects_a_concurrent_reset() {
     let p = noop_persister();
@@ -1261,34 +1062,20 @@ fn advance_respects_a_concurrent_reset() {
             ),
             &p,
         )
-        .expect("setup persists");
+        .unwrap();
     let _ = raced.ignore_sender(&sender_id);
     let _ = raced.unignore_sender(&sender_id); // rewinds cursor to None
     assert_eq!(raced.dashpay().high_water_received_ms(), None);
     raced.advance_high_water_received(Some(100), Some(200));
-    assert_eq!(
-        raced.dashpay().high_water_received_ms(),
-        None,
-        "a stale sweep max must not clobber a concurrent rewind"
-    );
+    assert_eq!(raced.dashpay().high_water_received_ms(), None);
 
     // Kill-the-mutant: ANY snapshot mismatch leaves the cursor untouched.
     let mut drifted = create_test_identity([3u8; 32]);
     drifted.advance_high_water_sent(None, Some(50));
     drifted.advance_high_water_sent(Some(100), Some(200));
-    assert_eq!(
-        drifted.dashpay().high_water_sent_ms(),
-        Some(50),
-        "snapshot != current must be a no-op"
-    );
+    assert_eq!(drifted.dashpay().high_water_sent_ms(), Some(50));
 }
 
-/// The `apply_*` replay family must reproduce persisted state WITHOUT
-/// re-running business invariants: a reciprocal pair applied via
-/// `apply_sent` + `apply_incoming` stays two pending requests (the
-/// auto-establish decision was already made — or not — before persist),
-/// while `apply_established_contact` drops both pending sides per the
-/// changeset contract.
 #[test]
 fn apply_family_reproduces_state_without_re_deciding() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -1300,11 +1087,7 @@ fn apply_family_reproduces_state_without_re_deciding() {
 
     managed.apply_sent_contact_request(sent.clone());
     managed.apply_incoming_contact_request(incoming.clone());
-    assert_eq!(
-        managed.dashpay().established_contacts().len(),
-        0,
-        "replay must NOT auto-establish a reciprocal pair"
-    );
+    assert_eq!(managed.dashpay().established_contacts().len(), 0);
     assert!(managed
         .dashpay()
         .sent_contact_requests()
@@ -1332,9 +1115,6 @@ fn apply_family_reproduces_state_without_re_deciding() {
         .contains_key(&contact_id));
 }
 
-/// Per-element `apply_ignored_sender` over a fresh identity reproduces a
-/// wholesale set assign — the equivalence the replay/restore paths rely
-/// on.
 #[test]
 fn apply_ignored_sender_loop_equals_wholesale_assign() {
     let persisted: std::collections::BTreeSet<Identifier> = [
@@ -1354,50 +1134,33 @@ fn apply_ignored_sender_loop_equals_wholesale_assign() {
     managed.advance_high_water_received(None, Some(100));
     managed.apply_unignored_sender(&Identifier::from([4u8; 32]));
     assert_eq!(managed.dashpay().ignored_senders().len(), 2);
-    assert_eq!(
-        managed.dashpay().high_water_received_ms(),
-        Some(100),
-        "replay un-ignore must not rewind the live cursor"
-    );
+    assert_eq!(managed.dashpay().high_water_received_ms(), Some(100));
 }
 
-/// A reservation belongs to the attempt that made it: once attempt A's
-/// request is read back and settled and B reserves the recipient, A's
-/// late cleanup neither releases B's reservation nor notes a commitment
-/// on it.
 #[test]
 fn should_keep_a_later_attempts_reservation_from_an_earlier_attempts_cleanup() {
     let mut managed = create_test_identity([1u8; 32]);
     let bob = Identifier::from([2u8; 32]);
 
-    let a = managed.reserve_private_reply(bob).expect("A reserves");
-    assert_eq!(managed.reserve_private_reply(bob), None, "one at a time");
+    let a = managed.reserve_private_reply(bob).unwrap();
+    assert_eq!(managed.reserve_private_reply(bob), None);
     managed.note_private_reply_commitment(bob, a, [0xA; 32]);
     managed.settle_private_reply(&bob, &[0xA; 32]);
     assert!(!managed.dashpay().private_reply_pending(&bob));
 
-    let b = managed.reserve_private_reply(bob).expect("B reserves");
+    let b = managed.reserve_private_reply(bob).unwrap();
     assert_ne!(a, b);
     managed.release_private_reply(&bob, a);
     managed.note_private_reply_commitment(bob, a, [0xA; 32]);
-    assert!(
-        managed.dashpay().private_reply_pending(&bob),
-        "A's cleanup leaves B's reservation"
-    );
+    assert!(managed.dashpay().private_reply_pending(&bob));
     managed.settle_private_reply(&bob, &[0xA; 32]);
-    assert!(
-        managed.dashpay().private_reply_pending(&bob),
-        "A's entry does not settle B's request"
-    );
+    assert!(managed.dashpay().private_reply_pending(&bob));
 
     managed.note_private_reply_commitment(bob, b, [0xB; 32]);
     managed.settle_private_reply(&bob, &[0xB; 32]);
     assert!(!managed.dashpay().private_reply_pending(&bob));
 }
 
-/// A reservation restored from an unconfirmed payment takes the entry's
-/// commitment; one already held keeps its attempt and gets a commitment
-/// only when it has none, unless it is retargeted to the restored entry.
 #[test]
 fn should_restore_a_reservation_without_taking_over_a_held_one() {
     let mut managed = create_test_identity([1u8; 32]);
@@ -1410,19 +1173,13 @@ fn should_restore_a_reservation_without_taking_over_a_held_one() {
     managed.settle_private_reply(&bob, &[0xB; 32]);
     assert!(!managed.dashpay().private_reply_pending(&bob));
 
-    let held = managed.reserve_private_reply(carol).expect("Carol is free");
+    let held = managed.reserve_private_reply(carol).unwrap();
     managed.restore_private_reply(carol, [0xC; 32]);
     managed.restore_private_reply(carol, [0xD; 32]);
     managed.release_private_reply(&carol, held + 1);
-    assert!(
-        managed.dashpay().private_reply_pending(&carol),
-        "the attempt holding it is kept"
-    );
+    assert!(managed.dashpay().private_reply_pending(&carol));
     managed.settle_private_reply(&carol, &[0xD; 32]);
-    assert!(
-        managed.dashpay().private_reply_pending(&carol),
-        "only a missing commitment is filled in"
-    );
+    assert!(managed.dashpay().private_reply_pending(&carol));
 
     managed.retarget_private_reply(carol, [0xD; 32]);
     managed.settle_private_reply(&carol, &[0xC; 32]);

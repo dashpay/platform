@@ -791,17 +791,12 @@ mod tests {
     use super::*;
     use crate::test_support::noop_persistence;
 
-    /// The severity ranking is the enum's declaration order, and the FFI round
-    /// accumulator reduces a round's failures by comparing kinds directly. A
-    /// re-sort would silently let a transient verdict mask a fatal sibling.
     #[test]
     fn kind_ordering_is_ascending_severity() {
         assert!(PersistenceErrorKind::Transient < PersistenceErrorKind::Constraint);
         assert!(PersistenceErrorKind::Constraint < PersistenceErrorKind::Fatal);
     }
 
-    /// Fail-closed: an implementation that never considered re-issuability
-    /// must not have its transient `store` failures read as retryable.
     #[test]
     fn reissue_attestation_defaults_to_fail_closed() {
         struct BareMinimum;
@@ -811,9 +806,6 @@ mod tests {
         assert!(!BareMinimum.store_transient_is_reissuable());
     }
 
-    /// Fail-closed: a backend that says nothing about the atomic step does
-    /// not offer it, and its default refuses a changeset as not staged, so a
-    /// caller that used it anyway is told nothing was written.
     #[test]
     fn should_not_offer_the_atomic_step_unless_the_backend_attests_it() {
         struct BareMinimum;
@@ -822,15 +814,9 @@ mod tests {
         }
         assert!(!BareMinimum.offers_store_and_commit());
         let refused = BareMinimum.store_and_commit([0; 32], PlatformWalletChangeSet::default());
-        assert!(
-            matches!(&refused, Err(StoreAndCommitError::NotStaged(error)) if !error.is_transient()),
-            "{refused:?}"
-        );
+        std::assert_matches!(&refused, Err(StoreAndCommitError::NotStaged(error)) if !error.is_transient());
     }
 
-    /// Both ways the atomic step fails carry the backend's error as their
-    /// source, so a caller that walks the chain reaches the typed
-    /// persistence error and, behind it, the backend's own cause.
     #[test]
     fn should_keep_the_persistence_error_as_the_source_of_a_failed_atomic_step() {
         let cause = || {
@@ -855,8 +841,6 @@ mod tests {
         }
     }
 
-    /// Narrowing a verdict must not cost the caller the detail it needs to
-    /// report or downcast.
     #[test]
     fn with_kind_reclassifies_and_keeps_the_source() {
         let narrowed = PersistenceError::backend_with_kind(

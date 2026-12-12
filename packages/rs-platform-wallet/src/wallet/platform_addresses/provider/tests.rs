@@ -9,7 +9,7 @@ const ACCOUNT: u32 = 0;
 
 fn test_xpub() -> ExtendedPubKey {
     let seed = [42u8; 32];
-    let xprv = ExtendedPrivKey::new_master(Network::Testnet, &seed).expect("master xprv");
+    let xprv = ExtendedPrivKey::new_master(Network::Testnet, &seed).unwrap();
     ExtendedPubKey::from_priv(&xprv)
 }
 
@@ -33,12 +33,6 @@ fn funds_at(balance: u64, nonce: u32, as_of_height: u64) -> AddressFunds {
     }
 }
 
-/// Regression for the top-up reconciliation: a spent platform address
-/// that exists only in the persisted index bijection (restored from
-/// disk — not in any live derived pool) must still be resolved to its
-/// derivation index and recorded with the proof's post-spend balance.
-/// The original fix scanned only the live pool, so it left restored
-/// rows stale, preserving the phantom Platform Balance the PR targets.
 #[test]
 fn build_entries_resolves_restored_address_outside_live_pool() {
     use dash_sdk::query_types::AddressInfo;
@@ -69,32 +63,15 @@ fn build_entries_resolves_restored_address_outside_live_pool() {
         42,
     );
 
-    assert_eq!(
-        entries.len(),
-        1,
-        "a restored spent address must still be reconciled"
-    );
+    assert_eq!(entries.len(), 1);
     let e = &entries[0];
     assert_eq!(e.address, restored);
     assert_eq!(e.account_index, ACCOUNT);
-    assert_eq!(
-        e.address_index, 3,
-        "index resolved from the persisted bijection, not the live pool"
-    );
-    assert_eq!(
-        e.funds.balance, 5,
-        "records the proof's post-spend balance, not a stale value"
-    );
-    assert_eq!(e.funds.nonce, 4, "records the bumped nonce");
+    assert_eq!(e.address_index, 3);
+    assert_eq!(e.funds.balance, 5);
+    assert_eq!(e.funds.nonce, 4);
 }
 
-/// `transfer_address_funds` returns address info for the full
-/// `inputs ∪ outputs` set, including external recipients the wallet
-/// does not own. The builder must keep entries only for addresses the
-/// resolver recognises — persisting a recipient under a fabricated
-/// derivation index would poison the account's address map on restore.
-/// Missing per-address info maps to zero funds (the post-transition
-/// state for a fully consumed input elided from the proved set).
 #[test]
 fn build_entries_drops_unresolved_and_zeroes_missing_info() {
     use dash_sdk::query_types::AddressInfo;
@@ -125,11 +102,11 @@ fn build_entries_drops_unresolved_and_zeroes_missing_info() {
         42,
     );
 
-    assert_eq!(entries.len(), 1, "external recipient must be filtered out");
+    assert_eq!(entries.len(), 1);
     let e = &entries[0];
     assert_eq!(e.address, owned);
     assert_eq!(e.address_index, 7);
-    assert_eq!(e.funds.balance, 0, "missing info means removed from state");
+    assert_eq!(e.funds.balance, 0);
     assert_eq!(e.funds.nonce, 0);
 }
 
@@ -213,11 +190,6 @@ fn stage_found(
         .insert(addr, f);
 }
 
-/// `sync_finished`'s scratch merge applies height-pin freshness: a
-/// pass that ran against a lagging node stages a stale-but-valid
-/// absolute (older pin) for a row a fresher reconcile committed —
-/// the committed entry must survive, mirroring the persist diff's
-/// guard so memory and disk agree. A same-or-newer pin still lands.
 #[tokio::test]
 async fn sync_finished_keeps_fresher_pinned_committed_entry() {
     let addr = p2pkh(1);
@@ -229,12 +201,7 @@ async fn sync_finished_keeps_fresher_pinned_committed_entry() {
     provider.sync_finished().await;
 
     let seed: Vec<_> = provider.current_balances().collect();
-    assert_eq!(
-        seed[0].2,
-        funds_at(9_985_071_720, 0, 379_731),
-        "a stale-pinned scratch entry must not clobber a fresher \
-         committed row"
-    );
+    assert_eq!(seed[0].2, funds_at(9_985_071_720, 0, 379_731));
 
     // A genuinely newer pass replaces it.
     stage_found(&mut provider, addr, funds_at(5, 1, 379_740));
@@ -243,10 +210,6 @@ async fn sync_finished_keeps_fresher_pinned_committed_entry() {
     assert_eq!(seed[0].2, funds_at(5, 1, 379_740));
 }
 
-/// `sync_finished` must drop an address proven absent this pass from
-/// the committed `found` map so it stops seeding the next pass and
-/// `current_balances()` no longer yields it. This is what keeps a stale
-/// balance from surviving a chain reset.
 #[tokio::test]
 async fn sync_finished_removes_absent_from_committed_found() {
     let addr = p2pkh(1);
@@ -264,27 +227,18 @@ async fn sync_finished_removes_absent_from_committed_found() {
     // The committed `found` no longer contains it; the next-pass seed
     // is empty.
     let after: Vec<_> = provider.current_balances().collect();
-    assert!(
-        after.is_empty(),
-        "absent address must be removed from current_balances seed"
-    );
+    assert!(after.is_empty());
 
     let account_state = provider
         .per_wallet
         .get(&WALLET)
         .and_then(|s| s.get(&ACCOUNT))
-        .expect("account state present");
-    assert!(
-        !account_state.found().contains_key(&addr),
-        "absent address must be removed from committed found map"
-    );
+        .unwrap();
+    assert!(!account_state.found().contains_key(&addr));
     // The point-in-time absent set carries it for this pass.
     assert!(account_state.absent.contains(&addr));
 }
 
-/// A found address in the same pass survives; only the absent one is
-/// dropped. Found and absent are disjoint per pass — this pins that
-/// the removal doesn't clobber unrelated funded entries.
 #[tokio::test]
 async fn sync_finished_keeps_found_drops_absent() {
     let kept = p2pkh(1);
@@ -319,17 +273,12 @@ async fn sync_finished_keeps_found_drops_absent() {
         .per_wallet
         .get(&WALLET)
         .and_then(|s| s.get(&ACCOUNT))
-        .expect("account state present");
+        .unwrap();
     // `kept` survives with its refreshed funds; `dropped` is gone.
     assert_eq!(account_state.found().get(&kept), Some(&funds(150, 2)));
     assert!(!account_state.found().contains_key(&dropped));
 }
 
-/// An address can land in BOTH per-pass sets: proven absent at the
-/// full-scan checkpoint, then re-found by incremental catch-up. The
-/// find reflects the chain tip, so it must win — the committed
-/// `found` keeps the fresh funds and the committed `absent` must not
-/// list the address.
 #[tokio::test]
 async fn sync_finished_found_wins_over_absent_for_same_address() {
     let addr = p2pkh(1);
@@ -352,26 +301,14 @@ async fn sync_finished_found_wins_over_absent_for_same_address() {
         .per_wallet
         .get(&WALLET)
         .and_then(|s| s.get(&ACCOUNT))
-        .expect("account state present");
-    assert_eq!(
-        account_state.found().get(&addr),
-        Some(&funds(250, 2)),
-        "catch-up find must survive the checkpoint absent proof"
-    );
-    assert!(
-        !account_state.absent.contains(&addr),
-        "an address found at tip must not be committed as absent"
-    );
+        .unwrap();
+    assert_eq!(account_state.found().get(&addr), Some(&funds(250, 2)));
+    assert!(!account_state.absent.contains(&addr));
     let seed: Vec<_> = provider.current_balances().collect();
     assert_eq!(seed.len(), 1);
     assert_eq!(seed[0].2, funds(250, 2));
 }
 
-/// Scratch staged by an aborted pass (the SDK only calls
-/// `sync_finished` on success) must not leak into the next pass —
-/// `prepare_for_sync` clears it. Without the clear, a stale staged
-/// absent would remove a committed balance the new pass never
-/// re-proved absent.
 #[tokio::test]
 async fn prepare_for_sync_clears_stale_scratch() {
     let addr = p2pkh(1);
@@ -382,11 +319,8 @@ async fn prepare_for_sync_clears_stale_scratch() {
     stage_absent(&mut provider, addr);
     assert!(!provider.per_wallet_in_sync.is_empty());
 
-    provider.prepare_for_sync().await.expect("prepare");
-    assert!(
-        provider.per_wallet_in_sync.is_empty(),
-        "aborted-pass scratch must be dropped before a new pass"
-    );
+    provider.prepare_for_sync().await.unwrap();
+    assert!(provider.per_wallet_in_sync.is_empty());
 
     // The next successful pass with no absent proof keeps the
     // committed balance intact.
@@ -396,10 +330,6 @@ async fn prepare_for_sync_clears_stale_scratch() {
     assert_eq!(seed[0].2, funds(100, 1));
 }
 
-/// End-to-end `on_address_absent` against a real wallet manager: the
-/// managed platform account's in-memory credit balance must be
-/// zeroed, since that map is what spend paths (identity-creation
-/// funding enumeration) read.
 #[tokio::test]
 async fn on_address_absent_zeroes_managed_account_balance() {
     use key_wallet::bip32::{ChildNumber, DerivationPath};
@@ -416,15 +346,15 @@ async fn on_address_absent_zeroes_managed_account_balance() {
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
-        .expect("create wallet");
+        .unwrap();
     {
-        let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         let base_path = DerivationPath::from(vec![
-            ChildNumber::from_hardened_idx(9).expect("purpose"),
-            ChildNumber::from_hardened_idx(1).expect("coin type"),
-            ChildNumber::from_hardened_idx(17).expect("feature"),
-            ChildNumber::from_hardened_idx(0).expect("subfeature"),
-            ChildNumber::from_hardened_idx(0).expect("account"),
+            ChildNumber::from_hardened_idx(9).unwrap(),
+            ChildNumber::from_hardened_idx(1).unwrap(),
+            ChildNumber::from_hardened_idx(17).unwrap(),
+            ChildNumber::from_hardened_idx(0).unwrap(),
+            ChildNumber::from_hardened_idx(0).unwrap(),
         ]);
         let pool = AddressPool::new_without_generation(
             base_path,
@@ -439,7 +369,7 @@ async fn on_address_absent_zeroes_managed_account_balance() {
         let account = info
             .core_wallet
             .platform_payment_managed_account_at_index_mut(ACCOUNT)
-            .expect("platform payment account");
+            .unwrap();
         account.set_address_credit_balance(addr, stale_balance, None);
         assert_eq!(account.address_credit_balance(&addr), stale_balance);
     }
@@ -461,22 +391,18 @@ async fn on_address_absent_zeroes_managed_account_balance() {
         .per_wallet_in_sync
         .get(&wallet_id)
         .and_then(|s| s.get(&ACCOUNT))
-        .expect("scratch staged");
+        .unwrap();
     assert!(staged.absent.contains(&addr));
 
     // ...and the managed account's in-memory balance is zeroed.
     let wm = wallet_manager.read().await;
     let account = wm
         .get_wallet_info(&wallet_id)
-        .expect("wallet info")
+        .unwrap()
         .core_wallet
         .platform_payment_managed_account_at_index(ACCOUNT)
-        .expect("platform payment account");
-    assert_eq!(
-        account.address_credit_balance(&addr),
-        0,
-        "on_address_absent must zero the in-memory managed-account balance"
-    );
+        .unwrap();
+    assert_eq!(account.address_credit_balance(&addr), 0);
 }
 
 /// Records every changeset handed to `store`, so a test can assert what
@@ -492,7 +418,7 @@ impl crate::changeset::PlatformWalletPersistence for CapturingPersister {
         _wallet_id: WalletId,
         changeset: crate::changeset::PlatformWalletChangeSet,
     ) -> Result<(), crate::changeset::PersistenceError> {
-        self.stored.lock().expect("persister mutex").push(changeset);
+        self.stored.lock().unwrap().push(changeset);
         Ok(())
     }
 
@@ -517,7 +443,7 @@ async fn reconcile_seam_wallet(
     use crate::wallet::platform_addresses::PlatformAddressWallet;
     use tokio::sync::Notify;
 
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let wallet_manager = Arc::new(RwLock::new(WalletManager::new(sdk.network)));
     let persister = WalletPersister::new(WALLET, recorder);
     let event_manager = Arc::new(PlatformEventManager::new(Vec::new()));
@@ -535,14 +461,6 @@ async fn reconcile_seam_wallet(
     (wallet, wallet_manager)
 }
 
-/// Integration regression for the reconciliation *contract* — not
-/// just the pure entry builder. `reconcile_address_infos` must build
-/// AND **persist** a `PlatformAddressChangeSet` carrying the proof's
-/// post-spend balance for a spent address resolved via the provider's
-/// persisted state. The reported bug was the *missing persist* (the SDK's
-/// `address_infos` were discarded), so this pins that `store` actually
-/// fires with the decremented entry — a helper-only test would still pass
-/// if `reconcile_address_infos` stopped persisting.
 #[tokio::test]
 async fn reconcile_address_infos_persists_decremented_balance() {
     use dash_sdk::query_types::AddressInfo;
@@ -578,7 +496,7 @@ async fn reconcile_address_infos_persists_decremented_balance() {
     // Scope the std mutex guard so it isn't held across the provider
     // read await below.
     {
-        let stored = recorder.stored.lock().expect("persister mutex");
+        let stored = recorder.stored.lock().unwrap();
         let entry = stored
             .iter()
             .filter_map(|cs| cs.platform_addresses.as_ref())
@@ -586,11 +504,8 @@ async fn reconcile_address_infos_persists_decremented_balance() {
             .find(|e| e.address == addr)
             .expect("a persisted platform-address entry for the spent address");
         assert_eq!(entry.account_index, ACCOUNT);
-        assert_eq!(
-            entry.funds.balance, 5,
-            "persists the proof's post-spend balance, not the stale pre-spend value"
-        );
-        assert_eq!(entry.funds.nonce, 4, "persists the bumped nonce");
+        assert_eq!(entry.funds.balance, 5);
+        assert_eq!(entry.funds.nonce, 4);
     }
 
     // ...and the provider's committed `found` seed — the sync-diff
@@ -598,28 +513,11 @@ async fn reconcile_address_infos_persists_decremented_balance() {
     // agree with what was just applied, so reconciliation and the
     // background sync stop diverging.
     let guard = wallet.provider.read().await;
-    let seed: Vec<_> = guard
-        .as_ref()
-        .expect("provider present")
-        .current_balances()
-        .collect();
+    let seed: Vec<_> = guard.as_ref().unwrap().current_balances().collect();
     assert_eq!(seed.len(), 1);
-    assert_eq!(
-        seed[0].2,
-        funds_at(5, 4, 42),
-        "committed found seed must carry the reconciled funds pinned \
-         at the proof height"
-    );
+    assert_eq!(seed[0].2, funds_at(5, 4, 42));
 }
 
-/// ADDR-09, credit side: a committed credit is pinned at the proof
-/// height (`AddressFunds::as_of_height`), which is what stops the
-/// sync's delta replay from re-applying the on-chain `AddToCredits`
-/// on top of the just-committed absolute — so the seam does not
-/// need to invalidate the incremental watermark (a forced full
-/// rescan could not protect the rescan itself from the same
-/// replay). The fast incremental cadence is preserved for every
-/// flow.
 #[tokio::test]
 async fn reconcile_pins_committed_credit_and_keeps_watermark() {
     use dash_sdk::query_types::AddressInfo;
@@ -651,40 +549,19 @@ async fn reconcile_pins_committed_credit_and_keeps_watermark() {
     let cs = wallet
         .reconcile_address_infos(&address_infos, 42, "test credit")
         .await;
-    assert_eq!(cs.addresses.len(), 1, "the credit must be committed");
-    assert_eq!(
-        cs.addresses[0].funds,
-        funds_at(600, 1, 42),
-        "the persisted entry must carry the proof-height pin — the \
-         sync's replay gate reads it to drop the on-chain credit delta"
-    );
+    assert_eq!(cs.addresses.len(), 1);
+    assert_eq!(cs.addresses[0].funds, funds_at(600, 1, 42));
 
     let guard = wallet.provider.read().await;
-    let provider = guard.as_ref().expect("provider present");
-    assert_eq!(
-        provider.last_sync_timestamp(),
-        Some(20),
-        "a committed credit must keep the incremental watermark — the \
-         pin, not a forced full rescan, is what prevents the ADDR-09 \
-         double-count"
-    );
+    let provider = guard.as_ref().unwrap();
+    assert_eq!(provider.last_sync_timestamp(), Some(20));
     assert_eq!(provider.last_sync_height(), 10);
     assert_eq!(provider.last_known_recent_block(), 30);
     let seed: Vec<_> = provider.current_balances().collect();
     assert_eq!(seed.len(), 1);
-    assert_eq!(
-        seed[0].2,
-        funds_at(600, 1, 42),
-        "the committed found seed must carry the pinned funds"
-    );
+    assert_eq!(seed[0].2, funds_at(600, 1, 42));
 }
 
-/// Drain side: an input-only reconciliation (e.g. an
-/// external-recipient transfer or a withdrawal) keeps the incremental
-/// watermark, exactly as before the pin existed. Inputs are recorded
-/// on-chain as absolute `SetBalanceToAddress` ops; the pin makes them
-/// (and any future change output) replay-safe without touching the
-/// sync cadence.
 #[tokio::test]
 async fn reconcile_keeps_watermark_on_input_only_drain() {
     use dash_sdk::query_types::AddressInfo;
@@ -714,23 +591,15 @@ async fn reconcile_keeps_watermark_on_input_only_drain() {
     let cs = wallet
         .reconcile_address_infos(&address_infos, 42, "test drain")
         .await;
-    assert_eq!(cs.addresses.len(), 1, "the drain must be committed");
+    assert_eq!(cs.addresses.len(), 1);
 
     let guard = wallet.provider.read().await;
-    let provider = guard.as_ref().expect("provider present");
-    assert_eq!(
-        provider.last_sync_timestamp(),
-        Some(20),
-        "input-only reconciliation must keep the incremental watermark"
-    );
+    let provider = guard.as_ref().unwrap();
+    assert_eq!(provider.last_sync_timestamp(), Some(20));
     assert_eq!(provider.last_sync_height(), 10);
     assert_eq!(provider.last_known_recent_block(), 30);
 }
 
-/// No-op skip: a proof entry identical to the committed seed —
-/// including the pin — is dropped (`unchanged_skipped`) instead of
-/// re-committed, avoiding persister churn when a background sync
-/// already applied this credit at the same height.
 #[tokio::test]
 async fn reconcile_skips_entry_identical_to_committed_seed() {
     use dash_sdk::query_types::AddressInfo;
@@ -764,23 +633,13 @@ async fn reconcile_skips_entry_identical_to_committed_seed() {
     let cs = wallet
         .reconcile_address_infos(&address_infos, 42, "test unchanged")
         .await;
-    assert!(
-        cs.addresses.is_empty(),
-        "unchanged entry must be skipped, not re-committed"
-    );
+    assert!(cs.addresses.is_empty());
 
     let guard = wallet.provider.read().await;
-    let provider = guard.as_ref().expect("provider present");
-    assert_eq!(
-        provider.last_sync_timestamp(),
-        Some(20),
-        "a no-op reconcile must leave the sync watermark untouched"
-    );
+    let provider = guard.as_ref().unwrap();
+    assert_eq!(provider.last_sync_timestamp(), Some(20));
 }
 
-/// Freshness guard: an entry whose nonce is below the committed seed's
-/// (a background sync — or a later transition — already committed
-/// fresher state) must be dropped, not applied over the fresher value.
 #[test]
 fn commit_reconciliation_drops_stale_nonce() {
     use dash_sdk::query_types::AddressInfo;
@@ -805,22 +664,13 @@ fn commit_reconciliation_drops_stale_nonce() {
 
     assert_eq!(outcome.resolved, 1);
     assert_eq!(outcome.stale_skipped, 1);
-    assert!(
-        outcome.entries.is_empty(),
-        "stale entry must not be applied"
-    );
+    assert!(outcome.entries.is_empty());
     // The fresher committed funds survive.
     let seed: Vec<_> = provider.current_balances().collect();
     assert_eq!(seed.len(), 1);
     assert_eq!(seed[0].2, funds(700, 5));
 }
 
-/// A zero-funds removal that pool-resolves to an `address_index`
-/// already paired to a DIFFERENT address in the bijection must still
-/// zero the in-memory `found` row AND be emitted downstream —
-/// otherwise a durable persister row for the removed address would
-/// resurrect after restart. The bijection stays untouched so the
-/// pre-existing `(index -> other addr)` pairing isn't evicted.
 #[test]
 fn commit_reconciliation_index_conflict_still_emits_removal() {
     let owned = p2pkh(0x11);
@@ -831,7 +681,7 @@ fn commit_reconciliation_index_conflict_still_emits_removal() {
             .per_wallet
             .get_mut(&WALLET)
             .and_then(|s| s.get_mut(&ACCOUNT))
-            .expect("account state present");
+            .unwrap();
         // Pin `conflicting` at index 5 with a balance we must protect.
         state.insert_persisted_entry(5, conflicting, funds(200, 1));
         // Stale `found` row for the address that will be removed,
@@ -853,7 +703,7 @@ fn commit_reconciliation_index_conflict_still_emits_removal() {
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &pool_indexes, 42);
 
     // The removal is emitted so the durable persister writes the zero.
-    assert_eq!(outcome.entries.len(), 1, "removal survives the guard");
+    assert_eq!(outcome.entries.len(), 1);
     assert_eq!(outcome.entries[0].address, removed);
     assert_eq!(outcome.entries[0].funds, funds_at(0, 0, 42));
 
@@ -861,7 +711,7 @@ fn commit_reconciliation_index_conflict_still_emits_removal() {
         .per_wallet
         .get(&WALLET)
         .and_then(|s| s.get(&ACCOUNT))
-        .expect("account state present");
+        .unwrap();
     // In-memory `found` for the removed address is dropped.
     assert!(!state.found.contains_key(&removed));
     // The bijection is unchanged — pre-existing pairing survives.
@@ -874,11 +724,6 @@ fn commit_reconciliation_index_conflict_still_emits_removal() {
     assert_eq!(state.found.get(&conflicting).copied(), Some(funds(200, 1)));
 }
 
-/// A CREDIT (non-zero funds) that pool-resolves to an already-taken
-/// derivation index must be dropped outright: neither applied to
-/// `found` nor emitted, and the bijection untouched. Committing it
-/// would either evict the existing pairing or persist a seed
-/// `current_balances` can't round-trip.
 #[test]
 fn commit_reconciliation_index_conflict_drops_credit() {
     use dash_sdk::query_types::AddressInfo;
@@ -891,7 +736,7 @@ fn commit_reconciliation_index_conflict_drops_credit() {
             .per_wallet
             .get_mut(&WALLET)
             .and_then(|s| s.get_mut(&ACCOUNT))
-            .expect("account state present");
+            .unwrap();
         state.insert_persisted_entry(5, conflicting, funds(200, 1));
     }
 
@@ -914,15 +759,12 @@ fn commit_reconciliation_index_conflict_drops_credit() {
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &pool_indexes, 42);
 
-    assert!(
-        outcome.entries.is_empty(),
-        "a credit under a conflicting index is dropped, not emitted"
-    );
+    assert!(outcome.entries.is_empty());
     let state = provider
         .per_wallet
         .get(&WALLET)
         .and_then(|s| s.get(&ACCOUNT))
-        .expect("account state present");
+        .unwrap();
     // `found` never gained the conflicting credit.
     assert!(!state.found.contains_key(&credited));
     // Bijection untouched: index 5 still → conflicting, and the
@@ -935,24 +777,6 @@ fn commit_reconciliation_index_conflict_drops_credit() {
     assert_eq!(state.found.get(&conflicting).copied(), Some(funds(200, 1)));
 }
 
-/// Restore-side guard for the index-conflicting removal. The write
-/// side is [`commit_reconciliation`](PlatformPaymentAddressProvider::commit_reconciliation):
-/// when a reconcile removal pool-resolves to an index already owned by
-/// a different, funded address it leaves the in-memory bijection
-/// untouched but still emits the zero so the balance can't resurrect —
-/// which persists a zeroed row that can collide with the funded row on
-/// disk. A durable store can therefore hold a funded row and a zeroed
-/// *removal remnant* that both claim the same derivation index. On
-/// restart the rows load in arbitrary fetch order and seed the account
-/// bijection one at a time; a naive `BiBTreeMap::insert` would let the
-/// zero remnant evict the funded `(index -> address)` pairing,
-/// orphaning its balance from `current_balances` for one of the two
-/// orders. `insert_persisted_entry` must land on the same correct state
-/// in BOTH orders: the funded pairing survives, so the balance the
-/// engine reads back (the intersection of `found` and the bijection,
-/// i.e. what `current_balances` yields) is exactly the funded one — the
-/// remnant's inert zero `found` row is never paired, so it can't be
-/// yielded.
 #[test]
 fn insert_persisted_entry_removal_remnant_never_orphans_funded_pairing() {
     let funded = p2pkh(0x77);
@@ -1005,12 +829,6 @@ fn insert_persisted_entry_removal_remnant_never_orphans_funded_pairing() {
     }
 }
 
-/// A zero-balance/zero-nonce row is indistinguishable from a legitimate
-/// freshly-derived, never-funded address (both are `{0, 0}`). With a
-/// free index it must restore *normally* — into both `found` and the
-/// bijection — so the guard against index-conflicting removals never
-/// swallows a real unfunded address. (The `platform-wallet-storage`
-/// SQLite reconstruction test pins the same expectation end to end.)
 #[test]
 fn insert_persisted_entry_unfunded_derived_address_restores_normally() {
     let unfunded = p2pkh(0x22);
@@ -1022,20 +840,10 @@ fn insert_persisted_entry_unfunded_derived_address_restores_normally() {
 
     state.insert_persisted_entry(7, unfunded, funds(0, 0));
 
-    assert_eq!(
-        state.found.get(&unfunded).copied(),
-        Some(funds(0, 0)),
-        "a never-funded derived address must still seed found (balance 0)"
-    );
-    assert_eq!(
-        state.addresses.get_by_left(&7u32).copied(),
-        Some(unfunded),
-        "a free-slot row extends the bijection normally"
-    );
+    assert_eq!(state.found.get(&unfunded).copied(), Some(funds(0, 0)));
+    assert_eq!(state.addresses.get_by_left(&7u32).copied(), Some(unfunded));
 }
 
-/// An entry identical to the committed seed is a no-op and is dropped
-/// to avoid persister churn.
 #[test]
 fn commit_reconciliation_drops_unchanged_entry() {
     use dash_sdk::query_types::AddressInfo;
@@ -1061,8 +869,6 @@ fn commit_reconciliation_drops_unchanged_entry() {
     assert!(outcome.entries.is_empty());
 }
 
-/// A fresh entry (nonce at or above the seed's) is applied and
-/// committed to `found`, replacing the older funds.
 #[test]
 fn commit_reconciliation_commits_fresh_entry_to_found() {
     use dash_sdk::query_types::AddressInfo;
@@ -1091,11 +897,6 @@ fn commit_reconciliation_commits_fresh_entry_to_found() {
     assert_eq!(seed[0].2, funds(50, 4));
 }
 
-/// Zero funds (balance 0, nonce 0) means the address was removed from
-/// Platform state (fully consumed input). Pinned at a height above the
-/// committed seed's, the removal wins by height authority (nonces
-/// cannot order a "gone" state) and drops the address from the
-/// committed `found` seed, mirroring the sync's absent handling.
 #[test]
 fn commit_reconciliation_zero_funds_removes_from_found() {
     let addr = p2pkh(0x11);
@@ -1110,18 +911,9 @@ fn commit_reconciliation_zero_funds_removes_from_found() {
 
     assert_eq!(outcome.entries.len(), 1);
     assert_eq!(outcome.entries[0].funds, funds_at(0, 0, 42));
-    assert!(
-        provider.current_balances().next().is_none(),
-        "consumed address must be dropped from the found seed"
-    );
+    assert!(provider.current_balances().next().is_none());
 }
 
-/// The live-pool fallback must NOT resolve addresses belonging to an
-/// account the provider doesn't track: there is no per-account state
-/// to commit the funds into, so emitting the entry would violate the
-/// contract that every emitted entry is committed to the `found` seed
-/// (the applied balance would silently diverge from the sync-diff
-/// baseline).
 #[test]
 fn commit_reconciliation_pool_fallback_skips_untracked_account() {
     use dash_sdk::query_types::AddressInfo;
@@ -1147,26 +939,10 @@ fn commit_reconciliation_pool_fallback_skips_untracked_account() {
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &pool_indexes, 42);
 
-    assert_eq!(
-        outcome.resolved, 0,
-        "an untracked account's pool address must stay unresolved"
-    );
+    assert_eq!(outcome.resolved, 0);
     assert!(outcome.entries.is_empty());
 }
 
-/// External-recipient asset-lock funding (Alice pays Bob): the
-/// proof carries BOTH Bob's third-party output and Alice's own
-/// remainder/change output. Reconciliation must credit Alice's
-/// address and quietly ignore Bob's — the partial resolve is the
-/// normal, expected outcome, not an error.
-///
-/// This is the provider-level half of the guarantee that
-/// `fund_from_asset_lock_external` needs no persistence changes:
-/// `resolved > 0`, so
-/// `reconcile_address_infos_with_persistence` takes its normal
-/// apply-and-persist path (and therefore reports `persisted =
-/// true`, which is what gates `consume_asset_lock`), while the
-/// stranger's address never enters the committed seed.
 #[test]
 fn commit_reconciliation_mixed_own_and_external_recipients() {
     use dash_sdk::query_types::AddressInfo;
@@ -1200,24 +976,16 @@ fn commit_reconciliation_mixed_own_and_external_recipients() {
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &BTreeMap::new(), 77);
 
-    assert_eq!(
-        outcome.resolved, 1,
-        "exactly the sender-owned remainder output must resolve"
-    );
+    assert_eq!(outcome.resolved, 1);
     assert_eq!(outcome.entries.len(), 1);
     assert_eq!(outcome.entries[0].address, alice);
     assert_eq!(outcome.entries[0].funds, funds_at(5_000, 3, 77));
 
     let seed: Vec<_> = provider.current_balances().collect();
-    assert_eq!(seed.len(), 1, "the third party must not enter the seed");
+    assert_eq!(seed.len(), 1);
     assert_eq!(seed[0].2, funds_at(5_000, 3, 77));
 }
 
-/// Height authority: an absolute pinned at a LATER height is
-/// authoritative even when it revises the balance DOWNWARD — this is
-/// the ADDR-09 healing property. A poisoned legacy row (e.g. a
-/// double-counted balance persisted before the pin existed, pin 0)
-/// must yield to a proof-attested absolute at any real height.
 #[test]
 fn commit_reconciliation_later_pin_revises_balance_downward() {
     use dash_sdk::query_types::AddressInfo;
@@ -1240,21 +1008,12 @@ fn commit_reconciliation_later_pin_revises_balance_downward() {
     let outcome =
         provider.commit_reconciliation(&WALLET, &address_infos, &BTreeMap::new(), 379_395);
 
-    assert_eq!(outcome.entries.len(), 1, "the downward revision commits");
+    assert_eq!(outcome.entries.len(), 1);
     assert_eq!(outcome.stale_skipped, 0);
     let seed: Vec<_> = provider.current_balances().collect();
-    assert_eq!(
-        seed[0].2,
-        funds_at(9_985_071_720, 0, 379_395),
-        "the later-pinned single-counted absolute replaces the 2x row"
-    );
+    assert_eq!(seed[0].2, funds_at(9_985_071_720, 0, 379_395));
 }
 
-/// Height authority, stale side: an absolute pinned BELOW the
-/// committed seed's pin is stale — a sync pass or later transition
-/// already committed state attested at a later block — and must be
-/// dropped even though its nonce is not below the seed's (nonces
-/// cannot order receive-only states across blocks).
 #[test]
 fn commit_reconciliation_drops_stale_height() {
     use dash_sdk::query_types::AddressInfo;
@@ -1275,20 +1034,12 @@ fn commit_reconciliation_drops_stale_height() {
 
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &BTreeMap::new(), 50);
 
-    assert_eq!(outcome.stale_skipped, 1, "older-pinned absolute is stale");
+    assert_eq!(outcome.stale_skipped, 1);
     assert!(outcome.entries.is_empty());
     let seed: Vec<_> = provider.current_balances().collect();
-    assert_eq!(
-        seed[0].2,
-        funds_at(1_000, 0, 100),
-        "the fresher committed funds survive"
-    );
+    assert_eq!(seed[0].2, funds_at(1_000, 0, 100));
 }
 
-/// An address missing from the provider bijection (derived since the
-/// last sync, e.g. a fresh change address) resolves through the
-/// live-pool fallback, and the pair is merged into the bijection so
-/// `current_balances` can yield its committed funds.
 #[test]
 fn commit_reconciliation_pool_fallback_extends_bijection() {
     use dash_sdk::query_types::AddressInfo;
@@ -1315,10 +1066,7 @@ fn commit_reconciliation_pool_fallback_extends_bijection() {
     let outcome = provider.commit_reconciliation(&WALLET, &address_infos, &pool_indexes, 42);
 
     assert_eq!(outcome.entries.len(), 1);
-    assert_eq!(
-        outcome.entries[0].address_index, 9,
-        "index resolved from the live-pool fallback"
-    );
+    assert_eq!(outcome.entries[0].address_index, 9);
     // The bijection gained the pair, so the committed funds are part
     // of the next sync's seed.
     let seed: Vec<_> = provider.current_balances().collect();
@@ -1330,12 +1078,6 @@ fn commit_reconciliation_pool_fallback_extends_bijection() {
     assert_eq!(fresh_row.2, funds_at(1_234, 0, 42));
 }
 
-/// `reset_sync_state` must zero the incremental watermark AND drop
-/// the cached `found` seed, so the next pass is a full rescan rather
-/// than an incremental catch-up. This is the core of the platform
-/// "Clear" fix — without the seed drop, a non-empty `found` would
-/// re-seed the balances the next incremental round, and a non-zero
-/// `sync_timestamp` would keep the SDK out of full-scan mode.
 #[tokio::test]
 async fn reset_sync_state_clears_watermark_and_seed() {
     let addr = p2pkh(1);
@@ -1357,9 +1099,5 @@ async fn reset_sync_state_clears_watermark_and_seed() {
     assert_eq!(provider.last_sync_timestamp(), None);
     assert_eq!(provider.last_known_recent_block(), 0);
     // Seed emptied → nothing re-seeds the next incremental pass.
-    assert_eq!(
-        provider.current_balances().count(),
-        0,
-        "reset must drop the cached `found` seed"
-    );
+    assert_eq!(provider.current_balances().count(), 0);
 }

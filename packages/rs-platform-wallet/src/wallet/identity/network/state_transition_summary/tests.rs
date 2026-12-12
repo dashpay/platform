@@ -103,7 +103,7 @@ fn credit_transfer(user_fee_increase: u16) -> StateTransition {
 }
 
 fn summarize_bytes(transition: &StateTransition) -> StateTransitionSummary {
-    summarize_state_transition(&transition.serialize_to_bytes().unwrap()).expect("summarizes")
+    summarize_state_transition(&transition.serialize_to_bytes().unwrap()).unwrap()
 }
 
 #[test]
@@ -206,7 +206,7 @@ fn a_mixed_batch_summarizes_one_row_per_transition() {
             document_id: Identifier::from([0x0D; 32]),
         }
     );
-    let create_details = create.details.as_deref().expect("data is rendered");
+    let create_details = create.details.as_deref().unwrap();
     assert!(create_details.contains("\"message\""), "{create_details}");
 
     assert_eq!(transfer.action, "Transfer");
@@ -276,8 +276,6 @@ fn an_identity_update_carries_every_added_key_with_its_limits() {
     assert_eq!(add_public_keys[0].expires_at(), Some(1_800_000_000_000));
 }
 
-/// Identity updates arrive untagged from some dApps; the summary carries
-/// the tagged bytes, which are what the wallet signs.
 #[test]
 fn an_untagged_identity_update_is_summarized_with_tagged_bytes() {
     let transition: StateTransition = IdentityUpdateTransitionV0 {
@@ -295,7 +293,7 @@ fn an_untagged_identity_update_is_summarized_with_tagged_bytes() {
     let untagged = inner.serialize_to_bytes().unwrap();
     assert_ne!(untagged, tagged);
 
-    let summary = summarize_state_transition(&untagged).expect("summarizes");
+    let summary = summarize_state_transition(&untagged).unwrap();
     assert_eq!(summary.kind_name, "IdentityUpdate");
     assert_eq!(summary.serialized, tagged);
 }
@@ -314,9 +312,6 @@ fn a_credit_transfer_summary() {
     assert!(!summary.is_signed);
 }
 
-/// The fee multiplier is part of the signed bytes and scales the
-/// processing fee, so two otherwise identical transfers must not summarize
-/// to the same thing.
 #[test]
 fn the_user_fee_increase_is_part_of_the_summary() {
     let plain = summarize_bytes(&credit_transfer(0));
@@ -326,8 +321,6 @@ fn the_user_fee_increase_is_part_of_the_summary() {
     assert_eq!(maxed.user_fee_increase, u16::MAX);
 }
 
-/// An address funds transfer has no signature of its own; it is signed by
-/// its input witnesses, so it reports signed once it carries one.
 #[test]
 fn a_witness_signed_transfer_reports_whether_it_is_signed() {
     use dpp::address_funds::{AddressWitness, PlatformAddress};
@@ -355,8 +348,6 @@ fn a_witness_signed_transfer_reports_whether_it_is_signed() {
     );
 }
 
-/// A shielded-pool token operation has no typed projection: it renders
-/// whole, so its amount reaches the details, and the row is incomplete.
 #[test]
 fn a_shielded_pool_token_row_renders_whole_and_is_incomplete() {
     use dpp::state_transition::batch_transition::batched_transition::token_mint_to_pool_transition::TokenMintToPoolTransitionV0;
@@ -375,13 +366,11 @@ fn a_shielded_pool_token_row_renders_whole_and_is_incomplete() {
     assert_eq!(transitions.len(), 1);
     assert!(!transitions[0].is_complete());
     assert_eq!(transitions[0].amount, None);
-    let details = transitions[0].details.as_deref().expect("details");
+    let details = transitions[0].details.as_deref().unwrap();
     assert!(details.contains("amount: 7654321"), "{details}");
     assert!(!summary.is_complete());
 }
 
-/// Two config updates granting manual minting to different takers must not
-/// summarize the same; neither is complete from the typed fields alone.
 #[test]
 fn token_details_cover_config_update_emergency_price_and_claim() {
     let config_update = |takers: AuthorizedActionTakers| {
@@ -430,7 +419,7 @@ fn token_details_cover_config_update_emergency_price_and_claim() {
     };
     let details: Vec<String> = transitions
         .into_iter()
-        .map(|row| row.details.expect("every row renders details"))
+        .map(|row| row.details.unwrap())
         .collect();
 
     assert_ne!(details[0], details[1]);
@@ -489,15 +478,12 @@ fn a_kind_without_a_describer_carries_the_whole_transition() {
 fn trailing_bytes_and_garbage_are_refused() {
     let mut padded = credit_transfer(0).serialize_to_bytes().unwrap();
     padded.push(0);
-    assert!(matches!(
+    std::assert_matches!(
         summarize_state_transition(&padded),
-        Err(PlatformWalletError::InvalidParameter(message)) if message.contains("left over")
-    ));
+        Err(PlatformWalletError::InvalidParameter(message)) if message.contains("left over"));
     assert!(summarize_state_transition(&[0xde, 0xad, 0xbe, 0xef]).is_err());
 }
 
-/// Tagged bytes of every described kind, and the untagged kinds' own
-/// bytes, decode under exactly one framing.
 #[test]
 fn every_described_kind_decodes_under_one_framing() {
     for transition in [
@@ -507,14 +493,12 @@ fn every_described_kind_decodes_under_one_framing() {
     ] {
         let tagged = transition.serialize_to_bytes().unwrap();
         let (decoded, serialized) =
-            decode_state_transition(&tagged, UNTAGGED_STATE_TRANSITION_KINDS).expect("one framing");
+            decode_state_transition(&tagged, UNTAGGED_STATE_TRANSITION_KINDS).unwrap();
         assert_eq!(decoded, transition);
         assert_eq!(serialized, tagged);
     }
 }
 
-/// Asking for the same untagged kind twice makes one payload decode under
-/// two framings, which is refused.
 #[test]
 fn ambiguous_framing_is_refused() {
     let transition: StateTransition = IdentityUpdateTransitionV0::default().into();
@@ -529,15 +513,11 @@ fn ambiguous_framing_is_refused() {
             StateTransitionType::IdentityUpdate,
         ],
     );
-    assert!(matches!(
+    std::assert_matches!(
         result,
-        Err(PlatformWalletError::InvalidParameter(message)) if message.contains("Ambiguous")
-    ));
+        Err(PlatformWalletError::InvalidParameter(message)) if message.contains("Ambiguous"));
 }
 
-/// A transfer or delete names no amount of its own, but its base can
-/// commit the owner to a token cost (V1) or to action fees (V2); the row
-/// must render them and not claim to be complete.
 #[test]
 fn document_rows_render_token_payment_and_action_fees() {
     let payment = TokenPaymentInfoV0 {
@@ -585,22 +565,14 @@ fn document_rows_render_token_payment_and_action_fees() {
     let StateTransitionSummaryKind::Batch { transitions, .. } = summary.kind else {
         panic!("expected a batch");
     };
-    let token = transitions[0]
-        .details
-        .as_deref()
-        .expect("token payment rendered");
+    let token = transitions[0].details.as_deref().unwrap();
     assert!(token.contains("token payment:"), "{token}");
     assert!(token.contains("5000"), "{token}");
-    let fees = transitions[1]
-        .details
-        .as_deref()
-        .expect("action fees rendered");
+    let fees = transitions[1].details.as_deref().unwrap();
     assert!(fees.contains("action fees:"), "{fees}");
     assert!(fees.contains("700") && fees.contains("300"), "{fees}");
 }
 
-/// Tokens, groups and schemas are what a contract registration asks for
-/// and pays on; the names alone do not show them.
 #[test]
 fn a_data_contract_create_is_not_complete_from_its_names() {
     let created = get_data_contract_fixture(
@@ -612,7 +584,7 @@ fn a_data_contract_create_is_not_complete_from_its_names() {
         created.data_contract(),
         PlatformVersion::latest(),
     )
-    .expect("serialization format");
+    .unwrap();
     let transition: StateTransition = DataContractCreateTransitionV0 {
         data_contract: contract,
         identity_nonce: 1,
@@ -634,9 +606,6 @@ fn a_data_contract_create_is_not_complete_from_its_names() {
     );
 }
 
-/// A V1 create also registers a contract group and declares memberships
-/// outside its contract; two creations that differ only there must not
-/// summarize the same.
 #[test]
 fn a_data_contract_create_details_show_its_group_declarations() {
     let created = get_data_contract_fixture(
@@ -648,7 +617,7 @@ fn a_data_contract_create_details_show_its_group_declarations() {
         created.data_contract(),
         PlatformVersion::latest(),
     )
-    .expect("serialization format");
+    .unwrap();
     let create = |admin: [u8; 32], group: [u8; 32]| -> StateTransition {
         DataContractCreateTransitionV1 {
             data_contract: contract.clone(),
@@ -678,15 +647,11 @@ fn a_data_contract_create_details_show_its_group_declarations() {
     };
 
     let base = details(&create([0xA1; 32], [0xB1; 32]));
-    assert_ne!(base, details(&create([0xA2; 32], [0xB1; 32])), "admins");
-    assert_ne!(base, details(&create([0xA1; 32], [0xB2; 32])), "membership");
+    assert_ne!(base, details(&create([0xA2; 32], [0xB1; 32])));
+    assert_ne!(base, details(&create([0xA1; 32], [0xB2; 32])));
     assert!(base.contains("contract_group_memberships"), "{base}");
 }
 
-/// dApp-chosen strings inside a config change (token names) and a
-/// prefunded voting index name stay quoted inside their own field, so
-/// delimiters and newlines cannot make two changes read the same or forge
-/// a line.
 #[test]
 fn dapp_strings_in_details_stay_inside_their_field() {
     let conventions = |singular: &str, plural: &str| {
@@ -716,7 +681,7 @@ fn dapp_strings_in_details_stay_inside_their_field() {
         else {
             panic!("expected a batch");
         };
-        transitions[0].details.clone().expect("details rendered")
+        transitions[0].details.clone().unwrap()
     };
 
     let a = details(conventions("a', Plural: 'b", "c"));
@@ -740,8 +705,6 @@ fn dapp_strings_in_details_stay_inside_their_field() {
     );
 }
 
-/// Rendering stops at the first write past the budget and the summary is
-/// refused, without formatting the rest or truncating it.
 #[test]
 fn details_beyond_the_budget_are_refused() {
     use std::cell::Cell;
@@ -770,20 +733,17 @@ fn details_beyond_the_budget_are_refused() {
         chunks: 1_000,
         written: &written,
     });
-    assert!(matches!(
+    std::assert_matches!(
         refused,
-        Err(PlatformWalletError::InvalidParameter(message)) if message.contains("exceed")
-    ));
-    assert_eq!(written.get(), 10, "formatting stopped at the budget");
+        Err(PlatformWalletError::InvalidParameter(message)) if message.contains("exceed"));
+    assert_eq!(written.get(), 10);
 
     let mut budget = DetailsBudget::default();
     let data = Value::Array((0..1_000).map(Value::U64).collect());
-    let rendered = budget.render(&data).expect("fits the default budget");
+    let rendered = budget.render(&data).unwrap();
     assert_eq!(budget.used, rendered.len());
 }
 
-/// Labels, fixed text and the newlines joining lines are charged with the
-/// values, so what is returned never exceeds the budget.
 #[test]
 fn labels_fixed_text_and_separators_are_charged() {
     let render = |budget: &mut DetailsBudget| -> Result<Option<String>, PlatformWalletError> {
@@ -795,7 +755,7 @@ fn labels_fixed_text_and_separators_are_charged() {
     };
 
     let mut budget = DetailsBudget::default();
-    let details = render(&mut budget).unwrap().expect("two lines");
+    let details = render(&mut budget).unwrap().unwrap();
     assert_eq!(
         details,
         "public note: \"hi\"\nissued to: the token's default destination"
@@ -807,14 +767,11 @@ fn labels_fixed_text_and_separators_are_charged() {
         limit: details.len() - 1,
         used: 0,
     };
-    assert!(matches!(
+    std::assert_matches!(
         render(&mut budget),
-        Err(PlatformWalletError::InvalidParameter(message)) if message.contains("exceed")
-    ));
+        Err(PlatformWalletError::InvalidParameter(message)) if message.contains("exceed"));
 }
 
-/// Details are the escaped `Debug` output untouched: a document string
-/// spelled like an identifier stays distinct from the identifier itself.
 #[test]
 fn identifier_shaped_strings_stay_distinct_from_identifiers() {
     let create = |message: Value| {
@@ -833,7 +790,7 @@ fn identifier_shaped_strings_stay_distinct_from_identifiers() {
         else {
             panic!("expected a batch");
         };
-        transitions[0].details.clone().expect("details rendered")
+        transitions[0].details.clone().unwrap()
     };
     let id = Identifier::from([0; 32]);
 
@@ -845,8 +802,6 @@ fn identifier_shaped_strings_stay_distinct_from_identifiers() {
     assert_ne!(as_debug_text, as_base58_text);
 }
 
-/// A document type name outside the consensus pattern is refused rather
-/// than shown raw in its own field.
 #[test]
 fn invalid_document_type_names_are_refused() {
     for name in ["post\u{202e}", "a\nb", "", &"x".repeat(65)] {
@@ -865,9 +820,6 @@ fn invalid_document_type_names_are_refused() {
     }
 }
 
-/// An added key bound to one document type shows that type's name in its
-/// own field, so a name outside the consensus pattern is refused like a
-/// batch row's; a valid one is summarized.
 #[test]
 fn invalid_document_type_bounds_of_added_keys_are_refused() {
     let update = |document_type_name: &str| -> Vec<u8> {
@@ -897,7 +849,7 @@ fn invalid_document_type_bounds_of_added_keys_are_refused() {
         transition.serialize_to_bytes().unwrap()
     };
 
-    let summary = summarize_state_transition(&update("post")).expect("summarizes");
+    let summary = summarize_state_transition(&update("post")).unwrap();
     assert!(summary.is_complete());
     for name in ["post\u{202e}", "a\nb", "", &"x".repeat(65)] {
         assert!(
@@ -907,8 +859,6 @@ fn invalid_document_type_bounds_of_added_keys_are_refused() {
     }
 }
 
-/// A public note is quoted, so a newline cannot forge another line and a
-/// NUL cannot break the C projection.
 #[test]
 fn public_notes_are_quoted() {
     let summary = summarize_bytes(&batch(vec![BatchedTransition::Token(
@@ -924,7 +874,7 @@ fn public_notes_are_quoted() {
     let StateTransitionSummaryKind::Batch { transitions, .. } = summary.kind else {
         panic!("expected a batch");
     };
-    let details = transitions[0].details.as_deref().expect("note rendered");
+    let details = transitions[0].details.as_deref().unwrap();
     assert_eq!(details.lines().count(), 1, "{details}");
     assert!(!details.contains('\0'), "{details}");
 }

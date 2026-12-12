@@ -19,8 +19,6 @@ fn identity_entry_with_contested(id: Identifier, labels: &[&str]) -> IdentityEnt
     }
 }
 
-/// A later key entry without a derivation breadcrumb keeps the earlier
-/// one's and takes the rest; one with a breadcrumb replaces it whole.
 #[test]
 fn should_keep_an_earlier_breadcrumb_when_a_later_key_entry_has_none() {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -60,10 +58,6 @@ fn should_keep_an_earlier_breadcrumb_when_a_later_key_entry_has_none() {
     assert_eq!(merged.upserts[&(id, 3)], entry(Some(9), None));
 }
 
-/// A later entry without a breadcrumb takes the earlier one's only for
-/// the same public key (data and hash) in the same wallet scope or none:
-/// a replacement key under the same row id, or an entry scoped to
-/// another wallet, stands as it is.
 #[test]
 fn should_lend_a_breadcrumb_only_to_the_same_public_key_in_the_same_scope() {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -151,11 +145,6 @@ fn test_empty_changeset() {
     assert!(cs.is_empty());
 }
 
-/// The `shielded` slot is a field in every feature combination, so a
-/// downstream crate can destructure the changeset exhaustively without
-/// being able to `cfg` on *this* crate's features. Naming the field here
-/// stops compiling the moment someone re-gates it — far cheaper than the
-/// E0027 that re-gating inflicts on downstream destructures.
 #[test]
 fn shielded_slot_exists_in_every_feature_configuration() {
     let mut cs = PlatformWalletChangeSet {
@@ -171,8 +160,7 @@ fn shielded_slot_exists_in_every_feature_configuration() {
 #[cfg(all(feature = "serde", not(feature = "shielded")))]
 #[test]
 fn feature_off_serde_omits_inert_shielded_slot() {
-    let value =
-        serde_json::to_value(PlatformWalletChangeSet::default()).expect("changeset serializes");
+    let value = serde_json::to_value(PlatformWalletChangeSet::default()).unwrap();
 
     assert!(!value
         .as_object()
@@ -180,11 +168,6 @@ fn feature_off_serde_omits_inert_shielded_slot() {
         .contains_key("shielded"));
 }
 
-/// Asset-lock merge is last-write-wins EXCEPT for the Consumed
-/// terminal: when the wallet-event adapter's batched drain folds a
-/// stale reconstruction/enrichment snapshot after (or before) the
-/// live flow's consumption write, the fold must never regress
-/// Consumed — while Consumed itself must still land over anything.
 #[test]
 fn asset_lock_merge_never_regresses_consumed() {
     use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -235,8 +218,7 @@ fn asset_lock_merge_never_regresses_consumed() {
     folded.merge(cs_with(AssetLockStatus::RecoveredFromChain));
     assert_eq!(
         folded.asset_locks[&outpoint].status,
-        AssetLockStatus::Consumed,
-        "a non-Consumed snapshot must not replace the Consumed terminal"
+        AssetLockStatus::Consumed
     );
 
     // A conflicting operation cannot replace the lifecycle.
@@ -317,10 +299,7 @@ fn asset_lock_merge_never_regresses_consumed() {
     };
     let mut folded = cs_with(AssetLockStatus::Consumed);
     folded.merge(removal());
-    assert!(
-        folded.removed.is_empty(),
-        "a tombstone must not survive over a Consumed entry"
-    );
+    assert!(folded.removed.is_empty());
     // …a Consumed entry folded after a tombstone clears it…
     let mut folded = removal();
     folded.merge(cs_with(AssetLockStatus::Consumed));
@@ -336,10 +315,7 @@ fn asset_lock_merge_never_regresses_consumed() {
     let mut folded = cs_with(AssetLockStatus::Built);
     folded.merge(removal());
     assert!(folded.removed.contains(&outpoint));
-    assert!(
-        !folded.asset_locks.contains_key(&outpoint),
-        "a tombstone folding in must not leave the dead upsert beside it"
-    );
+    assert!(!folded.asset_locks.contains_key(&outpoint));
 
     // The coalesced sweep-then-chainlocked-reinstatement fold: the
     // sweep removes the tracked entry and contributes a tombstone, then
@@ -353,10 +329,7 @@ fn asset_lock_merge_never_regresses_consumed() {
     // transaction survived.
     let mut folded = removal();
     folded.merge(cs_with(AssetLockStatus::RecoveredFromChain));
-    assert!(
-        folded.removed.is_empty(),
-        "a reinstating reconstruction must cancel the folded sweep tombstone"
-    );
+    assert!(folded.removed.is_empty());
     assert_eq!(
         folded.asset_locks[&outpoint].status,
         AssetLockStatus::RecoveredFromChain
@@ -401,11 +374,6 @@ fn identity_entry_with_names(id: Identifier, labels: &[&str]) -> IdentityEntry {
     entry
 }
 
-/// DPNS names merge last-write-wins wholesale (same policy as
-/// contested names): a sold/transferred name must be able to LEAVE
-/// the list, including via an empty snapshot. Guards the 2026-08
-/// change away from append-only-by-label, which made departure
-/// impossible.
 #[test]
 fn dpns_names_merge_replaces_canonical_snapshot_and_allows_empty() {
     let id = Identifier::from([0x52; 32]);
@@ -434,9 +402,6 @@ fn dpns_names_merge_replaces_canonical_snapshot_and_allows_empty() {
     assert!(changes.identities[&id].dpns_names.is_empty());
 }
 
-/// Marketplace name-state rows merge LWW per document id, with
-/// tombstones accumulating independently (insert-XOR-tombstone per
-/// mutation round, applied inserts-then-deletes downstream).
 #[test]
 fn dpns_name_state_merge_is_lww_per_document_with_tombstones() {
     let doc = Identifier::from([0x61; 32]);
@@ -509,11 +474,6 @@ fn dpns_name_state_merge_is_lww_per_document_with_tombstones() {
     assert_eq!(replayed.removed, remove_then_upsert.removed);
 }
 
-/// The deferred contact-crypto queue rides the changeset as add/clear
-/// deltas: a pending enqueue OR a pending clear must mark the changeset
-/// non-empty (so the persist round isn't skipped and the queue survives a
-/// restart), merge extends both delta vecs, and the dedup key ignores the
-/// (secret-free) payload + timestamp but distinguishes the op kind.
 #[test]
 fn pending_contact_crypto_queue_deltas_merge_and_dedup_key() {
     let owner = Identifier::from([0x11; 32]);
@@ -541,20 +501,14 @@ fn pending_contact_crypto_queue_deltas_merge_and_dedup_key() {
         pending_contact_crypto_added: vec![receiving.clone()],
         ..Default::default()
     };
-    assert!(
-        !cs.is_empty(),
-        "a pending enqueue must mark the changeset non-empty"
-    );
+    assert!(!cs.is_empty());
 
     // A clear-only changeset is also non-empty (the removal must persist).
     let clear_only = PlatformWalletChangeSet {
         pending_contact_crypto_cleared: vec![external.key()],
         ..Default::default()
     };
-    assert!(
-        !clear_only.is_empty(),
-        "a pending clear must mark the changeset non-empty"
-    );
+    assert!(!clear_only.is_empty());
 
     // merge extends both delta vecs.
     cs.merge(PlatformWalletChangeSet {
@@ -576,22 +530,10 @@ fn pending_contact_crypto_queue_deltas_merge_and_dedup_key() {
         },
         enqueued_at_ms: 999,
     };
-    assert_eq!(
-        external.key(),
-        external_other_payload.key(),
-        "same (owner, contact, kind) → same dedup key regardless of payload/timestamp"
-    );
-    assert_ne!(
-        receiving.key(),
-        external.key(),
-        "different op kind → different dedup key"
-    );
+    assert_eq!(external.key(), external_other_payload.key());
+    assert_ne!(receiving.key(), external.key());
 }
 
-/// `upsert_pending_contact_crypto` keeps at most one entry per
-/// `(owner, contact, kind)`: a duplicate kind replaces in place (latest
-/// payload + timestamp win, no growth), while a different kind is a new
-/// entry.
 #[test]
 fn upsert_pending_contact_crypto_dedups_by_key_latest_wins() {
     let owner = Identifier::from([1u8; 32]);
@@ -606,11 +548,7 @@ fn upsert_pending_contact_crypto_dedups_by_key_latest_wins() {
     };
     upsert_pending_contact_crypto(&mut q, recv.clone());
     upsert_pending_contact_crypto(&mut q, recv);
-    assert_eq!(
-        q.len(),
-        1,
-        "re-enqueuing the same kind must not grow the queue"
-    );
+    assert_eq!(q.len(), 1);
 
     // A different kind is a separate entry.
     upsert_pending_contact_crypto(
@@ -642,17 +580,17 @@ fn upsert_pending_contact_crypto_dedups_by_key_latest_wins() {
             enqueued_at_ms: 3,
         },
     );
-    assert_eq!(q.len(), 2, "replacing must not grow the queue");
+    assert_eq!(q.len(), 2);
     let stored = q
         .iter()
         .find(|e| e.op.kind() == PendingContactCryptoKind::RegisterExternal)
-        .expect("external entry present");
-    assert_eq!(stored.enqueued_at_ms, 3, "latest timestamp wins");
+        .unwrap();
+    assert_eq!(stored.enqueued_at_ms, 3);
     match &stored.op {
         PendingContactCryptoOp::RegisterExternal {
             encrypted_public_key,
             ..
-        } => assert_eq!(encrypted_public_key, &vec![9, 9], "latest payload wins"),
+        } => assert_eq!(encrypted_public_key, &vec![9, 9]),
         _ => panic!("expected RegisterExternal"),
     }
 }
@@ -723,11 +661,6 @@ fn ignore_key() -> (Identifier, Identifier) {
     (Identifier::from([0xAA; 32]), Identifier::from([0xBB; 32]))
 }
 
-/// ignore → un-ignore for the same key resolves to exactly "un-ignored":
-/// the newer un-ignore cancels the older ignore, so the key lands in
-/// `unignored` only and never in `ignored`. Without cancellation the key
-/// would sit in both sets and apply (inserts before removes) would drop
-/// the block.
 #[test]
 fn contact_merge_ignore_then_unignore_last_write_wins() {
     let key = ignore_key();
@@ -743,19 +676,12 @@ fn contact_merge_ignore_then_unignore_last_write_wins() {
 
     base.merge(newer);
 
-    assert!(
-        !base.ignored.contains(&key),
-        "the newer un-ignore must clear the older ignore"
-    );
-    assert!(base.unignored.contains(&key), "the key ends up un-ignored");
+    assert!(!base.ignored.contains(&key));
+    assert!(base.unignored.contains(&key));
     assert_eq!(base.ignored.len(), 0);
     assert_eq!(base.unignored.len(), 1);
 }
 
-/// un-ignore → re-ignore for the same key resolves to exactly "ignored":
-/// the newer ignore cancels the older un-ignore (the F4 case — a
-/// transient-flush re-merge of an un-ignore followed by a re-ignore must
-/// keep the sender blocked).
 #[test]
 fn contact_merge_unignore_then_ignore_last_write_wins() {
     let key = ignore_key();
@@ -771,20 +697,12 @@ fn contact_merge_unignore_then_ignore_last_write_wins() {
 
     base.merge(newer);
 
-    assert!(
-        base.ignored.contains(&key),
-        "the newer re-ignore must win over the older un-ignore"
-    );
-    assert!(
-        !base.unignored.contains(&key),
-        "the newer re-ignore must clear the older un-ignore"
-    );
+    assert!(base.ignored.contains(&key));
+    assert!(!base.unignored.contains(&key));
     assert_eq!(base.ignored.len(), 1);
     assert_eq!(base.unignored.len(), 0);
 }
 
-/// Cancellation is per key: an un-ignore of one sender must not disturb a
-/// separate sender's ignore carried in the same merge.
 #[test]
 fn contact_merge_ignore_cancellation_is_per_key() {
     let blocked = (Identifier::from([1u8; 32]), Identifier::from([2u8; 32]));
@@ -801,10 +719,7 @@ fn contact_merge_ignore_cancellation_is_per_key() {
 
     base.merge(newer);
 
-    assert!(
-        base.ignored.contains(&blocked),
-        "untouched sender stays ignored"
-    );
+    assert!(base.ignored.contains(&blocked));
     assert!(!base.ignored.contains(&unblocked));
     assert!(base.unignored.contains(&unblocked));
 }
@@ -831,9 +746,6 @@ fn sent_entry() -> ContactRequestEntry {
     }
 }
 
-/// remove-sent → re-send for the same key resolves to exactly "sent": the
-/// newer insert cancels the older tombstone, so the re-send survives apply
-/// (which runs inserts before removes).
 #[test]
 fn contact_merge_remove_sent_then_resend_last_write_wins() {
     let key = sent_key();
@@ -847,18 +759,10 @@ fn contact_merge_remove_sent_then_resend_last_write_wins() {
 
     base.merge(newer);
 
-    assert!(
-        base.sent_requests.contains_key(&key),
-        "the newer re-send must win over the older tombstone"
-    );
-    assert!(
-        !base.removed_sent.contains(&key),
-        "the newer re-send must clear the older tombstone"
-    );
+    assert!(base.sent_requests.contains_key(&key));
+    assert!(!base.removed_sent.contains(&key));
 }
 
-/// send → remove-sent for the same key resolves to exactly "removed": the
-/// newer tombstone cancels the older insert.
 #[test]
 fn contact_merge_send_then_remove_sent_last_write_wins() {
     let key = sent_key();
@@ -872,15 +776,10 @@ fn contact_merge_send_then_remove_sent_last_write_wins() {
 
     base.merge(newer);
 
-    assert!(
-        !base.sent_requests.contains_key(&key),
-        "the newer tombstone must clear the older insert"
-    );
+    assert!(!base.sent_requests.contains_key(&key));
     assert!(base.removed_sent.contains(&key));
 }
 
-/// Same last-write-wins reconciliation for the incoming pair
-/// (`incoming_requests` vs `removed_incoming`).
 #[test]
 fn contact_merge_incoming_insert_vs_tombstone_last_write_wins() {
     let key = ReceivedContactRequestKey {
@@ -986,12 +885,12 @@ fn stub_marked_used(
     use key_wallet::bip32::{ChildNumber, DerivationPath};
     use key_wallet::managed_account::address_pool::{AddressInfo, AddressState, PublicKeyType};
 
-    let pubkey = dashcore::PublicKey::from_slice(&TEST_PUBKEY_G).expect("generator point is valid");
+    let pubkey = dashcore::PublicKey::from_slice(&TEST_PUBKEY_G).unwrap();
     let address = dashcore::Address::p2pkh(&pubkey, Network::Testnet);
     let script_pubkey = address.script_pubkey();
     let path = DerivationPath::from(vec![
-        ChildNumber::from_normal_idx(0).expect("valid child number"),
-        ChildNumber::from_normal_idx(index).expect("valid child number"),
+        ChildNumber::from_normal_idx(0).unwrap(),
+        ChildNumber::from_normal_idx(index).unwrap(),
     ]);
     key_wallet::transaction_checking::DerivedAddressInfo {
         account_type,
@@ -1020,10 +919,6 @@ fn bip44_account_0() -> AccountType {
     }
 }
 
-/// A marked-used delta (or a highest-used watermark) alone must
-/// mark the core changeset non-empty, or the event adapter drops
-/// the persist round and the used flip never reaches any store —
-/// the exact bug this delta exists to fix.
 #[test]
 fn marked_used_and_highest_used_mark_core_changeset_non_empty() {
     let mut cs = CoreChangeSet::default();
@@ -1033,7 +928,7 @@ fn marked_used_and_highest_used_mark_core_changeset_non_empty() {
         AddressPoolType::External,
         0,
     )];
-    assert!(!cs.is_empty(), "marked-used delta must be persisted");
+    assert!(!cs.is_empty());
 
     let mut cs = CoreChangeSet::default();
     cs.account_highest_used.insert(
@@ -1043,12 +938,9 @@ fn marked_used_and_highest_used_mark_core_changeset_non_empty() {
             internal: None,
         },
     );
-    assert!(!cs.is_empty(), "highest-used watermark must be persisted");
+    assert!(!cs.is_empty());
 }
 
-/// Merge dedups marked-used entries on `(account_type, pool_type,
-/// index)` — same discipline as `addresses_derived` — and keeps
-/// distinct indices / pools apart.
 #[test]
 fn merge_dedups_marked_used_entries() {
     let acct = bip44_account_0();
@@ -1070,11 +962,6 @@ fn merge_dedups_marked_used_entries() {
     assert_eq!(cs.addresses_marked_used.len(), 3);
 }
 
-/// The rewind marker composes associatively: however a backend groups
-/// rounds into accumulations, a rewind replaces what precedes it, an
-/// advance after a rewind raises it and keeps it a rewind, and a round
-/// that carries only a backfill record changes no cursor. The earlier
-/// version inferred "rewind" from a record and a cursor riding one round,
 /// which grouping could manufacture (dashpay/platform#4302 review).
 #[test]
 fn the_rewind_marker_composes_associatively() {
@@ -1183,9 +1070,6 @@ fn the_rewind_marker_composes_associatively() {
     }
 }
 
-/// Highest-used watermarks merge monotonic-max per account per
-/// pool slot: a later batch can only advance a slot, and `None`
-/// never erases a prior `Some`.
 #[test]
 fn merge_highest_used_is_monotonic_max_per_slot() {
     let acct = bip44_account_0();

@@ -673,13 +673,6 @@ impl WalletGeneration {
         }
     }
 
-    /// `outpoint`'s raw fence state — `(dispatching, pending, observed_spent)`
-    /// — or `None` when nothing holds it.
-    ///
-    /// A test-only WINDOW ON THE TRANSITION, deliberately not
-    /// [`in_broadcast_conflict`](Self::in_broadcast_conflict): that call reaps
-    /// as a side effect, so it cannot report whether a dispatch's
-    /// dispatching→pending handoff had completed at the moment it was observed.
     #[cfg(test)]
     pub(crate) fn in_broadcast_fence_state(
         &self,
@@ -690,24 +683,6 @@ impl WalletGeneration {
             .map(|fence| (fence.dispatching, fence.pending, fence.observed_spent))
     }
 
-    /// Bring due whatever elapsed-time release `outpoint`'s fence still
-    /// carries, and report whether it is in the pending-spend phase.
-    ///
-    /// **It carries none**, which is the point. Under the current design the
-    /// pending-spend phase has no deadline to bring due, so this call mutates
-    /// nothing at all and only answers "is this outpoint pending?".
-    ///
-    /// Kept — and kept callable — because it is the harness the elapsed-time
-    /// regressions are written against, and it means the same thing whether
-    /// or not a fence carries a deadline: *let every timeout this fence might
-    /// have expire, then look*. Against a deadline-bearing implementation the
-    /// same call retires the fence and the next
-    /// [`in_broadcast_conflict`](Self::in_broadcast_conflict) hands the input
-    /// back for re-selection; against this one the fence stands until an
-    /// observed spend. Those two outcomes are exactly what
-    /// `the_pending_fence_outlives_any_elapsed_deadline` and
-    /// `an_elapsed_deadline_cannot_retire_the_fence_a_spend_still_needs`
-    /// discriminate.
     #[cfg(test)]
     pub(crate) fn test_elapse_time_based_release(&self, outpoint: &OutPoint) -> bool {
         self.in_broadcast_lock()
@@ -715,27 +690,6 @@ impl WalletGeneration {
             .is_some_and(|fence| fence.pending)
     }
 
-    /// Run `hook` at the dispatching→pending midpoint of the very next
-    /// [`unpin_in_broadcast`](Self::unpin_in_broadcast) on this generation:
-    /// after an outpoint's dispatching hold is lifted, before its pending
-    /// phase is opened — the torn state itself.
-    ///
-    /// The test-only synchronization hook that makes the handoff regression
-    /// DETERMINISTIC. A regression that parks a writer and hopes the scheduler
-    /// grants it the lock inside a window a handful of instructions wide stays
-    /// green against a split transition. With this hook the observer is run
-    /// at the midpoint by construction, and what it can see there is the whole
-    /// assertion.
-    ///
-    /// The firing point matters: fired on lock ACQUISITION, the
-    /// observation would complete before any fence was touched, so an
-    /// implementation that split the decrement and the pending install into
-    /// separate critical sections — the regression under test — would satisfy
-    /// it with its first section alone. Fired between the two operations, the
-    /// observation is protected only if one critical section spans both.
-    ///
-    /// One-shot: consumed by the settle that fires it, so an unrelated later
-    /// settle cannot re-enter the test's handshake.
     #[cfg(test)]
     pub(crate) fn on_next_settle_boundary(&self, hook: Box<dyn FnOnce() + Send>) {
         *self
@@ -745,15 +699,6 @@ impl WalletGeneration {
             .unwrap_or_else(PoisonError::into_inner) = Some(hook);
     }
 
-    /// A NON-BLOCKING look at `outpoint`'s fence, for an observer that must
-    /// distinguish "the transition is in progress" from "the outpoint is free".
-    ///
-    /// A blocking read cannot make that distinction: correct code holds the
-    /// `in_broadcast` lock across the whole dispatching→pending handoff, so an
-    /// observer that simply waits for the lock always sees the finished state
-    /// and can never tell whether it was granted mid-transition or after it.
-    /// Probing with `try_lock` turns "held" into an observable outcome, which is
-    /// exactly the invariant the deterministic handoff regression asserts.
     #[cfg(test)]
     pub(crate) fn try_probe_in_broadcast(&self, outpoint: &OutPoint) -> InBroadcastProbe {
         match self.in_broadcast.fences.try_lock() {
@@ -773,11 +718,6 @@ impl WalletGeneration {
         }
     }
 
-    /// Take and run a hook armed by [`Self::on_next_settle_boundary`], if any.
-    ///
-    /// Called with the `in_broadcast` lock HELD, which is the point: an
-    /// observer that tries to read the fence from another thread while this
-    /// runs must find the lock held rather than a half-applied transition.
     #[cfg(test)]
     fn fire_settle_boundary_hook(&self) {
         let hook = self

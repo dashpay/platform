@@ -14,11 +14,6 @@ use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWallet
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 use crate::wallet::platform_wallet::WalletId;
 
-/// CoinJoin-family regression for [`funding_tx_record`]: a record filed
-/// only under `coinjoin_accounts` (how key-wallet records a tx spending
-/// CoinJoin inputs, e.g. a whole-balance drain asset lock) must be
-/// visible — the pre-fix BIP44-only lookups missed it and burned the
-/// full proof-wait timeout under `NoPlatformPersistence`.
 #[test]
 fn funding_tx_record_finds_coinjoin_only_record() {
     use key_wallet::test_utils::TestWalletContext;
@@ -41,7 +36,6 @@ fn funding_tx_record_finds_coinjoin_only_record() {
     assert!(funding_tx_record(&ctx.managed_wallet.accounts, 9, &txid).is_none());
 }
 
-/// The historical BIP44 path through [`funding_tx_record`] still resolves.
 #[test]
 fn funding_tx_record_finds_bip44_record() {
     use key_wallet::test_utils::TestWalletContext;
@@ -62,10 +56,6 @@ fn funding_tx_record_finds_bip44_record() {
     assert_eq!(found.txid, txid);
 }
 
-/// BIP32-family regression for [`funding_tx_record`]: a POOLED asset
-/// lock (`ASSET_LOCK_FUNDING_SOURCES`) may take nothing from BIP44 and
-/// be funded entirely out of the BIP32 account, filing the record only
-/// under `standard_bip32_accounts` — the lookup must still see it.
 #[test]
 fn funding_tx_record_finds_bip32_only_record() {
     use key_wallet::test_utils::TestWalletContext;
@@ -88,11 +78,6 @@ fn funding_tx_record_finds_bip32_only_record() {
     assert!(funding_tx_record(&ctx.managed_wallet.accounts, 9, &txid).is_none());
 }
 
-/// DashPay-family regression for [`funding_tx_record`]: the receiving
-/// accounts span their own indices, so the lookup searches them by txid
-/// alone. A record filed only under a contact-receiving account whose
-/// OWN index (7) differs from the tracked source `account_index` (0)
-/// must still be found.
 #[test]
 fn funding_tx_record_finds_dashpay_receival_record_across_indices() {
     use key_wallet::account::account_collection::DashpayAccountKey;
@@ -112,7 +97,7 @@ fn funding_tx_record_finds_dashpay_receival_record_across_indices() {
         Network::Testnet,
         &KeySource::NoKeySource,
     )
-    .expect("single DashPay address pool");
+    .unwrap();
     let mut account = ManagedCoreFundsAccount::new(
         ManagedAccountType::DashpayReceivingFunds {
             index: 7,
@@ -355,8 +340,8 @@ fn record_or_persister_prefers_in_memory_when_present() {
     let other = record_with_txid(0xBB);
     let persister = wallet_persister(Arc::new(FakeRecordStore::with_records([other])));
 
-    let resolved = record_or_persister(Some(in_memory.clone()), &persister, &in_memory_txid)
-        .expect("in-memory hit cannot fail");
+    let resolved =
+        record_or_persister(Some(in_memory.clone()), &persister, &in_memory_txid).unwrap();
     assert_eq!(resolved.map(|r| r.txid), Some(in_memory_txid));
 }
 
@@ -368,8 +353,7 @@ fn record_or_persister_falls_back_to_persister_on_miss() {
     let stored_txid = stored.txid;
     let persister = wallet_persister(Arc::new(FakeRecordStore::with_records([stored])));
 
-    let resolved =
-        record_or_persister(None, &persister, &stored_txid).expect("persister succeeded");
+    let resolved = record_or_persister(None, &persister, &stored_txid).unwrap();
     assert_eq!(resolved.map(|r| r.txid), Some(stored_txid));
 }
 
@@ -381,8 +365,7 @@ fn record_or_persister_returns_none_when_neither_has_it() {
     let unknown_txid = Txid::from([0xDD; 32]);
     let persister = wallet_persister(Arc::new(FakeRecordStore::with_records([])));
 
-    let resolved =
-        record_or_persister(None, &persister, &unknown_txid).expect("persister succeeded");
+    let resolved = record_or_persister(None, &persister, &unknown_txid).unwrap();
     assert!(resolved.is_none());
 }
 
@@ -396,8 +379,7 @@ fn record_or_persister_default_persister_returns_none() {
     let unknown_txid = Txid::from([0xEE; 32]);
     let persister = wallet_persister(Arc::new(NoPlatformPersistence));
 
-    let resolved =
-        record_or_persister(None, &persister, &unknown_txid).expect("persister succeeded");
+    let resolved = record_or_persister(None, &persister, &unknown_txid).unwrap();
     assert!(resolved.is_none());
 }
 
@@ -412,8 +394,6 @@ fn record_or_persister_propagates_backend_errors() {
     assert!(resolved.is_err());
 }
 
-/// A poll loop degrades on a permanent read failure rather than aborting:
-/// the live SPV stream can still end the wait.
 #[test]
 fn poll_read_degrades_to_a_miss_on_permanent_backend_errors() {
     let unknown_txid = Txid::from([0xFF; 32]);
@@ -421,14 +401,8 @@ fn poll_read_degrades_to_a_miss_on_permanent_backend_errors() {
     let mut state = PollReadState::default();
 
     let resolved = record_or_persister_for_poll(None, &persister, &unknown_txid, &mut state);
-    assert!(
-        resolved.is_none(),
-        "a permanent read failure must read as a miss, not abort the wait"
-    );
-    assert!(
-        state.permanent_reported,
-        "the first permanent failure must be reported"
-    );
+    assert!(resolved.is_none());
+    assert!(state.permanent_reported);
 
     // Subsequent iterations of the SAME wait stay silent.
     let resolved = record_or_persister_for_poll(None, &persister, &unknown_txid, &mut state);
@@ -436,11 +410,6 @@ fn poll_read_degrades_to_a_miss_on_permanent_backend_errors() {
     assert!(state.permanent_reported);
 }
 
-/// The report fires ONCE per wait: a poll loop spins many times against the
-/// same broken backend, and per-iteration reporting buries the log.
-///
-/// Counting is the point — an assertion that merely finds a report present
-/// passes just as happily when every iteration emits one.
 #[test]
 fn poll_read_reports_a_permanent_failure_once_per_wait_not_once_per_iteration() {
     use crate::test_support::tracing_capture::{RecordedEvents, RecordingGuard};
@@ -473,7 +442,6 @@ fn poll_read_reports_a_permanent_failure_once_per_wait_not_once_per_iteration() 
     );
 }
 
-/// A transient failure must not consume the once-per-wait report.
 #[test]
 fn poll_read_treats_transient_backend_errors_as_a_silent_miss() {
     let unknown_txid = Txid::from([0xFF; 32]);
@@ -482,14 +450,9 @@ fn poll_read_treats_transient_backend_errors_as_a_silent_miss() {
 
     let resolved = record_or_persister_for_poll(None, &persister, &unknown_txid, &mut state);
     assert!(resolved.is_none());
-    assert!(
-        !state.permanent_reported,
-        "a transient failure must not consume the permanent-failure report"
-    );
+    assert!(!state.permanent_reported);
 }
 
-/// The shared helper collapses transient failures, not permanent ones, and
-/// only the collapsed ones are counted for the end-of-pass summary.
 #[test]
 fn transient_miss_read_helper_separates_transient_from_permanent() {
     use crate::wallet::persister::TransientMissTally;
@@ -502,18 +465,11 @@ fn transient_miss_read_helper_separates_transient_from_permanent() {
         .get_core_tx_record_or_transient_miss(&unknown_txid, &mut tally)
         .expect("a transient failure must read as a miss")
         .is_none());
-    assert_eq!(tally.misses(), 1, "a collapsed failure must be counted");
+    assert_eq!(tally.misses(), 1);
 
     let permanent = wallet_persister(Arc::new(ErroringStore));
-    assert!(
-        permanent
-            .get_core_tx_record_or_transient_miss(&unknown_txid, &mut tally)
-            .is_err(),
-        "a permanent failure must stay visible to the caller"
-    );
-    assert_eq!(
-        tally.misses(),
-        1,
-        "a permanent failure is reported on its own, never counted as a miss"
-    );
+    assert!(permanent
+        .get_core_tx_record_or_transient_miss(&unknown_txid, &mut tally)
+        .is_err());
+    assert_eq!(tally.misses(), 1);
 }

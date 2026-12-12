@@ -9,6 +9,7 @@
 //! viewing-grade material (FVK / IVK / OVK / default address) or the
 //! restarted wallet would trial-decrypt someone else's notes.
 
+use crate::test_support::mock_testnet;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -59,7 +60,7 @@ impl CapturingPersistence {
     /// Every viewing-key row captured across all stored changesets.
     fn captured_viewing_keys(&self) -> BTreeMap<SubwalletId, Vec<u8>> {
         let mut out = BTreeMap::new();
-        for cs in self.stored.lock().expect("stored lock").iter() {
+        for cs in self.stored.lock().unwrap().iter() {
             if let Some(shielded) = &cs.shielded {
                 for (id, fvk) in &shielded.viewing_keys {
                     out.insert(*id, fvk.clone());
@@ -72,29 +73,29 @@ impl CapturingPersistence {
     /// Stage the rows `load()` hands back — the "durable storage" the
     /// restarted session finds.
     fn serve_viewing_keys(&self, rows: BTreeMap<SubwalletId, Vec<u8>>) {
-        *self.serve.lock().expect("serve lock") = rows;
+        *self.serve.lock().unwrap() = rows;
     }
 
     /// Stage the per-subwallet snapshot `load()` hands back, so a bind's
     /// restore has something to apply (and therefore reaches the store).
     fn serve_subwallets(&self, rows: BTreeMap<SubwalletId, ShieldedSubwalletStartState>) {
-        *self.serve_subwallets.lock().expect("serve_subwallets lock") = rows;
+        *self.serve_subwallets.lock().unwrap() = rows;
     }
 
     fn load_calls(&self) -> usize {
-        *self.load_calls.lock().expect("load_calls lock")
+        *self.load_calls.lock().unwrap()
     }
 
     /// Number of changesets queued so far — lets a test assert that a
     /// refused bind wrote nothing to durable storage.
     fn stored_count(&self) -> usize {
-        self.stored.lock().expect("stored lock").len()
+        self.stored.lock().unwrap().len()
     }
 
     /// Make the next `load()` block until the returned sender fires.
     fn gate_next_load(&self) -> std::sync::mpsc::Sender<()> {
         let (tx, rx) = std::sync::mpsc::channel();
-        *self.load_gate.lock().expect("load_gate lock") = Some(rx);
+        *self.load_gate.lock().unwrap() = Some(rx);
         tx
     }
 
@@ -105,7 +106,7 @@ impl CapturingPersistence {
             self.gated_load_entered.notified(),
         )
         .await
-        .expect("no load reached the gate");
+        .unwrap();
     }
 }
 
@@ -120,7 +121,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         self.durability_events.lock().unwrap().push("store");
-        self.stored.lock().expect("stored lock").push(changeset);
+        self.stored.lock().unwrap().push(changeset);
         Ok(())
     }
 
@@ -135,26 +136,22 @@ impl PlatformWalletPersistence for CapturingPersistence {
     }
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        if std::mem::take(&mut *self.fail_next_load.lock().expect("failure lock")) {
+        if std::mem::take(&mut *self.fail_next_load.lock().unwrap()) {
             return Err(PersistenceError::backend(
                 "injected local restore load failure",
             ));
         }
         // Take the gate before blocking on it, so a second load() isn't
         // stuck behind the mutex of the one being held.
-        let gate = self.load_gate.lock().expect("load_gate lock").take();
+        let gate = self.load_gate.lock().unwrap().take();
         if let Some(rx) = gate {
             self.gated_load_entered.notify_one();
             let _ = rx.recv();
         }
-        *self.load_calls.lock().expect("load_calls lock") += 1;
+        *self.load_calls.lock().unwrap() += 1;
         let mut start = ClientStartState::default();
-        start.shielded.viewing_keys = self.serve.lock().expect("serve lock").clone();
-        start.shielded.per_subwallet = self
-            .serve_subwallets
-            .lock()
-            .expect("serve_subwallets lock")
-            .clone();
+        start.shielded.viewing_keys = self.serve.lock().unwrap().clone();
+        start.shielded.per_subwallet = self.serve_subwallets.lock().unwrap().clone();
         Ok(start)
     }
 }
@@ -173,15 +170,15 @@ pub(super) fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordi
 }
 
 fn coordinator_for(dir: &std::path::Path, network: Network) -> Arc<NetworkShieldedCoordinator> {
-    std::fs::create_dir_all(dir).expect("create temp dir");
+    std::fs::create_dir_all(dir).unwrap();
     let db_path = dir.join("tree.sqlite");
-    let store = FileBackedShieldedStore::open_path(&db_path, 100).expect("open file store");
+    let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
     // The coordinator scans through its SDK, so the SDK is on the network
     // the coordinator is labelled with, as the manager builds it.
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(network)
         .build()
-        .expect("mock sdk");
+        .unwrap();
     Arc::new(NetworkShieldedCoordinator::new(
         Arc::new(sdk),
         network,
@@ -206,12 +203,7 @@ where
     // On the wallet manager's and the coordinators' network: the bare mock
     // SDK is a mainnet one, and a bind refuses a coordinator of another
     // network than the SDK's.
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .expect("mock sdk"),
-    );
+    let sdk = Arc::new(mock_testnet());
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         Arc::clone(&wallet_manager),
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
@@ -265,7 +257,7 @@ mod zero_amount_tests {
     }
 
     async fn assert_zero_amount_rejected(spend: Spend) {
-        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let dir = tempfile::tempdir().unwrap();
         let coordinator = coordinator_at(dir.path());
         let wallet = platform_wallet_with(Arc::new(CapturingPersistence::default())).await;
         let network = wallet.network();
@@ -286,7 +278,7 @@ mod zero_amount_tests {
             Some(1),
             dpp::version::PlatformVersion::latest(),
         )
-        .expect("identity master key");
+        .unwrap();
         let identity_signer = simple_signer::signer::SimpleSigner::default();
 
         // Exercise a contended sync store, a long-running shielded operation holding
@@ -377,11 +369,9 @@ mod zero_amount_tests {
                 Spend::IdentityCreate => "denomination 0 is not a member",
                 _ => "amount must be > 0",
             };
-            assert!(
-                matches!(&result, Err(PlatformWalletError::ShieldedBuildError(message))
-                    if message.starts_with(expected)),
-                "{spend:?} returned {result:?} while {held:?} was held"
-            );
+            std::assert_matches!(&result, Err(PlatformWalletError::ShieldedBuildError(message))
+                    if message.starts_with(expected),
+                "{spend:?} returned {result:?} while {held:?} was held");
         }
     }
 
@@ -411,9 +401,6 @@ mod zero_amount_tests {
     }
 }
 
-/// A bind derives the viewing keys every shielded address of the wallet comes from,
-/// so it takes only the seed the wallet was created from: another seed is refused
-/// before anything is derived, stored or registered.
 #[tokio::test]
 async fn should_refuse_a_bind_with_a_seed_that_is_not_the_wallets() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -425,13 +412,11 @@ async fn should_refuse_a_bind_with_a_seed_that_is_not_the_wallets() {
         .bind_shielded(&[0x99u8; 64], &[0], &coordinator)
         .await
         .expect_err("a seed of another wallet is refused");
-    assert!(
-        matches!(&err, crate::PlatformWalletError::ShieldedKeyDerivation(message)
-            if message.contains("does not belong to this wallet")),
-        "{err}"
-    );
+    std::assert_matches!(&err, crate::PlatformWalletError::ShieldedKeyDerivation(message)
+            if message.contains("does not belong to this wallet"),
+        "{err}");
     assert!(!wallet.is_shielded_bound().await);
-    assert_eq!(persister.stored_count(), stored_before, "nothing is stored");
+    assert_eq!(persister.stored_count(), stored_before);
     assert!(persister.captured_viewing_keys().is_empty());
     assert!(coordinator.registered_subwallets().await.is_empty());
 
@@ -439,12 +424,9 @@ async fn should_refuse_a_bind_with_a_seed_that_is_not_the_wallets() {
     wallet
         .bind_shielded(&BIND_SEED, &[0], &coordinator)
         .await
-        .expect("the wallet's own seed binds");
+        .unwrap();
 }
 
-/// An account added to a bound wallet takes its keys from the seed it is given, as a
-/// bind does, so another seed is refused there too: nothing is stored and the account
-/// is not bound.
 #[tokio::test]
 async fn should_refuse_an_account_add_with_a_seed_that_is_not_the_wallets() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -453,19 +435,17 @@ async fn should_refuse_an_account_add_with_a_seed_that_is_not_the_wallets() {
     wallet
         .bind_shielded(&BIND_SEED, &[0], &coordinator)
         .await
-        .expect("bound");
+        .unwrap();
     let stored_before = persister.stored_count();
 
     let err = wallet
         .shielded_add_account(&[0x99u8; 64], 1)
         .await
         .expect_err("a seed of another wallet is refused");
-    assert!(
-        matches!(&err, crate::PlatformWalletError::ShieldedKeyDerivation(message)
-            if message.contains("does not belong to this wallet")),
-        "{err}"
-    );
-    assert_eq!(persister.stored_count(), stored_before, "nothing is stored");
+    std::assert_matches!(&err, crate::PlatformWalletError::ShieldedKeyDerivation(message)
+            if message.contains("does not belong to this wallet"),
+        "{err}");
+    assert_eq!(persister.stored_count(), stored_before);
     assert!(!wallet.shielded_account_indices().await.contains(&1));
 
     // The wallet's own seed adds it.
@@ -476,9 +456,6 @@ async fn should_refuse_an_account_add_with_a_seed_that_is_not_the_wallets() {
     assert!(wallet.shielded_account_indices().await.contains(&1));
 }
 
-/// A shielded bind must not install ephemeral FVK state when the backend
-/// cannot persist and reload it. The capability gate runs before derivation,
-/// persistence, or coordinator registration.
 #[tokio::test]
 async fn bind_fails_closed_without_fvk_restart_capabilities() {
     let persister = Arc::new(crate::wallet::persister::NoPlatformPersistence);
@@ -521,7 +498,7 @@ async fn local_balance_bind_load_error_surfaces_and_retry_hydrates() {
     wallet
         .bind_shielded(&BIND_SEED, &[0], &coordinator)
         .await
-        .expect("retry bind");
+        .unwrap();
     let ShieldedLocalBalanceState::Ready(snapshot) = coordinator
         .local_balance_snapshot(wallet.wallet_id())
         .await
@@ -535,15 +512,6 @@ async fn local_balance_bind_load_error_surfaces_and_retry_hydrates() {
     );
 }
 
-/// The full launch contract in one pass:
-/// 1. the seed bind persists one 96-byte FVK row per account;
-/// 2. a "restarted" wallet (fresh handle + fresh coordinator, no seed
-///    anywhere — the API takes none) rebinds from those rows and
-///    reports `true`;
-/// 3. the rebound viewing state is identical per account (default
-///    address ⇐ FVK ⇐ IVK/OVK, all pure functions of the persisted
-///    bytes) and sync-capable (a coordinator-backed balance read
-///    succeeds for every account).
 #[tokio::test]
 async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
     let seed = [0x42u8; 64];
@@ -556,23 +524,19 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
     wallet1
         .bind_shielded(&seed, &accounts, &coordinator1)
         .await
-        .expect("seed bind succeeds");
+        .unwrap();
 
     let original_addresses = wallet1.shielded_default_addresses().await;
-    assert_eq!(original_addresses.len(), 2, "both accounts bound");
+    assert_eq!(original_addresses.len(), 2);
 
     // The bind queued exactly one FVK row per account, 96 bytes each.
     let captured = persister1.captured_viewing_keys();
-    assert_eq!(
-        captured.len(),
-        2,
-        "one persisted viewing key per bound account"
-    );
+    assert_eq!(captured.len(), 2);
     for &account in &accounts {
         let row = captured
             .get(&SubwalletId::new(wallet1.wallet_id(), account))
             .expect("viewing key persisted for account");
-        assert_eq!(row.len(), 96, "raw FVK encoding is 96 bytes");
+        assert_eq!(row.len(), 96);
     }
 
     // Session 2 ("restart"): fresh handle, fresh coordinator. The test
@@ -632,7 +596,7 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
                 anchor_height: None,
             },
         )
-        .expect("persist pending reservation");
+        .unwrap();
     // Opening the durable tree recreates reservations from its redrive rows,
     // exactly as on launch, before the host's notes have been restored.
     drop(coordinator2);
@@ -641,12 +605,9 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
     let rebound = wallet2
         .bind_shielded_from_persisted(&accounts, &coordinator2)
         .await
-        .expect("seedless rebind succeeds");
-    assert!(rebound, "persisted rows cover all accounts → rebound");
-    assert!(
-        persister2.load_calls() >= 1,
-        "the seedless rebind actually read persistence"
-    );
+        .unwrap();
+    assert!(rebound);
+    assert!(persister2.load_calls() >= 1);
     assert!(wallet2.is_shielded_bound().await);
 
     // Identical viewing state per account. The default address is a
@@ -673,7 +634,7 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
     let ShieldedLocalBalanceState::Ready(local) = coordinator2
         .local_balance_snapshot(wallet2.wallet_id())
         .await
-        .expect("local snapshot")
+        .unwrap()
     else {
         panic!("seedless bind must hydrate the local ledger")
     };
@@ -686,19 +647,9 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
 
     // No seed-backed bind ran in session 2, so nothing re-persisted:
     // the persister captured no viewing-key rows of its own.
-    assert!(
-        persister2.captured_viewing_keys().is_empty(),
-        "seedless rebind must not re-emit viewing keys"
-    );
+    assert!(persister2.captured_viewing_keys().is_empty());
 }
 
-/// A seed whose derived key disagrees with the persisted one must not
-/// bind. The wallet's durable notes, activity and watermark are keyed by
-/// `(wallet_id, account_index)` alone, so nothing marks which key
-/// produced them: upserting the new key would leave the old key's notes
-/// counted but unspendable, and its watermark in force — hiding the new
-/// key's own history from every subsequent scan. Fail closed instead,
-/// changing neither the persisted rows nor the coordinator.
 #[tokio::test]
 async fn bind_rejects_a_viewing_key_change_for_an_already_persisted_account() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -710,7 +661,7 @@ async fn bind_rejects_a_viewing_key_change_for_an_already_persisted_account() {
     // otherwise the refusal could be a network mismatch instead.
     let persisted =
         crate::wallet::shielded::OrchardKeySet::from_seed(&[0x99u8; 64], wallet.sdk().network, 0)
-            .expect("derive")
+            .unwrap()
             .viewing_keys();
     let mut rows = BTreeMap::new();
     rows.insert(
@@ -728,23 +679,11 @@ async fn bind_rejects_a_viewing_key_change_for_an_already_persisted_account() {
         "error must name the key conflict: {err}"
     );
 
-    assert!(!wallet.is_shielded_bound().await, "nothing was installed");
-    assert!(
-        persister.captured_viewing_keys().is_empty(),
-        "the conflicting key must not be upserted over the persisted row"
-    );
-    assert!(
-        coordinator.registered_subwallets().await.is_empty(),
-        "the coordinator must not be registered with the rejected key"
-    );
+    assert!(!wallet.is_shielded_bound().await);
+    assert!(persister.captured_viewing_keys().is_empty());
+    assert!(coordinator.registered_subwallets().await.is_empty());
 }
 
-/// A wallet the manager has removed cannot bind shielded state back onto
-/// the coordinator. Callers resolve an `Arc<PlatformWallet>` and keep it
-/// across the bind (which may resolve a mnemonic through the host, so it
-/// is not short), so a removal can land in between; re-registering would
-/// resurrect shielded history the host believes it deleted, on the very
-/// next sync pass.
 #[tokio::test]
 async fn bind_after_wallet_removal_is_refused() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -754,7 +693,7 @@ async fn bind_after_wallet_removal_is_refused() {
     wallet
         .bind_shielded(&[0x42u8; 64], &[0], &coordinator)
         .await
-        .expect("first bind succeeds");
+        .unwrap();
     assert_eq!(coordinator.registered_subwallets().await.len(), 1);
 
     // What `PlatformWalletManager::remove_wallet` does to this handle.
@@ -770,19 +709,12 @@ async fn bind_after_wallet_removal_is_refused() {
         format!("{err}").contains("removed from the manager"),
         "error must name the removal: {err}"
     );
-    assert!(
-        coordinator.registered_subwallets().await.is_empty(),
-        "the removed wallet must stay unregistered"
-    );
+    assert!(coordinator.registered_subwallets().await.is_empty());
     // The refusal must land BEFORE the viewing-key write, not after it.
     // Hosts delete their own wallet data once removal returns, so a row
     // written here survives with no wallet and no mnemonic to match it —
     // and an FVK discloses every note of its account.
-    assert_eq!(
-        persister.stored_count(),
-        persisted_before,
-        "a refused bind must not persist anything for a removed wallet"
-    );
+    assert_eq!(persister.stored_count(), persisted_before);
 }
 
 /// What `PlatformWalletManager::remove_wallet` does to this handle's
@@ -798,12 +730,6 @@ async fn finish_removal(
     drop(teardown);
 }
 
-/// A bind that starts while the wallet's removal is under way stores no
-/// viewing key. The attachment check alone is a point-in-time observation:
-/// the removal takes the lifecycle gate and only then marks the handle
-/// detached, so a bind checking in between would pass and store its key
-/// after the host deleted the wallet's rows. The bind waits at the gate
-/// instead, and is refused once the removal returns.
 #[tokio::test]
 async fn should_store_no_viewing_key_for_a_bind_admitted_behind_a_removal() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -814,27 +740,15 @@ async fn should_store_no_viewing_key_for_a_bind_admitted_behind_a_removal() {
     // The removal holds the gate and has not marked the handle yet.
     let teardown = wallet.generation().teardown_guard().await;
     let mut bind = std::pin::pin!(wallet.bind_shielded(&seed, &[0], &coordinator));
-    assert!(
-        futures::poll!(bind.as_mut()).is_pending(),
-        "the bind must wait for the removal under way"
-    );
+    assert!(futures::poll!(bind.as_mut()).is_pending());
     finish_removal(&wallet, &coordinator, teardown).await;
 
-    let err = bind.await.expect_err("a removed wallet must not bind");
-    assert!(
-        matches!(err, crate::PlatformWalletError::WalletNotFound(_)),
-        "{err:?}"
-    );
-    assert_eq!(
-        persister.stored_count(),
-        0,
-        "no viewing key may be stored once the removal returned"
-    );
+    let err = bind.await.unwrap_err();
+    std::assert_matches!(err, crate::PlatformWalletError::WalletNotFound(_));
+    assert_eq!(persister.stored_count(), 0);
     assert!(coordinator.registered_subwallets().await.is_empty());
 }
 
-/// The same for `shielded_add_account`, the other writer of a viewing-key
-/// row: admitted behind a removal, it stores nothing and adds no account.
 #[tokio::test]
 async fn should_store_no_viewing_key_for_an_account_added_behind_a_removal() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -844,40 +758,22 @@ async fn should_store_no_viewing_key_for_an_account_added_behind_a_removal() {
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
         .await
-        .expect("bind succeeds");
+        .unwrap();
     let stored_before = persister.stored_count();
 
     let teardown = wallet.generation().teardown_guard().await;
     let mut add = std::pin::pin!(wallet.shielded_add_account(&seed, 1));
-    assert!(
-        futures::poll!(add.as_mut()).is_pending(),
-        "the account add must wait for the removal under way"
-    );
+    assert!(futures::poll!(add.as_mut()).is_pending());
     finish_removal(&wallet, &coordinator, teardown).await;
 
     let err = add
         .await
         .expect_err("a removed wallet must not add accounts");
-    assert!(
-        matches!(err, crate::PlatformWalletError::WalletNotFound(_)),
-        "{err:?}"
-    );
-    assert_eq!(
-        persister.stored_count(),
-        stored_before,
-        "no viewing key may be stored once the removal returned"
-    );
+    std::assert_matches!(err, crate::PlatformWalletError::WalletNotFound(_));
+    assert_eq!(persister.stored_count(), stored_before);
     assert_eq!(wallet.shielded_account_indices().await, vec![0]);
 }
 
-/// A removal waits for a bind that already passed its attachment check, so
-/// the bind's viewing-key write lands before the removal returns and the
-/// host deletes the wallet's rows, never after.
-///
-/// Parks a bind inside the persister load, which follows the check and
-/// precedes the write, and asserts the removal cannot take the gate. The
-/// bind then finishes with the removal queued behind it, which it could
-/// not if anything in it took the gate a second time.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_hold_a_removal_until_a_bind_in_flight_returns() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -893,40 +789,23 @@ async fn should_hold_a_removal_until_a_bind_in_flight_returns() {
     persister.gated_load_entered().await;
 
     let mut removal = std::pin::pin!(wallet.generation().teardown_guard());
-    assert!(
-        futures::poll!(removal.as_mut()).is_pending(),
-        "the removal must wait for the bind in flight"
-    );
+    assert!(futures::poll!(removal.as_mut()).is_pending());
 
-    release.send(()).expect("release the parked load");
+    release.send(()).unwrap();
     binder
         .await
-        .expect("bind task")
+        .unwrap()
         .expect("a bind admitted before the removal completes");
     let stored = persister.stored_count();
-    assert!(
-        persister
-            .captured_viewing_keys()
-            .contains_key(&SubwalletId::new(wallet.wallet_id(), 0)),
-        "the bind stored its viewing key before the removal"
-    );
+    assert!(persister
+        .captured_viewing_keys()
+        .contains_key(&SubwalletId::new(wallet.wallet_id(), 0)));
 
     finish_removal(&wallet, &coordinator, removal.await).await;
-    assert_eq!(
-        persister.stored_count(),
-        stored,
-        "nothing is stored once the removal returned"
-    );
+    assert_eq!(persister.stored_count(), stored);
     assert!(coordinator.registered_subwallets().await.is_empty());
 }
 
-/// `shielded_add_account` is the other writer of a subwallet's
-/// viewing-key row, so it owes the same refusal as the bind paths. An
-/// account missing from the in-memory map can still have durable rows
-/// from an earlier session; overwriting its key would leave those notes
-/// and their watermark attributed to a key that did not produce them,
-/// and nothing downstream could detect it — the next seedless bind
-/// derives its keys FROM the row that was overwritten.
 #[tokio::test]
 async fn add_account_rejects_a_viewing_key_change_for_a_persisted_account() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -940,10 +819,10 @@ async fn add_account_rejects_a_viewing_key_change_for_a_persisted_account() {
     // would make this test pass for the wrong reason.
     let network = wallet.sdk().network;
     let views0 = crate::wallet::shielded::OrchardKeySet::from_seed(&seed, network, 0)
-        .expect("derive")
+        .unwrap()
         .viewing_keys();
     let foreign1 = crate::wallet::shielded::OrchardKeySet::from_seed(&[0x99u8; 64], network, 1)
-        .expect("derive")
+        .unwrap()
         .viewing_keys();
     let mut rows = BTreeMap::new();
     rows.insert(
@@ -970,28 +849,10 @@ async fn add_account_rejects_a_viewing_key_change_for_a_persisted_account() {
         format!("{err}").contains("differs"),
         "error must name the key conflict: {err}"
     );
-    assert_eq!(
-        wallet.shielded_account_indices().await,
-        vec![0],
-        "the conflicting account must not be installed on the handle"
-    );
-    assert_eq!(
-        persister.stored_count(),
-        persisted_before,
-        "the conflicting key must not be upserted over the persisted row"
-    );
+    assert_eq!(wallet.shielded_account_indices().await, vec![0]);
+    assert_eq!(persister.stored_count(), persisted_before);
 }
 
-/// A bind that waited for a Clear must not restore the host snapshot it
-/// then reads.
-///
-/// The host wipes its own rows only once the Clear returns, so a bind
-/// admitted right behind the Clear can still read the pre-Clear notes and
-/// watermark. Restoring them resurrects history the user deleted and
-/// re-arms a watermark that reports caught-up, so the cold rebuild from
-/// index 0 that Clear promises never runs. The bind samples the clear
-/// generation before it waits, so its install sees the Clear and restores
-/// nothing.
 #[tokio::test]
 async fn should_not_restore_a_snapshot_for_a_bind_admitted_behind_a_clear() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1029,25 +890,13 @@ async fn should_not_restore_a_snapshot_for_a_bind_admitted_behind_a_clear() {
         wallet.bind_shielded(&[0x42u8; 64], &[0], &coordinator),
         async move { drop(install) },
     );
-    cleared.expect("clear succeeds");
-    bound.expect("bind succeeds");
-    assert!(
-        persister.load_calls() > 0,
-        "the bind read the host snapshot"
-    );
+    cleared.unwrap();
+    bound.unwrap();
+    assert!(persister.load_calls() > 0);
 
     let store = coordinator.store().read().await;
-    assert!(
-        store.get_all_notes(id).unwrap().is_empty(),
-        "a snapshot read behind the Clear must not be restored after it: those notes \
-         are exactly what the user asked to delete"
-    );
-    assert_eq!(
-        store.last_synced_note_index(id).unwrap(),
-        0,
-        "the pre-Clear watermark must not come back; it would report caught-up and \
-         suppress the cold rebuild from index 0"
-    );
+    assert!(store.get_all_notes(id).unwrap().is_empty());
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 0);
 }
 
 /// Park `operation` inside its host load, and require a Clear requested
@@ -1073,30 +922,19 @@ where
     let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
         std::task::Poll::Ready(refused) => refused,
         std::task::Poll::Pending => {
-            release.send(()).expect("release the parked load");
+            release.send(()).unwrap();
             panic!("the Clear waited for the operation in flight");
         }
     };
-    assert!(
-        matches!(
-            refused,
-            Err(crate::PlatformWalletError::ShieldedOperationInProgress)
-        ),
-        "{refused:?}"
+    std::assert_matches!(
+        refused,
+        Err(crate::PlatformWalletError::ShieldedOperationInProgress)
     );
-    assert_eq!(
-        coordinator.clear_generation(),
-        generation,
-        "a refused Clear invalidates no snapshot"
-    );
-    assert_eq!(
-        coordinator.registered_subwallets().await,
-        registered,
-        "a refused Clear drops no registration"
-    );
+    assert_eq!(coordinator.clear_generation(), generation);
+    assert_eq!(coordinator.registered_subwallets().await, registered);
 
-    release.send(()).expect("release the parked load");
-    let outcome = operation.await.expect("operation task");
+    release.send(()).unwrap();
+    let outcome = operation.await.unwrap();
     coordinator
         .clear()
         .await
@@ -1104,12 +942,6 @@ where
     outcome
 }
 
-/// A Clear is refused while a bind is in flight. The host wipes its own
-/// rows once a Clear returns, so a Clear that completed while a bind sat
-/// between its host load and its host store would have the bind write its
-/// viewing keys after that wipe: rows for shielded state the user cleared.
-/// The refusal leaves the Clear to a retry after the bind's write, and so
-/// the wipe after it too, without the Clear waiting on the bind.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_refuse_a_clear_while_a_bind_is_in_flight() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1127,20 +959,11 @@ async fn should_refuse_a_clear_while_a_bind_is_in_flight() {
     };
     assert_clear_refused_while_in_flight(&persister, &coordinator, bind)
         .await
-        .expect("bind succeeds");
-    assert!(
-        !persister.captured_viewing_keys().is_empty(),
-        "the bind stored its viewing key, and did so before the Clear ran"
-    );
-    assert!(
-        coordinator.registered_subwallets().await.is_empty(),
-        "the Clear ran after the bind and dropped its registration"
-    );
+        .unwrap();
+    assert!(!persister.captured_viewing_keys().is_empty());
+    assert!(coordinator.registered_subwallets().await.is_empty());
 }
 
-/// The seedless bind refuses a Clear the same way: it restores the notes
-/// and watermark of the snapshot it loaded, so a Clear must not complete
-/// while it sits in that load.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_refuse_a_clear_while_a_persisted_bind_is_in_flight() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1149,7 +972,7 @@ async fn should_refuse_a_clear_while_a_persisted_bind_is_in_flight() {
     wallet
         .bind_shielded(&[0x42u8; 64], &[0], &coordinator)
         .await
-        .expect("seed bind succeeds");
+        .unwrap();
     persister.serve_viewing_keys(persister.captured_viewing_keys());
 
     let bind = {
@@ -1163,17 +986,11 @@ async fn should_refuse_a_clear_while_a_persisted_bind_is_in_flight() {
     };
     let found = assert_clear_refused_while_in_flight(&persister, &coordinator, bind)
         .await
-        .expect("persisted bind succeeds");
-    assert!(found, "the bind found its persisted key");
-    assert!(
-        coordinator.registered_subwallets().await.is_empty(),
-        "the Clear ran after the bind and dropped its registration"
-    );
+        .unwrap();
+    assert!(found);
+    assert!(coordinator.registered_subwallets().await.is_empty());
 }
 
-/// `shielded_add_account` writes a viewing key to the host too, so a Clear
-/// is refused while one is in flight as it is for a bind. It is given no
-/// coordinator: it takes the admission of the one the keys were installed on.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_refuse_a_clear_while_an_account_add_is_in_flight() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1183,7 +1000,7 @@ async fn should_refuse_a_clear_while_an_account_add_is_in_flight() {
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
         .await
-        .expect("seed bind succeeds");
+        .unwrap();
 
     let add = {
         let wallet = wallet.clone();
@@ -1191,19 +1008,12 @@ async fn should_refuse_a_clear_while_an_account_add_is_in_flight() {
     };
     assert_clear_refused_while_in_flight(&persister, &coordinator, add)
         .await
-        .expect("the account is added");
-    assert!(
-        persister
-            .captured_viewing_keys()
-            .contains_key(&SubwalletId::new(wallet.wallet_id(), 1)),
-        "the add stored its viewing key, and did so before the Clear ran"
-    );
+        .unwrap();
+    assert!(persister
+        .captured_viewing_keys()
+        .contains_key(&SubwalletId::new(wallet.wallet_id(), 1)));
 }
 
-/// A Clear drops the wallet's registration, and the host wipes its rows once
-/// the Clear returns. An account added after it would write a viewing key
-/// into the wiped state for a wallet the coordinator no longer knows, so it
-/// is refused until the wallet is bound again.
 #[tokio::test]
 async fn should_refuse_an_account_add_after_a_clear_until_the_wallet_is_bound_again() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1213,26 +1023,19 @@ async fn should_refuse_an_account_add_after_a_clear_until_the_wallet_is_bound_ag
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
         .await
-        .expect("seed bind succeeds");
+        .unwrap();
     let stored = persister.stored_count();
 
-    coordinator.clear().await.expect("clear succeeds");
+    coordinator.clear().await.unwrap();
     let refused = wallet.shielded_add_account(&seed, 1).await;
-    assert!(
-        matches!(refused, Err(crate::PlatformWalletError::ShieldedNotBound)),
-        "{refused:?}"
-    );
-    assert_eq!(
-        persister.stored_count(),
-        stored,
-        "nothing stored after the Clear"
-    );
+    std::assert_matches!(refused, Err(crate::PlatformWalletError::ShieldedNotBound));
+    assert_eq!(persister.stored_count(), stored);
     assert_eq!(wallet.shielded_account_indices().await, vec![0]);
 
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
         .await
-        .expect("bound again");
+        .unwrap();
     wallet
         .shielded_add_account(&seed, 1)
         .await
@@ -1240,10 +1043,6 @@ async fn should_refuse_an_account_add_after_a_clear_until_the_wallet_is_bound_ag
     assert_eq!(wallet.shielded_account_indices().await, vec![0, 1]);
 }
 
-/// A Clear drops the wallet's registration while the handle keeps its keys,
-/// so a token pool spend from the same seed and account would still derive
-/// its keys. The public entry points refuse it as not bound, before any
-/// network read, note selection or proving.
 #[tokio::test]
 async fn should_refuse_token_pool_spends_after_a_clear_until_the_wallet_is_bound_again() {
     use dpp::prelude::Identifier;
@@ -1263,13 +1062,13 @@ async fn should_refuse_token_pool_spends_after_a_clear_until_the_wallet_is_bound
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
         .await
-        .expect("seed bind succeeds");
-    coordinator.clear().await.expect("clear succeeds");
+        .unwrap();
+    coordinator.clear().await.unwrap();
 
     let contract = Identifier::from([0x66; 32]);
     let recipient = dpp::address_funds::OrchardAddress::from(
         OrchardKeySet::from_seed(&[0x43; 64], wallet.network(), 0)
-            .expect("recipient keys")
+            .unwrap()
             .default_address,
     );
     let transfer = wallet
@@ -1284,10 +1083,7 @@ async fn should_refuse_token_pool_spends_after_a_clear_until_the_wallet_is_bound
             PanicProver,
         )
         .await;
-    assert!(
-        matches!(transfer, Err(crate::PlatformWalletError::ShieldedNotBound)),
-        "{transfer:?}"
-    );
+    std::assert_matches!(transfer, Err(crate::PlatformWalletError::ShieldedNotBound));
     let unshield = wallet
         .shielded_token_unshield(
             &coordinator,
@@ -1300,14 +1096,9 @@ async fn should_refuse_token_pool_spends_after_a_clear_until_the_wallet_is_bound
             PanicProver,
         )
         .await;
-    assert!(
-        matches!(unshield, Err(crate::PlatformWalletError::ShieldedNotBound)),
-        "{unshield:?}"
-    );
+    std::assert_matches!(unshield, Err(crate::PlatformWalletError::ShieldedNotBound));
 }
 
-/// An account add that waited for a Clear is refused the same way: by the
-/// time it is admitted the Clear has dropped the registration.
 #[tokio::test]
 async fn should_refuse_an_account_add_admitted_behind_a_clear() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1317,7 +1108,7 @@ async fn should_refuse_an_account_add_admitted_behind_a_clear() {
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
         .await
-        .expect("seed bind succeeds");
+        .unwrap();
     let stored = persister.stored_count();
 
     // An install transaction is open, so the Clear is admitted and parks
@@ -1329,22 +1120,11 @@ async fn should_refuse_an_account_add_admitted_behind_a_clear() {
         wallet.shielded_add_account(&seed, 1),
         async move { drop(install) },
     );
-    cleared.expect("clear succeeds");
-    assert!(
-        matches!(added, Err(crate::PlatformWalletError::ShieldedNotBound)),
-        "{added:?}"
-    );
-    assert_eq!(
-        persister.stored_count(),
-        stored,
-        "nothing stored behind the Clear"
-    );
+    cleared.unwrap();
+    std::assert_matches!(added, Err(crate::PlatformWalletError::ShieldedNotBound));
+    assert_eq!(persister.stored_count(), stored);
 }
 
-/// A wallet has one coordinator, which holds its registration, its
-/// persister and its durable records of unresolved spends. Both bind routes
-/// refuse a second coordinator while the first exists, before anything is
-/// read, stored or registered, and leave the first as it was.
 #[tokio::test]
 async fn should_refuse_a_bind_on_a_second_coordinator_while_the_first_exists() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1353,25 +1133,16 @@ async fn should_refuse_a_bind_on_a_second_coordinator_while_the_first_exists() {
     let second = coordinator_at(&temp_dir("bind_second_coordinator"));
     let seed = [0x42u8; 64];
     let account = SubwalletId::new(wallet.wallet_id(), 0);
-    wallet
-        .bind_shielded(&seed, &[0], &first)
-        .await
-        .expect("bound on the first coordinator");
+    wallet.bind_shielded(&seed, &[0], &first).await.unwrap();
     let stored = persister.stored_count();
     let loads = persister.load_calls();
 
     let seeded = wallet.bind_shielded(&seed, &[0], &second).await;
-    assert!(
-        matches!(seeded, Err(crate::PlatformWalletError::InvalidParameter(_))),
-        "{seeded:?}"
-    );
+    std::assert_matches!(seeded, Err(crate::PlatformWalletError::InvalidParameter(_)));
     let seedless = wallet.bind_shielded_from_persisted(&[0], &second).await;
-    assert!(
-        matches!(
-            seedless,
-            Err(crate::PlatformWalletError::InvalidParameter(_))
-        ),
-        "{seedless:?}"
+    std::assert_matches!(
+        seedless,
+        Err(crate::PlatformWalletError::InvalidParameter(_))
     );
     assert!(second.registered_subwallets().await.is_empty());
     assert!(first.registered_subwallets().await.contains(&account));
@@ -1385,11 +1156,6 @@ async fn should_refuse_a_bind_on_a_second_coordinator_while_the_first_exists() {
         .expect("bound again on the first coordinator");
 }
 
-/// A bind dropped after it registered the wallet on a coordinator, while it
-/// waited for the key slot, leaves that registration behind. The wallet
-/// records the coordinator before that wait, so it still refuses another
-/// coordinator: the first one would otherwise go on scanning and persisting
-/// for a wallet that moved.
 #[tokio::test]
 async fn should_refuse_a_second_coordinator_after_a_bind_dropped_once_it_registered() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1402,27 +1168,18 @@ async fn should_refuse_a_second_coordinator_after_a_bind_dropped_once_it_registe
     // slot's write lock: the last wait of its install, after registration.
     let reader = wallet.shielded().keys.read().await;
     let mut bind = Box::pin(wallet.bind_shielded(&seed, &[0], &first));
-    assert!(
-        futures::poll!(bind.as_mut()).is_pending(),
-        "the bind waits for the key slot"
-    );
+    assert!(futures::poll!(bind.as_mut()).is_pending());
     drop(bind);
     drop(reader);
-    assert!(
-        first
-            .registered_subwallets()
-            .await
-            .contains(&SubwalletId::new(wallet.wallet_id(), 0)),
-        "the dropped bind had registered the wallet"
-    );
+    assert!(first
+        .registered_subwallets()
+        .await
+        .contains(&SubwalletId::new(wallet.wallet_id(), 0)));
 
     let refused = wallet.bind_shielded(&seed, &[0], &second).await;
-    assert!(
-        matches!(
-            refused,
-            Err(crate::PlatformWalletError::InvalidParameter(_))
-        ),
-        "{refused:?}"
+    std::assert_matches!(
+        refused,
+        Err(crate::PlatformWalletError::InvalidParameter(_))
     );
     assert!(second.registered_subwallets().await.is_empty());
     wallet
@@ -1431,25 +1188,6 @@ async fn should_refuse_a_second_coordinator_after_a_bind_dropped_once_it_registe
         .expect("the bind completes on the first coordinator");
 }
 
-/// Two binds of one wallet must not interleave: neither may publish its
-/// registration while the other's transaction is open. That is what
-/// keeps the handle's key slot and the coordinator's registration from
-/// committing in opposite orders — which would leave sync
-/// trial-decrypting under one bind's keys while addresses, balances and
-/// spends use the other's. (This test drives both binds from one seed,
-/// so it pins the account-set half of that agreement; the key bytes are
-/// identical by construction.)
-///
-/// The first bind is parked mid-transaction by holding the store lock its
-/// restore needs, then a second bind is started.
-///
-/// The paused clock is load-bearing. `sleep` on a paused runtime only
-/// fires once nothing else is runnable, so the assertion below reads
-/// "the runtime had no work left and bind B still had not registered".
-/// With a real 200 ms sleep the same assertion passes whenever bind B is
-/// merely slow to be scheduled — it derives two Orchard keysets and
-/// round-trips the persister before it ever reaches the lock — which on
-/// a loaded CI box makes it silently green even with the lock removed.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn a_second_bind_cannot_commit_inside_another_binds_transaction() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1501,11 +1239,7 @@ async fn a_second_bind_cannot_commit_inside_another_binds_transaction() {
         }
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
-    assert_eq!(
-        coordinator.registered_subwallets().await.len(),
-        1,
-        "bind A must have registered and parked in its restore"
-    );
+    assert_eq!(coordinator.registered_subwallets().await.len(), 1);
 
     // Bind B adds an account, so its registration would not need the
     // store lock: only the transaction can hold it back.
@@ -1519,15 +1253,11 @@ async fn a_second_bind_cannot_commit_inside_another_binds_transaction() {
         })
     };
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-    assert_eq!(
-        coordinator.registered_subwallets().await.len(),
-        1,
-        "bind B must not publish its registration while bind A's transaction is open"
-    );
+    assert_eq!(coordinator.registered_subwallets().await.len(), 1);
 
     drop(store_guard);
-    bind_a.await.expect("bind A task").expect("bind A");
-    bind_b.await.expect("bind B task").expect("bind B");
+    bind_a.await.unwrap().unwrap();
+    bind_b.await.unwrap().unwrap();
 
     let registered: Vec<u32> = coordinator
         .registered_subwallets()
@@ -1535,26 +1265,10 @@ async fn a_second_bind_cannot_commit_inside_another_binds_transaction() {
         .into_iter()
         .map(|id| id.account_index)
         .collect();
-    assert_eq!(
-        registered,
-        wallet.shielded_account_indices().await,
-        "the coordinator's registration and the wallet's own keys must agree once \
-         both binds have run"
-    );
-    assert_eq!(registered, vec![0, 1], "the last bind to run wins");
+    assert_eq!(registered, wallet.shielded_account_indices().await);
+    assert_eq!(registered, vec![0, 1]);
 }
 
-/// `shielded_add_account` must not hold the key slot across its host
-/// persistence calls.
-///
-/// A host callback invoked under that write guard deadlocks against a
-/// concurrent bind: the bind holds the coordinator's lifecycle mutex and
-/// waits for this slot, while the callback re-enters the FFI and waits
-/// for that mutex. It also freezes every address and balance read for
-/// the duration of host I/O, which is unbounded.
-///
-/// Parks `add_account` inside the persister load and asserts a slot
-/// reader still completes.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn add_account_does_not_hold_the_key_slot_across_host_persistence() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1565,7 +1279,7 @@ async fn add_account_does_not_hold_the_key_slot_across_host_persistence() {
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
         .await
-        .expect("bind succeeds");
+        .unwrap();
 
     let release = persister.gate_next_load();
     let adder = {
@@ -1582,21 +1296,14 @@ async fn add_account_does_not_hold_the_key_slot_across_host_persistence() {
     .await;
     assert_eq!(
         read.expect("reading the key slot must not block on host persistence"),
-        vec![0],
-        "the account is not installed until its key is persisted"
+        vec![0]
     );
 
-    release.send(()).expect("release the parked load");
-    adder
-        .await
-        .expect("add task")
-        .expect("add_account succeeds");
+    release.send(()).unwrap();
+    adder.await.unwrap().unwrap();
     assert_eq!(wallet.shielded_account_indices().await, vec![0, 1]);
 }
 
-/// First-launch shape: no persisted rows → `Ok(false)`, no state
-/// change, so the caller knows to fall back to the seed path. Partial
-/// coverage (a requested account missing) behaves the same.
 #[tokio::test]
 async fn rebind_without_persisted_rows_reports_false_and_binds_nothing() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -1606,14 +1313,14 @@ async fn rebind_without_persisted_rows_reports_false_and_binds_nothing() {
     let rebound = wallet
         .bind_shielded_from_persisted(&[0], &coordinator)
         .await
-        .expect("load succeeds with no rows");
-    assert!(!rebound, "no persisted rows → caller falls back to seed");
+        .unwrap();
+    assert!(!rebound);
     assert!(!wallet.is_shielded_bound().await);
 
     // Partial coverage: stage account 0 only, request 0 and 1.
     let seed = [0x42u8; 64];
     let views0 = crate::wallet::shielded::OrchardKeySet::from_seed(&seed, Network::Testnet, 0)
-        .expect("derive")
+        .unwrap()
         .viewing_keys();
     let mut rows = BTreeMap::new();
     rows.insert(
@@ -1625,24 +1332,18 @@ async fn rebind_without_persisted_rows_reports_false_and_binds_nothing() {
     let rebound = wallet
         .bind_shielded_from_persisted(&[0, 1], &coordinator)
         .await
-        .expect("load succeeds");
-    assert!(
-        !rebound,
-        "any requested account without a persisted row → fall back to seed"
-    );
+        .unwrap();
+    assert!(!rebound);
     assert!(!wallet.is_shielded_bound().await);
 
     // A corrupt row is an error, not a silent fallback.
     let mut rows = BTreeMap::new();
     rows.insert(SubwalletId::new(wallet.wallet_id(), 0), vec![0u8; 5]);
     persister.serve_viewing_keys(rows);
-    assert!(
-        wallet
-            .bind_shielded_from_persisted(&[0], &coordinator)
-            .await
-            .is_err(),
-        "malformed persisted viewing key must surface as an error"
-    );
+    assert!(wallet
+        .bind_shielded_from_persisted(&[0], &coordinator)
+        .await
+        .is_err());
 }
 
 #[tokio::test]
@@ -1691,45 +1392,27 @@ async fn should_keep_wallet_and_coordinator_keys_when_guarded_registration_is_re
     );
 }
 
-/// `shielded_fresh_address` / `is_own_shielded_address` report "not
-/// bound" before a bind and answer over the bound account's keys after:
-/// a fresh address is 43 bytes, differs from the default, and is own;
-/// another seed's address is not.
 #[tokio::test]
 async fn fresh_address_and_own_check_follow_the_bound_account() {
     let wallet = platform_wallet_with(Arc::new(CapturingPersistence::default())).await;
 
-    assert_eq!(
-        wallet
-            .shielded_fresh_address(0)
-            .await
-            .expect("no CSPRNG failure"),
-        None,
-        "unbound wallet has no fresh address"
-    );
+    assert_eq!(wallet.shielded_fresh_address(0).await.unwrap(), None);
     assert_eq!(wallet.is_own_shielded_address(0, &[0u8; 43]).await, None);
 
     let coordinator = coordinator_at(&temp_dir("fresh_address"));
     wallet
         .bind_shielded(&[0x42u8; 64], &[0], &coordinator)
         .await
-        .expect("seed bind succeeds");
+        .unwrap();
 
-    let default = wallet.shielded_default_address(0).await.expect("bound");
+    let default = wallet.shielded_default_address(0).await.unwrap();
     let fresh = wallet
         .shielded_fresh_address(0)
         .await
-        .expect("no CSPRNG failure")
+        .unwrap()
         .expect("bound account has a fresh address");
-    assert_ne!(fresh, default, "fresh address is not the default");
-    assert_eq!(
-        wallet
-            .shielded_fresh_address(1)
-            .await
-            .expect("no CSPRNG failure"),
-        None,
-        "unbound account has no fresh address"
-    );
+    assert_ne!(fresh, default);
+    assert_eq!(wallet.shielded_fresh_address(1).await.unwrap(), None);
 
     assert_eq!(wallet.is_own_shielded_address(0, &fresh).await, Some(true));
     assert_eq!(
@@ -1737,7 +1420,7 @@ async fn fresh_address_and_own_check_follow_the_bound_account() {
         Some(true)
     );
     let foreign = OrchardKeySet::from_seed(&[0x24u8; 64], Network::Testnet, 0)
-        .expect("derivation succeeds")
+        .unwrap()
         .default_address
         .to_raw_address_bytes();
     assert_eq!(
@@ -1784,11 +1467,6 @@ pub(super) fn seed_master_key(
     )])
 }
 
-/// Cold reload of a host that cannot store "index unknown": a wallet-attached
-/// identity whose index was lost comes back at placeholder slot 0 while
-/// identity 0's tip account (and its funds) is retained and bound. Tip
-/// preparation must refuse it instead of handing out identity 0's address,
-/// and must accept it once rediscovery proves its real index.
 #[tokio::test]
 async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified() {
     use crate::shielded_identity_account_index;
@@ -1811,10 +1489,7 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
         Arc::clone(&wallet_manager),
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
     ));
-    let sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
-        .build()
-        .unwrap();
+    let sdk = mock_testnet();
     let persister = Arc::new(CapturingPersistence::default());
     let wallet = PlatformWallet::new(
         Arc::new(sdk),
@@ -1862,10 +1537,7 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
     let refused = wallet
         .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
         .await;
-    assert!(
-        matches!(refused, Err(crate::PlatformWalletError::InvalidIdentityData(ref msg)) if msg.contains("not verified")),
-        "{refused:?}"
-    );
+    std::assert_matches!(refused, Err(crate::PlatformWalletError::InvalidIdentityData(ref msg)) if msg.contains("not verified"));
 
     // Rediscovery proves index 5, and the identity is stored at that slot.
     {
@@ -1897,8 +1569,6 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
     );
 }
 
-/// A profile is not a recovery record. Identity discovery alone must restore
-/// the reserved account, even when the owner removed the tip address entirely.
 #[tokio::test]
 async fn should_restore_tip_account_from_identity_discovery_and_register_for_sync() {
     use crate::shielded_identity_account_index;
@@ -1926,10 +1596,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             Arc::clone(&wallet_manager),
             Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
         ));
-        let sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap();
+        let sdk = mock_testnet();
         let wallet = PlatformWallet::new(
             Arc::new(sdk),
             wallet_id,
@@ -2002,12 +1669,12 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             .prepare_shielded_identity_address(&[0x11; 64], &id, &coordinator)
             .await
             .is_err());
-        assert!(matches!(
+        std::assert_matches!(
             wallet
                 .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
                 .await,
             Err(crate::PlatformWalletError::ShieldedNotBound)
-        ));
+        );
         assert!(!wallet.is_shielded_bound().await);
         assert!(persister.captured_viewing_keys().is_empty());
         assert!(coordinator.registered_subwallets().await.is_empty());
@@ -2029,12 +1696,12 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
         persister
             .fail_flush
             .store(true, std::sync::atomic::Ordering::SeqCst);
-        assert!(matches!(
+        std::assert_matches!(
             wallet
                 .prepare_shielded_identity_address(&seed[..], &id, &coordinator)
                 .await,
             Err(crate::PlatformWalletError::PersisterFlush(_))
-        ));
+        );
         assert_eq!(
             *persister.durability_events.lock().unwrap(),
             ["store", "flush"]
@@ -2112,12 +1779,6 @@ async fn should_rebind_retired_tip_accounts_without_profile_or_identity() {
         .contains(&SubwalletId::new(wallet.wallet_id(), account)));
 }
 
-/// A host rebind passes only ordinary accounts (FFI and host SDKs cap the
-/// request at 64 entries); Rust adds every persisted tip account itself. With
-/// more than 64 tip accounts on record, a `[0]` request must still bind them
-/// all, both seedlessly and from the seed, and the resulting
-/// `shielded_account_indices` snapshot exceeds the request cap, which is why
-/// hosts must not echo it back as a bind request.
 #[tokio::test]
 async fn should_bind_more_than_64_persisted_tip_accounts_from_an_ordinary_request() {
     let seed = [0x42; 64];
@@ -2281,20 +1942,12 @@ async fn race_tip_preparation<F, Fut>(
     // lock removed.
     let finished_early =
         tokio::time::timeout(std::time::Duration::from_millis(500), &mut writing).await;
-    assert!(
-        finished_early.is_err(),
-        "an account-set writer must wait for tip preparation's read-modify-write"
-    );
+    assert!(finished_early.is_err());
     resume.send(()).unwrap();
-    preparing.await.unwrap().expect("tip address prepared");
-    writing.await.unwrap().expect("account-set writer succeeds");
+    preparing.await.unwrap().unwrap();
+    writing.await.unwrap().unwrap();
 }
 
-/// Tip preparation reads the bound account set and binds it plus the tip
-/// account. A bind of ordinary accounts landing between those two steps must
-/// not be undone by the stale snapshot: preparation is paused right after its
-/// snapshot while another task binds accounts 0 and 1, and account 1 must
-/// still be bound and registered once both finish.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn should_keep_an_ordinary_account_bound_during_tip_preparation() {
     use crate::shielded_identity_account_index;
@@ -2324,9 +1977,6 @@ async fn should_keep_an_ordinary_account_bound_during_tip_preparation() {
     }
 }
 
-/// `shielded_add_account` writes the same account set, so it must not land
-/// between preparation's snapshot and its bind either, or that bind replaces
-/// the key map without the added account.
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn should_keep_an_added_account_during_tip_preparation() {
     use crate::shielded_identity_account_index;
@@ -2346,9 +1996,6 @@ async fn should_keep_an_added_account_during_tip_preparation() {
     }
 }
 
-/// The identity account's keys are derived for the wallet's network, so a
-/// coordinator of another network is refused before anything is bound,
-/// stored or recorded as prepared.
 #[tokio::test]
 async fn should_refuse_tip_preparation_on_a_coordinator_of_another_network() {
     let (wallet, seed, id, _coordinator) = tip_race_fixture("tips_other_network").await;
@@ -2359,20 +2006,14 @@ async fn should_refuse_tip_preparation_on_a_coordinator_of_another_network() {
         .prepare_shielded_identity_address(&seed, &id, &mainnet)
         .await;
 
-    assert!(
-        matches!(
-            refused,
-            Err(crate::PlatformWalletError::InvalidParameter(_))
-        ),
-        "{refused:?}"
+    std::assert_matches!(
+        refused,
+        Err(crate::PlatformWalletError::InvalidParameter(_))
     );
     assert_eq!(wallet.shielded_account_indices().await, bound_before);
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 
-/// A bind derives its viewing keys for the wallet's network, so both bind
-/// routes refuse a coordinator of another network before anything is read,
-/// derived, stored or registered.
 #[tokio::test]
 async fn should_refuse_a_bind_on_a_coordinator_of_another_network() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -2380,17 +2021,11 @@ async fn should_refuse_a_bind_on_a_coordinator_of_another_network() {
     let mainnet = coordinator_for(&temp_dir("bind_other_network"), Network::Mainnet);
 
     let seeded = wallet.bind_shielded(&[0x42u8; 64], &[0], &mainnet).await;
-    assert!(
-        matches!(seeded, Err(crate::PlatformWalletError::InvalidParameter(_))),
-        "{seeded:?}"
-    );
+    std::assert_matches!(seeded, Err(crate::PlatformWalletError::InvalidParameter(_)));
     let seedless = wallet.bind_shielded_from_persisted(&[0], &mainnet).await;
-    assert!(
-        matches!(
-            seedless,
-            Err(crate::PlatformWalletError::InvalidParameter(_))
-        ),
-        "{seedless:?}"
+    std::assert_matches!(
+        seedless,
+        Err(crate::PlatformWalletError::InvalidParameter(_))
     );
 
     assert!(wallet.shielded_account_indices().await.is_empty());
@@ -2399,22 +2034,18 @@ async fn should_refuse_a_bind_on_a_coordinator_of_another_network() {
     assert_eq!(*persister.load_calls.lock().unwrap(), 0);
 }
 
-/// The coordinator scans through its own SDK, and `new` takes that SDK and
-/// the network label separately. A coordinator labelled with the wallet's
-/// network over an SDK of another one would scan the wrong chain, so the
-/// label alone does not admit a bind.
 #[tokio::test]
 async fn should_refuse_a_bind_on_a_coordinator_whose_sdk_is_of_another_network() {
     let persister = Arc::new(CapturingPersistence::default());
     let wallet = platform_wallet_with(Arc::clone(&persister)).await;
     let dir = temp_dir("bind_other_sdk_network");
-    std::fs::create_dir_all(&dir).expect("create temp dir");
+    std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("tree.sqlite");
-    let store = FileBackedShieldedStore::open_path(&db_path, 100).expect("open file store");
+    let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
     let mainnet_sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(Network::Mainnet)
         .build()
-        .expect("mock sdk");
+        .unwrap();
     let mislabelled = Arc::new(NetworkShieldedCoordinator::new(
         Arc::new(mainnet_sdk),
         wallet.network(),
@@ -2425,19 +2056,13 @@ async fn should_refuse_a_bind_on_a_coordinator_whose_sdk_is_of_another_network()
     let seeded = wallet
         .bind_shielded(&[0x42u8; 64], &[0], &mislabelled)
         .await;
-    assert!(
-        matches!(seeded, Err(crate::PlatformWalletError::InvalidParameter(_))),
-        "{seeded:?}"
-    );
+    std::assert_matches!(seeded, Err(crate::PlatformWalletError::InvalidParameter(_)));
     let seedless = wallet
         .bind_shielded_from_persisted(&[0], &mislabelled)
         .await;
-    assert!(
-        matches!(
-            seedless,
-            Err(crate::PlatformWalletError::InvalidParameter(_))
-        ),
-        "{seedless:?}"
+    std::assert_matches!(
+        seedless,
+        Err(crate::PlatformWalletError::InvalidParameter(_))
     );
 
     assert!(wallet.shielded_account_indices().await.is_empty());
@@ -2446,11 +2071,6 @@ async fn should_refuse_a_bind_on_a_coordinator_whose_sdk_is_of_another_network()
     assert_eq!(*persister.load_calls.lock().unwrap(), 0);
 }
 
-/// Account `0x40000000 + i` is the account of the identity at slot `i`. A
-/// caller's list holds ordinary accounts, so a number of that range in it is
-/// refused by both bind routes and by an account add, before anything is
-/// read, derived, stored or registered: bound by its number, the account
-/// would be an identity's account under another name.
 #[tokio::test]
 async fn should_refuse_an_identity_account_number_among_ordinary_accounts() {
     use crate::{shielded_identity_account_index, SHIELDED_IDENTITY_ACCOUNT_BASE};
@@ -2464,19 +2084,13 @@ async fn should_refuse_an_identity_account_number_among_ordinary_accounts() {
     let seeded = wallet
         .bind_shielded(&seed, &[0, reserved], &coordinator)
         .await;
-    assert!(
-        matches!(seeded, Err(crate::PlatformWalletError::InvalidParameter(_))),
-        "{seeded:?}"
-    );
+    std::assert_matches!(seeded, Err(crate::PlatformWalletError::InvalidParameter(_)));
     let seedless = wallet
         .bind_shielded_from_persisted(&[0, reserved + 7], &coordinator)
         .await;
-    assert!(
-        matches!(
-            seedless,
-            Err(crate::PlatformWalletError::InvalidParameter(_))
-        ),
-        "{seedless:?}"
+    std::assert_matches!(
+        seedless,
+        Err(crate::PlatformWalletError::InvalidParameter(_))
     );
     assert!(wallet.shielded_account_indices().await.is_empty());
     assert!(coordinator.registered_subwallets().await.is_empty());
@@ -2486,13 +2100,10 @@ async fn should_refuse_an_identity_account_number_among_ordinary_accounts() {
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
         .await
-        .expect("an ordinary account binds");
+        .unwrap();
     let stored = persister.stored_count();
     let added = wallet.shielded_add_account(&seed, reserved + 1).await;
-    assert!(
-        matches!(added, Err(crate::PlatformWalletError::InvalidParameter(_))),
-        "{added:?}"
-    );
+    std::assert_matches!(added, Err(crate::PlatformWalletError::InvalidParameter(_)));
     assert_eq!(persister.stored_count(), stored);
     assert_eq!(wallet.shielded_account_indices().await, vec![0]);
     // The last number below the range is an ordinary account.
@@ -2502,9 +2113,6 @@ async fn should_refuse_an_identity_account_number_among_ordinary_accounts() {
         .expect("the last ordinary account is added");
 }
 
-/// The seed proof accepts only the identity's ECDSA MASTER authentication
-/// key. The derived key's hash on a hash-only key, or the derived key itself
-/// below MASTER, says nothing about the index the identity was created at.
 #[tokio::test]
 async fn should_refuse_tip_preparation_when_the_derived_key_is_not_the_master_key() {
     use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
@@ -2554,18 +2162,12 @@ async fn should_refuse_tip_preparation_when_the_derived_key_is_not_the_master_ke
         let refused = wallet
             .prepare_shielded_identity_address(&seed, &id, &coordinator)
             .await;
-        assert!(
-            matches!(refused, Err(crate::PlatformWalletError::InvalidIdentityData(ref msg)) if msg.contains("not verified")),
-            "index {index}: {refused:?}"
-        );
+        std::assert_matches!(refused, Err(crate::PlatformWalletError::InvalidIdentityData(ref msg)) if msg.contains("not verified"),
+            "index {index}: {refused:?}");
         assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
     }
 }
 
-/// A Clear that is admitted while a preparation waits for admission wins. The
-/// host wipes its own rows only after that Clear returns, so a preparation
-/// admitted right behind it would bind from the rows the Clear removed: it is
-/// refused and nothing is prepared.
 #[tokio::test]
 async fn should_refuse_a_tip_preparation_admitted_behind_a_clear() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tips_behind_clear").await;
@@ -2580,17 +2182,11 @@ async fn should_refuse_a_tip_preparation_admitted_behind_a_clear() {
     );
 
     cleared.unwrap();
-    assert!(
-        matches!(prepared, Err(crate::PlatformWalletError::ShieldedNotBound)),
-        "{prepared:?}"
-    );
+    std::assert_matches!(prepared, Err(crate::PlatformWalletError::ShieldedNotBound));
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
     assert!(coordinator.registered_subwallets().await.is_empty());
 }
 
-/// A Clear drops the coordinator's state for the account, so the preparation no
-/// longer stands, and a rebind of the ordinary accounts does not bring it back: the
-/// identity's account is proved and prepared again.
 #[tokio::test]
 async fn should_require_fresh_tip_preparation_after_clear_even_after_rebind() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tips_clear").await;
@@ -2601,7 +2197,7 @@ async fn should_require_fresh_tip_preparation_after_clear_even_after_rebind() {
     let account = wallet
         .prepared_shielded_identity_account(&id)
         .await
-        .expect("the preparation stands");
+        .unwrap();
     assert_eq!(
         wallet.shielded_default_address(account).await,
         Some(address)
@@ -2790,12 +2386,6 @@ async fn should_refuse_a_prepared_address_once_its_preparation_no_longer_stands(
         .unwrap();
 }
 
-/// A Clear ends an identity's preparation. One that ran between a profile
-/// write's publication check and its submission would let the write publish
-/// an address whose preparation no longer stands, so the Clear is refused
-/// while the write is in flight: the write is paused right after its check,
-/// a Clear requested then is refused with the preparation standing, and one
-/// requested after the write returned goes through.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_refuse_a_clear_while_a_profile_write_publishes_a_prepared_address() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("profile_write_clear").await;
@@ -2828,28 +2418,22 @@ async fn should_refuse_a_clear_while_a_profile_write_publishes_a_prepared_addres
     let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
         std::task::Poll::Ready(refused) => refused,
         std::task::Poll::Pending => {
-            resume.send(()).expect("release the parked write");
+            resume.send(()).unwrap();
             panic!("the Clear waited for the profile write in flight");
         }
     };
-    assert!(
-        matches!(
-            refused,
-            Err(crate::PlatformWalletError::ShieldedOperationInProgress)
-        ),
-        "{refused:?}"
+    std::assert_matches!(
+        refused,
+        Err(crate::PlatformWalletError::ShieldedOperationInProgress)
     );
-    assert!(
-        wallet
-            .prepared_shielded_identity_account(&id)
-            .await
-            .is_some(),
-        "a refused Clear leaves the preparation standing"
-    );
-    resume.send(()).expect("release the parked write");
+    assert!(wallet
+        .prepared_shielded_identity_account(&id)
+        .await
+        .is_some());
+    resume.send(()).unwrap();
     // The mock SDK holds no DashPay contract, so the write itself fails
     // after the check; only its ordering against the Clear is under test.
-    let written = writing.await.expect("write task");
+    let written = writing.await.unwrap();
     assert!(
         !matches!(
             written,
@@ -2865,13 +2449,6 @@ async fn should_refuse_a_clear_while_a_profile_write_publishes_a_prepared_addres
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 
-/// A profile write chooses the coordinator admission to hold from the
-/// preparation recorded as it starts. A first preparation that lands after
-/// that choice is on a coordinator the write does not hold, so a Clear of
-/// it would not be refused by the write. The write is paused right after
-/// its choice while the identity is prepared, and must then refuse to publish
-/// the prepared address; written again, it holds the admission and a Clear
-/// is refused while it runs.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_address() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("profile_write_first_prep").await;
@@ -2902,7 +2479,7 @@ async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_a
 
     let (reached, resume) = super::tips::test_hooks::pause_before_publication_check(&wallet);
     let writing = tokio::spawn(write(wallet.clone()));
-    reached.await.expect("the write chose its admission");
+    reached.await.unwrap();
     assert_eq!(
         wallet
             .prepare_shielded_identity_address(&seed, &id, &coordinator)
@@ -2910,16 +2487,12 @@ async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_a
             .unwrap(),
         address
     );
-    resume.send(()).expect("release the parked write");
-    let raced = writing.await.expect("write task");
-    assert!(
-        matches!(
+    resume.send(()).unwrap();
+    let raced = writing.await.unwrap();
+    std::assert_matches!(
             raced,
             Err(crate::PlatformWalletError::InvalidIdentityData(ref message))
-                if message.contains("was prepared while this profile write was starting")
-        ),
-        "{raced:?}"
-    );
+                if message.contains("was prepared while this profile write was starting"));
 
     // Written again, the write holds the coordinator the address was
     // prepared on, and a Clear is refused while it runs.
@@ -2931,19 +2504,16 @@ async fn should_refuse_a_profile_write_that_raced_the_first_preparation_of_its_a
     let refused = match futures::poll!(std::pin::pin!(coordinator.clear())) {
         std::task::Poll::Ready(refused) => refused,
         std::task::Poll::Pending => {
-            resume.send(()).expect("release the parked write");
+            resume.send(()).unwrap();
             panic!("the Clear waited for the profile write in flight");
         }
     };
-    assert!(
-        matches!(
-            refused,
-            Err(crate::PlatformWalletError::ShieldedOperationInProgress)
-        ),
-        "{refused:?}"
+    std::assert_matches!(
+        refused,
+        Err(crate::PlatformWalletError::ShieldedOperationInProgress)
     );
-    resume.send(()).expect("release the parked write");
-    writing.await.expect("write task").unwrap_err();
+    resume.send(()).unwrap();
+    writing.await.unwrap().unwrap_err();
     coordinator
         .clear()
         .await
@@ -2977,14 +2547,10 @@ async fn should_refuse_a_profile_write_that_publishes_an_ordinary_account_addres
             )
             .await
             .unwrap_err();
-        assert!(
-            matches!(
+        std::assert_matches!(
                 error,
                 crate::PlatformWalletError::InvalidIdentityData(ref message)
-                    if message.contains("ordinary shielded accounts")
-            ),
-            "{error:?}"
-        );
+                    if message.contains("ordinary shielded accounts"));
     }
 }
 
@@ -3014,10 +2580,6 @@ async fn move_identity_to_slot_three(
         .unwrap();
 }
 
-/// The preparation proves the identity's slot, releases the wallet-manager
-/// lock, and binds the account that slot selects. An identity moved to
-/// another slot in between has another account, so the preparation must
-/// neither hand out nor record the address of the one it bound.
 #[tokio::test]
 async fn should_refuse_a_tip_preparation_whose_identity_moved_while_it_bound() {
     use crate::shielded_identity_account_index;
@@ -3037,10 +2599,7 @@ async fn should_refuse_a_tip_preparation_whose_identity_moved_while_it_bound() {
     resume.send(()).unwrap();
 
     let refused = preparing.await.unwrap();
-    assert!(
-        matches!(refused, Err(crate::PlatformWalletError::InvalidIdentityData(ref msg)) if msg.contains("moved to another slot")),
-        "{refused:?}"
-    );
+    std::assert_matches!(refused, Err(crate::PlatformWalletError::InvalidIdentityData(ref msg)) if msg.contains("moved to another slot"));
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 
     // Prepared again, the identity gets the account of the slot it holds.
@@ -3059,10 +2618,6 @@ async fn should_refuse_a_tip_preparation_whose_identity_moved_while_it_bound() {
     );
 }
 
-/// A preparation stands for the slot the identity held when it was made.
-/// Moved to another slot, the identity has another account, and the old
-/// one must not be reported as prepared for it; nor for an identity the
-/// wallet no longer holds.
 #[tokio::test]
 async fn should_not_report_a_prepared_account_for_an_identity_that_left_its_slot() {
     use crate::shielded_identity_account_index;
@@ -3091,8 +2646,6 @@ async fn should_not_report_a_prepared_account_for_an_identity_that_left_its_slot
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 
-/// A removed wallet is no longer registered or persisted, so a handle that
-/// outlives the removal must not report an account as prepared.
 #[tokio::test]
 async fn should_drop_prepared_accounts_when_the_wallet_is_removed() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tips_wallet_removed").await;
@@ -3110,10 +2663,6 @@ async fn should_drop_prepared_accounts_when_the_wallet_is_removed() {
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 
-/// A Clear drops the wallet's registration but not the keys its handle
-/// holds. A preparation made from those keys would bind the wallet again on
-/// its own, and restore whatever rows the host has not wiped yet, so it is
-/// refused until the wallet is bound again.
 #[tokio::test]
 async fn should_refuse_a_tip_preparation_after_a_clear_until_the_wallet_is_bound_again() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tips_after_clear").await;
@@ -3122,15 +2671,9 @@ async fn should_refuse_a_tip_preparation_after_a_clear_until_the_wallet_is_bound
     let refused = wallet
         .prepare_shielded_identity_address(&seed, &id, &coordinator)
         .await;
-    assert!(
-        matches!(refused, Err(crate::PlatformWalletError::ShieldedNotBound)),
-        "{refused:?}"
-    );
+    std::assert_matches!(refused, Err(crate::PlatformWalletError::ShieldedNotBound));
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
-    assert!(
-        coordinator.registered_subwallets().await.is_empty(),
-        "the refused preparation registered nothing"
-    );
+    assert!(coordinator.registered_subwallets().await.is_empty());
 
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
@@ -3171,11 +2714,6 @@ async fn add_identity_back_at_slot_two(
         .unwrap();
 }
 
-/// A preparation is recorded by identity id, and an identity removed and
-/// added back is another record under that id, in the same slot or not. It
-/// is prepared only while it carries the key the seed proved, which is what
-/// the proof would find for it: a record with other keys in the same slot
-/// was never proved.
 #[tokio::test]
 async fn should_not_report_a_prepared_account_for_an_identity_added_back_without_the_proved_key() {
     use crate::shielded_identity_account_index;
@@ -3203,9 +2741,6 @@ async fn should_not_report_a_prepared_account_for_an_identity_added_back_without
     );
 }
 
-/// A failed host load in an account add is a persister load failure, as in
-/// the two bind routes, so a host tells a transient failure from a fatal one
-/// without reading the message.
 #[tokio::test]
 async fn should_report_a_failed_load_in_an_account_add_as_a_persister_load_failure() {
     let persister = Arc::new(CapturingPersistence::default());
@@ -3215,20 +2750,14 @@ async fn should_report_a_failed_load_in_an_account_add_as_a_persister_load_failu
     wallet
         .bind_shielded(&seed, &[0], &coordinator)
         .await
-        .expect("seed bind succeeds");
+        .unwrap();
 
     *persister.fail_next_load.lock().unwrap() = true;
     let failed = wallet.shielded_add_account(&seed, 1).await;
-    assert!(
-        matches!(failed, Err(crate::PlatformWalletError::PersisterLoad(_))),
-        "{failed:?}"
-    );
+    std::assert_matches!(failed, Err(crate::PlatformWalletError::PersisterLoad(_)));
     assert_eq!(wallet.shielded_account_indices().await, vec![0]);
 }
 
-/// A host passes the ordinary accounts back to a bind, which refuses an
-/// identity account, so the read leaves out the identity account the wallet
-/// also holds and reports the rest in ascending order.
 #[tokio::test]
 async fn should_report_only_the_ordinary_accounts_of_a_bound_wallet() {
     use crate::shielded_identity_account_index;
@@ -3242,17 +2771,11 @@ async fn should_report_only_the_ordinary_accounts_of_a_bound_wallet() {
         .await
         .unwrap();
     let tip = shielded_identity_account_index(2).unwrap();
-    assert!(
-        wallet.shielded_account_indices().await.contains(&tip),
-        "the identity account is held, so leaving it out is what is tested"
-    );
+    assert!(wallet.shielded_account_indices().await.contains(&tip));
 
     assert_eq!(wallet.shielded_ordinary_account_indices().await, vec![1, 2]);
 }
 
-/// A Clear drops the registration, not the keys the handle holds, so the
-/// ordinary accounts read after it are the ones bound before, and binding
-/// exactly them registers every subwallet again rather than the defaults.
 #[tokio::test]
 async fn should_keep_the_ordinary_accounts_after_a_clear_and_register_them_again() {
     let wallet = platform_wallet_with(Arc::new(CapturingPersistence::default())).await;
@@ -3260,9 +2783,9 @@ async fn should_keep_the_ordinary_accounts_after_a_clear_and_register_them_again
     wallet
         .bind_shielded(&BIND_SEED, &[1, 2], &coordinator)
         .await
-        .expect("seed bind succeeds");
+        .unwrap();
 
-    coordinator.clear().await.expect("clear succeeds");
+    coordinator.clear().await.unwrap();
     assert!(coordinator.registered_subwallets().await.is_empty());
     let accounts = wallet.shielded_ordinary_account_indices().await;
     assert_eq!(accounts, vec![1, 2]);
@@ -3270,7 +2793,7 @@ async fn should_keep_the_ordinary_accounts_after_a_clear_and_register_them_again
     wallet
         .bind_shielded(&BIND_SEED, &accounts, &coordinator)
         .await
-        .expect("bound again");
+        .unwrap();
     let registered = coordinator.registered_subwallets().await;
     for account in [1, 2] {
         assert!(

@@ -16,15 +16,13 @@ use std::collections::BTreeMap;
 const WALLET_ID: [u8; 32] = [0x72; 32];
 const CONTRACT_ID: [u8; 32] = [0x46; 32];
 
-/// A transfer signed at protocol 14 is kept as unbound and one signed at
-/// 15 as bound, which the token note sweep settles it by.
 #[test]
 fn should_record_a_token_spend_as_bound_only_from_protocol_version_15() {
     assert!(!token_bundle_binds_fee_bundle(
-        PlatformVersion::get(14).expect("protocol version 14")
+        PlatformVersion::get(14).unwrap()
     ));
     assert!(token_bundle_binds_fee_bundle(
-        PlatformVersion::get(15).expect("protocol version 15")
+        PlatformVersion::get(15).unwrap()
     ));
     assert!(token_bundle_binds_fee_bundle(PlatformVersion::latest()));
 }
@@ -71,8 +69,7 @@ fn token_contract() -> DataContract {
         version: 1,
         owner_id: Identifier::from([0x47; 32]),
         document_types: BTreeMap::new(),
-        config: DataContractConfig::default_for_version(platform_version)
-            .expect("a contract config"),
+        config: DataContractConfig::default_for_version(platform_version).unwrap(),
         schema_defs: None,
         created_at: None,
         updated_at: None,
@@ -100,15 +97,15 @@ async fn pool_sdk() -> Arc<dash_sdk::Sdk> {
         .with_network(Network::Testnet)
         .with_version(PlatformVersion::latest())
         .build()
-        .expect("mock sdk");
+        .unwrap();
     sdk.mock()
         .expect_fetch(Identifier::from(CONTRACT_ID), Some(token_contract()))
         .await
-        .expect("contract expectation");
+        .unwrap();
     sdk.mock()
         .expect_fetch(NoParamQuery {}, Some(ShieldedAnchors(vec![[0xEE; 32]])))
         .await
-        .expect("credit anchors expectation");
+        .unwrap();
     sdk.mock()
         .expect_fetch(
             TokenShieldedPoolQuery {
@@ -117,7 +114,7 @@ async fn pool_sdk() -> Arc<dash_sdk::Sdk> {
             Some(ShieldedAnchors(vec![[0xEF; 32]])),
         )
         .await
-        .expect("token anchors expectation");
+        .unwrap();
     Arc::new(sdk)
 }
 
@@ -126,22 +123,17 @@ async fn store_with(
     credit: &[ShieldedNote],
     tokens: &[TokenPoolNote],
 ) -> Arc<RwLock<FileBackedShieldedStore>> {
-    let store = FileBackedShieldedStore::open_path(dir.path().join("tree.sqlite"), 100)
-        .expect("open store");
+    let store = FileBackedShieldedStore::open_path(dir.path().join("tree.sqlite"), 100).unwrap();
     let store = Arc::new(RwLock::new(store));
     for note in credit {
-        store
-            .write()
-            .await
-            .save_note(subwallet(), note)
-            .expect("a credit note");
+        store.write().await.save_note(subwallet(), note).unwrap();
     }
     for note in tokens {
         store
             .read()
             .await
             .with_token_pool_conn(|conn| insert_note_for_test(conn, note))
-            .expect("a token note");
+            .unwrap();
     }
     store
 }
@@ -151,8 +143,8 @@ async fn transfer(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
 ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x43; 64], Network::Testnet, 0).expect("keys");
-    let recipient = default_orchard_address(&keys.viewing_keys()).expect("an address");
+    let keys = OrchardKeySet::from_seed(&[0x43; 64], Network::Testnet, 0).unwrap();
+    let recipient = default_orchard_address(&keys.viewing_keys()).unwrap();
     token_shielded_transfer(
         sdk,
         store,
@@ -174,7 +166,7 @@ async fn unshield(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
 ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x43; 64], Network::Testnet, 0).expect("keys");
+    let keys = OrchardKeySet::from_seed(&[0x43; 64], Network::Testnet, 0).unwrap();
     token_unshield(
         sdk,
         store,
@@ -195,40 +187,31 @@ async fn unshield(
 /// activity row exists.
 async fn assert_nothing_held(store: &Arc<RwLock<FileBackedShieldedStore>>, credit: usize) {
     let store = store.read().await;
-    assert_eq!(
-        store.get_unspent_notes(subwallet()).expect("notes").len(),
-        credit,
-        "every credit note is spendable"
-    );
+    assert_eq!(store.get_unspent_notes(subwallet()).unwrap().len(), credit);
     let held = store
         .with_token_pool_conn(|conn| token_pool::notes(conn, subwallet(), token_id()))
-        .expect("token notes");
+        .unwrap();
     assert!(held.iter().all(|note| note.reserved_by.is_none()));
-    assert!(store
-        .pending_redrives(subwallet())
-        .expect("records")
-        .is_empty());
-    assert!(store
-        .get_activity(subwallet(), 0, 10)
-        .expect("activity")
-        .is_empty());
+    assert!(store.pending_redrives(subwallet()).unwrap().is_empty());
+    assert!(store.get_activity(subwallet(), 0, 10).unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn should_refuse_a_zero_token_transfer_before_any_request() {
-    let dir = tempfile::tempdir().expect("temp dir");
-    let sdk = Arc::new(SdkBuilder::new_mock().build().expect("mock sdk"));
+    let dir = tempfile::tempdir().unwrap();
+    let sdk = Arc::new(SdkBuilder::new_mock().build().unwrap());
     let store = store_with(&dir, &[], &[]).await;
-    let err = transfer(&sdk, &store, 0).await.expect_err("zero");
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedBuildError(_)),
+    let err = transfer(&sdk, &store, 0).await.unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::ShieldedBuildError(_),
         "got {err:?}"
     );
 }
 
 #[tokio::test]
 async fn should_refuse_a_token_transfer_its_token_notes_cannot_cover_without_reserving() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let sdk = pool_sdk().await;
     let store = store_with(
         &dir,
@@ -237,47 +220,37 @@ async fn should_refuse_a_token_transfer_its_token_notes_cannot_cover_without_res
     )
     .await;
 
-    let err = transfer(&sdk, &store, 11)
-        .await
-        .expect_err("10 tokens do not cover 11");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::TokenShieldedInsufficientBalance {
-                available: 10,
-                required: 11,
-                ..
-            }
-        ),
+    let err = transfer(&sdk, &store, 11).await.unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::TokenShieldedInsufficientBalance {
+            available: 10,
+            required: 11,
+            ..
+        },
         "got {err:?}"
     );
     assert_nothing_held(&store, 1).await;
 }
 
-/// Token notes are reserved first; when the credit notes cannot pay the
-/// fee, the token notes come back.
 #[tokio::test]
 async fn should_release_the_token_notes_when_the_fee_cannot_be_paid() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let sdk = pool_sdk().await;
     let store = store_with(&dir, &[credit_note(1, 0)], &[token_note(10, 0)]).await;
 
-    let err = transfer(&sdk, &store, 5)
-        .await
-        .expect_err("one credit cannot pay the fee");
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedInsufficientBalance { .. }),
+    let err = transfer(&sdk, &store, 5).await.unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::ShieldedInsufficientBalance { .. },
         "got {err:?}"
     );
     assert_nothing_held(&store, 1).await;
 }
 
-/// A transfer that fails before its record is saved (here no witness of
-/// the reserved fee note reaches a recorded anchor) releases the fee notes
-/// and the token notes and records no activity.
 #[tokio::test]
 async fn should_release_both_reservations_of_a_transfer_that_fails_before_its_broadcast() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let sdk = pool_sdk().await;
     let store = store_with(
         &dir,
@@ -362,22 +335,21 @@ async fn transfer_with_outcome(
 ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
     let entry = pending_transfer_entry(fee_note);
     let (_, mut token_reservation) =
-        reserve_token_notes(&*store.read().await, subwallet(), token_id(), 5, 3)
-            .expect("token notes");
+        reserve_token_notes(&*store.read().await, subwallet(), token_id(), 5, 3).unwrap();
     let mut reservation = {
         let mut locked = store.write().await;
-        locked.save_activity(subwallet(), &entry).expect("the row");
+        locked.save_activity(subwallet(), &entry).unwrap();
         mark_notes_pending(
             &mut *locked,
             store,
             subwallet(),
             std::slice::from_ref(fee_note),
         )
-        .expect("fee notes")
+        .unwrap()
     };
     token_reservation
         .rekey(&*store.read().await, entry.id, true)
-        .expect("rekey");
+        .unwrap();
     let pending_entry = Some(entry);
     let result = save_spend_then_broadcast(
         store,
@@ -415,28 +387,21 @@ async fn settled_state(
     let store = store.read().await;
     let status = store
         .get_activity_by_entry_id(subwallet(), &[0xE2; 32])
-        .expect("the row reads")
-        .expect("the row")
+        .unwrap()
+        .unwrap()
         .status;
-    let fee_reserved = store
-        .get_unspent_notes(subwallet())
-        .expect("notes")
-        .is_empty();
+    let fee_reserved = store.get_unspent_notes(subwallet()).unwrap().is_empty();
     let token_holder = store
         .with_token_pool_conn(|conn| token_pool::notes(conn, subwallet(), token_id()))
-        .expect("token notes")[0]
+        .unwrap()[0]
         .reserved_by;
-    let records = store.pending_redrives(subwallet()).expect("records").len();
+    let records = store.pending_redrives(subwallet()).unwrap().len();
     (status, fee_reserved, token_holder, records)
 }
 
-/// A transfer Platform accepts is submitted, not confirmed: its proof
-/// shows its token notes spent, which another spend of them would show
-/// too. Its row stays pending, its fee note and its token note stay held
-/// (the token note under the row's id) and its record stays.
 #[tokio::test]
 async fn should_keep_an_accepted_transfer_pending_with_its_notes_held() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let fee_note = credit_note(1_000_000_000_000, 0);
     let store = store_with(&dir, std::slice::from_ref(&fee_note), &[token_note(10, 0)]).await;
     let outcome = transfer_with_outcome(
@@ -447,7 +412,7 @@ async fn should_keep_an_accepted_transfer_pending_with_its_notes_held() {
         )),
     )
     .await
-    .expect("accepted");
+    .unwrap();
     assert_eq!(outcome, ShieldedTokenSpendOutcome::Submitted);
     assert_eq!(
         settled_state(&store).await,
@@ -455,11 +420,9 @@ async fn should_keep_an_accepted_transfer_pending_with_its_notes_held() {
     );
 }
 
-/// A result wait that ends unconfirmed keeps the transfer as the accepted
-/// one is kept, and reports it unconfirmed.
 #[tokio::test]
 async fn should_keep_an_unconfirmed_transfer_pending_with_its_notes_held() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let fee_note = credit_note(1_000_000_000_000, 0);
     let store = store_with(&dir, std::slice::from_ref(&fee_note), &[token_note(10, 0)]).await;
     let err = transfer_with_outcome(
@@ -473,9 +436,10 @@ async fn should_keep_an_unconfirmed_transfer_pending_with_its_notes_held() {
         )),
     )
     .await
-    .expect_err("unconfirmed");
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedSpendUnconfirmed { .. }),
+    .unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::ShieldedSpendUnconfirmed { .. },
         "got {err:?}"
     );
     assert_eq!(
@@ -484,12 +448,9 @@ async fn should_keep_an_unconfirmed_transfer_pending_with_its_notes_held() {
     );
 }
 
-/// A transfer whose broadcast proves nothing left the wallet can never
-/// execute: its row reads failed, its record is retired and both its fee
-/// note and its token note are released.
 #[tokio::test]
 async fn should_release_both_reservations_of_a_transfer_never_delivered() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let fee_note = credit_note(1_000_000_000_000, 0);
     let store = store_with(&dir, std::slice::from_ref(&fee_note), &[token_note(10, 0)]).await;
     let err = transfer_with_outcome(
@@ -501,9 +462,10 @@ async fn should_release_both_reservations_of_a_transfer_never_delivered() {
         }),
     )
     .await
-    .expect_err("refused");
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedBroadcastFailed(_)),
+    .unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::ShieldedBroadcastFailed(_),
         "got {err:?}"
     );
     assert_eq!(
@@ -512,12 +474,9 @@ async fn should_release_both_reservations_of_a_transfer_never_delivered() {
     );
 }
 
-/// An unshield refuses and releases as the transfer does: a shortfall of
-/// token notes holds nothing, and a failure before its broadcast releases
-/// both reservations.
 #[tokio::test]
 async fn should_refuse_and_release_a_token_unshield_as_the_transfer_does() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let sdk = pool_sdk().await;
     let store = store_with(
         &dir,
@@ -525,14 +484,10 @@ async fn should_refuse_and_release_a_token_unshield_as_the_transfer_does() {
         &[token_note(10, 0)],
     )
     .await;
-    let err = unshield(&sdk, &store, 11)
-        .await
-        .expect_err("10 do not cover 11");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::TokenShieldedInsufficientBalance { .. }
-        ),
+    let err = unshield(&sdk, &store, 11).await.unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::TokenShieldedInsufficientBalance { .. },
         "got {err:?}"
     );
     assert_nothing_held(&store, 1).await;
@@ -544,9 +499,6 @@ async fn should_refuse_and_release_a_token_unshield_as_the_transfer_does() {
     assert_nothing_held(&store, 1).await;
 }
 
-/// The preview refuses what the spend refuses on these notes: a zero
-/// amount, credit notes that cannot pay the fee, and a fee needing more
-/// credit notes than fit beside the token bundle; it holds nothing.
 #[tokio::test]
 async fn should_preview_the_refusals_a_token_pool_spend_meets_on_its_notes() {
     let platform_version = PlatformVersion::latest();
@@ -555,54 +507,46 @@ async fn should_preview_the_refusals_a_token_pool_spend_meets_on_its_notes() {
         token_pool_spend_preview(store, subwallet(), token_id(), kind, 5, platform_version).await
     };
 
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let store = store_with(&dir, &[credit_note(1, 0)], &[token_note(10, 0)]).await;
     let err = token_pool_spend_preview(&store, subwallet(), token_id(), kind, 0, platform_version)
         .await
-        .expect_err("zero");
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedBuildError(_)),
+        .unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::ShieldedBuildError(_),
         "got {err:?}"
     );
-    let err = preview(&store)
-        .await
-        .expect_err("one credit cannot pay the fee");
-    assert!(
-        matches!(err, PlatformWalletError::ShieldedInsufficientBalance { .. }),
+    let err = preview(&store).await.unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::ShieldedInsufficientBalance { .. },
         "got {err:?}"
     );
     assert_nothing_held(&store, 1).await;
 
     // Dust notes: as many as fit beside the token bundle do not pay the
     // fee at that count, so more would be needed than fit.
-    let max_fee_notes = kind.max_fee_notes(2, platform_version).expect("limit");
-    let fee_at_max = kind
-        .fee(2, max_fee_notes.max(2), platform_version)
-        .expect("fee");
+    let max_fee_notes = kind.max_fee_notes(2, platform_version).unwrap();
+    let fee_at_max = kind.fee(2, max_fee_notes.max(2), platform_version).unwrap();
     let dust = fee_at_max / max_fee_notes as u64 - 1;
     let dust_notes: Vec<ShieldedNote> = (0..50).map(|i| credit_note(dust, i)).collect();
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let store = store_with(&dir, &dust_notes, &[token_note(10, 0)]).await;
     let err = preview(&store)
         .await
         .expect_err("the fee needs more notes than fit");
-    assert!(
-        matches!(
+    std::assert_matches!(
             err,
             PlatformWalletError::ShieldedTooManyNotes { max_notes, .. }
-                if max_notes == max_fee_notes
-        ),
-        "got {err:?}"
-    );
+                if max_notes == max_fee_notes,
+        "got {err:?}");
     assert_nothing_held(&store, 50).await;
 }
 
-/// The preview through an SDK refuses, as the spend does, an SDK whose
-/// version is not the network version it last verified, and prices at the
-/// SDK's version when they agree.
 #[tokio::test]
 async fn should_refuse_a_token_spend_preview_when_the_sdk_is_not_at_the_network_version() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let store = store_with(
         &dir,
         &[credit_note(1_000_000_000_000, 0)],
@@ -615,9 +559,8 @@ async fn should_refuse_a_token_spend_preview_when_the_sdk_is_not_at_the_network_
             .with_network(Network::Testnet)
             .with_version(latest)
             .build()
-            .expect("mock sdk");
-        sdk.mock_verified_protocol_version(verified)
-            .expect("a mock SDK");
+            .unwrap();
+        sdk.mock_verified_protocol_version(verified).unwrap();
         sdk
     };
     let kind = TokenPoolSpendKind::Unshield;
@@ -626,34 +569,27 @@ async fn should_refuse_a_token_spend_preview_when_the_sdk_is_not_at_the_network_
     let err = token_pool_spend_preview_for(&skewed, &store, subwallet(), token_id(), kind, 5)
         .await
         .expect_err("the SDK is not at the network's version");
-    assert!(
-        matches!(
+    std::assert_matches!(
             err,
             PlatformWalletError::ShieldedProtocolVersionMismatch { sdk_version, network_version }
                 if sdk_version == latest.protocol_version
-                    && network_version == latest.protocol_version - 1
-        ),
-        "got {err:?}"
-    );
+                    && network_version == latest.protocol_version - 1,
+        "got {err:?}");
 
     let agreeing = sdk_at(latest.protocol_version);
     let preview = token_pool_spend_preview_for(&agreeing, &store, subwallet(), token_id(), kind, 5)
         .await
-        .expect("a preview");
-    assert_eq!(preview.fee, kind.fee(2, 2, latest).expect("fee"));
+        .unwrap();
+    assert_eq!(preview.fee, kind.fee(2, 2, latest).unwrap());
     assert_nothing_held(&store, 1).await;
 }
 
-/// An unshield moves at most `MAX_DISTRIBUTION_PARAM` tokens: one more is
-/// refused before anything is read or held, the limit itself passes that
-/// check, and a shielded transfer, which moves nothing out of the pool,
-/// has no such bound.
 #[tokio::test]
 async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
     use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
 
     let platform_version = PlatformVersion::latest();
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let store = store_with(
         &dir,
         &[credit_note(1_000_000_000_000, 0)],
@@ -676,9 +612,10 @@ async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
     };
     let over = preview(TokenPoolSpendKind::Unshield, MAX_DISTRIBUTION_PARAM + 1)
         .await
-        .expect_err("past the limit");
-    assert!(
-        matches!(over, PlatformWalletError::InvalidParameter(_)),
+        .unwrap_err();
+    std::assert_matches!(
+        over,
+        PlatformWalletError::InvalidParameter(_),
         "got {over:?}"
     );
     for (kind, amount) in [
@@ -688,14 +625,10 @@ async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
             MAX_DISTRIBUTION_PARAM + 1,
         ),
     ] {
-        let err = preview(kind, amount)
-            .await
-            .expect_err("ten tokens do not cover it");
-        assert!(
-            matches!(
-                err,
-                PlatformWalletError::TokenShieldedInsufficientBalance { .. }
-            ),
+        let err = preview(kind, amount).await.unwrap_err();
+        std::assert_matches!(
+            err,
+            PlatformWalletError::TokenShieldedInsufficientBalance { .. },
             "{kind:?} {amount}: got {err:?}"
         );
     }
@@ -703,20 +636,15 @@ async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
     let sdk = pool_sdk().await;
     let err = unshield(&sdk, &store, MAX_DISTRIBUTION_PARAM + 1)
         .await
-        .expect_err("past the limit");
-    assert!(
-        matches!(err, PlatformWalletError::InvalidParameter(_)),
-        "got {err:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_), "got {err:?}");
     assert_nothing_held(&store, 1).await;
 }
 
-/// The preview's fee and note counts are the ones the spend reserves on
-/// the same notes.
 #[tokio::test]
 async fn should_preview_the_fee_and_notes_the_spend_reserves() {
     let platform_version = PlatformVersion::latest();
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let store = store_with(
         &dir,
         &[credit_note(1_000_000_000_000, 0), credit_note(5, 1)],
@@ -730,15 +658,15 @@ async fn should_preview_the_fee_and_notes_the_spend_reserves() {
         let preview =
             token_pool_spend_preview(&store, subwallet(), token_id(), kind, 12, platform_version)
                 .await
-                .expect("a preview");
+                .unwrap();
         let (token_notes, token_reservation) = reserve_token_notes(
             &*store.read().await,
             subwallet(),
             token_id(),
             12,
-            kind.max_token_notes(platform_version).expect("limit"),
+            kind.max_token_notes(platform_version).unwrap(),
         )
-        .expect("token notes");
+        .unwrap();
         let token_actions = token_pool_spend_token_actions(token_notes.len());
         let (fee_notes, _, fee, reservation) = reserve_notes_covering_at_most(
             &store,
@@ -749,12 +677,11 @@ async fn should_preview_the_fee_and_notes_the_spend_reserves() {
                 kind,
                 token_actions,
             },
-            kind.max_fee_notes(token_actions, platform_version)
-                .expect("limit"),
+            kind.max_fee_notes(token_actions, platform_version).unwrap(),
             platform_version,
         )
         .await
-        .expect("fee notes");
+        .unwrap();
         assert_eq!(
             (preview.token_notes, preview.fee_notes, preview.fee),
             (token_notes.len(), fee_notes.len(), fee),
@@ -766,11 +693,9 @@ async fn should_preview_the_fee_and_notes_the_spend_reserves() {
     assert_nothing_held(&store, 2).await;
 }
 
-/// The preview picks the notes the spend would pick and prices them as
-/// consensus does, refuses as the spend would, and reserves nothing.
 #[tokio::test]
 async fn should_preview_a_token_pool_spend_without_reserving() {
-    let dir = tempfile::tempdir().expect("temp dir");
+    let dir = tempfile::tempdir().unwrap();
     let store = store_with(
         &dir,
         &[credit_note(1_000_000_000_000, 0)],
@@ -785,9 +710,9 @@ async fn should_preview_a_token_pool_spend_without_reserving() {
         let preview =
             token_pool_spend_preview(&store, subwallet(), token_id(), kind, 12, platform_version)
                 .await
-                .expect("a preview");
+                .unwrap();
         assert_eq!((preview.token_notes, preview.fee_notes), (2, 1));
-        assert_eq!(preview.fee, kind.fee(2, 2, platform_version).expect("fee"));
+        assert_eq!(preview.fee, kind.fee(2, 2, platform_version).unwrap());
     }
     let err = token_pool_spend_preview(
         &store,
@@ -798,12 +723,10 @@ async fn should_preview_a_token_pool_spend_without_reserving() {
         platform_version,
     )
     .await
-    .expect_err("13 tokens do not cover 14");
-    assert!(
-        matches!(
-            err,
-            PlatformWalletError::TokenShieldedInsufficientBalance { .. }
-        ),
+    .unwrap_err();
+    std::assert_matches!(
+        err,
+        PlatformWalletError::TokenShieldedInsufficientBalance { .. },
         "got {err:?}"
     );
     assert_nothing_held(&store, 1).await;

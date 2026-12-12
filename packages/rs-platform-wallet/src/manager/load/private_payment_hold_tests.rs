@@ -103,7 +103,7 @@ fn manager() -> (
         ],
         bound: bound_id,
     };
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -120,9 +120,8 @@ async fn held(
     wallet_id: WalletId,
 ) -> bool {
     manager
-        .get_wallet(&wallet_id)
+        .registered_wallet(&wallet_id)
         .await
-        .expect("loaded")
         .persister()
         .private_payments_unrestored()
 }
@@ -132,7 +131,7 @@ async fn held(
 /// still execute, as an earlier process left it: its redrive record and
 /// its journal record.
 fn save_payment(path: &std::path::Path, bound: WalletId) {
-    let mut store = FileBackedShieldedStore::open_path(path, 100).expect("the store");
+    let mut store = FileBackedShieldedStore::open_path(path, 100).unwrap();
     store
         .arm_private_contact_payment(
             SubwalletId::new(bound, 0),
@@ -155,7 +154,7 @@ fn save_payment(path: &std::path::Path, bound: WalletId) {
             0,
             None,
         )
-        .expect("the payment saved");
+        .unwrap();
 }
 
 /// Whether `wallet_id`'s [`SENDER`] holds its pair with [`RECIPIENT`],
@@ -164,7 +163,7 @@ async fn pair_held(
     manager: &PlatformWalletManager<ShieldedTracePersister>,
     wallet_id: WalletId,
 ) -> bool {
-    let wallet = manager.get_wallet(&wallet_id).await.expect("loaded");
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let wm = wallet.wallet_manager().read().await;
     wm.get_wallet_info(&wallet_id)
         .and_then(|info| {
@@ -178,42 +177,30 @@ async fn pair_held(
         })
 }
 
-/// A loaded wallet that bound a shielded account before holds its public
-/// contact requests until the shielded store is configured, which
-/// restores its private payment's pair with no keys and releases the
-/// wallet; one that never bound a shielded account is never held.
 #[tokio::test]
 async fn should_hold_a_loaded_wallet_that_bound_a_shielded_account_until_the_store_opens() {
     let (manager, bound, unbound) = manager();
-    let dir = tempfile::tempdir().expect("a directory");
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tree.sqlite");
     save_payment(&path, bound);
-    manager.load_from_persistor().await.expect("loaded");
-    assert!(
-        held(&manager, bound).await,
-        "may have an unrestored payment"
-    );
-    assert!(!pair_held(&manager, bound).await, "not restored yet");
-    assert!(
-        !held(&manager, unbound).await,
-        "never bound a shielded account"
-    );
+    manager.load_from_persistor().await.unwrap();
+    assert!(held(&manager, bound).await);
+    assert!(!pair_held(&manager, bound).await);
+    assert!(!held(&manager, unbound).await);
 
-    manager.configure_shielded(&path).await.expect("configured");
-    assert!(!held(&manager, bound).await, "restored from the store");
-    assert!(pair_held(&manager, bound).await, "the pair is held");
+    manager.configure_shielded(&path).await.unwrap();
+    assert!(!held(&manager, bound).await);
+    assert!(pair_held(&manager, bound).await);
 }
 
-/// A wallet loaded once the shielded store is configured is restored by
-/// the load itself, its private payment's pair held.
 #[tokio::test]
 async fn should_restore_a_wallet_loaded_once_the_store_is_configured() {
     let (manager, bound, _) = manager();
-    let dir = tempfile::tempdir().expect("a directory");
+    let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tree.sqlite");
     save_payment(&path, bound);
-    manager.configure_shielded(&path).await.expect("configured");
-    manager.load_from_persistor().await.expect("loaded");
-    assert!(!held(&manager, bound).await, "restored by the load");
-    assert!(pair_held(&manager, bound).await, "the pair is held");
+    manager.configure_shielded(&path).await.unwrap();
+    manager.load_from_persistor().await.unwrap();
+    assert!(!held(&manager, bound).await);
+    assert!(pair_held(&manager, bound).await);
 }

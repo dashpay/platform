@@ -22,7 +22,7 @@ fn should_store_a_core_p2pkh_and_p2sh_address_under_their_storage_type_bytes() {
         &format!("  {p2pkh}\n"),
         Network::Testnet,
     )
-    .expect("a testnet P2PKH address");
+    .unwrap();
     assert_eq!(stored, storage_bytes(STORAGE_P2PKH, &HASH));
     assert_eq!(
         profile_payment_address_to_string(
@@ -38,7 +38,7 @@ fn should_store_a_core_p2pkh_and_p2sh_address_under_their_storage_type_bytes() {
         &p2sh,
         Network::Testnet,
     )
-    .expect("a testnet P2SH address");
+    .unwrap();
     assert_eq!(stored, storage_bytes(STORAGE_P2SH, &HASH));
     assert_eq!(
         profile_payment_address_to_string(
@@ -74,7 +74,7 @@ fn should_store_a_platform_address_in_storage_form_not_its_bech32m_type_byte() {
         &text,
         Network::Testnet,
     )
-    .expect("a testnet Platform address");
+    .unwrap();
     assert_eq!(stored, storage_bytes(STORAGE_P2PKH, &HASH));
     assert_eq!(
         profile_payment_address_to_string(
@@ -149,16 +149,13 @@ fn should_render_nothing_for_bytes_that_are_not_an_address() {
     );
 }
 
-/// A Platform address is spelled with the Bech32m checksum only. The same
-/// payload under the legacy Bech32 checksum is not an address, so one
-/// stored address has one spelling.
 #[test]
 fn should_refuse_a_platform_address_with_a_legacy_bech32_checksum() {
-    let hrp = bech32::Hrp::parse("tdash").expect("a valid prefix");
+    let hrp = bech32::Hrp::parse("tdash").unwrap();
     let mut payload = vec![PlatformAddress::P2PKH_TYPE];
     payload.extend_from_slice(&HASH);
-    let legacy = bech32::encode::<bech32::Bech32>(hrp, &payload).expect("encodes");
-    let current = bech32::encode::<bech32::Bech32m>(hrp, &payload).expect("encodes");
+    let legacy = bech32::encode::<bech32::Bech32>(hrp, &payload).unwrap();
+    let current = bech32::encode::<bech32::Bech32m>(hrp, &payload).unwrap();
 
     assert!(profile_payment_address_from_string(
         ProfilePaymentAddressKind::Platform,
@@ -172,7 +169,7 @@ fn should_refuse_a_platform_address_with_a_legacy_bech32_checksum() {
             &current,
             Network::Testnet
         )
-        .expect("the Bech32m spelling"),
+        .unwrap(),
         PlatformAddress::P2pkh(HASH).to_bytes()
     );
 }
@@ -182,12 +179,12 @@ fn should_refuse_a_platform_address_with_a_legacy_bech32_checksum() {
 fn should_round_trip_a_shielded_address_and_refuse_another_network() {
     use orchard::keys::{FullViewingKey, Scope, SpendingKey};
 
-    let spending_key = SpendingKey::from_bytes([7; 32]).expect("a valid spending key");
+    let spending_key = SpendingKey::from_bytes([7; 32]).unwrap();
     let raw = FullViewingKey::from(&spending_key)
         .address_at(0u32, Scope::External)
         .to_raw_address_bytes();
     let text = OrchardAddress::from_raw_bytes(&raw)
-        .expect("a valid Orchard address")
+        .unwrap()
         .to_bech32m_string(Network::Testnet);
 
     let stored = profile_payment_address_from_string(
@@ -195,7 +192,7 @@ fn should_round_trip_a_shielded_address_and_refuse_another_network() {
         &text,
         Network::Testnet,
     )
-    .expect("a testnet shielded address");
+    .unwrap();
     assert_eq!(stored, raw.to_vec());
     assert_eq!(
         profile_payment_address_to_string(
@@ -213,10 +210,10 @@ fn should_round_trip_a_shielded_address_and_refuse_another_network() {
     .is_err());
 
     // The same payload under the legacy Bech32 checksum is refused.
-    let hrp = bech32::Hrp::parse("tdash").expect("a valid prefix");
+    let hrp = bech32::Hrp::parse("tdash").unwrap();
     let mut payload = vec![OrchardAddress::ORCHARD_TYPE];
     payload.extend_from_slice(&raw);
-    let legacy = bech32::encode::<bech32::Bech32>(hrp, &payload).expect("encodes");
+    let legacy = bech32::encode::<bech32::Bech32>(hrp, &payload).unwrap();
     assert!(profile_payment_address_from_string(
         ProfilePaymentAddressKind::Shielded,
         &legacy,

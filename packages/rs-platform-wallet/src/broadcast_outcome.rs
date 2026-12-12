@@ -348,7 +348,7 @@ pub(crate) mod test_sdks {
             .with_version(PlatformVersion::latest())
             .with_context_provider(NoKeys)
             .build()
-            .expect("a network SDK")
+            .unwrap()
     }
 
     /// A network SDK with no address to send to: every dispatch is refused
@@ -367,13 +367,13 @@ pub(crate) mod test_sdks {
     /// that does so while it is held: every dispatch fails in transport, the
     /// way an offline attempt does.
     pub(crate) fn sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
-        let bound = tokio::net::TcpSocket::new_v4().expect("a socket");
+        let bound = tokio::net::TcpSocket::new_v4().unwrap();
         bound
             .bind(std::net::SocketAddr::from(([127, 0, 0, 1], 0)))
-            .expect("a loopback port");
-        let address = bound.local_addr().expect("its address");
+            .unwrap();
+        let address = bound.local_addr().unwrap();
         (
-            sdk(AddressList::from_str(&format!("http://{address}")).expect("an address")),
+            sdk(AddressList::from_str(&format!("http://{address}")).unwrap()),
             RefusingPort { _bound: bound },
         )
     }

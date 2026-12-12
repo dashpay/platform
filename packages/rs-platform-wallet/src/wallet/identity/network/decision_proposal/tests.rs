@@ -68,7 +68,7 @@ fn stored_proposal(owner_id: Identifier) -> Document {
         &input(),
         Bytes32::new([9; 32]),
     )
-    .expect("builds")
+    .unwrap()
     .document;
     document.set_created_at(Some(CREATED_AT));
     document.set_updated_at(Some(CREATED_AT));
@@ -127,7 +127,7 @@ impl dash_sdk::platform::ContextProvider for ProposalsContractProvider {
 /// The query rs-sdk reads the proposal `proposal_id` with.
 fn proposal_query(proposal_id: Identifier) -> DocumentQuery {
     DocumentQuery::new(proposals_contract(), PROPOSAL_DOCUMENT_TYPE_NAME)
-        .expect("the proposal type")
+        .unwrap()
         .with_document_id(&proposal_id)
 }
 
@@ -139,7 +139,7 @@ pub(crate) fn proposals_sdk() -> dash_sdk::Sdk {
         .with_version(PlatformVersion::latest())
         .with_context_provider(ProposalsContractProvider(proposals_contract()))
         .build()
-        .expect("mock sdk")
+        .unwrap()
 }
 
 /// [`proposals_sdk`] answering a read of the proposal `proposal_id`
@@ -149,7 +149,7 @@ async fn sdk_storing(proposal_id: Identifier, stored: Option<Document>) -> dash_
     sdk.mock()
         .expect_fetch(proposal_query(proposal_id), stored)
         .await
-        .expect("expects the proposal read");
+        .unwrap();
     sdk
 }
 
@@ -157,7 +157,7 @@ async fn sdk_storing(proposal_id: Identifier, stored: Option<Document>) -> dash_
 async fn times_read(sdk: &mut dash_sdk::Sdk, proposal_id: Identifier) -> usize {
     let request: GetDocumentsRequest =
         Query::<GetDocumentsRequest>::query(&proposal_query(proposal_id), &sdk.query_settings())
-            .expect("encodes");
+            .unwrap();
     sdk.mock().request_count(&request).await
 }
 
@@ -191,7 +191,7 @@ fn should_move_the_proposal_read_to_its_next_revision_with_only_the_edited_text(
     let read = stored_proposal(owner());
     let replacement =
         decision_proposal_replacement(&owner(), &read.id(), Some(read.clone()), &retitle())
-            .expect("edits");
+            .unwrap();
 
     assert_eq!(replacement.id(), read.id());
     assert_eq!(replacement.owner_id(), owner());
@@ -205,19 +205,12 @@ fn should_move_the_proposal_read_to_its_next_revision_with_only_the_edited_text(
     assert_eq!(replacement.properties(), &expected);
 }
 
-/// Another client's edit lands between this edit's read and its put.
-/// The put carries the revision after the one read and the text as
-/// read plus this edit; it is not rebuilt on top of the newer
-/// revision. Platform takes a replace of the proposal it now stores
-/// only at the revision after that one, so it refuses this put
-/// (`InvalidDocumentRevisionError`) instead of publishing the
-/// description the other edit replaced.
 #[test]
 fn should_keep_the_revision_read_when_another_edit_lands_before_the_put() {
     let read = stored_proposal(owner());
     let replacement =
         decision_proposal_replacement(&owner(), &read.id(), Some(read.clone()), &retitle())
-            .expect("edits");
+            .unwrap();
 
     let concurrent = build_decision_proposal_edit(
         &DECISION_PROPOSALS_CONTRACT_ID,
@@ -228,7 +221,7 @@ fn should_keep_the_revision_read_when_another_edit_lands_before_the_put() {
             ..Default::default()
         },
     )
-    .expect("the other client's edit");
+    .unwrap();
     assert_eq!(concurrent.revision(), Some(INITIAL_REVISION + 1));
 
     assert_eq!(replacement.revision(), Some(INITIAL_REVISION + 1));
@@ -252,19 +245,11 @@ fn should_refuse_an_edit_that_changes_nothing() {
             ..Default::default()
         },
     )
-    .expect_err("changes nothing");
-    assert!(
-        matches!(error, PlatformWalletError::InvalidParameter(ref message)
-            if message.contains("changes nothing")),
-        "{error:?}"
-    );
+    .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+            if message.contains("changes nothing"));
 }
 
-/// The edit reads the proposal once, then puts exactly that document
-/// at the revision after the one read: the broadcast the put sends is
-/// the replace built from it, signed with the owner's first eligible
-/// key at the next identity contract nonce. The mock answers no
-/// broadcast, so the put fails after sending it.
 #[tokio::test]
 async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
     let read = stored_proposal(owner());
@@ -276,7 +261,7 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
             Some(IdentityContractNonceFetcher(STORED_NONCE)),
         )
         .await
-        .expect("expects the nonce read");
+        .unwrap();
     let wallet = wallet_with_signing_keys_on(sdk.clone(), Arc::new(NoPlatformPersistence)).await;
 
     let error = wallet
@@ -288,8 +273,8 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
             &FixedSignatureSigner,
         )
         .await
-        .expect_err("the mock answers no broadcast");
-    assert!(matches!(error, PlatformWalletError::Sdk(_)), "{error:?}");
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(_));
     assert_eq!(times_read(&mut sdk, proposal_id).await, 1);
 
     // The proposal as the read returned it: the mock answers with the
@@ -298,12 +283,12 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
     let returned = sdk
         .fetch_decision_proposal(proposal_id)
         .await
-        .expect("reads")
-        .expect("the stored proposal");
+        .unwrap()
+        .unwrap();
     let contract = proposals_contract();
     let document_type = contract
         .document_type_for_name(PROPOSAL_DOCUMENT_TYPE_NAME)
-        .expect("the proposal type");
+        .unwrap();
     let mut put_document = returned;
     put_document.set(properties::TITLE, Value::Text(NEW_TITLE.to_string()));
     put_document.set_revision(Some(INITIAL_REVISION + 1));
@@ -314,7 +299,7 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
     )
     .public_keys()
     .get(&1)
-    .expect("the owner's first key")
+    .unwrap()
     .clone();
     let replace = BatchTransition::new_document_replacement_transition_from_document(
         put_document,
@@ -328,10 +313,8 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
         None,
     )
     .await
-    .expect("the replace");
-    let broadcast = replace
-        .broadcast_request_for_state_transition()
-        .expect("serializes");
+    .unwrap();
+    let broadcast = replace.broadcast_request_for_state_transition().unwrap();
     assert!(
         sdk.mock().request_count(&broadcast).await > 0,
         "the put must broadcast the replace of the proposal as read, at revision {}",
@@ -349,12 +332,9 @@ async fn should_refuse_to_edit_a_proposal_that_does_not_exist() {
         .identity()
         .edit_decision_proposal_with_signer(&owner(), &proposal_id, &retitle(), &available(&[]))
         .await
-        .expect_err("no such proposal");
-    assert!(
-        matches!(error, PlatformWalletError::DecisionProposalNotFound { proposal_id: id }
-            if id == proposal_id),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::DecisionProposalNotFound { proposal_id: id }
+            if id == proposal_id);
     assert_eq!(times_read(&mut sdk, proposal_id).await, 1);
 }
 
@@ -369,18 +349,11 @@ async fn should_refuse_to_edit_a_proposal_of_another_identity() {
         .identity()
         .edit_decision_proposal_with_signer(&owner(), &proposal_id, &retitle(), &available(&[]))
         .await
-        .expect_err("another identity's proposal");
-    assert!(
-        matches!(error, PlatformWalletError::InvalidParameter(ref message)
-            if message.contains("belongs to identity")),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message)
+            if message.contains("belongs to identity"));
 }
 
-/// The create builds the proposal through rs-sdk, then asks the signer
-/// for a key with the wallet manager lock released: a signer that holds
-/// no key keeps the structured key-unavailable failure, and an owner
-/// the wallet does not hold is refused.
 #[tokio::test]
 async fn should_create_only_for_an_owner_with_a_key_the_signer_holds() {
     let wallet =
@@ -391,27 +364,19 @@ async fn should_create_only_for_an_owner_with_a_key_the_signer_holds() {
         .identity()
         .create_decision_proposal_with_signer(&owner(), &input(), &signer)
         .await
-        .expect_err("no key available");
-    assert!(
-        matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
-            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(ref message)))
+            if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 
     let stranger = Identifier::from([5; 32]);
     let error = wallet
         .identity()
         .create_decision_proposal_with_signer(&stranger, &input(), &available(&[1]))
         .await
-        .expect_err("not an identity of this wallet");
-    assert!(
-        matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger),
-        "{error:?}"
-    );
+        .unwrap_err();
+    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == stranger);
 }
 
-/// Platform's refusal of a stale replace keeps its consensus error, so
-/// the FFI hands the host its code (40106) to read the proposal again.
 #[test]
 fn should_keep_platforms_refusal_of_a_stale_revision() {
     let cause = ConsensusError::StateError(StateError::InvalidDocumentRevisionError(
@@ -423,12 +388,8 @@ fn should_keep_platforms_refusal_of_a_stale_revision() {
         cause: Some(cause),
     });
     let error = PlatformWalletError::from(refusal);
-    assert!(
-        matches!(
+    std::assert_matches!(
             error.consensus_error(),
             Some(ConsensusError::StateError(StateError::InvalidDocumentRevisionError(refused)))
-                if refused.previous_revision() == &Some(2) && refused.desired_revision() == &2
-        ),
-        "{error:?}"
-    );
+                if refused.previous_revision() == &Some(2) && refused.desired_revision() == &2);
 }

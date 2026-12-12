@@ -56,12 +56,6 @@ fn key(id: KeyID) -> IdentityPublicKey {
     })
 }
 
-/// A fetch at a lower revision than the cache's was answered before an
-/// update the cache holds: the cache keeps its revision and key set, and
-/// takes only a disable the fetch shows on a key it holds enabled and a
-/// raised limit. A fetch at the same revision or higher replaces the
-/// cache, key states included, but never takes back a raise. Either way
-/// the balance follows the proof's block, not the revision.
 #[test]
 fn should_take_a_fetched_identity_whole_only_when_it_is_not_older() {
     fn limited(id: KeyID, budget: u64, disabled_at: Option<u64>) -> IdentityPublicKey {
@@ -148,9 +142,6 @@ fn should_take_a_fetched_identity_whole_only_when_it_is_not_older() {
     }
 }
 
-/// Each limit is the higher of the two copies', since consensus only
-/// raises a key's limits; a limit only one copy has is taken from it,
-/// since none is ever added or removed, so the other copy lost it.
 #[test]
 fn should_keep_the_higher_of_each_key_limit() {
     let limited = |total_budget, expires_at| key(3).with_limits(total_budget, expires_at);
@@ -169,9 +160,6 @@ fn should_keep_the_higher_of_each_key_limit() {
     assert_eq!(with_raised_limits(key(3), &key(3)), key(3));
 }
 
-/// An older fetch's key decisions carry the cache's copy of each key
-/// (its disabled state, each limit the higher of the two), and a key
-/// only the fetch has is left out.
 #[test]
 fn should_fold_an_older_fetch_s_key_decisions_into_the_cache_s_keys() {
     let mut disabled = key(3);
@@ -216,9 +204,6 @@ fn should_fold_an_older_fetch_s_key_decisions_into_the_cache_s_keys() {
     );
 }
 
-/// A key decision keeps the higher of each limit at any revision, so a
-/// load answered before a limits update the cache holds does not store
-/// the lower one.
 #[test]
 fn should_keep_a_raised_limit_in_a_fetch_s_key_decisions() {
     let identity = |revision, budget| {
@@ -240,10 +225,6 @@ fn should_keep_a_raised_limit_in_a_fetch_s_key_decisions() {
     }
 }
 
-/// A refresh stores, with the scalar snapshot and in one changeset, the
-/// row of every key its fold adds or changes (here a key another device
-/// added and a disable), without a breadcrumb, and no row for a key it
-/// leaves as it was. An older answer stores no key row.
 #[test]
 fn should_store_the_keys_a_refresh_adds_or_changes() {
     let id = Identifier::from([1u8; 32]);
@@ -273,7 +254,7 @@ fn should_store_the_keys_a_refresh_adds_or_changes() {
         .unwrap();
     {
         let stores = persister.stores.lock().unwrap();
-        assert_eq!(stores.len(), 1, "keys and snapshot in one changeset");
+        assert_eq!(stores.len(), 1);
         let snapshot = stores[0].identities.as_ref().unwrap();
         assert_eq!(snapshot.identities[&id].revision, 7);
         let rows = &stores[0].identity_keys.as_ref().unwrap().upserts;
@@ -299,9 +280,6 @@ fn should_store_the_keys_a_refresh_adds_or_changes() {
     assert_eq!(managed.identity.public_keys()[&2], disabled);
 }
 
-/// A batch of fetched names lands as one snapshot carrying every name,
-/// skips labels already held, and persists nothing when all are known.
-/// One snapshot per name made the first read as the complete owned set.
 #[test]
 fn merge_dpns_names_persists_one_complete_snapshot() {
     let identity = Identity::V0(IdentityV0 {
@@ -323,19 +301,15 @@ fn merge_dpns_names_persists_one_complete_snapshot() {
 
     assert_eq!(added, 2);
     let stores = persister.stores.lock().unwrap();
-    assert_eq!(
-        stores.len(),
-        2,
-        "one store for add_dpns_name, one for the merge"
-    );
+    assert_eq!(stores.len(), 2);
     let labels: Vec<_> = stores[1]
         .identities
         .as_ref()
-        .expect("identity snapshot")
+        .unwrap()
         .identities
         .values()
         .next()
-        .expect("one identity")
+        .unwrap()
         .dpns_names
         .iter()
         .map(|n| n.label.as_str())
@@ -344,11 +318,7 @@ fn merge_dpns_names_persists_one_complete_snapshot() {
     drop(stores);
 
     assert_eq!(managed.merge_dpns_names([name("bob")], &p), 0);
-    assert_eq!(
-        persister.stores.lock().unwrap().len(),
-        2,
-        "nothing new, nothing stored"
-    );
+    assert_eq!(persister.stores.lock().unwrap().len(), 2);
 }
 
 fn dpns_test_identity() -> (
@@ -378,8 +348,6 @@ fn dpns_store_count(persister: &CapturingPersister) -> usize {
     persister.stores.lock().unwrap().len()
 }
 
-/// A complete fetch is the owned set: a departed label drops out, a known
-/// label keeps its timestamp, a new one is added — in one store.
 #[test]
 fn complete_dpns_fetch_replaces_the_list_in_one_store() {
     let (mut managed, persister, p) = dpns_test_identity();
@@ -403,7 +371,6 @@ fn complete_dpns_fetch_replaces_the_list_in_one_store() {
     assert_eq!(dpns_store_count(&persister), before + 1);
 }
 
-/// An empty complete fetch means the identity owns no names any more.
 #[test]
 fn empty_complete_dpns_fetch_clears_the_list() {
     let (mut managed, persister, p) = dpns_test_identity();
@@ -419,7 +386,6 @@ fn empty_complete_dpns_fetch_clears_the_list() {
     assert_eq!(dpns_store_count(&persister), before + 1);
 }
 
-/// A full page may be truncated: a label missing from it stays.
 #[test]
 fn partial_dpns_fetch_only_adds() {
     let (mut managed, _persister, p) = dpns_test_identity();
@@ -435,10 +401,6 @@ fn partial_dpns_fetch_only_adds() {
     );
 }
 
-/// A wallet-owned identity never loses a label to a username fetch, even
-/// a complete one (including an empty complete fetch): it only gains the
-/// new labels. The marketplace sweep discovers its departures from this
-/// list, so pruning here would erase the only trigger.
 #[test]
 fn complete_dpns_fetch_on_a_wallet_identity_only_adds() {
     let (mut managed, _persister, p) = dpns_test_identity();
@@ -462,15 +424,9 @@ fn complete_dpns_fetch_on_a_wallet_identity_only_adds() {
         managed.apply_fetched_dpns_names(Vec::new(), DpnsFetch::Complete, &p),
         0
     );
-    assert_eq!(
-        managed.dpns_names.len(),
-        3,
-        "an empty complete fetch prunes nothing"
-    );
+    assert_eq!(managed.dpns_names.len(), 3);
 }
 
-/// Re-fetching the same complete set (even in another order, with fresh
-/// timestamps) changes nothing and stores nothing.
 #[test]
 fn unchanged_complete_dpns_fetch_stores_nothing() {
     let (mut managed, persister, p) = dpns_test_identity();
@@ -491,9 +447,6 @@ fn unchanged_complete_dpns_fetch_stores_nothing() {
     assert_eq!(managed.dpns_names[0], dpns_name("alice", Some(10)));
 }
 
-/// `add_keys` records each key's breadcrumb (or `None` for watch-only)
-/// in one batched changeset and lands every key in the DPP identity.
-/// Pins the materialization side of the imported-identity-signing fix.
 #[test]
 fn add_keys_emits_breadcrumbs_per_key() {
     let identity = Identity::V0(IdentityV0 {
@@ -522,7 +475,7 @@ fn add_keys_emits_breadcrumbs_per_key() {
             ],
             &p,
         )
-        .expect("add_keys persists in test");
+        .unwrap();
 
     // Both keys landed in the DPP identity.
     assert_eq!(managed.identity.public_keys().len(), 2);
@@ -530,10 +483,10 @@ fn add_keys_emits_breadcrumbs_per_key() {
     let stores = persister.stores.lock().unwrap();
     let upserts = &stores
         .last()
-        .expect("a changeset was stored")
+        .unwrap()
         .identity_keys
         .as_ref()
-        .expect("identity_keys present")
+        .unwrap()
         .upserts;
     let id = managed.id();
     assert_eq!(
@@ -541,23 +494,13 @@ fn add_keys_emits_breadcrumbs_per_key() {
         Some(crate::changeset::IdentityKeyDerivationIndices {
             identity_index: 7,
             key_index: 0,
-        }),
-        "reproducible key carries its breadcrumb"
+        })
     );
     assert_eq!(upserts[&(id, 0)].wallet_id, Some(wallet_id));
-    assert_eq!(
-        upserts[&(id, 1)].derivation_indices,
-        None,
-        "watch-only key carries no breadcrumb"
-    );
+    assert_eq!(upserts[&(id, 1)].derivation_indices, None);
     assert_eq!(upserts[&(id, 1)].wallet_id, None);
 }
 
-/// `replace_key` emits the updated key without a derivation breadcrumb. The managed
-/// identity does not track per key whether it was wallet-derived, so coordinates built
-/// from `(wallet_id, identity_index, key_id)` would be invented for an external key and
-/// overwrite the linkage the client persisted; every persister keeps its existing
-/// breadcrumb when an upsert carries none.
 #[test]
 fn replace_key_carries_no_breadcrumb() {
     use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
@@ -583,35 +526,26 @@ fn replace_key_carries_no_breadcrumb() {
             }],
             &p,
         )
-        .expect("add_keys persists in test");
+        .unwrap();
 
     managed
         .replace_key(key(1).with_limits(Some(1_000), None), &p)
-        .expect("replace_key persists in test");
+        .unwrap();
 
     let stores = persister.stores.lock().unwrap();
-    let cs = stores.last().expect("a changeset was stored");
+    let cs = stores.last().unwrap();
     let id = managed.id();
-    let entry = &cs
-        .identity_keys
-        .as_ref()
-        .expect("identity_keys present")
-        .upserts[&(id, 1)];
+    let entry = &cs.identity_keys.as_ref().unwrap().upserts[&(id, 1)];
     assert_eq!(entry.public_key.total_budget(), Some(1_000));
-    assert_eq!(
-        entry.derivation_indices, None,
-        "a limits-only upsert must not invent derivation coordinates"
-    );
+    assert_eq!(entry.derivation_indices, None);
     assert_eq!(entry.wallet_id, None);
-    assert!(cs.identities.is_some(), "the identity snapshot rides along");
+    assert!(cs.identities.is_some());
     assert_eq!(
         managed.identity.public_keys()[&1].total_budget(),
-        Some(1_000),
-        "the in-memory key is replaced"
+        Some(1_000)
     );
 }
 
-/// An empty `add_keys` is a no-op — no changeset stored.
 #[test]
 fn add_keys_empty_is_noop() {
     let identity = Identity::V0(IdentityV0 {
@@ -623,18 +557,10 @@ fn add_keys_empty_is_noop() {
     let mut managed = ManagedIdentity::new(identity, 0);
     let persister = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
-    managed
-        .add_keys(Vec::new(), &p)
-        .expect("empty add_keys is a no-op Ok");
-    assert!(
-        persister.stores.lock().unwrap().is_empty(),
-        "empty add_keys stores nothing"
-    );
+    managed.add_keys(Vec::new(), &p).unwrap();
+    assert!(persister.stores.lock().unwrap().is_empty());
 }
 
-/// A failed key-persist must SURFACE as `Err`, not be swallowed — else an
-/// imported / restored identity comes back watch-only after restart with no
-/// signal. The pre-fix `add_keys` logged the error and returned `()`.
 #[test]
 fn add_keys_surfaces_persist_failure() {
     let identity = Identity::V0(IdentityV0 {
@@ -654,21 +580,9 @@ fn add_keys_surfaces_persist_failure() {
         }],
         &p,
     );
-    assert!(
-        result.is_err(),
-        "a failed key-persist must surface, not be swallowed"
-    );
+    assert!(result.is_err());
 }
 
-/// Recording a payment emits BOTH carriers with the right granularity:
-/// the identity snapshot keeps the full payments map (blob-style
-/// persisters overwrite the whole entry) while
-/// `dashpay_payments_overlay` carries EXACTLY the one changed
-/// `(owner, txid)` row — never the accumulated history. Delta-style
-/// persisters (the FFI vtable) project only the overlay, so this
-/// single-row shape is what keeps per-store work bounded as history
-/// grows: N recorded payments must emit N overlay rows total, not
-/// 1 + 2 + … + N.
 #[test]
 fn record_dashpay_payment_emits_single_row_overlay() {
     let owner_id = Identifier::from([1u8; 32]);
@@ -689,14 +603,14 @@ fn record_dashpay_payment_emits_single_row_overlay() {
             PaymentEntry::new_sent(alice, 100, Some("rent".into())),
             &p,
         )
-        .expect("record tx1");
+        .unwrap();
     managed
         .record_dashpay_payment(
             "tx2".into(),
             PaymentEntry::new_received(alice, 250, None),
             &p,
         )
-        .expect("record tx2");
+        .unwrap();
 
     let stores = capturing.stores.lock().unwrap();
     assert_eq!(stores.len(), 2);
@@ -707,27 +621,19 @@ fn record_dashpay_payment_emits_single_row_overlay() {
     let snapshot = cs
         .identities
         .as_ref()
-        .expect("identity snapshot rides along")
+        .unwrap()
         .identities
         .get(&owner_id)
-        .expect("owner entry");
-    assert_eq!(
-        snapshot.dashpay_payments.len(),
-        2,
-        "full map on the blob carrier"
-    );
+        .unwrap();
+    assert_eq!(snapshot.dashpay_payments.len(), 2);
     let overlay = cs
         .dashpay_payments_overlay
         .as_ref()
-        .expect("overlay must carry the delta")
+        .unwrap()
         .get(&owner_id)
-        .expect("owner overlay");
-    assert_eq!(
-        overlay.len(),
-        1,
-        "the overlay must carry only the changed row, not the history"
-    );
-    let row = overlay.get("tx2").expect("the just-recorded txid");
+        .unwrap();
+    assert_eq!(overlay.len(), 1);
+    let row = overlay.get("tx2").unwrap();
     assert_eq!(row.amount_duffs, 250);
 
     // A status flip re-emits the same single (owner, txid) row.
@@ -736,23 +642,18 @@ fn record_dashpay_payment_emits_single_row_overlay() {
     drop(stores);
     managed
         .record_dashpay_payment("tx1".into(), confirmed.clone(), &p)
-        .expect("flip tx1");
+        .unwrap();
     let stores = capturing.stores.lock().unwrap();
     let overlay = stores[2]
         .dashpay_payments_overlay
         .as_ref()
-        .expect("overlay on the flip")
+        .unwrap()
         .get(&owner_id)
-        .expect("owner overlay");
+        .unwrap();
     assert_eq!(overlay.len(), 1);
     assert_eq!(overlay.get("tx1"), Some(&confirmed));
 }
 
-/// A failed payment persist must NOT strand the entry in memory — else a
-/// caller's `contains_key` retry guard skips the next sweep's re-attempt
-/// and the Sent entry + memo (no on-chain recovery) is permanently lost.
-/// Pre-fix, `record_dashpay_payment` inserted before persisting, so a
-/// failed store left the entry in memory.
 #[test]
 fn record_dashpay_payment_rolls_back_fresh_on_persist_failure() {
     let identity = Identity::V0(IdentityV0 {
@@ -770,16 +671,10 @@ fn record_dashpay_payment_rolls_back_fresh_on_persist_failure() {
         PaymentEntry::new_sent(alice, 100, Some("rent".into())),
         &p,
     );
-    assert!(result.is_err(), "a failed payment persist must surface");
-    assert!(
-        !managed.dashpay.payments.contains_key("tx1"),
-        "a failed persist must not strand the entry in memory, else the \
-         contains_key retry guard skips the re-attempt"
-    );
+    assert!(result.is_err());
+    assert!(!managed.dashpay.payments.contains_key("tx1"));
 }
 
-/// A failed *overwrite* (e.g. Pending→Confirmed) must restore the previous
-/// entry, not leave the un-persisted new value (or delete the row).
 #[test]
 fn record_dashpay_payment_restores_previous_on_failed_overwrite() {
     let identity = Identity::V0(IdentityV0 {
@@ -805,15 +700,8 @@ fn record_dashpay_payment_restores_previous_on_failed_overwrite() {
         &p,
     );
     assert!(result.is_err());
-    let kept = managed
-        .dashpay
-        .payments
-        .get("tx1")
-        .expect("previous survives");
-    assert_eq!(
-        kept.amount_duffs, 100,
-        "a failed overwrite must restore the previous entry, not the un-persisted new value"
-    );
+    let kept = managed.dashpay.payments.get("tx1").unwrap();
+    assert_eq!(kept.amount_duffs, 100);
 }
 
 #[test]
@@ -842,14 +730,13 @@ fn payments_for_contact_filters_by_counterparty() {
         .insert("t3".into(), PaymentEntry::new_sent(alice, 300, None));
 
     let for_alice = managed.payments_for_contact(&alice);
-    assert_eq!(for_alice.len(), 2, "both sent payments to alice");
+    assert_eq!(for_alice.len(), 2);
     assert!(for_alice.iter().all(|(_, p)| p.counterparty_id == alice));
     assert_eq!(managed.payments_for_contact(&bob).len(), 1);
     assert_eq!(
         managed
             .payments_for_contact(&Identifier::from([0xCC; 32]))
             .len(),
-        0,
-        "unknown contact has no payments"
+        0
     );
 }

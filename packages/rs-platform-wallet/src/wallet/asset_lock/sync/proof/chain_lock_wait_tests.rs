@@ -1,3 +1,4 @@
+use crate::test_support::mock_testnet;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -238,7 +239,7 @@ async fn ctx_with_persister(
         dash_sdk::SdkBuilder::new_mock()
             .with_network(sdk_network)
             .build()
-            .expect("mock sdk"),
+            .unwrap(),
     );
     let notify = Arc::new(Notify::new());
 
@@ -284,9 +285,7 @@ async fn ctx_with_persister(
     }
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm
-            .get_wallet_info_mut(&wallet_id)
-            .expect("wallet must remain registered");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
@@ -342,12 +341,7 @@ async fn ok_ctx(
 ) -> OkCtx {
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .expect("mock sdk"),
-    );
+    let sdk = Arc::new(mock_testnet());
     let mut manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -372,7 +366,7 @@ async fn ok_ctx(
             &signer,
         )
         .await
-        .expect("build asset lock");
+        .unwrap();
     let out_point = OutPoint::new(transaction.txid(), 0);
     let record = TransactionRecord::new(
         transaction.clone(),
@@ -389,9 +383,7 @@ async fn ok_ctx(
     );
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm
-            .get_wallet_info_mut(&wallet_id)
-            .expect("wallet must remain registered");
+        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
@@ -431,10 +423,10 @@ async fn ok_tracked_row(ctx: &OkCtx) -> TrackedAssetLock {
         .read()
         .await
         .get_wallet_info(&ctx.wallet_id)
-        .expect("wallet")
+        .unwrap()
         .tracked_asset_locks
         .get(&ctx.out_point)
-        .expect("row")
+        .unwrap()
         .clone()
 }
 
@@ -442,7 +434,7 @@ async fn ok_tracked_row(ctx: &OkCtx) -> TrackedAssetLock {
 async fn set_ok_wallet_chain_lock(ctx: &OkCtx, height: u32) {
     let mut wm = ctx.wallet_manager.write().await;
     wm.get_wallet_info_mut(&ctx.wallet_id)
-        .expect("wallet must remain registered")
+        .unwrap()
         .core_wallet
         .metadata
         .last_applied_chain_lock = Some(ChainLock {
@@ -456,7 +448,7 @@ async fn set_ok_wallet_chain_lock(ctx: &OkCtx, height: u32) {
 async fn set_wallet_chain_lock(ctx: &Ctx, height: u32) {
     let mut wm = ctx.wallet_manager.write().await;
     wm.get_wallet_info_mut(&ctx.wallet_id)
-        .expect("wallet must remain registered")
+        .unwrap()
         .core_wallet
         .metadata
         .last_applied_chain_lock = Some(ChainLock {
@@ -470,7 +462,7 @@ async fn set_wallet_chain_lock(ctx: &Ctx, height: u32) {
 async fn set_record_context(ctx: &Ctx, context: TransactionContext) {
     let mut wm = ctx.wallet_manager.write().await;
     wm.get_wallet_info_mut(&ctx.wallet_id)
-        .expect("wallet must remain registered")
+        .unwrap()
         .core_wallet
         .accounts
         .standard_bip44_accounts
@@ -478,7 +470,7 @@ async fn set_record_context(ctx: &Ctx, context: TransactionContext) {
         .expect("funded fixture has BIP44 account 0")
         .transactions_mut()
         .get_mut(&ctx.out_point.txid)
-        .expect("funding record")
+        .unwrap()
         .update_context(context);
 }
 
@@ -498,8 +490,6 @@ fn chain_proof_height(proof: AssetLockProof) -> u32 {
     }
 }
 
-/// The IS→CL fallback of the funding flows: the upgraded proof is on the
-/// tracked row, at `ChainLocked`, before the caller submits it.
 #[tokio::test(start_paused = true)]
 async fn should_attach_the_upgraded_chain_proof_to_the_row_before_it_is_submitted() {
     let locator = ScriptedLocator::new(vec![mined(100)]);
@@ -523,8 +513,8 @@ async fn should_attach_the_upgraded_chain_proof_to_the_row_before_it_is_submitte
             .upgrade_to_persisted_chain_lock_proof(&ctx.out_point, None),
     )
     .await
-    .expect("resolves without waiting")
-    .expect("proof");
+    .unwrap()
+    .unwrap();
 
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
@@ -538,7 +528,7 @@ async fn should_attach_the_upgraded_chain_proof_to_the_row_before_it_is_submitte
         .iter()
         .filter_map(|cs| cs.asset_locks.as_ref())
         .find_map(|locks| locks.asset_locks.get(&ctx.out_point))
-        .expect("the advanced row is queued");
+        .unwrap();
     assert_eq!(entry.status, AssetLockStatus::ChainLocked);
     assert_eq!(entry.proof, Some(proof));
 }
@@ -593,11 +583,7 @@ mod chain_lock_fallback_submit {
                 .filter_map(|locks| locks.asset_locks.get(&out_point))
                 .any(|entry| entry.status == AssetLockStatus::ChainLocked);
             calls.lock().unwrap().push((proof, stored_chain_locked));
-            let result = script
-                .lock()
-                .unwrap()
-                .pop_front()
-                .expect("script exhausted");
+            let result = script.lock().unwrap().pop_front().unwrap();
             async move { result }
         };
         let result = tokio::time::timeout(
@@ -611,36 +597,26 @@ mod chain_lock_fallback_submit {
             ),
         )
         .await
-        .expect("resolves without waiting");
+        .unwrap();
         let calls = calls.into_inner().unwrap();
         (ctx, result, calls)
     }
 
-    /// A size refusal of the InstantSend proof is resubmitted with the
-    /// ChainLock proof for the same outpoint, which the persister already
-    /// holds on the row when the resubmit is made.
     #[tokio::test(start_paused = true)]
     async fn should_resubmit_a_size_refusal_with_the_persisted_chain_proof() {
         let (ctx, result, calls) = run(vec![Err(oversized()), Ok(7)]).await;
 
-        let (submitted, effective) = result.expect("no local error");
-        assert_eq!(submitted.expect("the resubmit lands"), 7);
+        let (submitted, effective) = result.unwrap();
+        assert_eq!(submitted.unwrap(), 7);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0], (ctx.instant_proof.clone(), false));
-        assert!(matches!(
+        std::assert_matches!(
             &calls[1].0,
-            AssetLockProof::Chain(chain) if chain.out_point == ctx.out_point
-        ));
-        assert!(
-            calls[1].1,
-            "the ChainLock row is stored before the resubmit"
-        );
+            AssetLockProof::Chain(chain) if chain.out_point == ctx.out_point);
+        assert!(calls[1].1);
         assert_eq!(effective, calls[1].0);
     }
 
-    /// A failed resubmit leaves the lock tracked at `ChainLocked` with the
-    /// ChainLock proof, so a resume submits that proof rather than the
-    /// refused InstantSend one.
     #[tokio::test(start_paused = true)]
     async fn should_leave_the_lock_resumable_when_the_chain_proof_resubmit_fails() {
         let (ctx, result, calls) = run(vec![
@@ -649,7 +625,7 @@ mod chain_lock_fallback_submit {
         ])
         .await;
 
-        let (submitted, effective) = result.expect("no local error");
+        let (submitted, effective) = result.unwrap();
         assert!(submitted.is_err());
         assert_eq!(calls.len(), 2);
         let row = tracked_row(&ctx).await;
@@ -658,8 +634,6 @@ mod chain_lock_fallback_submit {
     }
 }
 
-/// The record shape a promotion wait can never satisfy: without a
-/// locator it still times out, as before.
 #[tokio::test(start_paused = true)]
 async fn instant_send_record_without_a_locator_cannot_resolve() {
     let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
@@ -670,10 +644,9 @@ async fn instant_send_record_without_a_locator_cannot_resolve() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(600)))
         .await
         .expect_err("nothing can place the transaction");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(op) if op == ctx.out_point));
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(op) if op == ctx.out_point);
 }
 
-/// A verified placement covered by the wallet's ChainLock resolves at once.
 #[tokio::test(start_paused = true)]
 async fn instant_send_record_builds_chain_proof_from_located_height() {
     let locator = ScriptedLocator::new(vec![mined(100)]);
@@ -691,13 +664,12 @@ async fn instant_send_record_builds_chain_proof_from_located_height() {
             .upgrade_to_chain_lock_proof(&ctx.out_point, None),
     )
     .await
-    .expect("resolves without waiting")
-    .expect("proof");
+    .unwrap()
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
     assert_eq!(locator.calls(), 1);
 }
 
-/// A placement the SPV headers contradict is ignored until one matches.
 #[tokio::test(start_paused = true)]
 async fn mismatched_header_is_not_trusted_until_a_later_lookup_matches() {
     let locator = ScriptedLocator::new(vec![Located::HeaderMismatch { height: 100 }, mined(100)]);
@@ -718,12 +690,11 @@ async fn mismatched_header_is_not_trusted_until_a_later_lookup_matches() {
     )
     .await
     .expect("the retry tick re-runs the lookup")
-    .expect("proof");
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
     assert_eq!(locator.calls(), 2);
 }
 
-/// A placement above the wallet's ChainLock waits for the ChainLock, not DAPI.
 #[tokio::test(start_paused = true)]
 async fn located_height_above_wallet_chain_lock_waits_then_builds() {
     let locator = ScriptedLocator::new(vec![mined(100)]);
@@ -740,24 +711,20 @@ async fn located_height_above_wallet_chain_lock_waits_then_builds() {
     let wait =
         tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
     tokio::time::sleep(Duration::from_secs(10)).await;
-    assert!(
-        !wait.is_finished(),
-        "the wallet's ChainLock is below the block"
-    );
+    assert!(!wait.is_finished());
 
     set_wallet_chain_lock(&ctx, 120).await;
     ctx.notify.notify_waiters();
     let proof = tokio::time::timeout(Duration::from_secs(3600), wait)
         .await
         .expect("resolves once the ChainLock covers the block")
-        .expect("task")
-        .expect("proof");
+        .unwrap()
+        .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
     // The placement is reused; only the wallet's ChainLock had to move.
     assert_eq!(locator.calls(), 1);
 }
 
-/// A wallet ChainLock from another network never backs a looked-up proof.
 #[tokio::test(start_paused = true)]
 async fn network_mismatch_refuses_lookup_path() {
     let locator = ScriptedLocator::new(vec![mined(100)]);
@@ -774,12 +741,9 @@ async fn network_mismatch_refuses_lookup_path() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(600)))
         .await
         .expect_err("a ChainLock from another network must not back the proof");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
 }
 
-/// An unmined transaction is the reason the wait has no deadline: it keeps
-/// waiting, re-running the lookup on the retry tick alone, and resolves
-/// once the transaction is placed.
 #[tokio::test(start_paused = true)]
 async fn unmined_tx_keeps_waiting_with_no_timeout() {
     let locator = ScriptedLocator::new(vec![Located::NotMined]);
@@ -796,10 +760,7 @@ async fn unmined_tx_keeps_waiting_with_no_timeout() {
     let wait =
         tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
     tokio::time::sleep(Duration::from_secs(20 * 60)).await;
-    assert!(
-        !wait.is_finished(),
-        "an unmined transaction must not fail the wait"
-    );
+    assert!(!wait.is_finished());
     let calls = locator.calls();
     assert!(
         (15..=25).contains(&calls),
@@ -809,14 +770,12 @@ async fn unmined_tx_keeps_waiting_with_no_timeout() {
     locator.set(vec![mined(140)]);
     let proof = tokio::time::timeout(Duration::from_secs(5 * 60), wait)
         .await
-        .expect("resolves on the next tick")
-        .expect("task")
-        .expect("proof");
+        .unwrap()
+        .unwrap()
+        .unwrap();
     assert_eq!(chain_proof_height(proof), 140);
 }
 
-/// A record re-injected at `InBlock` after the promotion event already
-/// passed resolves from the wallet's applied ChainLock.
 #[tokio::test(start_paused = true)]
 async fn chain_lock_wait_accepts_in_block_record_covered_by_wallet_chain_lock() {
     // The SPV header at that height is the block the record names.
@@ -838,17 +797,12 @@ async fn chain_lock_wait_accepts_in_block_record_covered_by_wallet_chain_lock() 
             .upgrade_to_chain_lock_proof(&ctx.out_point, None),
     )
     .await
-    .expect("resolves without waiting")
-    .expect("proof");
+    .unwrap()
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
-    assert_eq!(
-        locator.calls(),
-        0,
-        "the record answered; no lookup was needed"
-    );
+    assert_eq!(locator.calls(), 0);
 }
 
-/// A record that already has a height never costs a DAPI lookup.
 #[tokio::test(start_paused = true)]
 async fn record_with_a_height_never_triggers_a_lookup() {
     let locator = ScriptedLocator::new(vec![mined(100)]);
@@ -865,11 +819,10 @@ async fn record_with_a_height_never_triggers_a_lookup() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(300)))
         .await
         .expect_err("the wallet's ChainLock never reaches the block");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(locator.calls(), 0);
 }
 
-/// The tx-height consensus error is told apart from the IS-signature one.
 #[test]
 fn transaction_height_rejection_is_recognised() {
     use dpp::consensus::basic::identity::InvalidAssetLockProofTransactionHeightError;
@@ -882,7 +835,6 @@ fn transaction_height_rejection_is_recognised() {
     assert!(!crate::error::is_instant_lock_proof_invalid(&height_error));
 }
 
-/// A stalled lookup cannot push a bounded wait past its deadline.
 #[tokio::test(start_paused = true)]
 async fn stalled_lookup_does_not_extend_a_bounded_wait() {
     let ctx = ctx(
@@ -899,7 +851,7 @@ async fn stalled_lookup_does_not_extend_a_bounded_wait() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(20)))
         .await
         .expect_err("nothing can place the transaction");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert!(
         started.elapsed() <= Duration::from_secs(20),
         "{:?}",
@@ -907,7 +859,6 @@ async fn stalled_lookup_does_not_extend_a_bounded_wait() {
     );
 }
 
-/// With less than the attempt cap left, the lookup gets only what remains.
 #[tokio::test(start_paused = true)]
 async fn lookup_attempt_is_capped_by_the_remaining_deadline() {
     let ctx = ctx(
@@ -924,12 +875,10 @@ async fn lookup_attempt_is_capped_by_the_remaining_deadline() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(5)))
         .await
         .expect_err("nothing can place the transaction");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(started.elapsed(), Duration::from_secs(5));
 }
 
-/// A record promotion that lands during a stalled lookup is seen as soon
-/// as the attempt cap ends the lookup.
 #[tokio::test(start_paused = true)]
 async fn stalled_lookup_cannot_starve_the_record_path() {
     let ctx = ctx(
@@ -959,8 +908,8 @@ async fn stalled_lookup_cannot_starve_the_record_path() {
     let proof = tokio::time::timeout(Duration::from_secs(16), wait)
         .await
         .expect("resolves once the stalled lookup is cut off")
-        .expect("task")
-        .expect("proof");
+        .unwrap()
+        .unwrap();
     assert_eq!(chain_proof_height(proof), 120);
     assert!(
         started.elapsed() <= Duration::from_secs(20),
@@ -969,8 +918,6 @@ async fn stalled_lookup_cannot_starve_the_record_path() {
     );
 }
 
-/// A timed-out lookup counts as `Unavailable`: the next one waits out the
-/// throttle, then its answer resolves the wait.
 #[tokio::test(start_paused = true)]
 async fn timed_out_lookup_is_recorded_as_unavailable_and_throttled() {
     let locator = HangThenScript::new(mined(100));
@@ -990,7 +937,7 @@ async fn timed_out_lookup_is_recorded_as_unavailable_and_throttled() {
     )
     .await
     .expect("the second lookup resolves the wait")
-    .expect("proof");
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
 
     let times = locator.call_times();
@@ -1002,8 +949,6 @@ async fn timed_out_lookup_is_recorded_as_unavailable_and_throttled() {
     );
 }
 
-/// A block that lacks the funding tx is no placement: the wait keeps going
-/// until a later lookup verifies inclusion.
 #[tokio::test(start_paused = true)]
 async fn not_included_answer_keeps_waiting_until_a_verified_placement() {
     let locator = ScriptedLocator::new(vec![Located::NotIncluded { height: 100 }, mined(100)]);
@@ -1022,12 +967,11 @@ async fn not_included_answer_keeps_waiting_until_a_verified_placement() {
     )
     .await
     .expect("the verified placement resolves the wait")
-    .expect("proof");
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
     assert_eq!(locator.calls(), 2);
 }
 
-/// A block whose inclusion could not be checked never backs a proof.
 #[tokio::test(start_paused = true)]
 async fn unverifiable_block_is_never_a_proof_height() {
     let locator = ScriptedLocator::new(vec![Located::BlockUnverifiable {
@@ -1047,12 +991,9 @@ async fn unverifiable_block_is_never_a_proof_height() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
         .expect_err("an unverified block must not produce a proof");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
 }
 
-/// A placement cached before a reorg is refused once the SPV header at its
-/// height is a different block, and each fresh lookup that repeats it is
-/// refused the same way.
 #[tokio::test(start_paused = true)]
 async fn stale_placement_is_rejected_after_the_header_at_its_height_changes() {
     let locator = ScriptedLocator::new(vec![Located::Mined {
@@ -1086,15 +1027,13 @@ async fn stale_placement_is_rejected_after_the_header_at_its_height_changes() {
 
     let err = tokio::time::timeout(Duration::from_secs(60), wait)
         .await
-        .expect("the bounded wait ends")
-        .expect("task")
+        .unwrap()
+        .unwrap()
         .expect_err("a placement in a block the headers no longer hold is refused");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert!(locator.calls() >= 2, "calls = {}", locator.calls());
 }
 
-/// After a header change, a lookup that re-verifies against the new block
-/// resolves the wait.
 #[tokio::test(start_paused = true)]
 async fn reverified_placement_after_a_header_change_resolves() {
     let locator = ScriptedLocator::new(vec![Located::Mined {
@@ -1122,10 +1061,7 @@ async fn reverified_placement_after_a_header_change_resolves() {
     set_wallet_chain_lock(&ctx, 120).await;
     ctx.notify.notify_waiters();
     tokio::time::sleep(Duration::from_secs(1)).await;
-    assert!(
-        !wait.is_finished(),
-        "the stale placement must not resolve the wait"
-    );
+    assert!(!wait.is_finished());
 
     locator.set(vec![Located::Mined {
         height: 100,
@@ -1137,13 +1073,11 @@ async fn reverified_placement_after_a_header_change_resolves() {
     let proof = tokio::time::timeout(Duration::from_secs(60), wait)
         .await
         .expect("resolves on the re-verified placement")
-        .expect("task")
-        .expect("proof");
+        .unwrap()
+        .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
 }
 
-/// A header missing at use time invalidates the placement, even on the
-/// first use.
 #[tokio::test(start_paused = true)]
 async fn missing_header_at_use_time_invalidates_the_placement() {
     let locator = ScriptedLocator::new(vec![mined(100)]);
@@ -1160,12 +1094,11 @@ async fn missing_header_at_use_time_invalidates_the_placement() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(20)))
         .await
-        .expect_err("no header, no proof");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+        .unwrap_err();
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert!(locator.calls() >= 1);
 }
 
-/// An `Unavailable` answer is logged once per distinct reason.
 #[tokio::test]
 async fn unavailable_lookup_logs_once_per_reason() {
     let out_point = OutPoint::new(Txid::from([1; 32]), 0);
@@ -1179,7 +1112,6 @@ async fn unavailable_lookup_logs_once_per_reason() {
     assert_eq!(state.logged_unavailable_reason.as_deref(), Some("b"));
 }
 
-/// A stalled header read cannot push a bounded wait past its deadline.
 #[tokio::test(start_paused = true)]
 async fn stalled_header_read_does_not_extend_a_bounded_wait() {
     let locator = ScriptedLocator::new(vec![Located::Mined {
@@ -1200,13 +1132,11 @@ async fn stalled_header_read_does_not_extend_a_bounded_wait() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(5)))
         .await
-        .expect_err("the header was never read");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+        .unwrap_err();
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(started.elapsed(), Duration::from_secs(5));
 }
 
-/// A stalled header read keeps the placement: once the store answers, the
-/// same placement resolves the wait without a second lookup.
 #[tokio::test(start_paused = true)]
 async fn stalled_header_read_keeps_the_placement_and_resolves_when_headers_answer() {
     let locator = ScriptedLocator::new(vec![Located::Mined {
@@ -1227,23 +1157,18 @@ async fn stalled_header_read_keeps_the_placement_and_resolves_when_headers_answe
     let wait =
         tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
     tokio::time::sleep(Duration::from_secs(70)).await;
-    assert!(
-        !wait.is_finished(),
-        "a header that never answers resolves nothing"
-    );
+    assert!(!wait.is_finished());
     locator.stall_headers(false);
 
     let proof = tokio::time::timeout(Duration::from_secs(600), wait)
         .await
         .expect("the next header read resolves the wait")
-        .expect("task")
-        .expect("proof");
+        .unwrap()
+        .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
-    assert_eq!(locator.calls(), 1, "the cached placement was reused");
+    assert_eq!(locator.calls(), 1);
 }
 
-/// A record promotion that lands during a stalled header read is seen as
-/// soon as the read gives up.
 #[tokio::test(start_paused = true)]
 async fn stalled_header_read_cannot_starve_the_record_path() {
     let locator = ScriptedLocator::new(vec![Located::Mined {
@@ -1276,8 +1201,8 @@ async fn stalled_header_read_cannot_starve_the_record_path() {
     let proof = tokio::time::timeout(Duration::from_secs(10), wait)
         .await
         .expect("resolves once the stalled read is cut off")
-        .expect("task")
-        .expect("proof");
+        .unwrap()
+        .unwrap();
     assert_eq!(chain_proof_height(proof), 120);
     assert!(
         started.elapsed() <= Duration::from_secs(6),
@@ -1286,8 +1211,6 @@ async fn stalled_header_read_cannot_starve_the_record_path() {
     );
 }
 
-/// A record whose block the SPV headers contradict is not used; the
-/// lookup decides instead.
 #[tokio::test(start_paused = true)]
 async fn in_block_record_with_a_divergent_spv_header_is_not_used() {
     let locator = ScriptedLocator::new(vec![Located::Mined {
@@ -1308,18 +1231,12 @@ async fn in_block_record_with_a_divergent_spv_header_is_not_used() {
             .upgrade_to_chain_lock_proof(&ctx.out_point, None),
     )
     .await
-    .expect("the lookup resolves it")
-    .expect("proof");
+    .unwrap()
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
-    assert_eq!(
-        locator.calls(),
-        1,
-        "the record was refused, so the lookup ran"
-    );
+    assert_eq!(locator.calls(), 1);
 }
 
-/// With no header stored at the record's height there is nothing to
-/// contradict it, so the record still resolves the wait.
 #[tokio::test(start_paused = true)]
 async fn in_block_record_with_no_stored_header_still_resolves() {
     let ctx = ctx(
@@ -1336,8 +1253,8 @@ async fn in_block_record_with_no_stored_header_still_resolves() {
             .upgrade_to_chain_lock_proof(&ctx.out_point, None),
     )
     .await
-    .expect("resolves without waiting")
-    .expect("proof");
+    .unwrap()
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
 }
 
@@ -1347,10 +1264,10 @@ async fn tracked_row(ctx: &Ctx) -> TrackedAssetLock {
         .read()
         .await
         .get_wallet_info(&ctx.wallet_id)
-        .expect("wallet")
+        .unwrap()
         .tracked_asset_locks
         .get(&ctx.out_point)
-        .expect("row")
+        .unwrap()
         .clone()
 }
 
@@ -1367,7 +1284,7 @@ async fn persist_chain_proof(ctx: &Ctx, proof: AssetLockProof) {
     ctx.manager
         .advance_asset_lock_status(&ctx.out_point, AssetLockStatus::ChainLocked, Some(proof))
         .await
-        .expect("advance");
+        .unwrap();
 }
 
 /// Platform's "the tx is not at that height" rejection.
@@ -1390,8 +1307,6 @@ fn unrelated_rejection() -> dash_sdk::Error {
     )))
 }
 
-/// A Chain proof rejected on the first submit — one loaded from the row,
-/// not built by this attempt — falls back to the record's InstantSend proof.
 #[tokio::test]
 async fn persisted_chain_proof_rejected_on_first_submit_falls_back_to_the_record_instant_proof() {
     let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
@@ -1404,11 +1319,9 @@ async fn persisted_chain_proof_rejected_on_first_submit_falls_back_to_the_record
 
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::InstantSendLocked);
-    assert!(matches!(row.proof, Some(AssetLockProof::Instant(_))));
+    std::assert_matches!(row.proof, Some(AssetLockProof::Instant(_)));
 }
 
-/// With no local finality to fall back on, the row drops to `Broadcast`
-/// with no proof, which is the arm that rebuilds one.
 #[tokio::test]
 async fn persisted_chain_proof_rejected_without_a_local_proof_reverts_to_broadcast() {
     let ctx = ctx(TransactionContext::Mempool, Network::Testnet, None).await;
@@ -1421,11 +1334,9 @@ async fn persisted_chain_proof_rejected_without_a_local_proof_reverts_to_broadca
 
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::Broadcast);
-    assert!(row.proof.is_none(), "the refused proof must not survive");
+    assert!(row.proof.is_none());
 }
 
-/// When the record supports a different Chain proof, that one replaces the
-/// refused proof and the row stays `ChainLocked`.
 #[tokio::test]
 async fn rejected_chain_proof_is_replaced_by_the_records_chain_proof() {
     let ctx = ctx(
@@ -1443,10 +1354,9 @@ async fn rejected_chain_proof_is_replaced_by_the_records_chain_proof() {
 
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
-/// Only a Chain submission rejected for its height is invalidated.
 #[tokio::test]
 async fn invalidation_ignores_instant_submissions_and_other_errors() {
     let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
@@ -1467,10 +1377,9 @@ async fn invalidation_ignores_instant_submissions_and_other_errors() {
         .await;
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 100);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 100);
 }
 
-/// A row that has moved off `ChainLocked` is left alone.
 #[tokio::test]
 async fn invalidation_leaves_a_row_that_moved_off_chain_locked() {
     let ctx = ctx(instant_send_context(), Network::Testnet, None).await;
@@ -1482,10 +1391,9 @@ async fn invalidation_leaves_a_row_that_moved_off_chain_locked() {
 
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::InstantSendLocked);
-    assert!(matches!(row.proof, Some(AssetLockProof::Instant(_))));
+    std::assert_matches!(row.proof, Some(AssetLockProof::Instant(_)));
 }
 
-/// The predicate: a Chain submission plus a height rejection, nothing else.
 #[test]
 fn rejected_chain_proof_needs_invalidation_only_for_a_chain_height_rejection() {
     type Manager = AssetLockManager<AlwaysRejectedBroadcaster>;
@@ -1523,9 +1431,6 @@ fn rejected_chain_proof_needs_invalidation_only_for_a_chain_height_rejection() {
     ));
 }
 
-/// The IS-timeout fallback persists the proof it rebuilt before deriving
-/// the path, so the resume it runs takes the already-final arm instead of
-/// re-entering the proof wait that just timed out.
 #[tokio::test(start_paused = true)]
 async fn is_timeout_fallback_persists_the_rebuilt_chain_proof_before_deriving_the_path() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1546,16 +1451,14 @@ async fn is_timeout_fallback_persists_the_rebuilt_chain_proof_before_deriving_th
     )
     .await
     .expect("the persisted proof short-circuits the resume's proof wait")
-    .expect("proof");
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 140);
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
-/// A resumed row whose record is still in memory but has no height (SPV
-/// never saw its block) completes through the lookup.
 #[tokio::test(start_paused = true)]
 async fn should_complete_a_cleared_row_with_a_heightless_record_through_the_lookup() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1576,8 +1479,8 @@ async fn should_complete_a_cleared_row_with_a_heightless_record_through_the_look
         ),
     )
     .await
-    .expect("the lookup settles the resume")
-    .expect("resolution");
+    .unwrap()
+    .unwrap();
 
     let proof = match resolution {
         FundingResolution::Resolved(resolved) => resolved.proof,
@@ -1587,12 +1490,9 @@ async fn should_complete_a_cleared_row_with_a_heightless_record_through_the_look
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
-/// While the wallet's ChainLock is below the looked-up block, the resume's
-/// bounded wait expires into the IS-timeout outcome, and the ChainLock
-/// fallback builds and persists the proof once the ChainLock covers it.
 #[tokio::test(start_paused = true)]
 async fn should_hand_a_cleared_row_to_the_chain_lock_fallback_while_the_chain_lock_is_short() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1614,8 +1514,8 @@ async fn should_hand_a_cleared_row_to_the_chain_lock_fallback_while_the_chain_lo
         ),
     )
     .await
-    .expect("the bounded wait expires")
-    .expect("resolution");
+    .unwrap()
+    .unwrap();
     let out_point = match resolution {
         FundingResolution::IsTimeout { out_point } => out_point,
         FundingResolution::Resolved(_) => panic!("the ChainLock does not cover the block"),
@@ -1629,20 +1529,18 @@ async fn should_hand_a_cleared_row_to_the_chain_lock_fallback_while_the_chain_lo
     )
     .await
     .expect("the ChainLock wait resolves once the ChainLock covers the block")
-    .expect("the lookup rebuilds the proof");
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 140);
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 /// Remove the funding record from memory; `OkCtx`'s persister keeps none.
 async fn drop_funding_record(ctx: &OkCtx) {
     let mut wm = ctx.wallet_manager.write().await;
-    let info = wm
-        .get_wallet_info_mut(&ctx.wallet_id)
-        .expect("wallet must remain registered");
+    let info = wm.get_wallet_info_mut(&ctx.wallet_id).unwrap();
     info.core_wallet
         .accounts
         .standard_bip44_accounts
@@ -1653,8 +1551,6 @@ async fn drop_funding_record(ctx: &OkCtx) {
         .expect("the fixture holds the funding record");
 }
 
-/// A `RecoveredFromChain` row whose Chain proof Platform refused for its
-/// height takes the record's different Chain proof and keeps its status.
 #[tokio::test]
 async fn should_replace_a_recovered_rows_rejected_proof_with_the_records_and_keep_its_status() {
     let ctx = ok_ctx(
@@ -1672,7 +1568,7 @@ async fn should_replace_a_recovered_rows_rejected_proof_with_the_records_and_kee
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 /// Put a Chain proof at `height` on `ctx`'s `RecoveredFromChain` row.
@@ -1688,13 +1584,10 @@ async fn recovered_chain_proof(ctx: &OkCtx, height: u32) -> AssetLockProof {
             Some(proof.clone()),
         )
         .await
-        .expect("advance");
+        .unwrap();
     proof
 }
 
-/// With no other Chain proof in the record (an InstantSend record, or one
-/// at the refused height), the refused proof is cleared off the
-/// `RecoveredFromChain` row, which keeps its status.
 #[tokio::test]
 async fn should_clear_a_recovered_rows_rejected_proof_when_the_record_offers_no_other() {
     for (context, label) in [
@@ -1720,8 +1613,6 @@ async fn should_clear_a_recovered_rows_rejected_proof_when_the_record_offers_no_
     }
 }
 
-/// A cleared `RecoveredFromChain` row whose record cannot prove it is
-/// rebuilt through the lookup on the next resume and keeps its status.
 #[tokio::test(start_paused = true)]
 async fn should_rebuild_a_recovered_rows_rejected_proof_through_the_lookup() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1740,27 +1631,22 @@ async fn should_rebuild_a_recovered_rows_rejected_proof_through_the_lookup() {
         .await;
     let cleared = ok_tracked_row(&ctx).await;
     assert_eq!(cleared.status, AssetLockStatus::RecoveredFromChain);
-    assert!(
-        cleared.proof.is_none(),
-        "the refused proof must not survive"
-    );
+    assert!(cleared.proof.is_none());
 
     let (proof, _path) = tokio::time::timeout(
         Duration::from_secs(900),
         ctx.manager.resume_asset_lock(&ctx.out_point, None),
     )
     .await
-    .expect("the lookup settles the resume")
+    .unwrap()
     .expect("the lookup places the transaction");
     assert_eq!(chain_proof_height(proof), 140);
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
-/// A cleared `RecoveredFromChain` row whose record is InstantSend resumes
-/// with a ChainLock proof only, from the lookup.
 #[tokio::test(start_paused = true)]
 async fn should_resume_a_cleared_recovered_row_with_an_instant_send_record_on_a_chain_proof() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1783,13 +1669,13 @@ async fn should_resume_a_cleared_recovered_row_with_an_instant_send_record_on_a_
         ctx.manager.resume_asset_lock(&ctx.out_point, None),
     )
     .await
-    .expect("the lookup settles the resume")
+    .unwrap()
     .expect("the lookup places the transaction");
     assert_eq!(chain_proof_height(proof), 140);
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 /// A row whose rejected ChainLock proof the invalidator cleared, with no
@@ -1827,9 +1713,6 @@ async fn cleared_row(locator: &Arc<ScriptedLocator>) -> OkCtx {
     ctx
 }
 
-/// With no record to resolve from, the existing-lock resume's proof wait
-/// looks the transaction up and builds the proof at the height the lookup
-/// verifies.
 #[tokio::test(start_paused = true)]
 async fn should_rebuild_a_cleared_proof_through_the_lookup_when_no_record_is_kept() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1850,8 +1733,8 @@ async fn should_rebuild_a_cleared_proof_through_the_lookup_when_no_record_is_kep
         ),
     )
     .await
-    .expect("the lookup settles the resume")
-    .expect("resolution");
+    .unwrap()
+    .unwrap();
 
     let proof = match resolution {
         FundingResolution::Resolved(resolved) => resolved.proof,
@@ -1861,12 +1744,9 @@ async fn should_rebuild_a_cleared_proof_through_the_lookup_when_no_record_is_kep
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
-/// The generic resume behind the host's resume and launch catch-up, with
-/// and without a caller bound, completes the same row through the lookup
-/// and attaches the proof to the row.
 #[tokio::test(start_paused = true)]
 async fn should_complete_a_cleared_row_through_the_lookup_on_the_generic_resume() {
     for timeout in [None, Some(Duration::from_secs(300))] {
@@ -1878,17 +1758,16 @@ async fn should_complete_a_cleared_row_through_the_lookup_on_the_generic_resume(
             ctx.manager.resume_asset_lock(&ctx.out_point, timeout),
         )
         .await
-        .expect("the lookup settles the resume")
+        .unwrap()
         .expect("the lookup places the transaction");
         assert_eq!(chain_proof_height(proof), 140, "timeout {timeout:?}");
 
         let row = ok_tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::ChainLocked);
-        assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+        assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
     }
 }
 
-/// A zero-bound resume is a local probe: its expired wait makes no lookup.
 #[tokio::test(start_paused = true)]
 async fn should_not_look_up_a_cleared_row_on_a_zero_bound_resume() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1899,7 +1778,7 @@ async fn should_not_look_up_a_cleared_row_on_a_zero_bound_resume() {
         .resume_asset_lock(&ctx.out_point, Some(Duration::ZERO))
         .await
         .expect_err("no record and no lookup support a proof");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(locator.calls(), 0);
     assert_eq!(
         ok_tracked_row(&ctx).await.status,
@@ -1907,8 +1786,6 @@ async fn should_not_look_up_a_cleared_row_on_a_zero_bound_resume() {
     );
 }
 
-/// A fresh lock's proof wait reads the record only: before the record
-/// exists it makes no lookup, though one would place the transaction.
 #[tokio::test(start_paused = true)]
 async fn should_not_look_up_a_lock_whose_proof_wait_is_not_a_resume() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1918,13 +1795,11 @@ async fn should_not_look_up_a_lock_whose_proof_wait_is_not_a_resume() {
         .manager
         .wait_for_proof(&ctx.out_point, Some(Duration::from_secs(300)))
         .await
-        .expect_err("no record supports a proof");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+        .unwrap_err();
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(locator.calls(), 0);
 }
 
-/// A proof-less `RecoveredFromChain` row whose record is gone too completes
-/// through the lookup and keeps its status.
 #[tokio::test(start_paused = true)]
 async fn should_complete_a_proofless_recovered_row_without_a_record_through_the_lookup() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1943,17 +1818,15 @@ async fn should_complete_a_proofless_recovered_row_without_a_record_through_the_
         ctx.manager.resume_asset_lock(&ctx.out_point, None),
     )
     .await
-    .expect("the lookup settles the resume")
+    .unwrap()
     .expect("the lookup places the transaction");
     assert_eq!(chain_proof_height(proof), 140);
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
-/// With no record, a placement the SPV headers contradict never becomes a
-/// proof: the wait runs out its bound.
 #[tokio::test(start_paused = true)]
 async fn should_not_build_a_proof_from_a_contradicted_placement_when_no_record_is_kept() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1965,13 +1838,10 @@ async fn should_not_build_a_proof_from_a_contradicted_placement_when_no_record_i
         .wait_for_resumed_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
         .expect_err("the headers hold a different block at the placed height");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
-    assert!(locator.calls() >= 1, "the placement was looked up");
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert!(locator.calls() >= 1);
 }
 
-/// With no record, a placement above the wallet's ChainLock keeps the wait
-/// parked; it resolves on a later round once the ChainLock covers the
-/// block, reusing the placement.
 #[tokio::test(start_paused = true)]
 async fn should_build_the_proof_once_the_chain_lock_reaches_a_placement_when_no_record_is_kept() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -1982,23 +1852,18 @@ async fn should_build_the_proof_once_the_chain_lock_reaches_a_placement_when_no_
     let out_point = ctx.out_point;
     let wait = tokio::spawn(async move { manager.wait_for_resumed_proof(&out_point, None).await });
     tokio::time::sleep(Duration::from_secs(10)).await;
-    assert!(
-        !wait.is_finished(),
-        "the wallet's ChainLock is below the block"
-    );
+    assert!(!wait.is_finished());
 
     set_ok_wallet_chain_lock(&ctx, 150).await;
     let proof = tokio::time::timeout(Duration::from_secs(3600), wait)
         .await
         .expect("resolves on the retry tick once the ChainLock covers the block")
-        .expect("task")
-        .expect("proof");
+        .unwrap()
+        .unwrap();
     assert_eq!(chain_proof_height(proof), 140);
     assert_eq!(locator.calls(), 1);
 }
 
-/// `wait_for_proof` refuses a record the SPV headers contradict, exactly
-/// as the ChainLock wait does.
 #[tokio::test(start_paused = true)]
 async fn wait_for_proof_does_not_build_a_chain_proof_from_a_contradicted_record() {
     let locator = ScriptedLocator::new(vec![mined(100)]);
@@ -2016,11 +1881,9 @@ async fn wait_for_proof_does_not_build_a_chain_proof_from_a_contradicted_record(
         .wait_for_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
         .expect_err("the record's block is not the one the headers hold");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
 }
 
-/// A record matching the SPV header still produces a proof in
-/// `wait_for_proof` — the check refuses contradiction, not the path.
 #[tokio::test(start_paused = true)]
 async fn in_block_record_matching_the_spv_header_still_yields_a_proof_in_wait_for_proof() {
     let locator = ScriptedLocator::new(vec![Located::Mined {
@@ -2040,13 +1903,11 @@ async fn in_block_record_matching_the_spv_header_still_yields_a_proof_in_wait_fo
         ctx.manager.wait_for_proof(&ctx.out_point, None),
     )
     .await
-    .expect("resolves without waiting")
-    .expect("proof");
+    .unwrap()
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
 }
 
-/// The invalidator's zero-timeout probe goes through the same check, so a
-/// contradicted record cannot supply the replacement proof.
 #[tokio::test]
 async fn invalidation_does_not_replace_a_rejected_proof_from_a_contradicted_record() {
     let locator = ScriptedLocator::new(vec![mined(140)]);
@@ -2067,14 +1928,9 @@ async fn invalidation_does_not_replace_a_rejected_proof_from_a_contradicted_reco
 
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::Broadcast);
-    assert!(
-        row.proof.is_none(),
-        "a contradicted record must not supply a replacement proof"
-    );
+    assert!(row.proof.is_none());
 }
 
-/// An unreadable header store is not "no header": the record is not
-/// accepted on the strength of a read that failed.
 #[tokio::test(start_paused = true)]
 async fn unreadable_header_does_not_accept_an_in_block_record() {
     let locator = ScriptedLocator::new(vec![mined(100)]);
@@ -2092,12 +1948,10 @@ async fn unreadable_header_does_not_accept_an_in_block_record() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
         .expect_err("an unread header establishes nothing");
-    assert!(matches!(err, PlatformWalletError::FinalityTimeout(_)));
-    assert_eq!(locator.calls(), 0, "the record was pending, not refused");
+    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_eq!(locator.calls(), 0);
 }
 
-/// An unreadable header keeps a cached placement; once the store answers,
-/// the same placement resolves the wait.
 #[tokio::test(start_paused = true)]
 async fn unreadable_header_keeps_the_placement_and_resolves_when_readable() {
     let locator = ScriptedLocator::new(vec![Located::Mined {
@@ -2118,20 +1972,18 @@ async fn unreadable_header_keeps_the_placement_and_resolves_when_readable() {
     let wait =
         tokio::spawn(async move { manager.upgrade_to_chain_lock_proof(&out_point, None).await });
     tokio::time::sleep(Duration::from_secs(70)).await;
-    assert!(!wait.is_finished(), "an unread header resolves nothing");
+    assert!(!wait.is_finished());
 
     locator.set_header(100, hash(7));
     let proof = tokio::time::timeout(Duration::from_secs(600), wait)
         .await
         .expect("the readable header resolves the wait")
-        .expect("task")
-        .expect("proof");
+        .unwrap()
+        .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
-    assert_eq!(locator.calls(), 1, "the cached placement was reused");
+    assert_eq!(locator.calls(), 1);
 }
 
-/// A host with no SPV header source at all still resolves a covered
-/// `InBlock` record — the compatibility path.
 #[tokio::test(start_paused = true)]
 async fn no_header_source_still_accepts_a_covered_in_block_record() {
     let ctx = ctx(
@@ -2148,8 +2000,8 @@ async fn no_header_source_still_accepts_a_covered_in_block_record() {
             .upgrade_to_chain_lock_proof(&ctx.out_point, None),
     )
     .await
-    .expect("resolves without waiting")
-    .expect("proof");
+    .unwrap()
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
 }
 
@@ -2175,9 +2027,7 @@ mod evicted_record {
         .await;
         {
             let mut wm = ctx.wallet_manager.write().await;
-            let info = wm
-                .get_wallet_info_mut(&ctx.wallet_id)
-                .expect("wallet must remain registered");
+            let info = wm.get_wallet_info_mut(&ctx.wallet_id).unwrap();
             info.apply_chain_lock(ChainLock {
                 block_height: 100,
                 block_hash: BlockHash::all_zeros(),
@@ -2185,8 +2035,7 @@ mod evicted_record {
             });
             assert_eq!(
                 funding_tx_record(&info.core_wallet.accounts, 0, &ctx.out_point.txid).is_none(),
-                cfg!(not(feature = "keep-finalized-transactions")),
-                "the chainlock promotion evicts the record unless finalized records are kept",
+                cfg!(not(feature = "keep-finalized-transactions"))
             );
         }
 
@@ -2197,15 +2046,11 @@ mod evicted_record {
         )
         .await
         .expect("resolves without waiting for another chain lock")
-        .expect("upgrade");
+        .unwrap();
 
         assert_eq!(chain_proof_height(proof), 100);
     }
 
-    /// The same eviction with a backend that keeps no transaction records
-    /// (`Ok(None)` from the lookup): the mined-height locator places the
-    /// transaction, and the proof is built at that height. With
-    /// `keep-finalized-transactions` the record is never evicted.
     #[cfg(not(feature = "keep-finalized-transactions"))]
     #[tokio::test]
     async fn should_build_the_chain_proof_from_the_locator_when_no_record_is_kept() {
@@ -2220,17 +2065,14 @@ mod evicted_record {
         .await;
         {
             let mut wm = ctx.wallet_manager.write().await;
-            let info = wm
-                .get_wallet_info_mut(&ctx.wallet_id)
-                .expect("wallet must remain registered");
+            let info = wm.get_wallet_info_mut(&ctx.wallet_id).unwrap();
             info.apply_chain_lock(ChainLock {
                 block_height: 150,
                 block_hash: BlockHash::all_zeros(),
                 signature: BLSSignature::from([0u8; 96]),
             });
             assert!(
-                funding_tx_record(&info.core_wallet.accounts, 0, &ctx.out_point.txid).is_none(),
-                "the chainlock promotion evicts the record"
+                funding_tx_record(&info.core_wallet.accounts, 0, &ctx.out_point.txid).is_none()
             );
         }
 
@@ -2239,7 +2081,7 @@ mod evicted_record {
             ctx.manager
                 .validate_or_upgrade_proof(ctx.instant_proof.clone(), 0, &ctx.out_point)
                 .await
-                .expect("no record is not an error"),
+                .unwrap(),
             ctx.instant_proof
         );
 
@@ -2250,7 +2092,7 @@ mod evicted_record {
         )
         .await
         .expect("resolves without waiting for another chain lock")
-        .expect("upgrade");
+        .unwrap();
 
         assert_eq!(chain_proof_height(proof), 100);
         assert_eq!(locator.calls(), 1);

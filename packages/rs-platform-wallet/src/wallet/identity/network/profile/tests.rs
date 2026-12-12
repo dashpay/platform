@@ -97,9 +97,6 @@ fn should_select_high_hash160_from_reported_identity_layout() {
     assert_eq!(pick(&identity), identity.public_keys().get(&1));
 }
 
-/// The parsed profile reflects every field of a full property map; the
-/// `publicMessage` is both the bio and the public message, and an
-/// `avatarHash` stored as the sized `Bytes32` round-trips.
 #[test]
 fn should_read_every_profile_field_from_properties() {
     let mut props = BTreeMap::new();
@@ -124,9 +121,6 @@ fn should_read_every_profile_field_from_properties() {
     assert_eq!(prof.avatar_fingerprint, Some([1, 2, 3, 4, 5, 6, 7, 8]));
 }
 
-/// Every cached profile, own or contact, is sanitized the same way: a
-/// non-https avatar URL is dropped while the other fields stay, and a
-/// document with no populated field is not cached as a profile.
 #[test]
 fn should_cache_a_profile_without_an_untrusted_avatar_url() {
     let mut props = BTreeMap::new();
@@ -136,7 +130,7 @@ fn should_cache_a_profile_without_an_untrusted_avatar_url() {
         Value::Text("http://example.com/a.png".into()),
     );
 
-    let cached = cacheable_profile(&props).expect("display name keeps it present");
+    let cached = cacheable_profile(&props).unwrap();
     assert_eq!(cached.display_name.as_deref(), Some("Alice"));
     assert_eq!(cached.avatar_url, None);
 
@@ -156,7 +150,6 @@ fn should_cache_a_profile_without_an_untrusted_avatar_url() {
 // --- contact-profile sync helpers ---
 
 /// Only bounded `https://` avatar URLs are cached — `http:`, scheme
-/// tricks, oversized, and empty are rejected (SSRF / tracking-pixel).
 #[test]
 fn avatar_url_validation_allows_only_bounded_https() {
     assert!(is_valid_avatar_url("https://example.com/a.png"));
@@ -168,37 +161,25 @@ fn avatar_url_validation_allows_only_bounded_https() {
     assert!(!is_valid_avatar_url(&too_long));
 }
 
-/// A never-checked id is fetched; a recently-checked one is skipped; a
-/// stale one (past the window) is re-fetched. Holds for both a present
-/// and a confirmed-absent (negative-cache) entry.
 #[test]
 fn should_fetch_respects_refresh_window_for_present_and_absent() {
     let now = 10 * CONTACT_PROFILE_REFRESH_MS;
-    assert!(should_fetch_profile(None, now), "never-checked => fetch");
+    assert!(should_fetch_profile(None, now));
 
     for profile in [Some(DashPayProfile::default()), None] {
         let recent = ContactProfileEntry {
             profile: profile.clone(),
             checked_at_ms: now - 1, // just checked
         };
-        assert!(
-            !should_fetch_profile(Some(&recent), now),
-            "recently-checked => skip (negative cache for absent)"
-        );
+        assert!(!should_fetch_profile(Some(&recent), now));
         let stale = ContactProfileEntry {
             profile,
             checked_at_ms: now - CONTACT_PROFILE_REFRESH_MS,
         };
-        assert!(
-            should_fetch_profile(Some(&stale), now),
-            "past the window => re-fetch / re-check"
-        );
+        assert!(should_fetch_profile(Some(&stale), now));
     }
 }
 
-/// Full-replace + persist-on-change: a new id changes; the same profile
-/// again does not (only the timestamp bumps); a different profile and a
-/// present→absent transition both change. Removed fields disappear.
 #[test]
 fn apply_fetched_profile_full_replace_and_change_detection() {
     let mut cache: BTreeMap<Identifier, ContactProfileEntry> = BTreeMap::new();

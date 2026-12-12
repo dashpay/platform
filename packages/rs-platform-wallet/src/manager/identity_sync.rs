@@ -245,10 +245,6 @@ where
         state.remove(identity_id);
     }
 
-    /// Whether `identity_id` currently has a registry row. Test-only
-    /// observability for the teardown-ordering regression: a row a same-id
-    /// recreation registers mid-removal must survive the old generation's
-    /// id-keyed unregisters.
     #[cfg(test)]
     pub(crate) async fn is_identity_registered(&self, identity_id: &Identifier) -> bool {
         self.state.read().await.contains_key(identity_id)
@@ -397,8 +393,6 @@ where
             .is_ok()
     }
 
-    /// Test-only: whether new sync passes are currently barred — a drain in
-    /// flight, a latched timeout, or the terminal seal `shutdown` applies.
     #[cfg(test)]
     pub(crate) fn sync_admission_closed(&self) -> bool {
         self.control.quiescing.is_closed()

@@ -20,13 +20,9 @@ const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
 
 fn seed_for(phrase: &str) -> Zeroizing<[u8; 64]> {
-    Mnemonic::from_phrase(phrase)
-        .expect("valid test mnemonic")
-        .to_seed("")
+    Mnemonic::from_phrase(phrase).unwrap().to_seed("")
 }
 
-/// The signer that resolves the wallet's own seed binds: the BIP44
-/// account-0 xpub it derives matches the wallet's persisted account xpub.
 #[tokio::test]
 async fn verify_seed_binds_accepts_matching_signer() {
     let manager = make_manager();
@@ -35,45 +31,20 @@ async fn verify_seed_binds_accepts_matching_signer() {
 
     // Created external-signable (no resident key material), exactly the
     // persisted-restore posture the unlock check runs against.
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet creation");
-    assert!(
-        !wallet.state().await.wallet().has_seed(),
-        "precondition: wallet must be seedless / external-signable"
-    );
+    let wallet = manager.seeded_wallet(network, &seed).await;
+    assert!(!wallet.state().await.wallet().has_seed());
 
     let crypto = SeedCryptoProvider::from_seed(*seed, network);
-    wallet
-        .verify_seed_binds(&crypto)
-        .await
-        .expect("the wallet's own seed must bind");
+    wallet.verify_seed_binds(&crypto).await.unwrap();
 }
 
-/// A signer resolving a *different* seed derives a different BIP44
-/// account-0 xpub and is rejected with `SeedMismatch` — the wrong-seed
-/// detection that protects against a mis-mapped Keychain slot.
 #[tokio::test]
 async fn verify_seed_binds_rejects_wrong_signer() {
     let manager = make_manager();
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet creation");
+    let wallet = manager.seeded_wallet(network, &seed).await;
 
     // A different mnemonic → a signer for the wrong wallet.
     let wrong_seed =
@@ -84,36 +55,26 @@ async fn verify_seed_binds_rejects_wrong_signer() {
         .verify_seed_binds(&wrong_crypto)
         .await
         .expect_err("a signer for a different seed must be rejected");
-    assert!(
-        matches!(err, PlatformWalletError::SeedMismatch { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedMismatch { .. },
         "expected SeedMismatch, got: {err:?}"
     );
 }
 
-/// First launch (no marker): the full signer check runs, binds, and
-/// returns `Verified` plus the marker for the host to persist — the
-/// wallet's account-0 xpub bound to the supplied Keychain-item stamp.
 #[tokio::test]
 async fn verify_with_no_marker_runs_full_check_and_returns_marker() {
     let manager = make_manager();
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet creation");
+    let wallet = manager.seeded_wallet(network, &seed).await;
 
     let crypto = SeedCryptoProvider::from_seed(*seed, network);
     let (outcome, marker) = wallet
         .verify_seed_binds_with_marker(&crypto, None, Some("stamp-1"))
         .await
-        .expect("the wallet's own seed must bind");
+        .unwrap();
     assert_eq!(outcome, SeedBindingVerification::Verified);
 
     let expected_xpub = wallet
@@ -121,41 +82,28 @@ async fn verify_with_no_marker_runs_full_check_and_returns_marker() {
         .await
         .wallet()
         .get_bip44_account(0)
-        .expect("account 0")
+        .unwrap()
         .account_xpub
         .to_string();
     assert_eq!(
         marker.as_deref(),
-        Some(format!("{expected_xpub}|stamp-1").as_str()),
-        "marker binds the account-0 xpub to the Keychain-item stamp"
+        Some(format!("{expected_xpub}|stamp-1").as_str())
     );
 }
 
-/// Later launch (marker matches the wallet's current xpub AND the current
-/// Keychain-item stamp): the signer is not consulted at all — proven by
-/// passing a signer for the WRONG seed, which would fail the full check,
-/// and still getting `MarkerMatched`. Nothing new to persist.
 #[tokio::test]
 async fn verify_with_matching_marker_skips_signer() {
     let manager = make_manager();
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet creation");
+    let wallet = manager.seeded_wallet(network, &seed).await;
     let xpub = wallet
         .state()
         .await
         .wallet()
         .get_bip44_account(0)
-        .expect("account 0")
+        .unwrap()
         .account_xpub
         .to_string();
     let marker = format!("{xpub}|stamp-1");
@@ -169,36 +117,22 @@ async fn verify_with_matching_marker_skips_signer() {
         .await
         .expect("a matching marker must short-circuit before the signer runs");
     assert_eq!(outcome, SeedBindingVerification::MarkerMatched);
-    assert_eq!(returned, None, "a matched marker has nothing to persist");
+    assert_eq!(returned, None);
 }
 
-/// The mnemonic Keychain item was rewritten since the marker was
-/// persisted (its stamp changed): the marker must NOT match even though
-/// the xpub part is current, and the full check must re-run against the
-/// item's actual content — a replaced/mis-mapped mnemonic is rejected
-/// with `SeedMismatch`; the original mnemonic re-verifies and hands back
-/// a marker carrying the new stamp.
 #[tokio::test]
 async fn verify_with_changed_keychain_stamp_reruns_full_check() {
     let manager = make_manager();
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet creation");
+    let wallet = manager.seeded_wallet(network, &seed).await;
     let xpub = wallet
         .state()
         .await
         .wallet()
         .get_bip44_account(0)
-        .expect("account 0")
+        .unwrap()
         .account_xpub
         .to_string();
     // Marker verified while the item carried stamp-1; the item has since
@@ -213,8 +147,9 @@ async fn verify_with_changed_keychain_stamp_reruns_full_check() {
         .verify_seed_binds_with_marker(&wrong_crypto, Some(&marker), Some("stamp-2"))
         .await
         .expect_err("a stamp change must force the full check, catching a replaced mnemonic");
-    assert!(
-        matches!(err, PlatformWalletError::SeedMismatch { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedMismatch { .. },
         "expected SeedMismatch, got: {err:?}"
     );
 
@@ -229,31 +164,19 @@ async fn verify_with_changed_keychain_stamp_reruns_full_check() {
     assert_eq!(returned, Some(format!("{xpub}|stamp-2")));
 }
 
-/// No Keychain stamp available: there is no safe candidate to match, so
-/// the full check always runs and nothing is handed back to cache — the
-/// caller keeps verifying every launch (fail-safe: cache disabled, never
-/// bypassed).
 #[tokio::test]
 async fn verify_without_stamp_never_matches_and_returns_no_marker() {
     let manager = make_manager();
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet creation");
+    let wallet = manager.seeded_wallet(network, &seed).await;
     let xpub = wallet
         .state()
         .await
         .wallet()
         .get_bip44_account(0)
-        .expect("account 0")
+        .unwrap()
         .account_xpub
         .to_string();
 
@@ -261,39 +184,24 @@ async fn verify_without_stamp_never_matches_and_returns_no_marker() {
     let (outcome, returned) = wallet
         .verify_seed_binds_with_marker(&crypto, Some(&format!("{xpub}|stamp-1")), None)
         .await
-        .expect("the wallet's own seed must bind");
-    assert_eq!(
-        outcome,
-        SeedBindingVerification::Verified,
-        "without a stamp the marker must not match"
-    );
-    assert_eq!(returned, None, "without a stamp there is nothing to cache");
+        .unwrap();
+    assert_eq!(outcome, SeedBindingVerification::Verified);
+    assert_eq!(returned, None);
 }
 
-/// A stale marker (wallet re-imported / xpub changed since it was written)
-/// falls through to the full signer check: the right signer re-verifies
-/// and hands back the fresh marker; the wrong signer is still rejected.
 #[tokio::test]
 async fn verify_with_stale_marker_falls_through_to_full_check() {
     let manager = make_manager();
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet creation");
+    let wallet = manager.seeded_wallet(network, &seed).await;
     let current_xpub = wallet
         .state()
         .await
         .wallet()
         .get_bip44_account(0)
-        .expect("account 0")
+        .unwrap()
         .account_xpub
         .to_string();
 
@@ -320,15 +228,13 @@ async fn verify_with_stale_marker_falls_through_to_full_check() {
         )
         .await
         .expect_err("a stale marker must not let a wrong signer through");
-    assert!(
-        matches!(err, PlatformWalletError::SeedMismatch { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedMismatch { .. },
         "expected SeedMismatch, got: {err:?}"
     );
 }
 
-/// A wallet with no BIP44 account 0 (created without the default account
-/// set) is refused with `InvalidIdentityData` — the gate has no persisted
-/// xpub to bind against, so it must fail closed rather than pass silently.
 #[tokio::test]
 async fn verify_seed_binds_rejects_wallet_without_bip44_account() {
     let manager = make_manager();
@@ -338,19 +244,17 @@ async fn verify_seed_binds_rejects_wallet_without_bip44_account() {
     let wallet = manager
         .create_wallet_from_seed_bytes(network, &seed, WalletAccountCreationOptions::None, Some(0))
         .await
-        .expect("wallet creation");
-    assert!(
-        wallet.state().await.wallet().get_bip44_account(0).is_none(),
-        "precondition: wallet has no BIP44 account 0"
-    );
+        .unwrap();
+    assert!(wallet.state().await.wallet().get_bip44_account(0).is_none());
 
     let crypto = SeedCryptoProvider::from_seed(*seed, network);
     let err = wallet
         .verify_seed_binds(&crypto)
         .await
         .expect_err("a wallet with no BIP44 account 0 cannot be bound");
-    assert!(
-        matches!(err, PlatformWalletError::InvalidIdentityData(_)),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::InvalidIdentityData(_),
         "expected InvalidIdentityData, got: {err:?}"
     );
 }
@@ -426,19 +330,13 @@ async fn wallet_with_queued_contact_crypto_from(
 
     let manager = make_manager();
     let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed_for(phrase),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet creation");
+        .seeded_wallet(Network::Testnet, &seed_for(phrase))
+        .await;
     let wallet_id = wallet.wallet_id();
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
 
     let mut wm = manager.wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(&wallet_id).expect("wallet info");
+    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
     info.identity_manager
         .add_identity(
             dpp::identity::Identity::V0(IdentityV0 {
@@ -451,11 +349,11 @@ async fn wallet_with_queued_contact_crypto_from(
             wallet_id,
             &persister,
         )
-        .expect("add identity");
+        .unwrap();
     let managed = info
         .identity_manager
         .managed_identity_mut(&Identifier::from([1u8; 32]))
-        .expect("managed identity");
+        .unwrap();
     upsert_pending_contact_crypto(
         managed.dashpay_pending_contact_crypto_mut(),
         PendingContactCrypto {
@@ -485,17 +383,9 @@ async fn receiving_account_count(
 }
 
 async fn drainable(wallet: &crate::PlatformWallet) -> usize {
-    wallet
-        .identity()
-        .dashpay()
-        .drainable_contact_crypto_count()
-        .await
+    wallet.test_dashpay().drainable_contact_crypto_count().await
 }
 
-/// The defect: a provider resolving someone else's seed derives contact
-/// receiving xpubs that are written once and never corrected, so the
-/// wallet watches addresses nobody pays to. The drain must not run at all,
-/// and the queue must survive intact for the next signer-present attempt.
 #[tokio::test]
 async fn a_wrong_seed_provider_is_refused_before_the_drain() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
@@ -508,25 +398,15 @@ async fn a_wrong_seed_provider_is_refused_before_the_drain() {
         .await
         .expect_err("a provider that does not own the wallet must be refused");
 
-    assert!(
-        matches!(err, PlatformWalletError::SeedMismatch { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedMismatch { .. },
         "the refusal must be the typed wrong-seed error, got: {err:?}"
     );
-    assert_eq!(
-        receiving_account_count(&manager, &wallet_id).await,
-        0,
-        "not one contact account may be registered from the wrong seed"
-    );
-    assert_eq!(
-        drainable(&wallet).await,
-        1,
-        "the queue must survive so the next correct-seed drain can do the work"
-    );
+    assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
+    assert_eq!(drainable(&wallet).await, 1);
 }
 
-/// The other half: the wallet's own seed passes the gate and the drain
-/// runs. Without this the test above would also pass if the gate simply
-/// refused everything.
 #[tokio::test]
 async fn the_owning_seed_passes_the_gate_and_the_drain_runs() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
@@ -535,32 +415,18 @@ async fn the_owning_seed_passes_the_gate_and_the_drain_runs() {
     let drained = wallet
         .drain_pending_contact_crypto_verified(&owning, None::<&UnusedSigner>, None)
         .await
-        .expect("the wallet's own seed must bind");
+        .unwrap();
 
-    assert_eq!(drained, 1, "the queued RegisterReceiving op must complete");
-    assert_eq!(
-        receiving_account_count(&manager, &wallet_id).await,
-        1,
-        "the contact receiving account must exist after a verified drain"
-    );
+    assert_eq!(drained, 1);
+    assert_eq!(receiving_account_count(&manager, &wallet_id).await, 1);
 }
 
-/// The gate is paid for only when there is something to protect. An empty
-/// queue would derive nothing, so no key material is resolved — which is
-/// what keeps this affordable on a warm launch. Proven with a provider
-/// that would FAIL the check: an `Ok` shows it was never consulted.
 #[tokio::test]
 async fn an_empty_queue_never_consults_the_provider() {
     let manager = make_manager();
     let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed_for(TEST_MNEMONIC),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet creation");
+        .seeded_wallet(Network::Testnet, &seed_for(TEST_MNEMONIC))
+        .await;
     assert_eq!(drainable(&wallet).await, 0);
 
     let foreign = SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), Network::Testnet);
@@ -617,13 +483,6 @@ impl key_wallet::signer::Signer for UnreachableCoreSigner {
     }
 }
 
-/// The failure mode: a payment made through a wrong-seed provider that
-/// drains first and fails second. The drain runs `RegisterReceiving` against
-/// whatever seed the provider resolves, and `register_contact_account`
-/// keys its existence check on `(index, us, them)` rather than the xpub —
-/// so the wrong account is written once, never revisited, and the wallet
-/// permanently watches addresses nobody pays to. The failed payment is
-/// recoverable; that account is not.
 #[tokio::test]
 async fn send_payment_refuses_a_wrong_seed_provider_before_the_drain() {
     use dpp::prelude::Identifier;
@@ -634,8 +493,7 @@ async fn send_payment_refuses_a_wrong_seed_provider_before_the_drain() {
 
     let foreign = SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), Network::Testnet);
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_payment(
             &Identifier::from([1u8; 32]),
             &Identifier::from([2u8; 32]),
@@ -647,30 +505,15 @@ async fn send_payment_refuses_a_wrong_seed_provider_before_the_drain() {
         .await
         .expect_err("a payment through a provider that does not own the wallet must fail");
 
-    assert!(
-        matches!(err, PlatformWalletError::SeedMismatch { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedMismatch { .. },
         "the refusal must be the typed wrong-seed error, got: {err:?}"
     );
-    assert_eq!(
-        receiving_account_count(&manager, &wallet_id).await,
-        0,
-        "not one contact account may be registered from the wrong seed"
-    );
-    assert_eq!(
-        drainable(&wallet).await,
-        1,
-        "the queue must survive so the next correct-seed drain can do the work"
-    );
+    assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
+    assert_eq!(drainable(&wallet).await, 1);
 }
 
-/// The other half: the wallet's own seed passes the gate on the payment
-/// path too, so the pre-drain still does its job (building the contact
-/// account the send needs). Without this the test above would also pass if
-/// the gate simply refused every payment.
-///
-/// The send then fails on the missing DashPay *external* account — this
-/// fixture has no contact xpub to build one from — which is precisely the
-/// point: a failure PAST the gate, and a different one.
 #[tokio::test]
 async fn send_payment_lets_the_owning_seed_through_to_the_drain() {
     use dpp::prelude::Identifier;
@@ -679,8 +522,7 @@ async fn send_payment_lets_the_owning_seed_through_to_the_drain() {
 
     let owning = SeedCryptoProvider::from_seed(*seed_for(TEST_MNEMONIC), Network::Testnet);
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_payment(
             &Identifier::from([1u8; 32]),
             &Identifier::from([2u8; 32]),
@@ -696,16 +538,8 @@ async fn send_payment_lets_the_owning_seed_through_to_the_drain() {
         !matches!(err, PlatformWalletError::SeedMismatch { .. }),
         "the owning seed must not be refused by the gate, got: {err:?}"
     );
-    assert_eq!(
-        receiving_account_count(&manager, &wallet_id).await,
-        1,
-        "the verified pre-drain must still build the contact receiving account"
-    );
-    assert_eq!(
-        drainable(&wallet).await,
-        0,
-        "the queued op completed rather than being skipped"
-    );
+    assert_eq!(receiving_account_count(&manager, &wallet_id).await, 1);
+    assert_eq!(drainable(&wallet).await, 0);
 }
 
 // -----------------------------------------------------------------------
@@ -768,11 +602,11 @@ async fn enqueue_auto_accept(
     use dpp::prelude::Identifier;
 
     let mut wm = manager.wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(wallet_id).expect("wallet info");
+    let info = wm.get_wallet_info_mut(wallet_id).unwrap();
     let managed = info
         .identity_manager
         .managed_identity_mut(&Identifier::from([1u8; 32]))
-        .expect("managed identity");
+        .unwrap();
     upsert_pending_contact_crypto(
         managed.dashpay_pending_contact_crypto_mut(),
         PendingContactCrypto {
@@ -790,18 +624,14 @@ async fn empty_the_queue(manager: &PlatformWalletManager<NoopPersister>, wallet_
     use dpp::prelude::Identifier;
 
     let mut wm = manager.wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(wallet_id).expect("wallet info");
+    let info = wm.get_wallet_info_mut(wallet_id).unwrap();
     let managed = info
         .identity_manager
         .managed_identity_mut(&Identifier::from([1u8; 32]))
-        .expect("managed identity");
+        .unwrap();
     managed.dashpay_pending_contact_crypto_mut().clear();
 }
 
-/// The gated drain must say whether it actually checked the provider. Its
-/// empty-queue early-out is correct on its own terms — nothing to derive,
-/// nothing to protect — but a caller reading `Ok(0)` as "the provider is
-/// good" is reading something the drain never said.
 #[tokio::test]
 async fn the_gated_drain_reports_whether_it_verified_the_provider() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
@@ -809,38 +639,25 @@ async fn the_gated_drain_reports_whether_it_verified_the_provider() {
 
     // Work queued → the check runs and the binding is reported.
     let (drained, binding) = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&owning, None)
         .await
-        .expect("the owning seed binds");
+        .unwrap();
     assert_eq!(drained, 1);
-    assert!(
-        binding.is_verified(),
-        "a drain that ran must report the provider verified"
-    );
+    assert!(binding.is_verified());
 
     // Queue now empty → the early-out returns without checking, and must
     // report exactly that rather than an unqualified success.
     let (drained, binding) = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&owning, None)
         .await
-        .expect("an empty queue is not an error");
+        .unwrap();
     assert_eq!(drained, 0);
-    assert!(
-        !binding.is_verified(),
-        "an empty-queue early-out never consulted the provider, so it must not \
-         report a binding it did not establish"
-    );
+    assert!(!binding.is_verified());
     let _ = (&manager, &wallet_id);
 }
 
-/// The auto-accept pass gates itself. Handed a binding that was never
-/// established, it must run the check rather than trust the caller's
-/// sequencing — so no interleaving of the wrapper's two passes can reach
-/// an auto-accept through an unverified provider.
 #[tokio::test]
 async fn the_auto_accept_pass_refuses_an_unestablished_binding() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
@@ -849,8 +666,7 @@ async fn the_auto_accept_pass_refuses_an_unestablished_binding() {
 
     let foreign = SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), Network::Testnet);
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_auto_accepts_verified(
             &UnreachableIdentitySigner,
             None,
@@ -859,46 +675,21 @@ async fn the_auto_accept_pass_refuses_an_unestablished_binding() {
         .await
         .expect_err("an unverified provider must not reach the auto-accept pass");
 
-    assert!(
-        matches!(err, PlatformWalletError::SeedMismatch { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedMismatch { .. },
         "the refusal must be the typed wrong-seed error, got: {err:?}"
     );
-    assert_eq!(
-        drainable(&wallet).await,
-        queued_before,
-        "not one queue entry may be touched — a proof cleared on a wrong-seed verify \
-         is destroyed permanently, the sweep's enqueue gate never re-offers it"
-    );
+    assert_eq!(drainable(&wallet).await, queued_before);
 }
 
-/// **The race, driven end to end.** The exact interleaving review
-/// described, in the order the whole-wallet wrapper composes its two
-/// passes:
-///
-/// 1. the wrapper probes the queue and sees work;
-/// 2. a concurrent drain empties it before the gated drain looks;
-/// 3. the gated drain therefore returns without verifying;
-/// 4. the recurring sweep enqueues a fresh `AutoAccept` in that window;
-/// 5. the auto-accept pass runs — and must refuse.
-///
-/// Step 2 is a real second task rather than a hope about scheduling: it is
-/// awaited to completion, so the interleaving is the one under test on
-/// every run instead of the one that happened to be scheduled.
-///
-/// Before the fix this reached `drain_auto_accepts_until` with the foreign
-/// provider, because `Ok(0)` from step 3 was indistinguishable from a
-/// verified drain.
 #[tokio::test]
 async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
     let foreign = SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), Network::Testnet);
 
     // 1. The wrapper's probe: nonempty, so it does not early-out.
-    assert_eq!(
-        drainable(&wallet).await,
-        1,
-        "precondition: the wrapper must see work queued"
-    );
+    assert_eq!(drainable(&wallet).await, 1);
 
     // 2. A concurrent drain on another task empties the queue.
     {
@@ -907,21 +698,17 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
             empty_the_queue(&manager, &wallet_id).await;
         })
         .await
-        .expect("the concurrent drain completes");
+        .unwrap();
     }
 
     // 3. The gated drain re-probes, finds nothing, and returns UNVERIFIED.
     let (drained, binding) = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&foreign, None)
         .await
         .expect("an empty queue is not an error, even for a foreign provider");
     assert_eq!(drained, 0);
-    assert!(
-        !binding.is_verified(),
-        "the empty-queue path cannot have verified anything"
-    );
+    assert!(!binding.is_verified());
 
     // 4. The recurring sweep enqueues a new AutoAccept inside the window.
     enqueue_auto_accept(&manager, &wallet_id, 4).await;
@@ -929,43 +716,21 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
 
     // 5. The auto-accept pass must refuse the unverified provider.
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
         .expect_err(
             "an auto-accept enqueued after the queue probe must not be processed \
              through a provider that was never checked",
         );
-    assert!(
-        matches!(err, PlatformWalletError::SeedMismatch { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedMismatch { .. },
         "the refusal must be the typed wrong-seed error, got: {err:?}"
     );
-    assert_eq!(
-        drainable(&wallet).await,
-        1,
-        "the freshly enqueued auto-accept must survive for the next correct-seed pass"
-    );
+    assert_eq!(drainable(&wallet).await, 1);
 }
 
-/// A binding is evidence about one provider and one wallet, and may not
-/// authorize a pass that is neither.
-///
-/// Both composition helpers are public on the exported `DashPayView`, so
-/// the pairing is the caller's to get wrong: review found that a binding
-/// earned by verifying provider A could be handed to an auto-accept pass
-/// running provider B, which then skipped the check and derived from the
-/// wrong seed — and `drain_auto_accepts_until` treats a proof that does
-/// not verify against the re-derived key as PERMANENTLY failed, so a valid
-/// auto-accept is destroyed and the sweep's enqueue gate never re-offers
-/// it.
-///
-/// The provider half of that pairing is now unrepresentable: the pass
-/// takes the binding instead of a provider and derives through the one
-/// inside it. The wallet half is what this test drives, because two views
-/// have the same type and only the recorded id separates them — a binding
-/// earned on wallet A must send wallet B's pass back through the check,
-/// which A's provider then fails.
 #[tokio::test]
 async fn a_binding_earned_elsewhere_cannot_authorize_this_wallets_auto_accepts() {
     let (_manager_a, wallet_a, _id_a) = wallet_with_queued_contact_crypto_from(TEST_MNEMONIC).await;
@@ -977,51 +742,41 @@ async fn a_binding_earned_elsewhere_cannot_authorize_this_wallets_auto_accepts()
     let queued_before = drainable(&wallet_b).await;
 
     let (_, binding) = wallet_a
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&provider_a, None)
         .await
-        .expect("wallet A's own seed binds");
+        .unwrap();
     assert!(binding.is_verified());
 
     let err = wallet_b
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
         .expect_err("a binding earned on another wallet proves nothing here");
-    assert!(
-        matches!(err, PlatformWalletError::SeedMismatch { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedMismatch { .. },
         "the refusal must be the typed wrong-seed error, got: {err:?}"
     );
-    assert_eq!(
-        drainable(&wallet_b).await,
-        queued_before,
-        "not one queue entry may be touched — a proof cleared on a wrong-seed verify \
-         is destroyed permanently"
-    );
+    assert_eq!(drainable(&wallet_b).await, queued_before);
 }
 
-/// The other half: a verified binding is not re-derived. Without this the
-/// gate could be satisfied by refusing every auto-accept pass.
 #[tokio::test]
 async fn a_verified_binding_carries_into_the_auto_accept_pass() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
     let owning = SeedCryptoProvider::from_seed(*seed_for(TEST_MNEMONIC), Network::Testnet);
 
     let (_, binding) = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&owning, None)
         .await
-        .expect("the owning seed binds");
+        .unwrap();
     assert!(binding.is_verified());
 
     // Nothing is queued for the auto-accept pass to do, so it completes at
     // zero — the point is that it is reached at all.
     let accepted = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
         .expect("a verified binding must carry into the auto-accept pass");
@@ -1170,10 +925,6 @@ const STALL_BUDGET: Duration = Duration::from_millis(150);
 /// hanging the suite.
 const STALL_TEST_CAP: Duration = Duration::from_secs(5);
 
-/// A deadline already spent must refuse before the provider is touched.
-/// Resolving the mnemonic is the expensive half on a host — at worst a
-/// biometric prompt — and paying for it to guard a drain that will stop at
-/// its first entry anyway is exactly the cost the budget exists to cap.
 #[tokio::test]
 async fn an_expired_deadline_refuses_the_gated_drain_without_consulting_the_provider() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
@@ -1188,30 +939,17 @@ async fn an_expired_deadline_refuses_the_gated_drain_without_consulting_the_prov
         .await
         .expect_err("a spent deadline must refuse rather than derive");
 
-    assert!(
-        matches!(err, PlatformWalletError::SeedBindingUnanswered { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedBindingUnanswered { .. },
         "the refusal must say the check never got an answer, not claim a verdict \
          it never reached; got: {err:?}"
     );
-    assert_eq!(
-        consulted.load(Ordering::SeqCst),
-        0,
-        "a spent deadline must not pay for a Keychain derivation"
-    );
-    assert_eq!(
-        receiving_account_count(&manager, &wallet_id).await,
-        0,
-        "nothing may be registered from a provider that was never checked"
-    );
-    assert_eq!(
-        drainable(&wallet).await,
-        1,
-        "the queue must survive for the next pass with budget to spend"
-    );
+    assert_eq!(consulted.load(Ordering::SeqCst), 0);
+    assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
+    assert_eq!(drainable(&wallet).await, 1);
 }
 
-/// The same for the auto-accept pass, which gates itself independently —
-/// so it has its own spent-deadline path to get right.
 #[tokio::test]
 async fn an_expired_deadline_refuses_the_auto_accept_pass_without_consulting_the_provider() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
@@ -1220,8 +958,7 @@ async fn an_expired_deadline_refuses_the_auto_accept_pass_without_consulting_the
     let (provider, consulted) = CountingCryptoProvider::foreign();
 
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_auto_accepts_verified(
             &UnreachableIdentitySigner,
             Some(Instant::now()),
@@ -1230,30 +967,15 @@ async fn an_expired_deadline_refuses_the_auto_accept_pass_without_consulting_the
         .await
         .expect_err("a spent deadline must refuse rather than derive");
 
-    assert!(
-        matches!(err, PlatformWalletError::SeedBindingUnanswered { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedBindingUnanswered { .. },
         "the refusal must say the check never got an answer; got: {err:?}"
     );
-    assert_eq!(
-        consulted.load(Ordering::SeqCst),
-        0,
-        "a spent deadline must not pay for a Keychain derivation"
-    );
-    assert_eq!(
-        drainable(&wallet).await,
-        queued_before,
-        "not one queue entry may be touched — a proof cleared on a failed verify \
-         is destroyed permanently"
-    );
+    assert_eq!(consulted.load(Ordering::SeqCst), 0);
+    assert_eq!(drainable(&wallet).await, queued_before);
 }
 
-/// **The finding, driven end to end.** A host Keychain that never answers
-/// must not hold the launch: the gated drain the startup sequence calls
-/// has to come back inside the deadline it was handed, having derived
-/// nothing.
-///
-/// Before the fix the check awaited the provider unbounded, so this call
-/// never returned and the cap below is what fails.
 #[tokio::test]
 async fn a_stalled_provider_cannot_hold_the_gated_drain_past_its_deadline() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
@@ -1276,29 +998,16 @@ async fn a_stalled_provider_cannot_hold_the_gated_drain_past_its_deadline() {
     );
 
     let err = refused.expect_err("an unanswered check must fail closed");
-    assert!(
-        matches!(err, PlatformWalletError::SeedBindingUnanswered { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedBindingUnanswered { .. },
         "the refusal must say the check never got an answer; got: {err:?}"
     );
-    assert_eq!(
-        consulted.load(Ordering::SeqCst),
-        1,
-        "the check must have been attempted — a deadline that refuses without \
-         trying would pass this test for the wrong reason"
-    );
-    assert_eq!(
-        receiving_account_count(&manager, &wallet_id).await,
-        0,
-        "nothing may be registered from a provider that never answered"
-    );
-    assert_eq!(
-        drainable(&wallet).await,
-        1,
-        "the abandoned check commits nothing, so the queue survives intact"
-    );
+    assert_eq!(consulted.load(Ordering::SeqCst), 1);
+    assert_eq!(receiving_account_count(&manager, &wallet_id).await, 0);
+    assert_eq!(drainable(&wallet).await, 1);
 }
 
-/// The auto-accept pass has the same exposure through the same check.
 #[tokio::test]
 async fn a_stalled_provider_cannot_hold_the_auto_accept_pass_past_its_deadline() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
@@ -1309,7 +1018,7 @@ async fn a_stalled_provider_cannot_hold_the_auto_accept_pass_past_its_deadline()
 
     let refused = tokio::time::timeout(
         STALL_TEST_CAP,
-        wallet.identity().dashpay().drain_auto_accepts_verified(
+        wallet.test_dashpay().drain_auto_accepts_verified(
             &UnreachableIdentitySigner,
             Some(deadline),
             super::ProviderBinding::not_established(&provider, wallet_id),
@@ -1319,21 +1028,15 @@ async fn a_stalled_provider_cannot_hold_the_auto_accept_pass_past_its_deadline()
     .expect("a provider that never answers must not hold the auto-accept pass either");
 
     let err = refused.expect_err("an unanswered check must fail closed");
-    assert!(
-        matches!(err, PlatformWalletError::SeedBindingUnanswered { .. }),
+    std::assert_matches!(
+        err,
+        PlatformWalletError::SeedBindingUnanswered { .. },
         "the refusal must say the check never got an answer; got: {err:?}"
     );
     assert_eq!(consulted.load(Ordering::SeqCst), 1);
-    assert_eq!(
-        drainable(&wallet).await,
-        queued_before,
-        "the abandoned check commits nothing, so the queue survives intact"
-    );
+    assert_eq!(drainable(&wallet).await, queued_before);
 }
 
-/// The other half: a deadline with room in it changes nothing. Without
-/// this the four above would all pass against a gate that refused every
-/// bounded pass outright.
 #[tokio::test]
 async fn a_deadline_with_room_left_still_lets_the_owning_seed_through() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
@@ -1348,10 +1051,6 @@ async fn a_deadline_with_room_left_still_lets_the_owning_seed_through() {
         .await
         .expect("the wallet's own seed must bind inside a budget it fits in");
 
-    assert_eq!(drained, 1, "the queued RegisterReceiving op must complete");
-    assert_eq!(
-        receiving_account_count(&manager, &wallet_id).await,
-        1,
-        "the contact receiving account must exist after a verified drain"
-    );
+    assert_eq!(drained, 1);
+    assert_eq!(receiving_account_count(&manager, &wallet_id).await, 1);
 }

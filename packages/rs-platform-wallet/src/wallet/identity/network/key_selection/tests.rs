@@ -67,7 +67,7 @@ fn prefers_a_key_without_limits_over_an_earlier_limited_one() {
         key(1, SecurityLevel::CRITICAL).with_limits(Some(1_000), None),
         key(2, SecurityLevel::HIGH),
     ]);
-    let chosen = pick(&identity).expect("a key");
+    let chosen = pick(&identity).unwrap();
     assert_eq!(chosen.id(), 2);
 }
 
@@ -79,8 +79,8 @@ fn falls_back_to_a_limited_key_that_has_not_expired() {
         key(1, SecurityLevel::CRITICAL).with_limits(None, Some(1)),
         key(2, SecurityLevel::CRITICAL).with_limits(Some(1_000), Some(far_future)),
     ]);
-    let chosen = pick(&identity).expect("a key");
-    assert_eq!(chosen.id(), 2, "the expired key 1 is skipped");
+    let chosen = pick(&identity).unwrap();
+    assert_eq!(chosen.id(), 2);
 }
 
 #[test]
@@ -111,12 +111,8 @@ fn prefers_an_unbound_limited_key_over_an_unlimited_key_bound_to_another_contrac
             }),
         ),
     ]);
-    let chosen = pick(&identity).expect("a key");
-    assert_eq!(
-        chosen.id(),
-        1,
-        "the key bound to another contract cannot authorize this write"
-    );
+    let chosen = pick(&identity).unwrap();
+    assert_eq!(chosen.id(), 1);
 }
 
 #[test]
@@ -166,10 +162,7 @@ fn skips_a_key_bound_to_another_document_type_or_to_a_contract_group() {
             id: Identifier::from(CONTRACT),
         }),
     );
-    assert!(
-        pick(&identity(vec![group])).is_none(),
-        "group membership is state the wallet does not hold"
-    );
+    assert!(pick(&identity(vec![group])).is_none());
 }
 
 fn pick_with_signer(identity: &Identity, ids: &[KeyID]) -> Result<Option<KeyID>, dash_sdk::Error> {
@@ -201,12 +194,7 @@ fn falls_back_past_an_unavailable_unlimited_key_to_an_available_limited_one() {
         bound_elsewhere(2),
         key(3, SecurityLevel::HIGH).with_limits(Some(1_000), None),
     ]);
-    assert_eq!(
-        pick_with_signer(&subject, &[2, 3]).unwrap(),
-        Some(3),
-        "unavailable key 1 is skipped, and key 2 is not usable here even though \
-         the signer holds it"
-    );
+    assert_eq!(pick_with_signer(&subject, &[2, 3]).unwrap(), Some(3));
 }
 
 #[test]
@@ -234,15 +222,9 @@ fn answers_none_rather_than_err_when_no_key_is_eligible_at_all() {
         bound_elsewhere(1),
         key(2, SecurityLevel::HIGH).with_limits(None, Some(1)),
     ]);
-    assert_eq!(
-        pick_with_signer(&subject, &[]).unwrap(),
-        None,
-        "unavailable but ineligible keys must not turn `None` into a signer error"
-    );
+    assert_eq!(pick_with_signer(&subject, &[]).unwrap(), None);
 }
 
-/// A tombstone consumes the owner's `domain`: a key bound to either type alone can not
-/// sign it, whichever comes first, and a later key covering both is chosen
 #[test]
 fn requires_a_key_covering_every_document_type_of_the_transition() {
     for bound_to in ["domain", "tombstone"] {

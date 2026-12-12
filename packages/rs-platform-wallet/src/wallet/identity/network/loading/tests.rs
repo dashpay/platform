@@ -33,7 +33,7 @@ const TEST_MNEMONIC: &str =
 /// never touches — it walks the master xpriv, not the per-account
 /// collection, so no accounts are needed.
 fn mnemonic_wallet(network: Network) -> Wallet {
-    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid English test mnemonic");
+    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::None)
         .expect("from_mnemonic should build a Mnemonic wallet")
 }
@@ -41,18 +41,11 @@ fn mnemonic_wallet(network: Network) -> Wallet {
 /// The BIP-32 master node for [`TEST_MNEMONIC`] on `network` — the
 /// same node `derive_extended_private_key` reconstructs internally.
 fn master_for(network: Network) -> ExtendedPrivKey {
-    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid English test mnemonic");
+    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     let seed = mnemonic.to_seed("");
-    ExtendedPrivKey::new_master(network, &*seed).expect("master xpriv from test seed")
+    ExtendedPrivKey::new_master(network, &*seed).unwrap()
 }
 
-/// The loading probe's resident-wallet and master derive sources
-/// must yield the SAME 20-byte hash at the slot loading actually
-/// probes (`MASTER_KEY_INDEX`), for both networks and several
-/// identity indices. This is the core correctness guarantee: a load
-/// driven through the resolved master probes exactly the on-chain
-/// pubkey-hash a key-resident wallet would, so both entry points
-/// resolve the same identity.
 #[test]
 fn load_probe_master_matches_resident_across_networks_and_indices() {
     for network in [Network::Mainnet, Network::Testnet] {
@@ -95,16 +88,6 @@ fn load_probe_master_matches_resident_across_networks_and_indices() {
     }
 }
 
-/// Pin the bug and its fix at loading's probed slot
-/// `(identity_index, MASTER_KEY_INDEX)`: the resident-wallet load
-/// probe on a `WalletType::ExternalSignable` wallet ERRORS with
-/// `External signable wallet has no private key` (its seed lives
-/// outside the in-process wallet — the exact failure
-/// `load_identity_by_index` surfaced for app wallets), while the
-/// master-based load probe SUCCEEDS for the same slot and yields the
-/// byte-identical hash a key-resident `WalletType::Mnemonic` wallet
-/// produces — across both Mainnet and Testnet and a few identity
-/// indices.
 #[test]
 fn external_signable_load_probe_errors_but_master_succeeds() {
     for network in [Network::Mainnet, Network::Testnet] {
@@ -166,19 +149,11 @@ fn external_signable_load_probe_errors_but_master_succeeds() {
                 MASTER_KEY_INDEX,
             )
             .expect("discovery-shaped master hash should succeed");
-            assert_eq!(
-                from_master, discovery_hash,
-                "load master probe must equal the discovery master probe at the same slot"
-            );
+            assert_eq!(from_master, discovery_hash);
         }
     }
 }
 
-/// A load that finds an identity the wallet does not hold yet stores it
-/// and its keys, each with the breadcrumb verified against the seed, as
-/// one changeset. No snapshot of the identity or its keys reaches the
-/// store ahead of the breadcrumbs, so a store that fails between two
-/// writes cannot leave watch-only key rows behind.
 #[tokio::test]
 async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
     struct Events;
@@ -223,7 +198,7 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
         revision: 1,
     });
 
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     let probe =
         derive_load_probe_hash(ResolvedLoadKeyHashSource::Master(&master), network, 0).unwrap();
     sdk.mock()
@@ -232,15 +207,7 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
         .unwrap();
     let store = Arc::new(CapturingStore::default());
     let manager = PlatformWalletManager::new(Arc::new(sdk), store.clone(), Arc::new(Events));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &SEED,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(network, &SEED).await;
     let wallet_id = wallet.wallet_id();
     store.take();
 
@@ -262,18 +229,11 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
         "the identity and its keys go out together: {identity_changesets:?}"
     );
     let changeset = identity_changesets[0];
-    assert!(
-        changeset
-            .identities
-            .as_ref()
-            .is_some_and(|identities| identities.identities.contains_key(&identity_id)),
-        "the changeset carries the identity"
-    );
-    let upserts = &changeset
-        .identity_keys
+    assert!(changeset
+        .identities
         .as_ref()
-        .expect("the changeset carries the keys")
-        .upserts;
+        .is_some_and(|identities| identities.identities.contains_key(&identity_id)));
+    let upserts = &changeset.identity_keys.as_ref().unwrap().upserts;
     assert_eq!(upserts.len(), 3);
     for key_id in 0..3 {
         let row = &upserts[&(identity_id, key_id)];
