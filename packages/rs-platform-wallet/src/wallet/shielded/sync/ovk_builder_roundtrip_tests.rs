@@ -1,26 +1,6 @@
 //! Round-trip: a Type 15 Shield bundle built by the wallet's own
 //! builder must OVK-recover under the same wallet's outgoing viewing
 //! key — the sender-side mirror of `shield_decrypt_tests`.
-//!
-//! This is the exact client-side pair the app exercises end-to-end:
-//!
-//!   * build side — `operations::shield` passes the account's
-//!     `OrchardKeySet::outgoing_viewing_key` into dpp's
-//!     `build_shield_transition`, which keys the recipient output's
-//!     `out_ciphertext` to it (the Zcash outgoing-transaction-history
-//!     convention); the serialized actions are stored verbatim on-chain;
-//!   * scan side — `sync_notes_across` re-parses each stored item into
-//!     `ShieldedEncryptedNote` and runs `try_recover_outgoing_note`
-//!     under every subwallet's OVK, persisting hits via
-//!     `record_outgoing_note`.
-//!
-//! Before the OVK was threaded into the builders, every output was
-//! encrypted under a per-output RANDOM outgoing cipher key
-//! (`add_output(None, ...)`), so this recovery returned `None` forever
-//! and the outgoing-notes store could never populate. This test pins
-//! the fixed behavior: exactly one action (the real recipient output)
-//! recovers — recipient, value, AND memo — and persists as a
-//! `ShieldedOutgoingNote` row.
 
 use std::collections::BTreeMap;
 
@@ -112,8 +92,6 @@ async fn shield_built_note_ovk_recovers_and_persists_as_outgoing() {
         panic!("expected a Shield state transition");
     };
 
-    // Reassemble each action exactly as the chain stores and the sync
-    // stream re-parses it, then run the scanner's exact OVK-recovery call.
     let recovered: Vec<_> = v0
         .actions
         .iter()
@@ -137,8 +115,6 @@ async fn shield_built_note_ovk_recovers_and_persists_as_outgoing() {
     );
     assert_eq!(&recovered_memo[..], &memo[..]);
 
-    // Persist through the same store path `sync_notes_across` drives —
-    // the row the host surfaces as an outgoing payment.
     let mut store = InMemoryShieldedStore::new();
     let id = SubwalletId::new([0x01; 32], 0);
     let outgoing = crate::wallet::shielded::store::ShieldedOutgoingNote {
@@ -154,8 +130,6 @@ async fn shield_built_note_ovk_recovers_and_persists_as_outgoing() {
     assert_eq!(stored[0].value, amount);
     assert_eq!(stored[0].memo.as_slice(), &memo[..]);
 
-    // A foreign wallet's OVK opens nothing — the send stays out of
-    // everyone else's history.
     let other = OrchardKeySet::from_seed(&[0x99u8; 32], Network::Testnet, 0)
         .expect("ZIP-32 derivation from a fixed seed should succeed");
     let foreign_hits = v0

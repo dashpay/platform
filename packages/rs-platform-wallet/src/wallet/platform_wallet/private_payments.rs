@@ -3,13 +3,7 @@ use super::*;
 impl PlatformWallet {
     /// Send a DashPay private contact request (protocol version 15) from
     /// `sender_identity_id` to `recipient_identity_id`, paying for it from
-    /// `account`'s shielded notes: nothing on chain names either identity. The
-    /// request carries `account_label`, `auto_accept_proof` and the shielded
-    /// address the wallet derives for the contact, is signed by `signer` as the
-    /// sender's transitions are, and is sealed by `crypto`, which keeps the
-    /// encryption key. `seed` supplies the transient spend authority (see
-    /// [`shielded_transfer_to`](Self::shielded_transfer_to)). See
-    /// [`DashPayView::send_private_contact_request`](crate::DashPayView::send_private_contact_request).
+    /// `account`'s shielded notes: nothing on chain names either identity.
 
     #[allow(clippy::too_many_arguments)]
     pub async fn send_private_contact_request<S, C, P>(
@@ -59,9 +53,7 @@ impl PlatformWallet {
     /// Accept a DashPay contact request that came privately, replying
     /// privately and paying for the reply from `account`'s shielded notes, as
     /// [`send_private_contact_request`](Self::send_private_contact_request)
-    /// pays and signing it with `signer`. The reply carries the shielded
-    /// address the wallet derives for the contact. See
-    /// [`DashPayView::accept_private_contact_request`](crate::DashPayView::accept_private_contact_request).
+    /// pays and signing it with `signer`.
 
     #[allow(clippy::too_many_arguments)]
     pub async fn accept_private_contact_request<S, C, P>(
@@ -100,11 +92,6 @@ impl PlatformWallet {
     /// Accept a DashPay contact request replying the way it came: privately,
     /// paid from a shielded account, when it came privately and no reply
     /// exists yet, else with a `contactRequest` document signed by `signer`.
-    /// `payment` gives what a private reply is paid with (the shielded
-    /// coordinator, the seed for the spend authority, the account and the
-    /// prover) and is called only for a private reply, so a public reply or
-    /// an adopted one needs neither shielded support nor the seed. See
-    /// [`DashPayView::accept_contact_request_replying_in_kind`](crate::DashPayView::accept_contact_request_replying_in_kind).
 
     pub async fn accept_contact_request_replying_in_kind<S, C, P, Seed, R, RFut>(
         &self,
@@ -129,9 +116,6 @@ impl PlatformWallet {
                 signer,
                 crypto,
                 |entry, started| async move {
-                    // Resolving the payment and deriving the spend key come
-                    // first, before `started` is marked: a reply dropped
-                    // meanwhile releases its reservation.
                     let PrivateReplyPayment {
                         coordinator,
                         seed,
@@ -196,35 +180,6 @@ impl PlatformWallet {
     /// wallet binds to the coordinator, so restored reservations hold every
     /// public and private send from then on. Returns the (sender, recipient)
     /// pairs restored.
-    ///
-    /// Fails closed, every hold staying and the wallet's raised if it was
-    /// not: for a coordinator of another network, a wallet removed or
-    /// re-created since this handle was taken, a journal record that does
-    /// not read back, a saved spend whose transition does not decode and
-    /// that no journal record accounts for, a private contact request
-    /// payment saved before the journal kept it with no request to restore
-    /// its pair from, and an identity loaded marking a private payment that
-    /// may be unresolved when the journal is new
-    /// ([`PlatformWalletError::ShieldedRecoveryCorrupted`]). A payment saved
-    /// before the journal kept it, with its request, is added to the
-    /// journal.
-    ///
-    /// Run also by [`PlatformWalletManager::configure_shielded`] for the
-    /// wallets the manager holds, by the registration or load of a wallet once
-    /// the store is configured, and once by a contact request refused as not
-    /// restored: no keys are needed. Once it succeeds, the wallet's contact
-    /// requests go ahead, which are held
-    /// ([`PlatformWalletError::PrivateContactPaymentsNotRestored`]) for a wallet
-    /// published with no shielded store configured while its persister keeps
-    /// the private scan state, one loaded after binding a shielded account, one
-    /// whose last restoration failed or waits for a busy store, and an identity
-    /// whose position record, its own or one its persister kept after its
-    /// wallet's removal, marks a private payment that may be unresolved. A
-    /// payment whose request its sender does not track rewinds the sender's
-    /// read of the store to where it was when it paid, so the entry is read
-    /// again.
-    ///
-    /// [`PlatformWalletManager::configure_shielded`]: crate::PlatformWalletManager::configure_shielded
 
     pub async fn restore_private_contact_payments(
         &self,
@@ -235,15 +190,6 @@ impl PlatformWallet {
             .await
             .map(Option::unwrap_or_default)
     }
-
-    /// The handles a restoration of this wallet's private contact request
-    /// payments runs on ([`Self::restore_private_contact_payments`]).
-    ///
-    /// Installs on the persister one more restoration from `coordinator`, for
-    /// the wallet's views to run, without waiting on the store, before a
-    /// contact request is refused as not restored
-    /// (`WalletPersister::retry_private_payment_restore`): a failed or
-    /// deferred restoration then lifts at the next send.
 
     pub(super) fn private_payment_restore(
         &self,
@@ -293,9 +239,6 @@ impl PlatformWallet {
             network: self.sdk().network,
         }
     }
-
-    /// The entries of the private contact requests whose payment from this
-    /// wallet's notes `coordinator`'s store holds as unconfirmed.
 
     pub(super) async fn unconfirmed_private_contact_requests(
         &self,
@@ -388,9 +331,6 @@ impl PlatformWallet {
         // the spend writes. The DashPay send that calls this holds none of
         // the locks taken here (see "Lock ordering" above).
         let _admission = self.admit_shielded_payment(coordinator).await?;
-        // An earlier payment of the pair the journal keeps may still execute,
-        // whether or not its redrive record reads: then nothing is paid. The
-        // journal is read strictly: a record that does not read refuses.
         let journaled: Vec<(u32, [u8; 32])> = {
             let mut store = coordinator.store().write().await;
             discharge_read_back_private_payments(&mut *store, self.persister(), self.wallet_id());
@@ -420,8 +360,6 @@ impl PlatformWallet {
             ));
         }
         let dashpay_id = dashpay_contract()?.id();
-        // The account reference is saved with the payment's record, so a
-        // restart restores the pair's reservation without opening the entry.
         let purpose = PrivateDocumentPurpose::ContactRequest {
             sender: *sender_identity_id,
             recipient: *recipient_identity_id,
@@ -468,11 +406,6 @@ impl PlatformWallet {
     /// The call takes the wallet generation's lifecycle gate and
     /// `coordinator`'s operation admission itself, so a caller must hold
     /// neither.
-    ///
-    /// Errors follow the other note spends: once the transition may have
-    /// reached a node and its result is not proved, the error says the
-    /// spend is unconfirmed, and the entry may already be in the store: do
-    /// not create it again.
 
     pub async fn create_private_document_entry<C, P>(
         &self,
@@ -489,9 +422,6 @@ impl PlatformWallet {
     {
         let removed =
             || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
-        // A stale handle is refused before the seal, which would read its
-        // wallet as not found, or a re-created one's identities; the check
-        // under the gate below is the one that holds for the spend.
         if !self.core().is_current_generation().await {
             return Err(removed());
         }
@@ -499,10 +429,6 @@ impl PlatformWallet {
             .identity()
             .seal_private_document_entry(crypto, new)
             .await?;
-        // Taken once the seal has returned, and held until the spend returns:
-        // the liveness check is made again under the gate, and a Clear is
-        // refused while the notes are reserved and the transition is saved,
-        // proved and broadcast.
         let _admission = self.admit_shielded_payment(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         private_document_create_from_pool_with_metadata(

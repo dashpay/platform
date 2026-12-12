@@ -26,7 +26,6 @@ fn tag(wallet: &PlatformWallet, index: u32) -> PlatformAddressTag {
     (wallet.wallet_id(), ACCOUNT, index)
 }
 
-/// The balances a pass is compared with: what the provider holds before it.
 fn before_a_pass(
     provider: &PlatformPaymentAddressProvider,
 ) -> BTreeMap<PlatformAddressTag, AddressFunds> {
@@ -44,7 +43,6 @@ async fn should_write_nothing_for_a_wallet_registered_again_while_its_pass_ran()
     let funded = funds_at(100, 0, 50);
     prove(&old, address, funded).await;
 
-    // The pass in flight on the old handle.
     let mut pass = old.platform().provider.write().await;
     let provider = pass.as_mut().unwrap();
     let before = before_a_pass(provider);
@@ -56,7 +54,6 @@ async fn should_write_nothing_for_a_wallet_registered_again_while_its_pass_ran()
     prove(&current, address, after_spend).await;
     let writes = store.address_writes();
 
-    // The old pass's scan calls back with what it saw before the spend.
     provider
         .on_address_found(tag(&old, 0), &address, funded)
         .await;
@@ -64,7 +61,6 @@ async fn should_write_nothing_for_a_wallet_registered_again_while_its_pass_ran()
     provider.on_address_absent(tag(&old, 0), &address).await;
     assert_eq!(account_balance(&current, &address).await, 40);
 
-    // The old pass ends.
     let mut result = AddressSyncResult::new();
     result
         .found
@@ -77,7 +73,6 @@ async fn should_write_nothing_for_a_wallet_registered_again_while_its_pass_ran()
     std::assert_matches!(ended, Err(PlatformWalletError::WalletNotFound(_)));
     drop(pass);
 
-    // So do a proof, a replay and a load through the old handle.
     let (_, persisted) = old
         .platform()
         .reconcile_address_infos_with_persistence(
@@ -100,7 +95,6 @@ async fn should_write_nothing_for_a_wallet_registered_again_while_its_pass_ran()
         .initialize_from_persisted(stored)
         .await
         .is_err());
-    // And so is the host's reload, which reads the store under the lock it loads under.
     let stored = stored_state(&current, &[(0, address, funds_at(5, 2, 70))], 71).await;
     store.hand_stored_state(old.wallet_id(), stored);
     assert!(old.load_and_apply_persisted().await.is_err());
@@ -137,7 +131,6 @@ async fn should_not_report_a_proof_as_recorded_for_a_removed_wallet_whose_provid
     let old = register(&manager).await;
     let address = address_at(&old, 0).await;
     manager.remove_wallet(&old.wallet_id()).await.unwrap();
-    // Rebuilt with its wallet gone: a provider that tracks nothing.
     old.platform().initialize().await;
     let current = register(&manager).await;
     let writes = store.address_writes();
@@ -154,7 +147,6 @@ async fn should_not_report_a_proof_as_recorded_for_a_removed_wallet_whose_provid
     assert_eq!(store.address_writes(), writes);
     assert_eq!(account_balance(&current, &address).await, 0);
 
-    // And with no provider at all.
     *old.platform().provider.write().await = None;
     let (_, persisted) = old
         .platform()
@@ -175,7 +167,6 @@ async fn should_refuse_nothing_while_a_removal_only_waits_and_everything_once_it
     let address = address_at(&wallet, 0).await;
     prove(&wallet, address, funds_at(100, 0, 50)).await;
 
-    // A payment in flight holds the gate, and a removal waits behind it.
     let gate = wallet.generation().payment_guard().await;
     let removal = {
         let manager = Arc::clone(&manager);
@@ -185,7 +176,6 @@ async fn should_refuse_nothing_while_a_removal_only_waits_and_everything_once_it
     let_others_run().await;
     assert!(!removal.is_finished());
 
-    // A proof.
     let writes = store.address_writes();
     let (_, persisted) = platform
         .reconcile_address_infos_with_persistence(
@@ -198,7 +188,6 @@ async fn should_refuse_nothing_while_a_removal_only_waits_and_everything_once_it
     assert_eq!(account_balance(&wallet, &address).await, 60);
     assert_eq!(store.address_writes(), writes + 1);
 
-    // A sync pass.
     {
         let mut pass = platform.provider.write().await;
         let provider = pass.as_mut().unwrap();
@@ -219,11 +208,9 @@ async fn should_refuse_nothing_while_a_removal_only_waits_and_everything_once_it
     assert_eq!(account_balance(&wallet, &address).await, 55);
     assert_eq!(store.address_writes(), writes + 2);
 
-    // A reset.
     platform.reset_sync_state().await.unwrap();
     assert_eq!(account_balance(&wallet, &address).await, 0);
 
-    // The payment ends, and the removal happens.
     drop(gate);
     removal.await.unwrap().unwrap();
     let (_, persisted) = platform
@@ -247,7 +234,6 @@ async fn should_hold_a_removal_and_later_readers_only_while_a_store_runs_and_not
     let address = address_at(&wallet, 0).await;
     let writes = store.address_writes();
 
-    // A proof's reconciliation on a thread of its own, since its store stays in the write.
     let (entered_tx, entered) = mpsc::channel();
     let (release, release_rx) = mpsc::channel();
     store.hold_next_address_write(entered_tx, release_rx);
@@ -271,13 +257,11 @@ async fn should_hold_a_removal_and_later_readers_only_while_a_store_runs_and_not
     };
     entered.recv_timeout(Duration::from_secs(10)).unwrap();
 
-    // Only the store runs: a reader is not held up, and sees what the writer wrote in memory.
     let read = tokio::time::timeout(Duration::from_secs(5), wallet.platform().total_credits())
         .await
         .expect("a reader gets through while only a store runs");
     assert_eq!(read, 100);
 
-    // A removal arrives, and waits for the store.
     let removal = {
         let manager = Arc::clone(&manager);
         let wallet_id = wallet.wallet_id();
@@ -285,7 +269,6 @@ async fn should_hold_a_removal_and_later_readers_only_while_a_store_runs_and_not
     };
     let wallet_manager = Arc::clone(&wallet.platform().wallet_manager);
     tokio::time::timeout(Duration::from_secs(5), async {
-        // A lock with a writer waiting turns a reader away.
         while wallet_manager.try_read().is_ok() {
             tokio::time::sleep(Duration::from_millis(1)).await;
         }
@@ -294,7 +277,6 @@ async fn should_hold_a_removal_and_later_readers_only_while_a_store_runs_and_not
     .expect("the removal reaches the wallet-manager lock");
     assert!(!removal.is_finished());
 
-    // A reader that arrives now waits behind the removal.
     let late_reader = {
         let wallet = Arc::clone(&wallet);
         tokio::spawn(async move { wallet.platform().total_credits().await })
@@ -303,7 +285,6 @@ async fn should_hold_a_removal_and_later_readers_only_while_a_store_runs_and_not
     assert!(!late_reader.is_finished());
     assert!(!removal.is_finished());
 
-    // The store returns.
     release.send(()).unwrap();
     let (_, persisted) = writer.join().unwrap();
     assert!(persisted);
@@ -341,7 +322,6 @@ async fn should_reset_nothing_for_a_wallet_registered_again() {
     assert_eq!(account_balance(&current, &address).await, 40);
     assert_eq!(seed_of(&current, &address).await, Some(held));
 
-    // The manager's reset skips a wallet that is gone and resets the one registered.
     manager.reset_platform_address_sync_state().await.unwrap();
     assert_eq!(account_balance(&current, &address).await, 0);
 }
@@ -355,7 +335,6 @@ async fn should_store_no_derived_address_for_a_wallet_that_was_removed() {
     let current = register(&manager).await;
     let writes = store.address_writes();
 
-    // A branch the wallet has not derived yet, so there is something to store.
     let derived = old
         .platform()
         .derive_p2pqkh_addresses(&seed, dpp::identity::KeyType::SLH_DSA_SHA2_128S)
@@ -363,7 +342,6 @@ async fn should_store_no_derived_address_for_a_wallet_that_was_removed() {
     std::assert_matches!(derived, Err(PlatformWalletError::WalletNotFound(_)));
     assert_eq!(store.address_writes(), writes);
 
-    // The wallet registered now derives and stores them.
     let derived = current
         .platform()
         .derive_p2pqkh_addresses(&seed, dpp::identity::KeyType::SLH_DSA_SHA2_128S)
@@ -397,7 +375,6 @@ async fn should_rewrite_a_refreshed_row_only_for_a_registered_wallet() {
         .await;
     assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
 
-    // The same state again, asked to be rewritten.
     let writes = store.address_writes();
     let (rewritten, persisted) = platform
         .try_reconcile_address_infos(&proof(25), 9, "a refresh", &[record.hash])

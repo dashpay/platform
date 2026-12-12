@@ -12,7 +12,6 @@ use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
 
-/// Another error of the same shape as `error`, which is not `Clone`.
 fn copy(error: &dash_sdk::Error) -> dash_sdk::Error {
     match error {
         dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
@@ -50,7 +49,6 @@ fn grpc(code: Code) -> dash_sdk::Error {
     )))
 }
 
-/// A consensus rejection, as DAPI attaches one to a refused broadcast.
 fn rejection() -> dash_sdk::Error {
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::basic::UnsupportedFeatureError;
@@ -61,16 +59,12 @@ fn rejection() -> dash_sdk::Error {
     )))
 }
 
-/// What [`track_delivery`] makes of dispatches whose outcome `outcome`
-/// gives by dispatch number, from 0, and how many dispatches it made:
-/// of a transition with no address input, which no node can be behind on.
 async fn tracked(
     outcome: impl Fn(usize) -> Result<(), dash_sdk::Error>,
 ) -> (BroadcastDelivery, usize) {
     tracked_for(&withdrawal(), outcome).await
 }
 
-/// [`tracked`], of `transition`.
 async fn tracked_for(
     transition: &StateTransition,
     outcome: impl Fn(usize) -> Result<(), dash_sdk::Error>,
@@ -87,8 +81,6 @@ async fn tracked_for(
     (delivery, dispatched)
 }
 
-/// An identity credit withdrawal, which is broadcast in every build and
-/// spends from no Platform address.
 fn withdrawal() -> StateTransition {
     IdentityCreditWithdrawalTransitionV1 {
         amount: 1_000_000,
@@ -98,12 +90,9 @@ fn withdrawal() -> StateTransition {
     .into()
 }
 
-/// The Platform address [`address_spend`] spends from, and the nonce it
-/// signed.
 const SPENT_FROM: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
 const SIGNED_NONCE: u32 = 5;
 
-/// A transition that spends from a Platform address, as a shield does.
 fn address_spend() -> StateTransition {
     AddressFundsTransferTransitionV0 {
         inputs: BTreeMap::from([(SPENT_FROM, (SIGNED_NONCE, 2_000_000))]),
@@ -112,8 +101,6 @@ fn address_spend() -> StateTransition {
     .into()
 }
 
-/// A node's verdict that `SPENT_FROM` was spent with `SIGNED_NONCE` where
-/// the node expects `expected`.
 fn nonce_verdict(expected: u32) -> dash_sdk::Error {
     dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
         dpp::consensus::ConsensusError::StateError(StateError::AddressInvalidNonceError(
@@ -122,7 +109,6 @@ fn nonce_verdict(expected: u32) -> dash_sdk::Error {
     )))
 }
 
-/// The dispatch budget the tests run with.
 const BUDGET: usize = 6;
 
 #[tokio::test]
@@ -339,9 +325,6 @@ async fn should_return_no_node_unless_a_dispatch_shows_it_holds_the_transition()
     assert_eq!(refusing.address_list().get_live_addresses(), node);
 }
 
-/// The nodes [`track_endpoint`] sends `transition`'s dispatches to, in
-/// order, the outcome `outcome` gives each by dispatch number, from 0,
-/// and what it returns, over an SDK with `nodes` addresses.
 async fn tracked_endpoint(
     nodes: usize,
     outcome: impl Fn(usize) -> Result<(), dash_sdk::Error>,
@@ -457,9 +440,6 @@ async fn should_send_a_transition_a_node_is_behind_on_to_another_node() {
     std::assert_matches!(delivery, BroadcastDelivery::Admitted);
     assert_eq!(dispatched, 3);
 
-    // Every node behind: the budget ends the dispatches, and the
-    // transition stays maybe delivered, as every node that answered holds
-    // its bytes.
     let (delivery, dispatched) =
         tracked_for(&address_spend(), |_| Err(nonce_verdict(behind))).await;
     std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
@@ -556,9 +536,6 @@ async fn should_count_an_admitted_or_known_dispatch_as_admitted() {
     std::assert_matches!(delivery, BroadcastDelivery::Admitted);
 }
 
-/// What [`track_delivery_checked`] makes of dispatches that fail as `lost` says, when
-/// `check` refuses once `moved` is set (which the first dispatch does), and how many
-/// dispatches it made.
 async fn tracked_with_moving_check(
     lost: dash_sdk::Error,
     moves_at_dispatch: usize,

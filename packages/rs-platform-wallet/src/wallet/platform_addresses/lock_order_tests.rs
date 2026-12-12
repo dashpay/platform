@@ -26,7 +26,6 @@ use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 use crate::PlatformWalletManager;
 
-// key-wallet's `derivation_hardened` test mnemonic
 pub(super) const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 pub(super) const ACCOUNT: u32 = 0;
@@ -48,12 +47,10 @@ impl CountingStore {
         self.address_writes.load(Ordering::SeqCst)
     }
 
-    /// The platform address state of the last write that carried any.
     pub(super) fn last_address_write(&self) -> Option<PlatformAddressChangeSet> {
         self.last_address_write.lock().unwrap().clone()
     }
 
-    /// Hands the store a platform address state of `wallet_id` for its next load to return.
     pub(super) fn hand_stored_state(
         &self,
         wallet_id: WalletId,
@@ -62,14 +59,10 @@ impl CountingStore {
         *self.stored_state.lock().unwrap() = Some((wallet_id, stored));
     }
 
-    /// Has the store refuse the next write of platform address state, and take the ones
-    /// after it.
     pub(super) fn refuse_next_address_write(&self) {
         self.refuse_next_address_write.store(true, Ordering::SeqCst);
     }
 
-    /// Has the next write of platform address state say on `entered` that it has begun, and
-    /// then stay in the store until `release` is sent to or dropped.
     pub(super) fn hold_next_address_write(&self, entered: Sender<()>, release: Receiver<()>) {
         *self.hold_next_address_write.lock().unwrap() = Some((entered, release));
     }
@@ -119,14 +112,11 @@ struct NoopEventHandler;
 impl EventHandler for NoopEventHandler {}
 impl PlatformEventHandler for NoopEventHandler {}
 
-/// A testnet wallet registered with a manager on a mock SDK, running: its platform address
-/// provider tracks its first platform payment account. With the store it writes to.
 async fn running_wallet() -> (Arc<PlatformWallet>, Arc<CountingStore>) {
     let (manager, store) = manager();
     (register(&manager).await, store)
 }
 
-/// A wallet manager on a mock SDK, and its store.
 pub(super) fn manager() -> (
     Arc<PlatformWalletManager<CountingStore>>,
     Arc<CountingStore>,
@@ -142,7 +132,6 @@ pub(super) fn manager() -> (
     (manager, store)
 }
 
-/// Registers the wallet of [`MNEMONIC`] with `manager`: the same wallet id every time.
 pub(super) async fn register(
     manager: &PlatformWalletManager<CountingStore>,
 ) -> Arc<PlatformWallet> {
@@ -159,7 +148,6 @@ pub(super) async fn register(
     wallet
 }
 
-/// The `P2pkh` address at `index` of the wallet's platform payment account.
 pub(super) async fn address_at(wallet: &PlatformWallet, index: u32) -> PlatformP2PKHAddress {
     let wm = wallet.platform().wallet_manager.read().await;
     let account = wm
@@ -171,8 +159,6 @@ pub(super) async fn address_at(wallet: &PlatformWallet, index: u32) -> PlatformP
     PlatformP2PKHAddress::from_address(&account.addresses.addresses()[&index].address).unwrap()
 }
 
-/// What the managed account holds for `address`: what `total_credits` and input selection
-/// read.
 pub(super) async fn account_balance(
     wallet: &PlatformWallet,
     address: &PlatformP2PKHAddress,
@@ -186,7 +172,6 @@ pub(super) async fn account_balance(
         .address_credit_balance(address)
 }
 
-/// What the seed holds for `address`: what a sync pass is compared with.
 pub(super) async fn seed_of(
     wallet: &PlatformWallet,
     address: &PlatformP2PKHAddress,
@@ -201,8 +186,6 @@ pub(super) async fn seed_of(
     held
 }
 
-/// The wallet's sync cursor: the height its next pass catches up from, the time of its last
-/// scan if it has one, and the recent block it knows.
 pub(super) async fn cursor(wallet: &PlatformWallet) -> (u64, Option<u64>, u64) {
     let guard = wallet.platform().provider.read().await;
     let provider = guard.as_ref().unwrap();
@@ -236,7 +219,6 @@ pub(super) fn entry(
     }
 }
 
-/// What a transition's proof says of `address`, at the height of `funds`.
 pub(super) async fn prove(
     wallet: &PlatformWallet,
     address: PlatformP2PKHAddress,
@@ -252,7 +234,6 @@ pub(super) async fn prove(
         .await;
 }
 
-/// A proof's statement that `address` holds `funds`.
 pub(super) fn proof_of(address: PlatformP2PKHAddress, funds: AddressFunds) -> AddressInfos {
     let platform_address = PlatformAddress::P2pkh(address.to_bytes());
     let mut infos = AddressInfos::new();
@@ -267,8 +248,6 @@ pub(super) fn proof_of(address: PlatformP2PKHAddress, funds: AddressFunds) -> Ad
     infos
 }
 
-/// A changeset of balance rows and, when given, the height of a sync cursor, as a host
-/// replays one.
 pub(super) fn changeset(
     entries: Vec<PlatformAddressBalanceEntry>,
     sync_height: Option<u64>,
@@ -281,8 +260,6 @@ pub(super) fn changeset(
     .into()
 }
 
-/// A stored state of the wallet's account holding `rows`, with the cursor at `sync_height`
-/// and no scan time or recent block.
 pub(super) async fn stored_state(
     wallet: &PlatformWallet,
     rows: &[(u32, PlatformP2PKHAddress, AddressFunds)],
@@ -312,7 +289,6 @@ pub(super) async fn stored_state(
     }
 }
 
-/// Lets tasks that are ready run, so that one that could finish has.
 pub(super) async fn let_others_run() {
     for _ in 0..50 {
         tokio::task::yield_now().await;
@@ -325,7 +301,6 @@ async fn should_write_nothing_when_a_proof_is_dropped_while_it_waits_for_the_wal
     let address = address_at(&wallet, 0).await;
     let stored_before = store.address_writes();
 
-    // Something else reads the wallet manager, so the reconciliation waits for its write.
     let reader = wallet.platform().wallet_manager.read().await;
     let proof = {
         let wallet = Arc::clone(&wallet);
@@ -341,7 +316,6 @@ async fn should_write_nothing_when_a_proof_is_dropped_while_it_waits_for_the_wal
     assert_eq!(account_balance(&wallet, &address).await, 0);
     assert_eq!(store.address_writes(), stored_before);
 
-    // The proof given again is taken whole.
     prove(&wallet, address, funds_at(100, 0, 50)).await;
     assert_eq!(seed_of(&wallet, &address).await, Some(funds_at(100, 0, 50)));
     assert_eq!(account_balance(&wallet, &address).await, 100);
@@ -358,7 +332,6 @@ async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards
     *store.stored_state.lock().unwrap() = Some((wallet.wallet_id(), stored));
 
     let pass = platform.provider.write().await;
-    // Bounded: a reload that waited for the lock this test holds would never return.
     let refused = tokio::time::timeout(
         std::time::Duration::from_secs(5),
         wallet.load_and_apply_persisted(),
@@ -413,7 +386,6 @@ fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
             }
         }
     }
-    // Every way to the lock: the field itself, and the two functions that hand it out.
     let ways = [
         ".provider.write()",
         ".provider.read()",
@@ -446,7 +418,6 @@ fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
         .collect();
 
     let read_for_the_order: BTreeSet<String> = [
-        // Diagnostics: a blocking read, with no other lock held.
         "manager/accessors.rs",
         "wallet/platform_addresses/cursor_tests.rs",
         "wallet/platform_addresses/scan_model_tests.rs",
@@ -456,8 +427,6 @@ fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
         "wallet/platform_addresses/registration_tests.rs",
         "wallet/platform_addresses/sync.rs",
         "wallet/platform_addresses/wallet.rs",
-        // `load_and_apply_persisted`: a reload takes it before it reads the store and
-        // before any wallet-manager lock.
         "wallet/platform_wallet.rs",
     ]
     .into_iter()

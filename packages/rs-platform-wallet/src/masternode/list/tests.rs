@@ -142,9 +142,6 @@ fn summary_lifts_every_extended_endpoint() {
         ]
     );
 
-    // A caller-supplied value equal to the extended entry's SECONDARY
-    // endpoint is refused by the uniqueness preflight — the join this
-    // converter exists to feed.
     let target = masternode(0x60);
     let summaries = vec![target.clone(), summary];
     let values = super::super::update_service::UpdateServiceValues {
@@ -275,7 +272,6 @@ fn finds_by_operator_key_and_platform_node_id() {
     );
     assert_eq!(by_node.len(), 1);
     assert_eq!(by_node[0].pro_tx_hash, [3u8; 32]);
-    // A regular masternode never matches a node-id query.
     assert!(find_in_summaries(&list, &MasternodeListQuery::PlatformNodeId([1u8; 20])).is_empty());
 }
 

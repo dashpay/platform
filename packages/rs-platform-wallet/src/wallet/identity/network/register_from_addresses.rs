@@ -44,12 +44,7 @@ pub enum IdentityFundingInputs {
     /// the new identity `amount` credits (and the output, when there is one, its credits), and
     /// the first of them keeps enough to pay the fee Drive takes from it, by the estimate for
     /// the identity's keys at the network's protocol version.
-    Auto {
-        /// The platform-payment account whose addresses fund the identity.
-        account_index: u32,
-        /// The credits the new identity is created holding.
-        amount: Credits,
-    },
+    Auto { account_index: u32, amount: Credits },
 }
 
 /// The fee, by the estimate (`IdentityCreateFromAddressesTransition::estimated_fee_for_keys`),
@@ -89,22 +84,13 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
             ))
             .before_dispatch()
         })?;
-    // A selection of more inputs than a transition takes is refused by the selector's cap.
     Ok(move |input_count: usize| fees.get(input_count).copied().unwrap_or(Credits::MAX))
 }
 
-/// The size of the recoverable ECDSA signature a secp256k1 key's proof of possession is: the
-/// one a `P2pkh` witness carries.
 const SECP256K1_SIGNATURE_SIZE: usize = AddressWitness::P2PKH_SIGNATURE_SIZE;
 
-/// The size of a BLS12-381 signature, a compressed G2 point.
 const BLS12_381_SIGNATURE_SIZE: usize = 96;
 
-/// The size of the proof of possession an identity create carries for a key of `key_type`, as
-/// the identity signer makes it: a signature by the key for a key of a unique type
-/// (`KeyType::is_unique_key_type`, which `try_from_inputs_with_signer` signs), nothing for any
-/// other. The match is exhaustive, so a key type added later does not compile until it is
-/// placed.
 fn proof_of_possession_size(key_type: KeyType) -> usize {
     match key_type {
         KeyType::ECDSA_SECP256K1 => SECP256K1_SIGNATURE_SIZE,
@@ -124,19 +110,6 @@ fn proof_of_possession_size(key_type: KeyType) -> usize {
     }
 }
 
-/// The size, in bytes, of the signed address-funded identity create registering `keys`, with
-/// `output`, submitted with `user_fee_increase`, for a selection of inputs: a function of the
-/// inputs and the key type of each `P2pqkh` one among them, for automatic selection to hold a
-/// selection to the size a state transition may have.
-///
-/// The size is that of the transition serialized in the form the SDK signs and checks
-/// (`IdentityCreateFromAddressesTransitionV0` under `[DeductFromInput(0)]`), with each key's
-/// proof of possession at its size ([`proof_of_possession_size`]) and each input's full witness
-/// in place of its signature (`AddressWitness::unsigned_placeholder`: the witness that carries
-/// the public key, the largest a `P2pqkh` input has). The nonce of every input is taken at its
-/// largest, so it is never below the signed create's size. An input with no witness whose size
-/// the address shows (a `P2pqkh` one missing from the key types, a `P2sh` or `P2pqsh` one) is an
-/// internal error: automatic selection offers none.
 pub(crate) fn identity_create_size_for_inputs<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     output: Option<(PlatformAddress, Credits)>,
@@ -201,12 +174,6 @@ pub(crate) fn identity_create_size_for_inputs<'a>(
 /// The address signer of an identity create whose inputs the wallet selected
 /// ([`IdentityFundingInputs::Auto`]): the caller's, refusing a witness that asks Platform to
 /// store the input's public key (a `P2pqkh` witness with `store_public_key` set).
-///
-/// The selection left the first input the fee by the estimate
-/// (`IdentityCreateFromAddressesTransition::estimated_fee_for_keys`), which counts no stored
-/// input key; storing an ML-DSA-65 key costs some fifty million credits more, which could leave
-/// that input short. The wallet's own `P2pqkh` signer stores none. A refusal ends the signing,
-/// so nothing is sent ([`Self::refused_a_stored_key`] tells the caller).
 #[derive(Debug)]
 pub(crate) struct NoStoredKeyAddressSigner<'a, S> {
     signer: &'a S,
@@ -221,7 +188,6 @@ impl<'a, S> NoStoredKeyAddressSigner<'a, S> {
         }
     }
 
-    /// Whether a witness was refused for asking to store its input's public key.
     pub(crate) fn refused_a_stored_key(&self) -> bool {
         self.refused.load(Ordering::Relaxed)
     }
@@ -254,8 +220,6 @@ impl<S: Signer<PlatformAddress>> Signer<PlatformAddress> for NoStoredKeyAddressS
     }
 }
 
-/// The refusal of an automatically funded identity create whose address signer asked to store
-/// an input's public key ([`NoStoredKeyAddressSigner`]), made before anything was sent.
 pub(crate) fn stored_input_key_refusal() -> PlatformWalletError {
     PlatformWalletError::AddressOperation(
         "The address signer asked Platform to store an input's public key, which costs more \
@@ -266,10 +230,6 @@ pub(crate) fn stored_input_key_refusal() -> PlatformWalletError {
     )
     .before_dispatch()
 }
-
-// ---------------------------------------------------------------------------
-// Register identity from platform addresses
-// ---------------------------------------------------------------------------
 
 impl IdentityWallet {
     /// Register a new identity funded by Platform-address balances.
@@ -344,15 +304,9 @@ impl IdentityWallet {
             ));
         }
 
-        // Platform's admission rules for the keys at the protocol version the network proves
-        // now, before the inputs are spent: a registration whose keys it refuses is charged to
-        // them. From protocol version 16 it refuses a lasting classical master key.
         refuse_keys_the_network_refuses_now(&self.core.sdk, identity.public_keys().values())
             .await?;
 
-        // Route through the auto-fetching SDK variant so the caller
-        // doesn't need to maintain its own nonce cache — Platform is
-        // always the source of truth at submit time.
         let (mut registered_identity, address_infos, proof_height) = identity
             .put_with_address_funding_fetching_nonces(
                 &self.core.sdk,
@@ -364,10 +318,6 @@ impl IdentityWallet {
             )
             .await
             .map_err(|e| {
-                // Preserve a structured key-unavailable signer failure (from the
-                // identity signer) so the FFI boundary can still restore code 31;
-                // otherwise fall through to the existing nonce-promotion /
-                // stringifying wrapper unchanged.
                 crate::error::preserve_signer_key_unavailable_or(e, |e| {
                     crate::error::promote_address_nonce_error(&e).unwrap_or_else(|| {
                         PlatformWalletError::InvalidIdentityData(format!(
@@ -378,19 +328,6 @@ impl IdentityWallet {
                 })
             })?;
 
-        // The SDK return path for `put_with_address_funding_fetching_nonces`
-        // can hand back an `Identity` whose `public_keys` map is empty
-        // (the pre-broadcast stub doesn't echo the registered keys
-        // back). The caller-built placeholder we just submitted IS the
-        // canonical record of what the registration transition put on
-        // chain — its `public_keys` was serialized into the state
-        // transition that Platform just accepted. Copy it onto the
-        // returned identity so the in-memory `ManagedIdentity` (and
-        // every downstream auth-key check, e.g. the DPNS
-        // HIGH/CRITICAL gate) sees the same set of keys without
-        // waiting for the next identity-fetch round to repopulate
-        // them. The state transition itself signed those exact keys,
-        // so id (`Identifier`) reproducibility is preserved.
         if registered_identity.public_keys().is_empty() {
             registered_identity.set_public_keys(identity.public_keys().clone());
         }
@@ -435,10 +372,6 @@ impl IdentityWallet {
             }
         }
 
-        // The spent platform-address balances are reconciled by the
-        // composite `PlatformWallet::register_from_addresses`, which routes
-        // the returned `AddressInfos` (pinned at `proof_height`) through
-        // the platform-address wallet's shared reconciliation seam.
         Ok((identity, address_infos, proof_height))
     }
 }

@@ -1,12 +1,5 @@
 //! Cancellation of a note-sync pass (dashpay/platform#5200), and the
 //! height a completed pass covers.
-//!
-//! Feeds `sync_notes_from_stream` a synthetic batch stream so the
-//! cancel path runs without a network. The stream yields real-shaped
-//! batches, then a tail future that cancels the token and pends forever
-//! — exactly the moment a stop would land between two chunk fetches.
-//! A cut-short pass keeps the tree progress it made and publishes
-//! nothing else; the next pass re-walks from the completed watermark.
 
 use crate::test_support::fixtures;
 use std::sync::Arc;
@@ -42,11 +35,6 @@ fn one_subwallet() -> Vec<(SubwalletId, AccountViewingKeys)> {
     vec![subwallet(0)]
 }
 
-/// A batch of `len` notes at `start_index`. The notes are opaque to the
-/// scanner: an empty ciphertext never OVK-recovers, the single subwallet
-/// is the stream driver so no IVK trial-decryption runs, and a nullifier
-/// nobody owns is a no-op in the spend replay. Only the commitment is
-/// load-bearing — a distinct small value is a valid Pallas element.
 fn batch(start_index: u64, len: u64, total_count: u64) -> ShieldedChunkBatch {
     let notes = (0..len)
         .map(|i| {
@@ -72,8 +60,6 @@ fn batch(start_index: u64, len: u64, total_count: u64) -> ShieldedChunkBatch {
     }
 }
 
-/// `batches`, then a tail that fires `cancel` when first polled and never
-/// yields: the consumer sees the cancellation exactly between batches.
 fn batches_then_cancel(
     batches: Vec<ShieldedChunkBatch>,
     cancel: CancellationToken,
@@ -138,7 +124,6 @@ async fn should_keep_tree_progress_and_publish_nothing_when_cancelled_mid_stream
     )
     .await;
 
-    // The appended leaves stay, checkpointed; nothing else is published.
     assert_cancelled(outcome);
     let store = store.read().await;
     assert_eq!(store.tree_size().unwrap(), 8);
@@ -188,7 +173,6 @@ async fn should_rewalk_the_appended_prefix_without_reappending_on_next_pass() {
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
 
-    // Pass 1: cancelled after two batches.
     let cancel = CancellationToken::new();
     assert_cancelled(
         run(
@@ -202,9 +186,6 @@ async fn should_rewalk_the_appended_prefix_without_reappending_on_next_pass() {
     assert_eq!(store.read().await.last_synced_note_index(sub).unwrap(), 0);
     assert_eq!(store.read().await.tree_size().unwrap(), 8);
 
-    // Pass 2: re-walks from the completed watermark (0), so the stream
-    // re-delivers the first two batches — gate-skipped by the tree-size
-    // snapshot — and then the new one. Runs to completion.
     let cancel = CancellationToken::new();
     let result = expect_completed(
         run(
@@ -324,8 +305,6 @@ async fn should_return_while_waiting_for_the_store_lock_when_cancelled() {
     let _ = std::fs::remove_file(&path);
 }
 
-/// A batch of `len` notes at `start_index`, proved at `block_height`, whose
-/// proof (with every one read before it) shows `total_count` notes.
 fn proved_batch(
     start_index: u64,
     len: u64,
@@ -388,7 +367,6 @@ async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() 
     let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
-    // Every note of the synthetic batches reveals this nullifier.
     let fee_nf = [0xAA; 32];
     {
         let mut store = store.write().await;
@@ -470,7 +448,6 @@ async fn should_mark_nothing_spent_when_the_spend_scan_height_is_not_kept() {
                 },
             )
             .unwrap();
-        // The height write fails from here on.
         store
             .with_token_pool_conn(|conn| {
                 conn.execute("DROP TABLE shielded_token_pool_sweep", [])
@@ -517,8 +494,6 @@ async fn should_checkpoint_leaves_a_failed_pass_appended_on_the_next_pass() {
     let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
 
-    // Pass 1: a fully checkpointed first batch, then a pass that appends a
-    // second batch and fails on the next one, before its checkpoint.
     let cancel = CancellationToken::new();
     run(
         &store,
@@ -550,8 +525,6 @@ async fn should_checkpoint_leaves_a_failed_pass_appended_on_the_next_pass() {
         std::assert_matches!(store.witness(7), Ok(None));
     }
 
-    // Relaunch: reopen the same file, then run a pass that re-delivers only
-    // positions the tree already holds.
     drop(store);
     let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     run(

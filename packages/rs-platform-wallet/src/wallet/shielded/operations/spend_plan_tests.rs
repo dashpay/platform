@@ -6,7 +6,6 @@ use dpp::shielded::compute_minimum_shielded_fee;
 use dpp::version::PlatformVersion;
 use grovedb_commitment_tree::ProvingKey;
 
-/// A note worth 1 DASH, so the fee never decides how many notes an amount needs.
 const NOTE: u64 = 100_000_000_000;
 const WALLET_ID: WalletId = [0x71; 32];
 const ID: SubwalletId = SubwalletId {
@@ -370,8 +369,6 @@ async fn should_quote_no_fresh_selection_when_notes_and_network_version_both_mov
     let network = PlatformVersion::latest().protocol_version;
     assert_ne!(start_version(kind), network);
     let case = VersionMovesDuringAnchorFetch::serving_pinned(kind, start_version(kind)).await;
-    // Hold the store so that the reservation suspends at its write lock, after every
-    // check it runs before the lock.
     let mut held = case.store.write().await;
     let mut reserving = Box::pin(reserve_unspent_notes(
         &case.sdk,
@@ -384,7 +381,6 @@ async fn should_quote_no_fresh_selection_when_notes_and_network_version_both_mov
     ));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(reserving.as_mut().poll(&mut cx).is_pending());
-    // Meanwhile the planned note is replaced and another task verifies a newer version.
     held.mark_spent(ID, &case.plan.nullifiers[0]).unwrap();
     held.save_note(ID, &note(9, 10 * NOTE)).unwrap();
     case.sdk.mock_verified_protocol_version(network).unwrap();
@@ -426,7 +422,6 @@ fn should_refuse_a_built_fee_other_than_the_planned_one() {
         ensure_built_fee(510, 500, 500, None),
         Err(PlatformWalletError::ShieldedBuildError(_))
     );
-    // Built and selected at the old version, the network applies the new one's fee.
     std::assert_matches!(
         ensure_built_fee(500, 500, 530, Some(&digest)),
         Err(PlatformWalletError::ShieldedPlanChanged {
@@ -483,7 +478,6 @@ async fn should_report_an_exhausted_selection_as_a_changed_plan() {
 
 #[tokio::test]
 async fn should_report_a_selection_that_no_longer_fits_one_transition_as_a_changed_plan() {
-    // One transition spends 16 notes at the latest protocol version.
     let amount = 16 * NOTE;
     let mut notes = vec![note(0, 20 * NOTE)];
     notes.extend((1..=17).map(|i| note(i, NOTE)));
@@ -585,8 +579,6 @@ async fn should_run_a_public_identity_top_up_against_its_plan() {
     assert_eq!(unspent(&store).await, 4);
 }
 
-/// The protocol version a `kind` spend starts at in these fixtures: 13, or 14 for an
-/// identity top-up, which activates there ([`ensure_spend_kind_active`]).
 fn start_version(kind: ShieldedSpendKind) -> u32 {
     match kind {
         ShieldedSpendKind::IdentityTopUp => 14,
@@ -594,9 +586,6 @@ fn start_version(kind: ShieldedSpendKind) -> u32 {
     }
 }
 
-/// The fee of a `kind` plan made at its start version moves with the network's newest
-/// version, except for an identity top-up, whose fee is the same from 14 to the newest:
-/// the spend is refused there on the version moving alone, with the plan's own fee.
 fn assert_fee_moved_with_version(
     kind: ShieldedSpendKind,
     fee_at_newest: Credits,
@@ -620,8 +609,6 @@ struct VersionMovesDuringAnchorFetch {
     store: Arc<RwLock<crate::wallet::shielded::file_store::FileBackedShieldedStore>>,
     plan: ShieldedSpendPlan,
     path: std::path::PathBuf,
-    /// The spend's recorded-anchor cache: a zero TTL (nothing reused) unless
-    /// [`Self::with_warm_cache`] filled it.
     anchor_cache: RecordedAnchorCache,
     anchor: [u8; 32],
 }
@@ -631,16 +618,10 @@ impl VersionMovesDuringAnchorFetch {
         Self::serving(kind, PlatformVersion::latest().protocol_version).await
     }
 
-    /// The mocked answers report protocol version `served`, so one at the SDK's own
-    /// version teaches it nothing until [`Self::move_version_now`].
     async fn serving(kind: ShieldedSpendKind, served: u32) -> Self {
         Self::serving_with(kind, served, false).await
     }
 
-    /// [`Self::serving`] for an SDK whose operation version is pinned to the kind's start
-    /// version
-    /// (`SdkBuilder::with_version`): it still learns the verified network version from
-    /// the answers, but never moves its own.
     async fn serving_pinned(kind: ShieldedSpendKind, served: u32) -> Self {
         Self::serving_with(kind, served, true).await
     }
@@ -693,8 +674,6 @@ impl VersionMovesDuringAnchorFetch {
         }
     }
 
-    /// A cache that already holds the recorded set with the note's anchor, fetched at the
-    /// start version, as an earlier spend or the reservation-release pass leaves it.
     async fn with_warm_cache(mut self) -> Self {
         let size = self.store.read().await.tree_size().unwrap();
         let anchor_cache = RecordedAnchorCache::new();
@@ -718,8 +697,6 @@ impl VersionMovesDuringAnchorFetch {
         self.run_with(kind, expected_plan, &UnreachableProver).await
     }
 
-    /// The SDK learns the newest protocol version from the next answer it verifies, as
-    /// a verified query of another task would teach it.
     fn move_version_now(sdk: &Arc<dash_sdk::Sdk>) {
         use dash_sdk::platform::fetch_current_no_parameters::FetchCurrent;
         use dash_sdk::query_types::ShieldedAnchors;
@@ -953,12 +930,8 @@ async fn should_fetch_the_anchor_set_for_a_plan_checked_spend_despite_a_warm_cac
 /// When, after the spend checked the version at the anchor, the SDK learns the newer one.
 #[derive(Clone, Copy, Debug)]
 enum LearnsVersion {
-    /// While the proof is made, as a verified query of another task answers meanwhile.
     WhileProving,
-    /// While the spend waits for the store to record its activity row.
     WhileRecordingActivity,
-    /// While the proof is made, a pinned SDK verifies an answer of the newest network
-    /// version: its own version never moves, only the verified network version does.
     VerifiedNetworkWhileProving,
 }
 
@@ -987,8 +960,6 @@ impl OrchardProver for VersionMovingProver {
                 .sdk
                 .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
                 .unwrap(),
-            // The store stays locked from here, so the spend parks at the write that
-            // records its activity row.
             LearnsVersion::WhileRecordingActivity => {
                 *self.held.lock().unwrap() = Some(
                     self.store
@@ -1032,7 +1003,6 @@ async fn should_refuse_a_spend_when_the_protocol_version_moved_after_the_anchor_
                     spend.await
                 }
                 LearnsVersion::WhileRecordingActivity => {
-                    // Poll until the spend parks on the held store lock.
                     loop {
                         let polled = std::future::poll_fn(|cx| {
                             std::task::Poll::Ready(spend.as_mut().poll(cx))
@@ -1107,8 +1077,6 @@ async fn should_refuse_a_spend_when_the_protocol_version_moved_after_the_anchor_
     }
 }
 
-/// What a pinned SDK's spend leaves behind when it is refused as a changed plan priced
-/// at the newest network version: the note released, no activity row, no recovery record.
 async fn assert_pinned_spend_refused(
     case: &VersionMovesDuringAnchorFetch,
     kind: ShieldedSpendKind,
@@ -1167,7 +1135,6 @@ const EVERY_SPEND_KIND: [ShieldedSpendKind; 4] = [
 async fn should_refuse_a_pinned_sdk_spend_whose_verified_network_version_differs() {
     for kind in EVERY_SPEND_KIND {
         let case = VersionMovesDuringAnchorFetch::serving_pinned(kind, start_version(kind)).await;
-        // The plan was made before the SDK verified anything newer.
         case.sdk
             .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
             .unwrap();
@@ -1257,7 +1224,6 @@ async fn should_refuse_to_plan_when_the_network_version_is_verified_during_the_s
 
     let network = PlatformVersion::latest().protocol_version;
     let case = VersionMovesDuringAnchorFetch::serving_pinned(ShieldedSpendKind::Unshield, 13).await;
-    // Hold the store so that the planner suspends at its read.
     let held = case.store.write().await;
     let mut planning = Box::pin(plan_spend(
         &case.sdk,
@@ -1269,7 +1235,6 @@ async fn should_refuse_to_plan_when_the_network_version_is_verified_during_the_s
     ));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(planning.as_mut().poll(&mut cx).is_pending());
-    // Another task verifies a newer protocol version meanwhile.
     case.sdk.mock_verified_protocol_version(network).unwrap();
     drop(held);
 
@@ -1328,7 +1293,6 @@ async fn should_refuse_every_spend_before_reserving_when_the_verified_network_ve
             case.sdk
                 .mock_verified_protocol_version(unsupported)
                 .unwrap();
-            // Hold the store: a spend that tries to reserve a note waits here.
             let held = case.store.read().await;
 
             let mut spend = Box::pin(case.run(kind, planned.then_some(&case.plan.digest)));
@@ -1367,7 +1331,6 @@ async fn should_refuse_every_spend_when_the_network_version_turns_unsupported_wh
         for planned in [true, false] {
             let case =
                 VersionMovesDuringAnchorFetch::serving_pinned(kind, start_version(kind)).await;
-            // Hold the store: the spend passes its early gate and waits for the lock.
             let held = case.store.read().await;
             let mut spend = Box::pin(case.run(kind, planned.then_some(&case.plan.digest)));
             let mut cx = Context::from_waker(Waker::noop());
@@ -1435,7 +1398,6 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
     };
 
     for planned in [true, false] {
-        // A one-credit withdrawal is out of range at the SDK's version...
         let case =
             VersionMovesDuringAnchorFetch::serving_pinned(withdrawal, start_version(withdrawal))
                 .await;
@@ -1446,7 +1408,6 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
             Err(PlatformWalletError::ShieldedWithdrawalAmountOutOfRange { .. }),
             "planned={planned}: got {out_of_range:?}"
         );
-        // ...but with an unsupported verified network version it is refused as that.
         case.sdk
             .mock_verified_protocol_version(unsupported)
             .unwrap();
@@ -1457,9 +1418,6 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
         );
         let _ = std::fs::remove_file(&case.path);
 
-        // An identity top-up is not active at 13, the SDK's pinned version: the SDK's own
-        // protocol gate refuses it first, before anything is reserved, with or without an
-        // unsupported verified network version.
         let case =
             VersionMovesDuringAnchorFetch::serving_pinned(ShieldedSpendKind::Transfer, 13).await;
         let digest = planned.then_some(case.plan.digest);
@@ -1500,8 +1458,6 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
         );
         let _ = std::fs::remove_file(&case.path);
 
-        // A top-up the SDK's gate lets through (active at the SDK's version) is still
-        // refused as unsupported once the verified network version has no tables here.
         let case = VersionMovesDuringAnchorFetch::serving_pinned(
             ShieldedSpendKind::IdentityTopUp,
             start_version(ShieldedSpendKind::IdentityTopUp),

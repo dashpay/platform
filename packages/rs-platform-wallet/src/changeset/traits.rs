@@ -1,7 +1,4 @@
 //! Persistence traits for wallet storage backends.
-//!
-//! Implementors choose their own storage engine (SQLite, file, memory, remote).
-//! The traits guarantee that deltas are persisted atomically.
 
 use std::error::Error as StdError;
 
@@ -444,7 +441,6 @@ pub trait PlatformWalletPersistence: Send + Sync {
     ///
     /// [`PersistenceError::LockPoisoned`] is fatal but distinguished
     /// at the variant level so callers can pattern-match on it.
-    ///
     // TODO: wallet-less / global objects (the `WalletId::default()` /
     // `[0u8; 32]` sentinel scope for parentless or global metadata) are
     // not yet expressible through `flush`. Hosts call `flush` per wallet;

@@ -83,15 +83,12 @@ fn test_needs_balance_update() {
     let mut managed = ManagedIdentity::new(identity, 0);
     let p = noop_persister();
 
-    // Never updated - needs update
     assert_eq!(managed.needs_balance_update(1000, 100), true);
 
-    // Just updated
     let block_time = BlockTime::new(100, 900, 1000);
     managed.update_balance_block_time(block_time, &p);
     assert_eq!(managed.needs_balance_update(1050, 100), false);
 
-    // Old update - needs update
     assert_eq!(managed.needs_balance_update(1200, 100), true);
 }
 
@@ -101,15 +98,12 @@ fn test_needs_keys_sync() {
     let mut managed = ManagedIdentity::new(identity, 0);
     let p = noop_persister();
 
-    // Never synced - needs sync
     assert_eq!(managed.needs_keys_sync(1000, 100), true);
 
-    // Just synced
     let block_time = BlockTime::new(100, 900, 1000);
     managed.update_keys_sync_block_time(block_time, &p);
     assert_eq!(managed.needs_keys_sync(1050, 100), false);
 
-    // Old sync - needs sync
     assert_eq!(managed.needs_keys_sync(1200, 100), true);
 }
 
@@ -122,7 +116,6 @@ fn test_auto_establish_on_sent_request() {
     let contact_id = Identifier::from([2u8; 32]);
     let our_id = Identifier::from([1u8; 32]);
 
-    // First, add an incoming request from the contact
     let incoming_request = ContactRequest::new(
         contact_id,
         our_id,
@@ -137,11 +130,9 @@ fn test_auto_establish_on_sent_request() {
         .add_incoming_contact_request(incoming_request, &p)
         .unwrap();
 
-    // Verify it's in incoming requests
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 
-    // Now add a sent request to the same contact - should auto-establish
     let outgoing_request = ContactRequest::new(
         our_id,
         contact_id,
@@ -156,7 +147,6 @@ fn test_auto_establish_on_sent_request() {
         .add_sent_contact_request(outgoing_request, &p)
         .unwrap();
 
-    // Verify contact was established
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 0);
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 0);
     assert_eq!(managed.dashpay.established_contacts.len(), 1);
@@ -175,7 +165,6 @@ fn test_auto_establish_on_incoming_request() {
     let contact_id = Identifier::from([2u8; 32]);
     let our_id = Identifier::from([1u8; 32]);
 
-    // First, add a sent request to the contact
     let outgoing_request = ContactRequest::new(
         our_id,
         contact_id,
@@ -190,11 +179,9 @@ fn test_auto_establish_on_incoming_request() {
         .add_sent_contact_request(outgoing_request, &p)
         .unwrap();
 
-    // Verify it's in sent requests
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 
-    // Now add an incoming request from the same contact - should auto-establish
     let incoming_request = ContactRequest::new(
         contact_id,
         our_id,
@@ -209,7 +196,6 @@ fn test_auto_establish_on_incoming_request() {
         .add_incoming_contact_request(incoming_request, &p)
         .unwrap();
 
-    // Verify contact was established
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 0);
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 0);
     assert_eq!(managed.dashpay.established_contacts.len(), 1);
@@ -228,7 +214,6 @@ fn test_no_auto_establish_without_reciprocal() {
     let contact_id = Identifier::from([2u8; 32]);
     let our_id = Identifier::from([1u8; 32]);
 
-    // Add a sent request without a reciprocal incoming request
     let outgoing_request = ContactRequest::new(
         our_id,
         contact_id,
@@ -243,11 +228,9 @@ fn test_no_auto_establish_without_reciprocal() {
         .add_sent_contact_request(outgoing_request, &p)
         .unwrap();
 
-    // Verify it stays in sent requests
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 
-    // Add an incoming request from a different contact
     let other_contact_id = Identifier::from([3u8; 32]);
     let incoming_request = ContactRequest::new(
         other_contact_id,
@@ -263,7 +246,6 @@ fn test_no_auto_establish_without_reciprocal() {
         .add_incoming_contact_request(incoming_request, &p)
         .unwrap();
 
-    // Verify both requests stay separate
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.incoming_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
@@ -299,7 +281,6 @@ fn test_disable_keys_stamps_disabled_at() {
     let mut managed = ManagedIdentity::new(identity, 0);
     let p = noop_persister();
 
-    // Disable key 1 plus a non-existent key 9 (must be skipped).
     managed.disable_keys(&[1, 9], 1_700_000_000, &p);
 
     let pk0 = managed.identity.get_public_key_by_id(0).unwrap();

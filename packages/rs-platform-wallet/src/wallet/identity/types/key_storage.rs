@@ -70,11 +70,4 @@ pub enum DpnsFetch {
 }
 
 /// Private key storage mapping KeyID to public key metadata + private key data.
-///
-/// Lives only in transient places — the `IdentityKeysChangeSet` apply
-/// path constructs one per replay, the FFI key-preview path uses one
-/// internally — but is no longer carried as a field on `ManagedIdentity`.
-/// Private keys belong in the iOS Keychain on the client side; the Rust
-/// side derives them on demand from the wallet seed via the DIP-9 path
-/// recorded in `PrivateKeyData::AtWalletDerivationPath`.
 pub type KeyStorage = BTreeMap<KeyID, (IdentityPublicKey, PrivateKeyData)>;

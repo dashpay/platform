@@ -5,9 +5,6 @@ use crate::test_support::sync_test_platform_wallet;
 use crate::wallet::platform_wallet::PlatformWallet;
 use std::sync::Arc;
 
-/// Derivation and the wallet-manager reads are blocking, so the async
-/// setup runs on its own runtime and the candidates query runs outside
-/// it — the same threading shape the FFI worker gives it.
 fn test_wallet() -> Arc<PlatformWallet> {
     sync_test_platform_wallet()
 }
@@ -128,8 +125,6 @@ fn unsupported_kinds_zero_counts_and_oversized_counts_are_handled() {
     .expect_err("counts above the bound are refused before any allocation");
     std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
-    // Sanity: a valid operator secret's own serializations round
-    // through the same join the picker uses.
     let (basic, legacy) = bls_public_keys(&[7u8; 32]).unwrap();
     assert_ne!(basic, legacy);
 }

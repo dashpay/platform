@@ -612,7 +612,6 @@ async fn should_not_pay_to_erase_gapped_history_as_its_oldest_owner() {
         )
         .entries,
     );
-    // The preflight page exposes only revision 2, before the transfer.
     retained.entries.truncate(1);
     sdk.mock()
         .expect_fetch(
@@ -621,8 +620,6 @@ async fn should_not_pay_to_erase_gapped_history_as_its_oldest_owner() {
         )
         .await
         .unwrap();
-    // Revision-count lookup cannot resolve a gapped history. The missing
-    // Revision(2) expectation makes that read fail, as Drive would refuse it.
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let calls = std::sync::atomic::AtomicUsize::new(0);
     let outcome = wallet
@@ -1182,7 +1179,6 @@ async fn should_not_submit_when_the_newest_owner_page_has_a_different_lifecycle(
     );
 }
 
-/// signed with the next eligible key (#6588): one transition is signed, so the erase is
 #[tokio::test]
 async fn should_erase_with_the_next_key_the_signer_holds() {
     use super::super::signing_key::tests::{

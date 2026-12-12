@@ -48,8 +48,6 @@ fn plan(
 
 #[test]
 fn skips_leading_dust_address_below_reserve() {
-    // addr(1) sorts first but is dust (== reserve, not > reserve);
-    // addr(2) must become input 0.
     let candidates = vec![(addr(1), reserve()), (addr(2), 5 * reserve())];
     let plan = plan(candidates).unwrap();
     let chosen = plan.select_inputs(2 * reserve()).unwrap();
@@ -59,8 +57,6 @@ fn skips_leading_dust_address_below_reserve() {
 
 #[test]
 fn balance_exactly_at_reserve_is_not_viable_input_0() {
-    // Strict `> reserve`: a sole address holding exactly the reserve
-    // cannot be input 0.
     let candidates = vec![(addr(1), reserve())];
     let plan = plan(candidates).unwrap();
     assert_eq!(
@@ -84,8 +80,6 @@ fn balance_exactly_at_reserve_is_not_viable_input_0() {
 
 #[test]
 fn amount_equal_to_total_minus_reserve_claims_exactly_amount() {
-    // Single address holding exactly amount + reserve: claim ==
-    // amount, leaving the full reserve for DeductFromInput(0).
     let amount = 3 * reserve();
     let candidates = vec![(addr(1), amount + reserve())];
     let plan = plan(candidates).unwrap();
@@ -98,8 +92,6 @@ fn amount_equal_to_total_minus_reserve_claims_exactly_amount() {
 #[test]
 fn accumulates_across_inputs_reserving_only_on_input_0() {
     let amount = 5 * reserve();
-    // input 0 (addr 1) holds 2*reserve → contributes reserve after
-    // its headroom; addr 2 covers the rest.
     let candidates = vec![(addr(1), 2 * reserve()), (addr(2), 5 * reserve())];
     let plan = plan(candidates).unwrap();
     let chosen = plan.select_inputs(amount).unwrap();
@@ -110,7 +102,6 @@ fn accumulates_across_inputs_reserving_only_on_input_0() {
 
 #[test]
 fn insufficient_usable_balance_errors() {
-    // Needs amount + reserve = 5*reserve, only 2*reserve available.
     let candidates = vec![(addr(1), 2 * reserve())];
     let plan = plan(candidates).unwrap();
     let err = plan.select_inputs(4 * reserve()).unwrap_err();
@@ -122,12 +113,6 @@ fn insufficient_usable_balance_errors() {
 
 #[test]
 fn regression_reports_max_from_usable_suffix_not_total_account_balance() {
-    // Account snapshot whose leading address cannot pay the fee, so
-    // capacity must come from the usable suffix, not the account total.
-    // The leading balance is derived from the reserve — one credit below
-    // the strict `> reserve` viability threshold, the largest balance that
-    // must still be rejected as input 0 — so the shape holds whatever the
-    // versioned fee schedule does next.
     let dust = reserve() - 1;
     let usable = 3_623_849_220;
     let candidates = vec![
@@ -149,8 +134,6 @@ fn regression_reports_max_from_usable_suffix_not_total_account_balance() {
     assert!(!chosen.contains_key(&addr(1)));
     assert_eq!(chosen.values().sum::<u64>(), expected_max);
 
-    // `available` reports the usable suffix, never the account total —
-    // the whole point of the regression.
     let err = plan.select_inputs(expected_max + 1).unwrap_err();
     std::assert_matches!(
         err,
@@ -160,8 +143,6 @@ fn regression_reports_max_from_usable_suffix_not_total_account_balance() {
 
 #[test]
 fn no_viable_address_is_a_normal_zero_capacity_preflight() {
-    // Both addresses are funded but neither strictly exceeds the reserve,
-    // so no address can serve as the fee-paying input 0.
     let below_reserve = reserve() / 2;
     let plan = plan(vec![(addr(2), below_reserve), (addr(1), reserve())]).unwrap();
 

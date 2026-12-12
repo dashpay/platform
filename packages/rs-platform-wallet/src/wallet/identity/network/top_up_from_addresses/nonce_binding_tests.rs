@@ -105,8 +105,6 @@ fn should_keep_growth_over_platforms_balance_that_a_stale_cache_hides() {
             Err(PlatformWalletError::Sdk(e)) if e.is_state_transition_result_unconfirmed());
 }
 
-/// The submitted nonces as [`bind`] signs them, as the inputs of a
-/// signed address spend.
 fn spend() -> StateTransition {
     AddressFundsTransferTransitionV0 {
         inputs: BTreeMap::from([(FIRST, (4, 1_000)), (SECOND, (9, 1_000))]),
@@ -115,8 +113,6 @@ fn spend() -> StateTransition {
     .into()
 }
 
-/// An endpoint's refusal of `FIRST` at the submitted nonce 4, expecting
-/// `expected`.
 fn nonce_refusal(expected: AddressNonce) -> dash_sdk::Error {
     dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
         ConsensusError::StateError(StateError::AddressInvalidNonceError(
@@ -177,8 +173,6 @@ async fn should_report_a_top_up_refused_before_sending_without_waiting() {
     )
     .await;
     let error = result.unwrap_err();
-    // The SDK error alone would read as possibly sent; the emitter knows
-    // nothing left, so the host is told so instead of waiting.
     assert_eq!(
         error.payment_delivery(),
         crate::error::PaymentDelivery::NotSent,

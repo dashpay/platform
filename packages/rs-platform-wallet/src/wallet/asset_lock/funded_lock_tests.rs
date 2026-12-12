@@ -3,12 +3,6 @@
 //! operation holds its Core lock, no failure is `NotSent`, and the lock is
 //! named as held only for a refusal that proves nothing reached Platform,
 //! while the lock is resumable.
-//!
-//! Each flow resumes a tracked, chain-locked lock (so no broadcast is needed)
-//! against a mock SDK with no expectations, so the Platform submit fails. A
-//! signer refusal (`NotSent`) names the resumed lock as held; a submit that
-//! may have reached Platform (the mock's transport error, `MaybeSent`) names
-//! none, as the lock may already be spent.
 
 use crate::test_support::fixtures;
 use std::collections::BTreeMap;
@@ -108,7 +102,6 @@ impl dpp::identity::signer::Signer<PlatformAddress> for KeylessSigner {
     }
 }
 
-/// A funded test wallet and a signer over its seed.
 async fn wallet() -> (
     std::sync::Arc<crate::PlatformWalletManager<crate::test_support::NoopTestPersister>>,
     std::sync::Arc<PlatformWallet>,
@@ -120,8 +113,6 @@ async fn wallet() -> (
     (manager, wallet, signer)
 }
 
-/// [`wallet`] on an SDK that builds at the latest protocol version, as an SDK does once a
-/// verified answer showed the network there.
 async fn wallet_building_at_the_latest_version() -> (
     std::sync::Arc<crate::PlatformWalletManager<NoopTestPersister>>,
     std::sync::Arc<PlatformWallet>,
@@ -141,9 +132,6 @@ async fn wallet_building_at_the_latest_version() -> (
     (manager, wallet, signer)
 }
 
-/// Track a chain-locked lock of `funding_type` at `identity_index`, built
-/// from the wallet's own funding account so its credit-output path
-/// re-derives on resume. Returns its outpoint.
 async fn track_chain_locked_lock(
     wallet: &PlatformWallet,
     signer: &WalletSigner,
@@ -155,7 +143,6 @@ async fn track_chain_locked_lock(
         .0
 }
 
-/// [`track_chain_locked_lock`], also returning the lock's credit-output path.
 async fn track_chain_locked_lock_at(
     wallet: &PlatformWallet,
     signer: &WalletSigner,
@@ -173,10 +160,6 @@ async fn track_chain_locked_lock_at(
     .await
 }
 
-/// Track a lock of `amount_duffs` of `funding_type` at `identity_index`, built from the wallet's
-/// own funding account so its credit-output path re-derives on resume, at `status`: holding a
-/// ChainLock proof, unless it is `Built` or `Broadcast`, which hold none and have no record
-/// proving them final. Returns its outpoint and its credit-output path.
 async fn track_lock_of(
     wallet: &PlatformWallet,
     signer: &WalletSigner,
@@ -219,7 +202,6 @@ async fn track_lock_of(
     (out_point, path)
 }
 
-/// The status of the tracked lock at `out_point`.
 async fn tracked_status(wallet: &PlatformWallet, out_point: OutPoint) -> AssetLockStatus {
     wallet
         .wallet_manager()
@@ -254,7 +236,6 @@ fn master_key() -> IdentityPublicKey {
     })
 }
 
-/// The class every funded flow must end with here: the resumed lock, held.
 fn assert_holds(error: &PlatformWalletError, out_point: OutPoint) {
     assert_eq!(
         error.payment_delivery(),
@@ -264,8 +245,6 @@ fn assert_holds(error: &PlatformWalletError, out_point: OutPoint) {
     assert!(!error.is_retryable(), "{error:?}");
 }
 
-/// The class of a funded failure whose lock is not the way on: it may have
-/// been sent, and it names no lock.
 fn assert_names_no_lock(error: &PlatformWalletError) {
     assert_eq!(
         error.payment_delivery(),
@@ -382,9 +361,6 @@ impl dpp::identity::signer::Signer<IdentityPublicKey> for RecordingKeylessSigner
     }
 }
 
-/// Answer the proved current-epoch queries the key check sends, and take the latest protocol
-/// version as the network's, on the SDK `wallet` runs on (a clone of a mock SDK shares its
-/// expectations).
 async fn network_at_the_latest_protocol_version(wallet: &PlatformWallet) {
     let mut sdk = wallet.sdk().clone();
     let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
@@ -534,7 +510,6 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
             .is_empty());
     }
 
-    // A resumed chain-locked lock below the minimum is not refused for its amount.
     let (out_point, _) = track_lock_of(
         &wallet,
         &signer,
@@ -709,7 +684,6 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
         AssetLockStatus::Broadcast,
     )
     .await;
-    // The same wallet, its asset locks relayed through a channel that counts every send.
     let channel = Arc::new(CountingSpvChannel::default());
     let mut identity = wallet.identity().clone();
     identity.asset_locks = Arc::new(AssetLockManager::new(
@@ -836,15 +810,12 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
     assert_eq!(held.to_string(), refused().to_string());
     std::assert_matches!(held.dispatched_source(), PlatformWalletError::Sdk(_));
 
-    // A failure that may have reached Platform names no lock, resumable or
-    // not: the lock may already be spent.
     let transport = PlatformWalletError::Sdk(dash_sdk::Error::Generic("transport".into()));
     assert_names_no_lock(&locks.funded_lock_error(transport, Some(out_point)).await);
     let unconfirmed = PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(
         Box::new(dash_sdk::Error::Generic("no proof".into())),
     ));
     assert_names_no_lock(&locks.funded_lock_error(unconfirmed, Some(out_point)).await);
-    // A held-lock error naming this resumable lock keeps it.
     assert_holds(
         &locks
             .funded_lock_error(
@@ -905,9 +876,6 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
             PaymentDelivery::MaybeSent,
             "{status:?}"
         );
-        // A held-lock error names no lock once the row is not resumable
-        // (the proofless recovered row's finality timeout, for one), through
-        // the funded seam and the resume's.
         let named = || PlatformWalletError::FinalityTimeout(out_point);
         assert_names_no_lock(&locks.funded_lock_error(named(), Some(out_point)).await);
         assert_names_no_lock(&locks.resume_error(named(), &out_point).await);
@@ -1052,8 +1020,6 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
         0,
     )
     .await;
-    // The value a chain-proven lock funds is its row's recorded amount:
-    // record the pool fee, so the funding has nothing left to shield.
     {
         let mut wm = wallet.wallet_manager().write().await;
         let lock = wm
@@ -1130,8 +1096,6 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
         .expect_err("the lock could not pay the pool fee");
     let _ = std::fs::remove_dir_all(&dir);
 
-    // A refusal of the requested amount, with the minimum: not a measured
-    // coin-selection shortfall (`AssetLockInsufficientFunds`).
     let requested = pool_fee / CREDITS_PER_DUFF;
     let minimum = requested + 1;
     std::assert_matches!(

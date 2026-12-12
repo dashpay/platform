@@ -50,13 +50,9 @@ use crate::error::PlatformWalletError;
 /// is the mitigation.
 pub const AUTO_ACCEPT_TTL_SECS: u32 = 3600;
 
-/// `key type` byte for an ECDSA_SECP256K1 auto-accept key/proof (DIP-15).
 const KEY_TYPE_ECDSA: u8 = 0x00;
-/// `key size` byte for a 32-byte secp256k1 private key in the `dapk` blob.
 const ECDSA_KEY_SIZE: u8 = 0x20;
-/// `signature size` byte for a 64-byte compact ECDSA signature in the proof.
 const ECDSA_SIG_SIZE: u8 = 0x40;
-/// Length of the ECDSA `dapk` key blob: `type(1)+timestamp(4)+size(1)+key(32)`.
 const KEY_BLOB_LEN: usize = 38;
 
 // ---------------------------------------------------------------------------
@@ -69,9 +65,6 @@ const KEY_BLOB_LEN: usize = 38;
 // re-derived key. Inverting these silently breaks verification.
 // ---------------------------------------------------------------------------
 
-/// Build the SHA-256 message that is signed / verified.
-///
-/// `SHA256(sender_id(32B) || recipient_id(32B) || account_reference(4B LE))`
 fn build_message_hash(
     sender_id: &Identifier,
     recipient_id: &Identifier,
@@ -129,10 +122,6 @@ pub fn derive_auto_accept_private_key(
     })
 }
 
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
-
 /// Sign an auto-accept proof with the `secret_key` handed out in the QR.
 ///
 /// This is the **scanner's** side: the scanner decodes the owner's auto-accept
@@ -153,7 +142,6 @@ pub fn sign_auto_accept_proof(
 ) -> Vec<u8> {
     let msg_hash = build_message_hash(sender_id, recipient_id, account_reference);
 
-    // Recoverable signing preserves RFC 6979 bytes without low-R grinding.
     let signature = secret_key.sign_recoverable(&msg_hash);
     let compact = signature.to_bytes();
     let sig_bytes = &compact[1..];
@@ -247,7 +235,6 @@ pub fn verify_auto_accept_proof_with_pubkey(
         Ok(s) => s,
         Err(_) => return false,
     };
-    // Core's `verify` accepts a high-S signature like its low-S twin; refuse it.
     if !signature.is_low_s() {
         return false;
     }
@@ -256,13 +243,6 @@ pub fn verify_auto_accept_proof_with_pubkey(
 }
 
 /// Verify an auto-accept proof by re-deriving the expected key from `wallet`.
-///
-/// Owner-side convenience that derives the auto-accept key at
-/// `m/9'/coin'/16'/expiry'` from a resident `Wallet` and delegates to
-/// [`verify_auto_accept_proof_with_pubkey`]. **Seedless wallets cannot use this**
-/// (there is no resident `Wallet`); the drain derives the public key via the
-/// `ContactCryptoProvider` and calls the pubkey variant directly. Kept for
-/// owner-side tests. Does not check expiry.
 pub fn verify_auto_accept_proof(
     wallet: &Wallet,
     network: Network,
@@ -285,20 +265,12 @@ pub fn verify_auto_accept_proof(
     ))
 }
 
-// ---------------------------------------------------------------------------
-// QR `dapk` key blob + `dash:?du=…&dapk=…` URI codecs
-// ---------------------------------------------------------------------------
-
 fn invalid(msg: impl Into<String>) -> PlatformWalletError {
     PlatformWalletError::InvalidIdentityData(msg.into())
 }
 
 /// Encode the DIP-15 `dapk` key blob:
 /// `key_type(1) | expiry(4 BE) | key_size(1) | key(32)` (38 bytes for ECDSA).
-///
-/// The blob carries the auto-accept **private** key — a deliberate, expiry-
-/// bounded bearer credential the owner shares in the QR so any scanner can
-/// produce a per-sender-bound proof (DIP-15). Scoped to auto-accept only.
 pub fn encode_auto_accept_key_blob(secret_key: &SecretKey, expiry: u32) -> Vec<u8> {
     let mut blob = Vec::with_capacity(KEY_BLOB_LEN);
     blob.push(KEY_TYPE_ECDSA);
@@ -356,7 +328,6 @@ pub fn parse_dashpay_contact_uri(uri: &str) -> Result<(String, Vec<u8>), Platfor
     let rest = uri
         .strip_prefix("dash:")
         .ok_or_else(|| invalid("not a dash: URI"))?;
-    // Query is everything after the first '?'; an address may precede it.
     let query = rest.split_once('?').map(|(_, q)| q).unwrap_or(rest);
 
     let mut username: Option<String> = None;
@@ -391,10 +362,6 @@ pub fn parse_dashpay_contact_uri(uri: &str) -> Result<(String, Vec<u8>), Platfor
         .map_err(|e| invalid(format!("dapk is not valid base58: {e}")))?;
     Ok((username, key_blob))
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests;

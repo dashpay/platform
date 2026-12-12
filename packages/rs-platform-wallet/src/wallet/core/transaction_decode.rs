@@ -33,8 +33,6 @@ pub struct DecodedTxOutput {
 }
 
 /// Consensus-decodes `tx_bytes`. `network` only selects how addresses render.
-///
-/// Bytes left over after a valid transaction are an error, not a silent trim.
 pub fn decode_transaction(
     tx_bytes: &[u8],
     network: Network,
@@ -92,7 +90,6 @@ mod tests {
         assert_eq!(decoded.outputs[1].address, Some(addr.clone()));
         assert_eq!(decoded.outputs[1].value, 20_002);
 
-        // The same script renders as a mainnet address on mainnet.
         let mainnet = decode(&tx, Network::Mainnet).outputs[0]
             .address
             .clone()

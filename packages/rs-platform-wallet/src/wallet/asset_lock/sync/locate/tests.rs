@@ -7,7 +7,6 @@ use dashcore::{CompactTarget, Network, OutPoint, Transaction, TxIn, TxMerkleNode
 
 use super::*;
 
-/// A distinct, non-palindromic block hash per `byte`.
 fn hash(byte: u8) -> BlockHash {
     let mut bytes = [0u8; 32];
     bytes[0] = byte;
@@ -15,7 +14,6 @@ fn hash(byte: u8) -> BlockHash {
     BlockHash::from_byte_array(bytes)
 }
 
-/// `h` with its bytes reversed.
 fn reversed(h: BlockHash) -> BlockHash {
     let mut bytes = h.to_byte_array();
     bytes.reverse();
@@ -124,12 +122,10 @@ fn only_a_verified_placement_yields_a_height() {
     }
 }
 
-/// Mainnet's genesis block: a real, one-transaction block.
 fn genesis() -> Block {
     dashcore::constants::genesis_block(Network::Mainnet)
 }
 
-/// A transaction with a txid unique to `seed`.
 fn tx(seed: u8) -> Transaction {
     fixtures::transaction(
         1,
@@ -207,7 +203,6 @@ struct FakeCoreBlockSource {
 }
 
 impl FakeCoreBlockSource {
-    /// A source answering `placement` and `block` on every call.
     fn new(
         placement: Result<Option<ReportedPlacement>, String>,
         block: Result<Option<Block>, String>,
@@ -220,12 +215,10 @@ impl FakeCoreBlockSource {
         })
     }
 
-    /// The block hashes `block()` was asked for, in order.
     fn requested_block_hashes(&self) -> Vec<BlockHash> {
         self.requested.lock().unwrap().clone()
     }
 
-    /// How many blocks were fetched.
     fn block_calls(&self) -> usize {
         self.block_calls.load(Ordering::SeqCst)
     }
@@ -254,7 +247,6 @@ impl BlockHeaderSource for FakeHeaders {
     }
 }
 
-/// DAPI placing the tx in `block` at height 1.
 fn placed_in(block: &Block) -> Result<Option<ReportedPlacement>, String> {
     Ok(Some(ReportedPlacement {
         height: 1,
@@ -262,14 +254,11 @@ fn placed_in(block: &Block) -> Result<Option<ReportedPlacement>, String> {
     }))
 }
 
-/// A locator over `core` with the SPV header store holding `spv_hash`,
-/// or holding nothing when it is `None`.
 fn locator(core: Arc<FakeCoreBlockSource>, spv_hash: Option<BlockHash>) -> DapiSpvLocator {
     let lookup = spv_hash.map_or(HeaderLookup::Absent, HeaderLookup::Found);
     locator_with_headers(core, lookup)
 }
 
-/// A locator over `core` whose header store answers `lookup`.
 fn locator_with_headers(core: Arc<FakeCoreBlockSource>, lookup: HeaderLookup) -> DapiSpvLocator {
     DapiSpvLocator::with_core_source(core, Arc::new(FakeHeaders(lookup)))
 }

@@ -1,7 +1,4 @@
 //! Asset lock lifecycle management.
-//!
-//! Tracks asset lock transactions from build through finality (IS/CL) and
-//! Platform consumption. Shared across sub-wallets via `Arc<AssetLockManager>`.
 
 use dashcore::Transaction;
 use dpp::consensus::basic::BasicError;
@@ -30,19 +27,6 @@ pub use build::AssetLockBuiltObserver;
 pub use lock_notify_handler::LockNotifyHandler;
 pub use orchestration::AssetLockFunding;
 
-/// The asset-lock input cap this protocol version holds an instant proof to
-/// (`max_asset_lock_transaction_inputs`, 100 since protocol version 11).
-/// Dash Core's relay policy refuses the same bound
-/// (`MAX_STANDARD_ASSET_LOCK_INPUTS`, `assetlocktx-too-many-inputs`), and
-/// peers drop such a lock silently, so every broadcasting build refuses it
-/// before anything reaches the wire. key-wallet's builder refuses it too
-/// (`TooManyInputs`, dashpay/rust-dashcore#1541), so the build-only
-/// `build_asset_lock_transaction*` cannot make such a lock either.
-/// Tighter than key-wallet's standard-transaction input limit.
-///
-/// The shielded pooled drain counts candidates against it before a
-/// transaction exists; a built transaction is judged by
-/// [`input_cap_violation`].
 #[cfg(feature = "shielded")]
 pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> usize {
     usize::from(
@@ -55,22 +39,6 @@ pub(crate) fn max_asset_lock_inputs(version: &dpp::version::PlatformVersion) -> 
     )
 }
 
-/// The refusal an asset-lock transaction over the input cap draws, or
-/// `None` when it fits.
-///
-/// The cap itself is judged by DPP's own input check for the transaction
-/// (`validate_asset_lock_transaction_inputs`), and its verdict is projected
-/// onto the wallet's error. The wallet owns no second definition of the
-/// bound. It asks that check rather than the transaction structure check:
-/// from protocol 15 the structure check no longer caps inputs, as a chain
-/// proof's transaction is not carried in the state transition, while Dash
-/// Core still refuses to relay a larger lock whichever proof would follow. A funded build asks before the lock is tracked or sent
-/// (`build.rs`), and a resume of a tracked `Built` / `Broadcast` row asks
-/// before any re-send (`sync/recovery.rs`): a row built by a version before
-/// the pre-broadcast check, or by the build-only API before key-wallet capped
-/// it, is otherwise re-sent on
-/// every resume, dropped silently by every peer, and never settles.
-/// `resumed` is which of the two asks: `true` for the resume.
 pub(crate) fn input_cap_violation(
     transaction: &Transaction,
     platform_version: &dpp::version::PlatformVersion,

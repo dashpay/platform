@@ -17,9 +17,7 @@ const IDENTITY_INDEX: u32 = 3;
 #[derive(Default)]
 struct RecordingPersister {
     fail: bool,
-    /// Stores to accept before the failures begin.
     successes_before_failures: AtomicUsize,
-    /// Stores still to fail before the rest succeed.
     failures_left: AtomicUsize,
     stores: Mutex<Vec<PlatformWalletChangeSet>>,
 }
@@ -139,7 +137,6 @@ fn should_store_a_new_identity_and_a_breadcrumb_for_each_of_its_keys() {
     assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
 }
 
-/// `identity_with_keys` plus an `ML_DSA_65` key at key id 2.
 fn identity_with_a_post_quantum_key(id: [u8; 32], key_ids: &[KeyID]) -> Identity {
     let mut identity = identity_with_keys(id, key_ids);
     let post_quantum = IdentityPublicKey::V0(IdentityPublicKeyV0 {
@@ -175,9 +172,6 @@ fn should_store_no_breadcrumb_for_a_new_identitys_post_quantum_key() {
     let stores = backend.stores.lock().unwrap();
     assert_eq!(stores.len(), 4);
     assert_breadcrumbs_stored(&stores, identity_id, &[0, 1]);
-    // Every write of the key, the identity snapshot's and the key's own
-    // store after it, leaves it without a breadcrumb: the last one is what
-    // registration leaves in persistence.
     let post_quantum_rows: Vec<_> = stores
         .iter()
         .filter_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 2)))
@@ -298,7 +292,6 @@ fn should_store_the_breadcrumbs_of_later_keys_after_one_key_store_fails() {
     assert_breadcrumbs_stored(&stores, identity_id, &[1]);
 }
 
-/// The last row stored for each key carries the wallet breadcrumb.
 fn assert_breadcrumbs_stored(
     stores: &[PlatformWalletChangeSet],
     identity_id: Identifier,
@@ -390,7 +383,6 @@ fn should_refuse_a_second_identity_at_an_index_a_wallet_holds() {
 
     let refused = manager.add_identity(other.clone(), IDENTITY_INDEX, WALLET_ID, &recording);
     std::assert_matches!(refused, Err(PlatformWalletError::InvalidIdentityData(_)));
-    // A registration Platform accepted at that index is logged, not added.
     manager.record_new_identity(
         other.clone(),
         IDENTITY_INDEX,
@@ -411,7 +403,6 @@ fn should_refuse_a_second_identity_at_an_index_a_wallet_holds() {
     assert!(manager.identity(&other.id()).is_none());
     assert_eq!(backend.stores.lock().unwrap().len(), stores_before);
 
-    // Another index of the wallet, and the same index of another wallet, are free.
     manager
         .add_identity(other.clone(), IDENTITY_INDEX + 1, WALLET_ID, &recording)
         .unwrap();

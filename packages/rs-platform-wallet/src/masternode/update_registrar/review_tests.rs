@@ -13,7 +13,6 @@ fn should_refuse_a_payout_script_that_is_not_p2pkh_or_p2sh() {
         .expect_err("a witness payout must be refused");
     std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
-    // P2SH remains accepted.
     let p2sh = DashAddress::p2sh(
         &ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([9; 20])),
         Network::Testnet,
@@ -39,7 +38,6 @@ fn payouts_reusing_owner_or_voting_keys_are_refused() {
     let other = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x33; 20]));
     ensure_payout_not_reusing_keys(&other, &owner, &voting).unwrap();
 
-    // P2SH carries a script hash, not a key id — never a collision.
     let p2sh = ScriptBuf::new_p2sh(&dashcore::ScriptHash::from_byte_array([0x11; 20]));
     ensure_payout_not_reusing_keys(&p2sh, &owner, &voting)
         .expect("a P2SH payout cannot reuse a key id");
@@ -65,9 +63,6 @@ fn collateral_reuse_is_refused() {
     ensure_collateral_not_reused(&unrelated, &owner, &voting, &payout, true)
         .expect("an unrelated collateral passes both gates");
 
-    // The two collisions are distinct conditions: re-choosing the
-    // voting key clears one, while the immutable owner key's collision
-    // has no remedy — the messages must say so.
     let owner_message = ensure_collateral_not_reused(
         &ScriptBuf::new_p2pkh(&owner),
         &owner,
@@ -91,9 +86,6 @@ fn collateral_reuse_is_refused() {
         "the voting-key collision is remedied by re-choosing: {voting_message}"
     );
 
-    // Payout == collateral: Core applies this arm only from v3
-    // (ExtAddr) entries — a P2SH collateral carries no key id, so only
-    // the gated script-equality check can fire.
     let p2sh = ScriptBuf::new_p2sh(&dashcore::ScriptHash::from_byte_array([0x55; 20]));
     ensure_collateral_not_reused(&p2sh, &owner, &voting, &p2sh, false)
         .expect("payout-collateral reuse is not checked below v3");
@@ -112,7 +104,6 @@ fn p2pk_collateral_reuse_is_refused() {
     let other_owner = PubkeyHash::from_byte_array([0x11; 20]);
     let other_voting = [0x22u8; 20];
 
-    // Compressed P2PK collateral at the chosen voting key.
     let compressed_collateral = ScriptBuf::new_p2pk(&compressed);
     let voting = compressed.pubkey_hash().to_byte_array();
     let err = ensure_collateral_not_reused(
@@ -125,9 +116,6 @@ fn p2pk_collateral_reuse_is_refused() {
     .expect_err("a compressed-P2PK collateral at the voting key is refused");
     std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
-    // Uncompressed P2PK collateral at the owner key — hashed over the
-    // key's own 65-byte serialization, which differs from the
-    // compressed hash.
     let uncompressed_collateral = ScriptBuf::new_p2pk(&uncompressed);
     let owner = uncompressed.pubkey_hash();
     assert_ne!(owner.to_byte_array(), voting);
@@ -141,7 +129,6 @@ fn p2pk_collateral_reuse_is_refused() {
     .expect_err("an uncompressed-P2PK collateral at the owner key is refused");
     std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
-    // A P2PK collateral for an unrelated key passes.
     ensure_collateral_not_reused(
         &compressed_collateral,
         &other_owner,

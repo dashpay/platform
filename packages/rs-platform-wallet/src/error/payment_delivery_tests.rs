@@ -19,13 +19,8 @@ fn sdk_generic() -> dash_sdk::Error {
     dash_sdk::Error::Generic("transport".into())
 }
 
-/// Variants of [`PlatformWalletError`]: one past the highest ordinal.
 const VARIANT_COUNT: usize = 141;
 
-/// The ordinal of `error`'s variant. No wildcard arm: a new variant does
-/// not compile until it gets the next ordinal here (and
-/// [`VARIANT_COUNT`] its bump), and then [`should_classify_every_variant`]
-/// fails until the table has a row for it.
 fn ordinal(error: &PlatformWalletError) -> usize {
     use PlatformWalletError as E;
     match error {
@@ -173,9 +168,6 @@ fn ordinal(error: &PlatformWalletError) -> usize {
     }
 }
 
-/// Every variant with the class hosts branch on, at least one row each
-/// (the SDK-carrying variants have a row per SDK class). A wrong class in
-/// any arm of [`PlatformWalletError::payment_delivery`] fails here.
 fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
     use PaymentDelivery::{LockHeld, MaybeSent, NotSent};
     use PlatformWalletError as E;
@@ -560,8 +552,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
         ),
         (E::FinalityTimeout(out_point()), LockHeld(out_point())),
         (E::AssetLockExpired(s()), MaybeSent),
-        // Before the claim was sent: the funding transaction not found, a
-        // ChainLock invitation not chain-locked, an islock proof too large.
         (
             E::AssetLockNotChainLocked {
                 message: s(),
@@ -569,7 +559,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
-        // Platform refused the claim sent with the islock proof.
         (
             E::AssetLockNotChainLocked {
                 message: s(),
@@ -762,7 +751,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             MaybeSent,
         ),
         (E::InvitationAlreadyClaimed { identity_id: id() }, MaybeSent),
-        // Found by the claim's own lookup: nothing was broadcast.
         (
             E::InvitationKeysAlreadyRegistered {
                 identity_id: Some(id()),
@@ -770,7 +758,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             },
             NotSent,
         ),
-        // Platform's refusal of the broadcast claim.
         (
             E::InvitationKeysAlreadyRegistered {
                 identity_id: None,
@@ -782,7 +769,6 @@ fn table() -> Vec<(PlatformWalletError, PaymentDelivery)> {
             E::InvitationNotReady(dash_sdk::Error::Generic(s())),
             NotSent,
         ),
-        // No voting key of the wallet matches: nothing was signed or sent.
         (
             E::MasternodeVotingKeyNotInWallet {
                 voting_key_hash: [1; 20],
@@ -817,9 +803,6 @@ fn should_name_the_held_asset_lock_exactly_where_the_class_holds_one() {
     }
 }
 
-/// The failures nothing left the wallet for that the same call can get
-/// past by running again. A refusal proven before dispatch keeps its
-/// source's decision.
 fn retryable_when_not_sent(error: &PlatformWalletError) -> bool {
     if let PlatformWalletError::RefusedBeforeDispatch { source } = error {
         return source.is_retryable();
@@ -970,8 +953,6 @@ fn should_report_a_refusal_proven_before_dispatch_as_not_sent() {
             PaymentDelivery::NotSent,
             "{refused:?}"
         );
-        // Never an automatic retry: the source also ends dispatched
-        // payments.
         assert!(!refused.is_retryable(), "{refused:?}");
         assert_eq!(refused.held_asset_lock(), None, "{refused:?}");
         assert_eq!(refused.to_string(), text);

@@ -16,11 +16,8 @@ use crate::wallet::shielded::token_pool_identity::tests::{
 };
 use crate::PaymentDelivery;
 
-/// The identity contract nonce the spends recorded here were built on.
 const NONCE: IdentityNonce = 7;
-/// The anchor the spends recorded here were proved against.
 const ANCHOR: [u8; 32] = [0xA7; 32];
-/// The height of the proof that showed the pool recording [`ANCHOR`] before the broadcast.
 const ANCHOR_HEIGHT: u64 = PROOF_HEIGHT - 10;
 
 fn spender() -> TokenPoolIdentitySpender {
@@ -33,7 +30,6 @@ fn spender() -> TokenPoolIdentitySpender {
     }
 }
 
-/// A free, unspent note of the spender's account at position `index`.
 fn note(index: u8, value: u64) -> TokenPoolNote {
     TokenPoolNote {
         id: spender().subwallet(),
@@ -58,7 +54,6 @@ async fn insert_notes(store: &RwLock<TestTables>, notes: &[TokenPoolNote]) {
     .await;
 }
 
-/// How many notes are held under any marker.
 async fn held_notes(store: &RwLock<TestTables>) -> i64 {
     on(store, |conn| {
         conn.query_row(
@@ -71,13 +66,10 @@ async fn held_notes(store: &RwLock<TestTables>) -> i64 {
     .await
 }
 
-/// The records written down, as a settle pass reads them.
 async fn records(store: &RwLock<TestTables>) -> Vec<OpenSpend> {
     on(store, |conn| open_spends(conn)).await
 }
 
-/// Make the scan of the spender's pool hold `leaves` leaves and report `count` notes proved
-/// at `height`.
 async fn scanned(store: &RwLock<TestTables>, leaves: u8, count: u64, height: u64) {
     let token = spender().token_id();
     on(store, |conn| {
@@ -113,13 +105,10 @@ struct Answers {
     contract: Option<DataContract>,
     anchors: Option<Vec<[u8; 32]>>,
     credits: Option<Credits>,
-    /// The network proves the identity has no balance at all.
     no_balance: bool,
     nonce: Option<IdentityNonce>,
 }
 
-/// A mock SDK pinned at `version` answering as `answers` says, all proved at
-/// [`PROOF_HEIGHT`].
 async fn sdk_with(version: &'static PlatformVersion, answers: Answers) -> Arc<dash_sdk::Sdk> {
     let mut sdk = SdkBuilder::new_mock()
         .with_network(Network::Testnet)
@@ -168,7 +157,6 @@ async fn sdk_with(version: &'static PlatformVersion, answers: Answers) -> Arc<da
     Arc::new(sdk)
 }
 
-/// A network that serves the token with its pool and records [`ANCHOR`].
 fn serving(credits: Credits) -> Answers {
     Answers {
         contract: Some(token_contract(true)),
@@ -179,7 +167,6 @@ fn serving(credits: Credits) -> Answers {
     }
 }
 
-/// The transfer, as the steps the kinds share are told of it.
 fn transfer_kind() -> IdentitySpendKind {
     IdentitySpendKind {
         operation: TOKEN_TRANSFER_OPERATION,
@@ -188,8 +175,6 @@ fn transfer_kind() -> IdentitySpendKind {
     }
 }
 
-/// A transfer of `amount` refused before its build: the refusal as the operation reported
-/// it, which sent nothing.
 async fn refused_spend(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<TestTables>,
@@ -216,7 +201,6 @@ async fn refused_spend(
     }
 }
 
-/// A transfer batch of the spender's as the builder shapes it, with nothing proved or signed.
 fn transfer_batch() -> StateTransition {
     let spender = spender();
     StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
@@ -240,7 +224,6 @@ fn transfer_batch() -> StateTransition {
     }))
 }
 
-/// [`transfer_batch`] as a build hands it on, its anchor shown recorded at `anchor_height`.
 fn built(anchor_height: u64) -> BuiltSpend {
     BuiltSpend {
         state_transition: transfer_batch(),
@@ -250,7 +233,6 @@ fn built(anchor_height: u64) -> BuiltSpend {
     }
 }
 
-/// Reserve the spender's notes covering `amount`.
 async fn reserve(store: &RwLock<TestTables>, amount: u64) -> TokenNoteReservation {
     let (_, reservation) = reserve_token_notes(
         &*store.read().await,
@@ -263,8 +245,6 @@ async fn reserve(store: &RwLock<TestTables>, amount: u64) -> TokenNoteReservatio
     reservation
 }
 
-/// A hold on the spender's one note with its record, as a spend whose outcome is unknown
-/// leaves them. Returns the marker.
 async fn open_spend(store: &RwLock<TestTables>) -> [u8; 32] {
     insert_notes(store, &[note(0, 10)]).await;
     let reservation = reserve(store, 10).await;
@@ -276,7 +256,6 @@ async fn open_spend(store: &RwLock<TestTables>) -> [u8; 32] {
     marker
 }
 
-/// An [`OpenSpend`] of the spender's holding one unspent note, as [`open_spend`] records it.
 fn held_spend() -> OpenSpend {
     OpenSpend {
         id: spender().subwallet(),
@@ -413,7 +392,6 @@ async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_releas
     let floor = |actions| token_pool_batch_credit_floor(actions, version).unwrap();
     assert!(floor(3) > floor(2));
 
-    // One note: Orchard pads the bundle to two actions.
     let store = TestTables::new();
     insert_notes(&store, &[note(0, 10)]).await;
     let short = sdk_with(version, serving(floor(2) - 1)).await;
@@ -425,7 +403,6 @@ async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_releas
         "got {error:?}");
     assert_eq!(held_notes(&store).await, 0);
 
-    // Three notes: three actions, and the floor of two no longer suffices.
     let store = TestTables::new();
     insert_notes(&store, &[note(0, 1), note(1, 1), note(2, 1)]).await;
     let short = sdk_with(version, serving(floor(2))).await;
@@ -437,7 +414,6 @@ async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_releas
         "got {error:?}");
     assert_eq!(held_notes(&store).await, 0);
 
-    // No balance at all is its own refusal.
     let store = TestTables::new();
     insert_notes(&store, &[note(0, 10)]).await;
     let none = sdk_with(
@@ -462,7 +438,6 @@ async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_releas
 async fn should_release_the_notes_when_the_pool_does_not_record_their_root() {
     let store = TestTables::new();
     insert_notes(&store, &[note(0, 10)]).await;
-    // The scan kept the note's leaf, but the pool records another root.
     scanned(&store, 1, 1, PROOF_HEIGHT).await;
     let sdk = sdk_with(PlatformVersion::latest(), serving(u64::MAX)).await;
 
@@ -604,7 +579,6 @@ async fn should_settle_a_spend_whose_note_the_scan_saw_spent_without_asking_the_
             .map_err(storage("test spent"))
     })
     .await;
-    // Any read of this SDK fails.
     let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
 
     settle_spends(&silent, &store).await.unwrap();
@@ -702,7 +676,6 @@ async fn should_keep_a_spend_nothing_could_be_read_about() {
 async fn should_settle_a_pruned_anchor_only_once_the_scan_holds_the_pool_at_that_height() {
     let store = TestTables::new();
     open_spend(&store).await;
-    // The set proved at PROOF_HEIGHT lacks the anchor; the scan is one block short of it.
     scanned(&store, 1, 1, PROOF_HEIGHT - 1).await;
     let pruned = sdk_with(
         PlatformVersion::latest(),
@@ -720,7 +693,6 @@ async fn should_settle_a_pruned_anchor_only_once_the_scan_holds_the_pool_at_that
     assert_eq!(kept[0].anchor_gone_height, Some(PROOF_HEIGHT));
     assert_eq!(kept[0].rebroadcasts, 0);
 
-    // A node behind still holds the anchor: the height kept wins, and nothing is sent.
     let behind = sdk_with(
         PlatformVersion::latest(),
         Answers {
@@ -735,7 +707,6 @@ async fn should_settle_a_pruned_anchor_only_once_the_scan_holds_the_pool_at_that
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].rebroadcasts, 0);
 
-    // The scan now holds the pool there with the note unspent: no read is needed.
     scanned(&store, 1, 1, PROOF_HEIGHT).await;
     let silent = sdk_with(PlatformVersion::latest(), Answers::default()).await;
     settle_spends(&silent, &store).await.unwrap();
@@ -748,7 +719,6 @@ async fn should_keep_a_spend_whose_anchor_is_missing_from_an_older_set() {
     insert_notes(&store, &[note(0, 10)]).await;
     let reservation = reserve(&store, 10).await;
     let marker = reservation.marker();
-    // The anchor was shown recorded one block above the set the settlement is answered from.
     on(&store, |conn| {
         record_spend(conn, &spender(), marker, &built(PROOF_HEIGHT + 1))
     })
@@ -818,7 +788,6 @@ fn should_size_a_spend_at_the_version_the_network_runs() {
     let sized = spend_sizing_version(latest, Some(activation));
     assert_eq!(sized.protocol_version, activation);
     assert!(max_transfer_notes(sized).unwrap() < max_transfer_notes(latest).unwrap());
-    // Nothing verified yet, or a network ahead of this build: the SDK's own version.
     assert_eq!(
         spend_sizing_version(latest, None).protocol_version,
         latest.protocol_version
@@ -853,7 +822,6 @@ async fn should_name_the_accounts_whose_spends_are_still_written_down() {
 async fn should_settle_a_used_nonce_only_once_the_scan_holds_the_pool_at_that_height() {
     let store = TestTables::new();
     open_spend(&store).await;
-    // The nonce is used, proved at PROOF_HEIGHT; the scan is one block short of it.
     scanned(&store, 1, 1, PROOF_HEIGHT - 1).await;
     let used = sdk_with(
         PlatformVersion::latest(),
@@ -869,13 +837,10 @@ async fn should_settle_a_used_nonce_only_once_the_scan_holds_the_pool_at_that_he
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].consumed_height, Some(PROOF_HEIGHT));
 
-    // The scan knows of a note it has not read yet: still not the whole pool.
     scanned(&store, 1, 2, PROOF_HEIGHT).await;
     settle_spends(&used, &store).await.unwrap();
     assert_eq!(records(&store).await.len(), 1);
 
-    // A node a block behind still shows the nonce free: the height kept wins, and the scan
-    // now holds the pool there with the note unspent.
     scanned(&store, 2, 2, PROOF_HEIGHT).await;
     let behind = sdk_with(
         PlatformVersion::latest(),
@@ -895,7 +860,6 @@ fn should_judge_a_nonce_by_the_proof_and_the_reach_of_the_scan() {
         consumed_height,
         ..held_spend()
     };
-    // Never used against the contract, or used below the spend's nonce.
     assert_eq!(
         judge_nonce(&spend(None), Some(900), None, 500),
         NonceVerdict::Executable
@@ -1029,8 +993,6 @@ fn should_take_only_the_answer_of_its_kind_as_an_accepted_spend() {
     assert!(!SpendEvidence::SpentNullifiers.shown_by(&balance_of(recipient)));
 }
 
-/// An unshield of `amount` to another identity, refused before its build: the refusal, which
-/// sent nothing and never reached the prover.
 async fn refused_unshield(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<TestTables>,
@@ -1139,7 +1101,6 @@ async fn should_not_take_back_a_spend_a_sync_took_to_send_again() {
 async fn should_send_nothing_again_for_a_spend_that_was_taken_back() {
     let store = TestTables::new();
     let marker = open_spend(&store).await;
-    // A sync read the record, then the spend that wrote it took it back as never delivered.
     let spend = records(&store).await.remove(0);
     let dropped = on(&store, |conn| {
         forget_unclaimed_spend(conn, spender().subwallet(), spender().token_id(), marker)

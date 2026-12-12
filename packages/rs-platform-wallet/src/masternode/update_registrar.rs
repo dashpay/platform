@@ -1,28 +1,4 @@
 //! ProUpRegTx (provider update registrar) orchestration.
-//!
-//! Rotates a masternode's operator and/or voting key to fresh wallet keys,
-//! authorized by the immutable owner key. The payload commits to the
-//! funding inputs (`inputs_hash`) and carries a 65-byte compact recoverable
-//! ECDSA signature by the owner key over `base_payload_hash()` — Core's
-//! `CHashSigner` convention, pinned by the real testnet vector in
-//! dashcore's `provider_update_registrar` tests — so the build order is the
-//! same as the update-service path: select and reserve inputs → write
-//! `inputs_hash` → compact-sign the payload → ECDSA-sign the inputs →
-//! broadcast, riding key-wallet's payload-finalizer seam.
-//!
-//! Consensus consequence callers must plan for: when the operator key
-//! changes, Core RESETS the entry's service fields and PoSe-bans the node
-//! until the NEW operator broadcasts a ProUpServTx. Rotating the operator
-//! key is therefore a two-stage flow; stage two is the explicit-values
-//! update-service in this crate's sibling module. A voting-only (or
-//! payout-only) update has no such reset.
-//!
-//! Version-3 (ExtAddr) entries are refused. The payload built here is
-//! version 2, and Core applies one to a version-3 state by replacing its
-//! DIP-0026 payout list with a single payout to `script_payout`; the
-//! masternode list carries no payouts, so the existing shares cannot be
-//! restated. An operator rotation could not restore the entry's endpoint
-//! map either.
 
 use dashcore::blockdata::script::ScriptBuf;
 use dashcore::blockdata::transaction::special_transaction::provider_update_registrar::ProviderUpdateRegistrarPayload;
@@ -62,9 +38,7 @@ pub struct MasternodeUpdateRegistrarParams {
     /// ProRegTx hash of the masternode to update, in WIRE order.
     pub pro_tx_hash: [u8; 32],
     /// Wallet `ProviderOperatorKeys` index for the NEW operator key, or
-    /// `None` to keep the current operator key. Changing the operator key
-    /// PoSe-bans the node with its service fields reset until a
-    /// ProUpServTx from the new key reactivates it.
+    /// `None` to keep the current operator key.
     pub new_operator_key_index: Option<u32>,
     /// Wallet `ProviderVotingKeys` index for the NEW voting key, or `None`
     /// to keep the current voting key.
@@ -97,10 +71,7 @@ pub async fn execute_masternode_update_registrar<S: TransactionSigner + ?Sized +
 }
 
 /// Everything [`execute_masternode_update_registrar`] does except the
-/// broadcast, for hosts that show the transaction first. The returned
-/// transaction holds its funding inputs reserved; broadcast it with
-/// [`broadcast_special_transaction_guarded`] or abandon it with
-/// `CoreWallet::abandon_transaction`.
+/// broadcast, for hosts that show the transaction first.
 pub async fn prepare_masternode_update_registrar<S: TransactionSigner + ?Sized + Sync>(
     wallet: &PlatformWallet,
     spv: &SpvRuntime,
@@ -108,21 +79,11 @@ pub async fn prepare_masternode_update_registrar<S: TransactionSigner + ?Sized +
     owner: OwnerSecret,
     signer: &S,
 ) -> Result<SignedCoreTransaction, PlatformWalletError> {
-    // The payload restates the operator key, the voting key and the payout
-    // of the entry it reads here, so a list behind the chain could put a
-    // since-replaced operator key back (Core then resets and bans the node)
-    // or hide that the entry is version 3 by now. Only a list that follows
-    // the chain is read.
     let summaries = spv
         .current_masternode_list_summaries()
         .await
         .ok_or(PlatformWalletError::MasternodeListUnavailable)?;
 
-    // The owner key is immutable — set at registration, never rotatable —
-    // so the ProRegTx's keyIDOwner is the authority the supplied secret is
-    // verified against (the masternode list does not carry it). The full
-    // transaction is fetched because an internal collateral is one of its
-    // own outputs.
     let registration_tx = fetch_registration_transaction(wallet, &params.pro_tx_hash).await?;
     let registration = registration_payload(&registration_tx)?.clone();
     let collateral_script =
@@ -175,11 +136,6 @@ async fn assemble_update_registrar_placeholder_from_async(
     })?
 }
 
-/// Everything between the network reads and the funding build: resolve the
-/// live entry, verify the owner secret, resolve every payload field, run
-/// the consensus preflights, and assemble the placeholder payload. Split
-/// out so the whole wiring is testable without SPV or DAPI — the public
-/// orchestrator adds only the three fetches around it.
 pub(crate) fn assemble_update_registrar_placeholder(
     wallet: &PlatformWallet,
     summaries: &[MasternodeListSummary],
@@ -227,18 +183,8 @@ pub(crate) fn assemble_update_registrar_placeholder(
 
     let script_payout = resolve_owner_payout_script(&params.payout_address, wallet.network())?;
 
-    // Resolve the payload's full field set: chosen fresh wallet keys where
-    // the caller rotates, the live entry's values where it keeps.
     let operator_public_key = match params.new_operator_key_index {
         Some(index) => {
-            // Candidate discovery derives up to 256 indices, but the
-            // managed provider pool — and with it the ownership scan that
-            // later attributes an observed operator key back to a wallet
-            // index — only tracks up to its `highest_generated` watermark
-            // (floored at the default window). A beyond-window key would
-            // sign and broadcast fine and then never be recognized as the
-            // wallet's own, defeating the point of rotating into a wallet
-            // key. Refuse before any funding.
             let tracked = wallet.provider_operator_tracked_window()?;
             if index >= tracked {
                 return Err(PlatformWalletError::InvalidParameter(format!(
@@ -279,13 +225,6 @@ pub(crate) fn assemble_update_registrar_placeholder(
     };
     let voting_key_hash = match params.new_voting_key_index {
         Some(index) => {
-            // Voting ownership joins against the managed pool's ACTUAL
-            // entries — key-wallet's voting matcher walks the pool's
-            // address index, and hosts join persisted address rows; there
-            // is no derive-and-compare scan like the operator side. An
-            // unregistered index would sign and broadcast fine and then
-            // always show as an external voting key. Refuse before
-            // funding.
             let tracked = wallet.provider_voting_tracked_window()?;
             if index >= tracked {
                 return Err(PlatformWalletError::InvalidParameter(format!(
@@ -301,8 +240,6 @@ pub(crate) fn assemble_update_registrar_placeholder(
         None => entry.voting_key_id,
     };
 
-    // Consensus rejects a payout paid to the owner key or the payload's
-    // (final) voting key (`bad-protx-payee-reuse`) — refuse before funding.
     ensure_payout_not_reusing_keys(
         &script_payout,
         &registration.owner_key_hash,
@@ -327,12 +264,6 @@ pub(crate) fn assemble_update_registrar_placeholder(
     ))
 }
 
-/// The collateral UTXO's scriptPubKey. A null collateral txid means the
-/// collateral is internal — an output of the ProRegTx itself; otherwise it
-/// is an output of a separately fetched transaction, txid-bound before
-/// anything is read from it. The script at that outpoint is immutable
-/// history, and the entry's presence in the live list proves the outpoint
-/// is unspent.
 async fn resolve_collateral_script(
     wallet: &PlatformWallet,
     registration_tx: &dashcore::Transaction,
@@ -352,7 +283,6 @@ async fn resolve_collateral_script(
     }
 }
 
-/// Output `vout`'s scriptPubKey, refusing an out-of-range index.
 pub(crate) fn collateral_output_script(
     transaction: &dashcore::Transaction,
     vout: u32,
@@ -368,21 +298,6 @@ pub(crate) fn collateral_output_script(
         })
 }
 
-/// Core resolves the masternode's collateral UTXO and rejects a ProUpRegTx
-/// whose final voting key (or the immutable owner key) is the collateral's
-/// key destination (`bad-protx-collateral-reuse`) — the rule keeping the
-/// collateral key off an online voting server. `ExtractDestination` maps
-/// both a P2PKH collateral and a valid P2PK one to a `PKHash` — the latter
-/// by hashing the public key in its original (compressed or uncompressed)
-/// script serialization — so both forms are extracted here. Candidate
-/// discovery joins wallet keys against DML voting fields only, so a key
-/// whose address once funded this node's collateral looks unused there;
-/// this is the check that stops it before funding. From v3 (ExtAddr)
-/// entries Core also rejects a payout script equal to the collateral script
-/// (`bad-protx-payee-reuse`); this payload is version 2, so that arm
-/// applies exactly when the ENTRY is v3 — Core gates on `max(entry version,
-/// payload version)`, and an entry advertises extended net info exactly
-/// when it is v3+.
 pub(crate) fn ensure_collateral_not_reused(
     collateral_script: &ScriptBuf,
     owner_key_hash: &PubkeyHash,
@@ -396,8 +311,6 @@ pub(crate) fn ensure_collateral_not_reused(
             .map(|public_key| public_key.pubkey_hash().to_byte_array())
     });
     if let Some(collateral_key) = collateral_key {
-        // The owner key is immutable, so its collision has no remedy the
-        // caller can apply — unlike the voting key, which can be re-chosen.
         if collateral_key == owner_key_hash.to_byte_array() {
             return Err(PlatformWalletError::InvalidParameter(
                 "the masternode's immutable owner key is its collateral address — consensus \
@@ -426,8 +339,6 @@ pub(crate) fn ensure_collateral_not_reused(
     Ok(())
 }
 
-/// Refuse an owner secret whose public key hash does not match the
-/// ProRegTx's immutable `keyIDOwner`, before any signing or network work.
 pub(crate) fn verify_owner_secret(
     expected_owner_key_hash: &PubkeyHash,
     owner: &OwnerSecret,
@@ -441,9 +352,6 @@ pub(crate) fn verify_owner_secret(
     Ok(())
 }
 
-/// The owner's secret as a key, refusing bytes that are not a secp256k1
-/// scalar. The key erases itself when dropped; the `Zeroizing` on
-/// [`OwnerSecret::secret`] covers only the caller's bytes.
 fn owner_secret_key(owner: &OwnerSecret) -> Result<EcdsaSecretKey, PlatformWalletError> {
     EcdsaSecretKey::from_bytes(&owner.secret).map_err(|_| invalid_owner_secret())
 }
@@ -472,13 +380,6 @@ pub(crate) fn resolve_owner_payout_script(
     payout_script_for_address(trimmed, network, "payout address")
 }
 
-/// Refuse a candidate operator key already registered to any masternode
-/// other than `target` — operator keys are consensus-unique across the
-/// list, so such a duplicate would make the ProUpRegTx invalid. The target
-/// itself is exempt: both of Core's `CheckProUpRegTx` duplicate-key checks
-/// exclude the node being updated, so re-asserting its own current key
-/// (say, on a retry) is valid. The list may hold either serialization of a
-/// key, so both forms are checked.
 pub(crate) fn ensure_operator_key_unused(
     summaries: &[MasternodeListSummary],
     target: &[u8; 32],
@@ -495,12 +396,6 @@ pub(crate) fn ensure_operator_key_unused(
     Ok(())
 }
 
-/// Refuse keeping a legacy-serialized operator key that another masternode
-/// holds under either serialization. A version-2 payload moves a version-1
-/// entry to the basic scheme, and from V24 Core checks the re-encoded key
-/// against every other masternode on that migration, not only on a key
-/// change (`bad-protx-dup-key`). The check runs before V24 as well, so
-/// such a pair is refused here slightly earlier than Core would.
 pub(crate) fn ensure_kept_legacy_operator_key_unused(
     summaries: &[MasternodeListSummary],
     target: &[u8; 32],
@@ -519,8 +414,6 @@ pub(crate) fn ensure_kept_legacy_operator_key_unused(
     Ok(())
 }
 
-/// The masternode other than `target` that holds an operator key, matched
-/// under either serialization.
 fn other_operator_key_holder<'a>(
     summaries: &'a [MasternodeListSummary],
     target: &[u8; 32],
@@ -536,11 +429,6 @@ fn other_operator_key_holder<'a>(
     )
 }
 
-/// Consensus rejects a P2PKH payout paid to the owner key or the payload's
-/// final voting key (`bad-protx-payee-reuse`). Both hashes are known before
-/// funding — the immutable owner hash from the ProRegTx, the voting hash
-/// from the payload being built — so a doomed transaction is refused here.
-/// (P2SH payouts carry a script hash, not a key id, and cannot collide.)
 pub(crate) fn ensure_payout_not_reusing_keys(
     script_payout: &ScriptBuf,
     owner_key_hash: &PubkeyHash,
@@ -566,14 +454,6 @@ pub(crate) fn ensure_payout_not_reusing_keys(
     Ok(())
 }
 
-/// A kept (not rotated) operator key re-enters a version-2 payload, which
-/// Core deserializes under the BASIC scheme — but a version-1 (pre-v19)
-/// list entry carries the key in the LEGACY serialization. The two
-/// serializations of one point differ only in flag bits (legacy bytes can
-/// even parse "successfully" under the basic scheme as a different
-/// reading), so the entry's version — not the bytes — decides: a legacy
-/// key is parsed under Legacy and reserialized to basic; a basic key is
-/// validated and passed through.
 pub(crate) fn normalize_operator_key_to_basic(
     bytes: &[u8; 48],
     is_legacy: bool,
@@ -596,13 +476,6 @@ pub(crate) fn normalize_operator_key_to_basic(
         })
 }
 
-/// Compact recoverable ECDSA over `base_payload_hash`, in Core's
-/// `CHashSigner` form: `[27 + recovery_id + (compressed ? 4 : 0)] ‖ r ‖ s`
-/// (65 bytes) — the hash is signed directly, with no message prefix. The
-/// real testnet ProUpRegTx vector's signature starts `0x1f` = 31 =
-/// 27 + 0 + 4, confirming the convention. rust-dashcore's
-/// [`EcdsaRecSignature`] writes that header; signing gives the compressed
-/// form, which is restated for an uncompressed owner key.
 pub(crate) fn owner_compact_signature(
     payload: &ProviderUpdateRegistrarPayload,
     owner: &OwnerSecret,
@@ -625,15 +498,6 @@ pub(crate) fn owner_compact_signature(
     Ok(bytes.to_vec())
 }
 
-/// The funding builder for a ProUpRegTx: the placeholder payload, the
-/// finalizer that commits it to the selected inputs and owner-signs it,
-/// and one zero-value data output.
-///
-/// A ProUpRegTx moves no value, so without that output a selection whose
-/// surplus is below the dust limit (all of it booked as fee, no change
-/// output) leaves the transaction with no outputs, which consensus refuses
-/// (`bad-txns-vout-empty`). Same reason and same output as the
-/// update-service builder.
 pub(crate) fn update_registrar_builder(
     placeholder: ProviderUpdateRegistrarPayload,
     owner: OwnerSecret,
@@ -647,12 +511,6 @@ pub(crate) fn update_registrar_builder(
         .set_payload_finalizer(move |unsigned| finalize_update_registrar_payload(unsigned, &owner)))
 }
 
-/// The payload finalizer: write `inputs_hash` over the selected inputs and
-/// the owner's compact signature.
-///
-/// Refuses a transaction without outputs before signing anything.
-/// key-wallet releases the build's reservation on any finalizer error, so
-/// the refusal leaves the selected inputs spendable.
 pub(crate) fn finalize_update_registrar_payload(
     unsigned: &Transaction,
     owner: &OwnerSecret,
@@ -678,11 +536,6 @@ pub(crate) fn finalize_update_registrar_payload(
     ))
 }
 
-/// Fund and finalize the ProUpRegTx: input selection reserves the funding
-/// inputs, the payload finalizer writes `inputs_hash` and the owner's
-/// compact signature, and only then are the inputs ECDSA-signed, since
-/// their sighashes cover the finished payload. Stops at the signed
-/// transaction; the caller broadcasts or abandons it.
 pub(crate) async fn build_sign_update_registrar<B, S>(
     core: &CoreWallet<B>,
     placeholder: ProviderUpdateRegistrarPayload,

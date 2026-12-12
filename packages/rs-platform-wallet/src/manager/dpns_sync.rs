@@ -1,39 +1,4 @@
 //! Periodic DPNS username-marketplace sync coordinator.
-//!
-//! Folds the marketplace refresh — owned-name sale state (`$price`),
-//! newly acquired names, and names that LEFT an identity (sold /
-//! transferred away) — into the recurring background loop, alongside the
-//! platform-address, identity-token, DashPay, and shielded coordinators.
-//! Before this, DPNS state only refreshed when the host explicitly
-//! called an FFI sync entry point.
-//!
-//! **Wallet-driven, not registry-driven — by design.** A sibling of
-//! [`DashPaySyncManager`](super::dashpay_sync::DashPaySyncManager): it
-//! holds the same `wallets` map, snapshots the wallet `Arc`s from its
-//! wait-free map each sweep, and refreshes **every** wallet. It is a
-//! separate coordinator (not a seventh DashPay step) because the DashPay
-//! pass is contact/profile-scoped and runs at a 15s cadence, while
-//! marketplace state changes are rare — this loop defaults to 60s.
-//!
-//! The per-wallet refresh is one `IdentityWallet` domain operation,
-//! [`sync_dpns_marketplace`](crate::wallet::identity::IdentityWallet::sync_dpns_marketplace)
-//! (which also has a standalone on-demand FFI caller); the coordinator
-//! owns only the sweep, the log-and-continue policy, and the completion
-//! event dispatch.
-//!
-//! Each pass:
-//! 1. Snapshots the wallet map (short read lock, no await while held).
-//! 2. Runs `sync_dpns_marketplace()` per wallet (log-and-continue).
-//! 3. Stores the pass timestamp and dispatches
-//!    [`PlatformEventManager::on_dpns_marketplace_sync_completed`].
-//!
-//! `sync_now` is re-entrant-safe (an in-flight pass makes it return an
-//! empty summary immediately) and shutdown drains an in-flight pass via
-//! [`quiesce`](DpnsSyncManager::quiesce), exactly like the sibling
-//! coordinators.
-//!
-//! Not auto-started. Call [`DpnsSyncManager::start`] once the wallets
-//! are registered and the SDK is connected.
 
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
@@ -51,20 +16,8 @@ use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
 /// Default cadence for the DPNS marketplace sync loop.
-///
-/// Marketplace state (listings, sales) changes far less often than
-/// DashPay contact state, and each pass costs one indexed document query
-/// per identity — 60s keeps sale/departure detection timely without
-/// multiplying DAPI traffic. Tunable at runtime via
-/// [`DpnsSyncManager::set_interval`].
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
 
-/// Stack size for the DPNS sync loop's OS thread.
-///
-/// The pass verifies GroveDB document-query proofs (domain-document and
-/// history-contract fetches), whose recursive descent overflows the
-/// platform default thread stack — same rationale and size as the
-/// DashPay coordinator and the FFI worker convention (`runtime.rs`).
 const DPNS_SYNC_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// Outcome of syncing a single wallet's marketplace state in a pass.
@@ -117,17 +70,10 @@ impl DpnsSyncPassSummary {
     }
 }
 
-/// Periodic DPNS username-marketplace sync coordinator. See the module
-/// docs for the design; the lifecycle (start / stop / quiesce semantics,
-/// registry-owned thread, deep stack) mirrors
-/// [`DashPaySyncManager`](super::dashpay_sync::DashPaySyncManager)
-/// verbatim.
+/// Periodic DPNS username-marketplace sync coordinator.
 pub struct DpnsSyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
-    /// Dispatches `on_dpns_marketplace_sync_completed` after each pass.
     events: Arc<PlatformEventManager>,
-    /// Loop thread, `is_syncing` slot, admission gate and last-pass
-    /// timestamp — the lifecycle shared with the sibling coordinators.
     sync: SyncLoop,
 }
 
@@ -171,18 +117,12 @@ impl DpnsSyncManager {
         self.sync.last_sync_unix_seconds()
     }
 
-    /// Start the background sync loop. Idempotent — calling while
-    /// already running is a no-op. Runs on a dedicated registry-owned OS
-    /// thread with a deep stack, driving the (`!Send`) SDK futures via
-    /// `Handle::block_on` — same mechanism and rationale as
-    /// `DashPaySyncManager::start`. The first pass runs immediately.
+    /// Start the background sync loop.
     pub fn start(self: Arc<Self>) {
         start_sync_loop(self, NonZeroUsize::new(DPNS_SYNC_STACK_BYTES), "dpns");
     }
 
-    /// Stop the background sync loop. Cancel-only — a pass already
-    /// inside `sync_now` keeps running to completion; use
-    /// [`quiesce`](Self::quiesce) for a real drain barrier.
+    /// Stop the background sync loop.
     pub fn stop(&self) {
         self.sync.cancel_loop();
     }
@@ -203,17 +143,11 @@ impl DpnsSyncManager {
         self.quiesce_held_within(budget).await.is_some()
     }
 
-    /// Drain variant that keeps sync admission shut until the returned
-    /// guard drops.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         self.sync.drain(|| self.stop(), budget).await
     }
 
-    /// Drain variant that **seals** admission permanently — used by
-    /// manager shutdown so a mid-flight host-thread `sync_now` cannot
-    /// start a fresh pass (and fire persister/event callbacks) after the
-    /// host freed its context.
     pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
         self.sync.drain_sealed(|| self.stop(), budget).await
     }
@@ -241,10 +175,6 @@ impl DpnsSyncManager {
     /// summary but never abort the sweep. Dispatches the completion
     /// event before returning.
     pub async fn sync_now(&self) -> DpnsSyncPassSummary {
-        // Bail when another pass holds the slot or a `quiesce()` has closed
-        // the gate, so the drain gets a true barrier. The permit holds
-        // `is_syncing` until it drops at the end of this function — after
-        // the completion event below, and on panic unwind too.
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return DpnsSyncPassSummary::default();
         };

@@ -1,14 +1,5 @@
 //! What a state transition a dApp hands the wallet asks for, before the user
 //! approves it (DashConnect `dash-st:` links / QRs, DashPay Connect `sign`).
-//!
-//! The wallet must never sign opaque bytes a web page hands it without showing
-//! the user what they are. [`summarize_state_transition`] decodes any kind with
-//! rs-dpp's exact untrusted decoder and returns a [`StateTransitionSummary`]:
-//! the common fields every kind has, a typed summary for the kinds the approval
-//! sheet describes, and a rendering of every material field the typed summary
-//! does not cover. Nothing is refused on kind.
-//!
-//! This module does not sign and does not broadcast.
 
 use std::fmt;
 
@@ -273,8 +264,6 @@ fn summarize(
     let mut budget = DetailsBudget::default();
     let kind = match transition {
         StateTransition::IdentityUpdate(update) => {
-            // A key bound to one document type carries that type's name to the approval
-            // sheet in its own field, like a batch row's document type.
             for key in update.public_keys_to_add() {
                 if let Some(ContractBounds::SingleContractDocumentType {
                     document_type_name, ..
@@ -327,11 +316,6 @@ fn summarize(
     })
 }
 
-/// Whether `transition` carries a non-empty signature or, for the kinds spending platform
-/// addresses, any input witness; [`StateTransition::signature`] alone is `None` for those.
-///
-/// Every kind is listed, so a kind DPP adds later fails to compile here until someone decides
-/// how it is authenticated, rather than reporting it unsigned.
 fn carries_signature(transition: &StateTransition) -> bool {
     let has_witness = match transition {
         StateTransition::IdentityCreateFromAddresses(st) => !st.witnesses().is_empty(),
@@ -340,8 +324,6 @@ fn carries_signature(transition: &StateTransition) -> bool {
         StateTransition::AddressFundingFromAssetLock(st) => !st.witnesses().is_empty(),
         StateTransition::AddressCreditWithdrawal(st) => !st.witnesses().is_empty(),
         StateTransition::Shield(st) => !st.witnesses().is_empty(),
-        // Authorized by the top-level signature, or (shielded kinds) by a shielded proof that
-        // `signature()` does not report.
         StateTransition::DataContractCreate(_)
         | StateTransition::DataContractUpdate(_)
         | StateTransition::Batch(_)
@@ -371,8 +353,7 @@ fn carries_signature(transition: &StateTransition) -> bool {
 }
 
 /// Total bytes of `details` one summary may render: 64 times the largest transition the decoder
-/// accepts. Compact `Debug` of the densest values measured (a minimal token configuration) is
-/// about 42 times its encoding, so a valid request fits; nested values cannot grow past the bound.
+/// accepts.
 pub const MAX_DETAILS_BYTES: usize = 64 * STATE_TRANSITION_MAX_ENCODED_BYTES;
 
 /// Renders `details` with compact `Debug`, which quotes and escapes every string a dApp controls,
@@ -394,7 +375,6 @@ impl Default for DetailsBudget {
 }
 
 impl DetailsBudget {
-    /// Formats `args` against the remaining budget.
     fn write(&mut self, args: fmt::Arguments<'_>) -> Result<String, PlatformWalletError> {
         struct Bounded<'a> {
             out: String,
@@ -426,17 +406,14 @@ impl DetailsBudget {
         ))
     }
 
-    /// `<Debug of value>`.
     fn render(&mut self, value: &dyn fmt::Debug) -> Result<String, PlatformWalletError> {
         self.write(format_args!("{value:?}"))
     }
 
-    /// `label: <Debug of value>`.
     fn line(&mut self, label: &str, value: &dyn fmt::Debug) -> Result<String, PlatformWalletError> {
         self.write(format_args!("{label}: {value:?}"))
     }
 
-    /// `lines` joined by newlines, which are charged too; `None` when there are none.
     fn join(&mut self, lines: Vec<String>) -> Result<Option<String>, PlatformWalletError> {
         let separators = lines.len().saturating_sub(1);
         self.used = self
@@ -448,13 +425,10 @@ impl DetailsBudget {
     }
 }
 
-/// `details` is the whole transition, not only its contract: a create transition also carries
-/// the contract group it registers and the memberships it declares.
 fn summarize_contract(
     contract: &DataContractInSerializationFormat,
     details: String,
 ) -> Result<DataContractSummary, PlatformWalletError> {
-    // Schemas or typed definitions (format version 3, from protocol version 16) alike
     let document_type_names: Vec<String> = contract
         .document_type_names()
         .into_iter()
@@ -495,7 +469,6 @@ fn summarize_document_transition(
         DocumentTransition::Transfer(t) => (None, Some(t.recipient_owner_id())),
         DocumentTransition::Purchase(t) => (Some(t.price()), None),
         DocumentTransition::UpdatePrice(t) => (Some(t.price()), None),
-        // Protocols through 14 cannot admit an erase. It carries no transfer amount or recipient.
         DocumentTransition::Erase(_) => (None, None),
         DocumentTransition::Create(_)
         | DocumentTransition::Replace(_)
@@ -601,8 +574,6 @@ fn summarize_token_transition(
             }
             (None, None, None, t.public_note())
         }
-        // Shielded-pool operations carry notes, proofs and amounts with no typed projection: the
-        // whole transition is rendered and the row is incomplete.
         TokenTransition::Shield(_)
         | TokenTransition::Unshield(_)
         | TokenTransition::ShieldedTransfer(_)

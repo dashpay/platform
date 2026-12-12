@@ -1,18 +1,4 @@
 //! A cancelled scan pass publishes nothing (dashpay/platform#5200 review).
-//!
-//! Drives the real coordinator against a mock Platform whose pool spans
-//! two fetch chunks, each holding one owned note, and cancels the pass
-//! from the tree-progress callback after the first chunk lands. The
-//! appended commitments stay in the local tree; no note, spent mark,
-//! watermark, activity entry or completion leaves the scan, and the
-//! ledger stays unavailable. The next pass re-walks from the completed
-//! watermark and yields exactly what an uninterrupted scan yields — one
-//! entry carrying both notes.
-//!
-//! The host side is checked through a recording persister: nothing
-//! reaches the host on a cancelled pass, and a restart restored from
-//! what the host recorded carries no scan coverage until a pass
-//! completes.
 
 use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
@@ -74,10 +60,6 @@ impl RecordingPersistence {
         self.changesets.lock().unwrap().clone()
     }
 
-    /// Fold the recorded changesets the way a host snapshot does: notes
-    /// accumulate, a spent nullifier marks its note spent, the watermark
-    /// is the highest one received, and sync state exists only if a
-    /// watermark was ever received.
     fn start_state(&self) -> ShieldedSyncStartState {
         let mut per_subwallet: BTreeMap<SubwalletId, ShieldedSubwalletStartState> = BTreeMap::new();
         for changeset in self.recorded() {
@@ -128,16 +110,10 @@ fn viewing_keys() -> AccountViewingKeys {
     fixtures::orchard_keys(&[42; 64], 0).viewing_keys()
 }
 
-/// A note of `value` sent to the test account by someone else, as the
-/// network serves it. Real IVK encryption so the SDK's driver decryption
-/// finds it; no OVK, so it is a plain receipt and not a self-send; no
-/// proof, since nothing here is admitted to consensus.
 fn owned_note(keys: &AccountViewingKeys, value: u64) -> ShieldedEncryptedNote {
     owned_note_with_nullifier(keys, value).0
 }
 
-/// [`owned_note`] plus the nullifier the account derives for it: the
-/// value a later action carries when it spends this note.
 fn owned_note_with_nullifier(
     keys: &AccountViewingKeys,
     value: u64,
@@ -146,8 +122,6 @@ fn owned_note_with_nullifier(
     (wire, note.nullifier(&keys.full_viewing_key).to_bytes())
 }
 
-/// A note of `value` sent to `recipient` by someone else, as the network
-/// serves it — the same wire form as [`owned_note`], for any address.
 pub(super) fn note_to(
     recipient: grovedb_commitment_tree::PaymentAddress,
     value: u64,
@@ -209,9 +183,6 @@ fn note_parts_to(
     )
 }
 
-/// A note nobody owns at tree position `pos`: an empty ciphertext never
-/// decrypts or OVK-recovers, and a distinct small commitment is a valid
-/// Pallas element the tree can append.
 pub(super) fn opaque_note(pos: u64) -> ShieldedEncryptedNote {
     let mut cmx = [0u8; 32];
     cmx[0] = pos as u8;
@@ -225,10 +196,6 @@ pub(super) fn opaque_note(pos: u64) -> ShieldedEncryptedNote {
     }
 }
 
-/// A pool that spans two fetch chunks: the first is full and opens with
-/// the first owned note, the second holds only the second owned note.
-/// Both chunks are proven at the mock's one block height, so the two
-/// receipts fall into the same activity cluster.
 async fn two_chunk_pool(
     first: &ShieldedEncryptedNote,
     second: &ShieldedEncryptedNote,
@@ -236,9 +203,6 @@ async fn two_chunk_pool(
     chunked_pool(&[vec![first.clone()], vec![second.clone()]]).await
 }
 
-/// A pool of full chunks, each opening with the given notes and padded
-/// with opaque ones, except the last chunk, which holds its notes alone
-/// and so ends the pool. Returns the SDK and the chunk size.
 pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc<Sdk>, u64) {
     let mut sdk = Sdk::new_mock();
     let count = 2048
@@ -251,9 +215,6 @@ pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc
         );
     let last = leading.len() as u64 - 1;
     let total_count = count * last + leading[last as usize].len() as u64;
-    // Full chunks let the stream's 16-wide speculative window slide past
-    // them before the short last chunk ends the pool: cover every chunk
-    // it may still request.
     for chunk in 0..(48 + 16 * last) {
         let notes: Vec<ShieldedEncryptedNote> = match leading.get(chunk as usize) {
             Some(notes) if chunk == last => notes.clone(),
@@ -310,7 +271,6 @@ pub(super) async fn coordinator_over(
     (coordinator, host)
 }
 
-/// Cancel once the `after`-th chunk has been committed to the tree.
 fn cancel_after(cancel: &CancellationToken, after: u64) -> Arc<dyn Fn(u64, u64) + Send + Sync> {
     let stop = cancel.clone();
     let committed = Arc::new(AtomicU64::new(0));
@@ -321,7 +281,6 @@ fn cancel_after(cancel: &CancellationToken, after: u64) -> Arc<dyn Fn(u64, u64) 
     })
 }
 
-/// Run one pass that is stopped after `after` chunks, bounded in time.
 async fn cancelled_pass(
     coordinator: &NetworkShieldedCoordinator,
     after: u64,
@@ -377,7 +336,6 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
     let first = owned_note(&keys, FIRST_VALUE);
     let second = owned_note(&keys, SECOND_VALUE);
 
-    // The same pool, scanned in one go: the reference history.
     let (baseline_sdk, _) = two_chunk_pool(&first, &second).await;
     let (baseline, _) = coordinator_over(baseline_sdk, &keys).await;
     let summary = baseline.sync(true, &CancellationToken::new()).await;
@@ -397,7 +355,6 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
     assert_eq!(expected[0].amount, FIRST_VALUE + SECOND_VALUE);
     assert_eq!(expected[0].note_cmxs.len(), 2);
 
-    // Pass 1: the stop lands after the first chunk is committed.
     let (sdk, count) = two_chunk_pool(&first, &second).await;
     let (coordinator, host) = coordinator_over(sdk, &keys).await;
     let summary = cancelled_pass(&coordinator, 1).await;
@@ -421,8 +378,6 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
         ShieldedLocalBalanceState::RestoreIncomplete
     );
 
-    // Pass 2: re-walks from the completed watermark (appends are skipped
-    // by the tree size) and reaches the tip.
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1);
     {
@@ -455,14 +410,11 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
 async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
     let keys = viewing_keys();
     let sub = SubwalletId::new(WALLET, 0);
-    // No receipt in the first chunk: make the "first" note someone else's
-    // by encrypting it to a different account.
     let foreign = fixtures::orchard_keys(&[43; 64], 0).viewing_keys();
     let first = owned_note(&foreign, FIRST_VALUE);
     let second = owned_note(&keys, SECOND_VALUE);
     let path = tree_path();
 
-    // Session 1: the pass is stopped after the first (foreign-only) chunk.
     let host = Arc::new(RecordingPersistence::default());
     {
         let (sdk, count) = two_chunk_pool(&first, &second).await;
@@ -475,8 +427,6 @@ async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
     }
     assert!(host.recorded().is_empty());
 
-    // Session 2: reopen the same tree file, restore what the host kept,
-    // and read the ledger offline as a cold bind does.
     let (sdk, count) = two_chunk_pool(&first, &second).await;
     let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
     coordinator
@@ -499,8 +449,6 @@ async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
         assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
     }
 
-    // The first pass after the restart re-walks the prefix (gate-skipped
-    // by the persisted tree) and reaches the receipt.
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1);
     let store = coordinator.store().read().await;
@@ -525,7 +473,6 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
     let layout = [vec![receipt], vec![spend], vec![tail]];
     let path = tree_path();
 
-    // Session 1: receipt and its spend consumed, then stopped.
     let host = Arc::new(RecordingPersistence::default());
     {
         let (sdk, count) = chunked_pool(&layout).await;
@@ -538,7 +485,6 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
     }
     assert!(host.recorded().is_empty());
 
-    // Session 2: restart, re-walk chunk 0 only, stop again.
     let (sdk, count) = chunked_pool(&layout).await;
     let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
     coordinator
@@ -562,8 +508,6 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
         other => panic!("expected the hydrated ledger, got {other:?}"),
     }
 
-    // The pass that reaches the tip records the receipt spent from the
-    // start and finds the tail.
     coordinator.sync(true, &CancellationToken::new()).await;
     let store = coordinator.store().read().await;
     let mut values: Vec<(u64, bool)> = store

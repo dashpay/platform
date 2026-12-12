@@ -75,10 +75,6 @@ fn test_sender_wrong_key_type() {
 
 #[test]
 fn test_sender_wrong_purpose() {
-    // VOTING, not AUTHENTICATION: the legacy dashj cohort pairs an
-    // AUTHENTICATION sender key with an AUTHENTICATION recipient key and
-    // is accepted on receive, so AUTHENTICATION does not exercise
-    // the sender-side rejection this test is about.
     let sender = make_identity(vec![make_key(0, KeyType::ECDSA_SECP256K1, Purpose::VOTING)]);
     let recipient = make_identity(vec![make_key(
         0,
@@ -155,21 +151,6 @@ fn test_merge() {
     assert_eq!(a.warnings.len(), 1);
 }
 
-// -----------------------------------------------------------------------
-// Key-purpose alignment. The verified testnet reality
-// (368 on-chain docs): the dominant mobile cohort
-// references an UNBOUND ENCRYPTION key for BOTH senderKeyIndex and
-// recipientKeyIndex (mobile identities carry no DECRYPTION key); the
-// newest cohort uses bound ENCRYPTION(sender)/DECRYPTION(recipient).
-// Consensus enforces neither purpose nor boundedness, and mainnet adds a
-// third, legacy Android/dashj cohort referencing AUTHENTICATION/TRANSFER
-// keys. So the validator accepts ENCRYPTION-or-AUTHENTICATION for the
-// sender and everything but the node-operational purposes for the
-// recipient, while keeping the
-// ECDSA type gate and the disabled-key check — those are the checks that
-// actually protect the ECDH.
-// -----------------------------------------------------------------------
-
 #[test]
 fn mobile_cohort_recipient_encryption_key_is_accepted() {
     let sender = make_identity(vec![make_key(
@@ -231,7 +212,6 @@ fn legacy_dashj_authentication_pair_is_accepted() {
     assert!(!result.purpose_mismatch);
 }
 
-/// and dashwallet-ios#981 exists to notice it happening on another device.
 #[test]
 fn an_absent_key_is_not_a_permanent_fault() {
     let sender = make_identity(vec![make_key(

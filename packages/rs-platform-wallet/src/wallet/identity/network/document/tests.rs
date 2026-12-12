@@ -20,13 +20,10 @@ use dpp::platform_value::BinaryData;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 
-/// The owner identity `wallet_with_signing_keys` holds: CRITICAL
-/// AUTHENTICATION ECDSA_SECP256K1 keys 1 and 2.
 fn owner() -> Identifier {
     Identifier::default()
 }
 
-/// A contract whose `note` type requires `requirement` to sign.
 fn contract_requiring(requirement: SecurityLevel) -> DataContract {
     DataContractFactory::new(PlatformVersion::latest().protocol_version)
         .unwrap()
@@ -52,7 +49,6 @@ fn contract_requiring(requirement: SecurityLevel) -> DataContract {
         .data_contract_owned()
 }
 
-/// The scope of a write to existing documents of `document_type`.
 fn type_scope(document_type: &DocumentType) -> SigningScope<'_> {
     SigningScope::DocumentType {
         contract_id: document_type.data_contract_id(),
@@ -60,14 +56,12 @@ fn type_scope(document_type: &DocumentType) -> SigningScope<'_> {
     }
 }
 
-/// The scope of a create of a `document_type` document.
 fn create_scope(document_type: &DocumentType) -> SigningScope<'_> {
     SigningScope::DocumentCreate {
         document_type: document_type.as_ref(),
     }
 }
 
-/// The `note` type of [`contract_requiring`] `requirement`.
 fn note_type(requirement: SecurityLevel) -> DocumentType {
     contract_requiring(requirement)
         .document_type_cloned_for_name("note")
@@ -79,8 +73,6 @@ fn assert_signer_key_unavailable(error: PlatformWalletError) {
             if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX));
 }
 
-/// An AUTHENTICATION key `id` at `level` of `key_type`, unbound and
-/// without limits.
 fn auth_key(id: u32, level: SecurityLevel, key_type: KeyType) -> IdentityPublicKey {
     IdentityPublicKeyV0 {
         id,
@@ -93,8 +85,6 @@ fn auth_key(id: u32, level: SecurityLevel, key_type: KeyType) -> IdentityPublicK
     .into()
 }
 
-/// Add an identity `identity_id` holding `keys` to `wallet` at
-/// registration index `index` (the owner sits at 0).
 async fn hold_identity(
     wallet: &PlatformWallet,
     identity_id: Identifier,
@@ -121,9 +111,6 @@ async fn hold_identity(
         .unwrap();
 }
 
-/// The key [`IdentityWallet::select_document_signing_key`] picks for
-/// `identity_id` and a `note` of a HIGH contract, with a signer that
-/// holds every key.
 async fn automatic_key(wallet: &PlatformWallet, identity_id: Identifier) -> u32 {
     let note = note_type(SecurityLevel::HIGH);
     wallet
@@ -152,8 +139,6 @@ async fn should_skip_an_earlier_key_bound_elsewhere_or_expired() {
             bound_elsewhere,
             auth_key(2, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1)
                 .with_limits(None, Some(1)),
-            // Limited too, but unexpired: it sits in the same tier as the
-            // expired key 2, so only the expiry check puts it first.
             auth_key(3, SecurityLevel::CRITICAL, KeyType::ECDSA_SECP256K1)
                 .with_limits(None, Some(u64::MAX)),
         ],
@@ -331,12 +316,9 @@ impl Signer<IdentityPublicKey> for RecordingSigner {
     }
 }
 
-/// The seller [`listed_note`] belongs to; not an identity of the wallet.
 const SELLER: [u8; 32] = [0x52; 32];
 const NOTE_ID: [u8; 32] = [0x4E; 32];
 
-/// A `note` of [`contract_requiring`] as Platform stores it, owned by
-/// [`SELLER`].
 fn listed_note() -> Document {
     DocumentV0 {
         id: Identifier::from(NOTE_ID),
@@ -348,9 +330,6 @@ fn listed_note() -> Document {
     .into()
 }
 
-/// A wallet on a mock SDK that answers the read of `contract` and of
-/// [`listed_note`], and of `nonce_reader`'s contract nonce when given.
-/// It answers no broadcast.
 async fn trading_wallet(
     contract: &DataContract,
     nonce_reader: Option<Identifier>,
@@ -405,16 +384,12 @@ async fn should_sign_a_purchase_with_the_buyers_key() {
     assert_eq!(*signer.0.lock().unwrap(), vec![buyer_key]);
 }
 
-/// [`listed_note`] as the wallet's own identity holds it.
 fn own_note() -> Document {
     let mut note = listed_note();
     note.set_owner_id(owner());
     note
 }
 
-/// A wallet on a mock SDK that answers the read of `contract`, of `stored` under
-/// [`NOTE_ID`] when given, and of the owner's nonce for the contract. It answers no
-/// broadcast.
 async fn wallet_reading(
     contract: &DataContract,
     document_type_name: &str,
@@ -944,8 +919,6 @@ async fn should_sign_a_document_write_for_an_identity_holding_only_hash160_keys(
     use dpp::version::PlatformVersion;
     use simple_signer::signer::SimpleSigner;
 
-    // The default key layout of identities older Dash Evo Tool versions created: every
-    // key a HASH160 of its public key
     let platform_version = PlatformVersion::latest();
     let mut signer = SimpleSigner::default();
     let keys: Vec<IdentityPublicKey> = [

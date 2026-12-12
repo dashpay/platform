@@ -22,15 +22,6 @@ use crate::wallet::platform_addresses::{address_lookup_batches, PlatformAddressW
 impl PlatformAddressWallet {
     /// Every `P2pqkh` address the wallet holds, by account, key type and index, with what
     /// Platform is proven to hold for each as of the last proof the wallet has for it.
-    ///
-    /// The wallet learns what a `P2pqkh` address holds from its balance sync
-    /// ([`sync_balances`](Self::sync_balances)), which covers the addresses listed here,
-    /// and from the proofs of its own transitions (a transfer or a funding that touches the
-    /// address). A payment from elsewhere shows after the next sync pass.
-    ///
-    /// The nonce of a state a sync pass wrote is not a proven one: a pass that follows
-    /// balance changes learns balances only, and keeps the nonce it started from. A spend
-    /// asks Platform for the nonce.
     pub fn p2pqkh_addresses(&self) -> Vec<P2pqkhAddressRecord> {
         self.p2pqkh_book().records().collect()
     }
@@ -38,11 +29,6 @@ impl PlatformAddressWallet {
     /// The credits of the wallet's `P2pqkh` addresses as far as proofs have spoken for them:
     /// the sum of the balances last proven, and how many addresses no proof has spoken for
     /// yet.
-    ///
-    /// It is what the wallet last saw, not a current total and not a lower bound. An address
-    /// in the second count may hold credits the sum leaves out; a proven address may have
-    /// been paid since, or spent from by another client of the same seed. See
-    /// [`p2pqkh_addresses`](Self::p2pqkh_addresses) for where the proofs come from.
     pub fn p2pqkh_balance(&self) -> P2pqkhBalance {
         self.p2pqkh_book().balance()
     }
@@ -53,13 +39,7 @@ impl PlatformAddressWallet {
     }
 
     /// The `P2pqkh` addresses whose proven state, or whose used marker, the wallet holds and
-    /// the store does not: a write of it failed. The wallet writes their rows again with its next write of proven
-    /// states, and [`refresh_p2pqkh_addresses`](Self::refresh_p2pqkh_addresses) writes the
-    /// rows of the addresses it is given. Until one of them succeeds, a restart shows what
-    /// the store held before.
-    ///
-    /// Empty after a restart: the wallet then holds what the store did. A host that saw
-    /// addresses here before it stopped refreshes them.
+    /// the store does not: a write of it failed.
     pub fn p2pqkh_addresses_awaiting_storage(&self) -> Vec<PlatformAddress> {
         self.p2pqkh_unstored()
             .iter()
@@ -134,12 +114,6 @@ impl PlatformAddressWallet {
                 .collect();
             let (address_infos, metadata) =
                 AddressInfo::fetch_many_with_metadata(self.sdk.as_ref(), batch, None).await?;
-            // Their rows are written whatever the answer changes in the book. The
-            // reconciliation marks them, once it knows the wallet is still registered: a
-            // lookup that fails, or a wallet that is gone, records nothing and leaves no
-            // address reported as awaiting storage.
-            // A wallet removed while the lookup was on its way recorded and
-            // stored nothing: that is not a store that failed.
             let (changeset, persisted) = self
                 .try_reconcile_address_infos(
                     &address_infos,
@@ -219,8 +193,6 @@ impl PlatformAddressWallet {
         &self,
         key_type: KeyType,
     ) -> Result<usize, PlatformWalletError> {
-        // Asked before a host goes for the seed: on a backend that stores no such address
-        // there is nothing a seed could be used for.
         self.require_p2pqkh_address_storage()?;
         if !AddressPublicKey::is_allowed_key_type(key_type) {
             return Err(PlatformWalletError::KeyDerivation(format!(
@@ -285,8 +257,6 @@ impl PlatformAddressWallet {
         let book: P2pqkhAddressBook = self.p2pqkh_book().clone();
         let derived = book.derive_missing(seed, network, &branches)?;
 
-        // First against the copy: which of them are new, and none disagrees with an address
-        // the wallet holds. Nothing is stored for a set that cannot be held.
         let mut checked = book;
         let mut records = Vec::new();
         for (slot, hash) in derived {
@@ -303,8 +273,6 @@ impl PlatformAddressWallet {
             return Ok(records);
         }
 
-        // Stored, on disk, and only then held: a store that only buffers what it is given
-        // is flushed here, so an address the wallet offers is one a restart finds.
         let changeset = PlatformAddressChangeSet {
             p2pqkh_addresses: records
                 .iter()
@@ -318,8 +286,6 @@ impl PlatformAddressWallet {
                 .collect(),
             ..Default::default()
         };
-        // For the wallet that is registered under the id now, and no other: the lock is
-        // held from the check through the store (`PlatformAddressWallet::is_registered`).
         let wm = self.wallet_manager.read().await;
         self.store_registered(&wm, |persister| persister.store_durably(changeset.into()))
             .map_err(|_| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?
@@ -328,20 +294,12 @@ impl PlatformAddressWallet {
 
         let mut book = self.p2pqkh_book_mut();
         for record in &records {
-            // A call that ran beside this one may have recorded the same addresses: that is
-            // no disagreement.
             book.insert_derived(record.slot, record.hash)?;
         }
         Ok(records)
     }
 
-    /// Takes the `P2pqkh` entries of a replayed changeset into the book, each by the rule a
-    /// stored address is restored by ([`P2pqkhAddressBook::restore`]): a later proven state
-    /// the wallet holds stands. An entry of another wallet, or one that disagrees with an
-    /// address the wallet holds, is left out. Returns how many were left out.
     pub(crate) fn apply_p2pqkh_entries(&self, entries: &[P2pqkhAddressEntry]) -> usize {
-        // On a backend that stores no such address the wallet holds none, replayed ones
-        // included: it would show them now and no longer watch them after a restart.
         let stores_them = self.persister.persists_p2pqkh_addresses();
         let mut book = self.p2pqkh_book_mut();
         let left_out = entries
@@ -364,10 +322,6 @@ impl PlatformAddressWallet {
         left_out
     }
 
-    /// Refuses unless the wallet's backend stores and restores `P2pqkh` addresses
-    /// ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]). An address the backend does
-    /// not store is one a restarted wallet no longer watches: on such a backend the wallet
-    /// holds none, and takes no seed to derive any.
     fn require_p2pqkh_address_storage(&self) -> Result<(), PlatformWalletError> {
         if self.persister.persists_p2pqkh_addresses() {
             return Ok(());
@@ -454,8 +408,6 @@ impl PlatformAddressWallet {
         Ok(P2pqkhSeedSigner::new(seed, network, &self.p2pqkh_book()))
     }
 
-    /// Hands the wallet the `P2pqkh` addresses derived for it while it still held its seed,
-    /// at registration.
     pub(crate) fn hold_p2pqkh_addresses(&self, derived: &P2pqkhAddressBook) {
         let left_out = self.p2pqkh_book_mut().restore_from(derived);
         if left_out > 0 {
@@ -468,9 +420,6 @@ impl PlatformAddressWallet {
         }
     }
 
-    /// The wallet's network, which decides the coin type its addresses derive under, and its
-    /// platform payment accounts in the key class its `P2pqkh` addresses are derived in, with
-    /// the extended public key of each.
     async fn platform_payment_accounts(
         &self,
     ) -> Result<(Network, Vec<(u32, ExtendedPubKey)>), PlatformWalletError> {
@@ -491,8 +440,6 @@ impl PlatformAddressWallet {
         Ok((wallet.network, accounts))
     }
 
-    /// The branches to keep complete: `key_type` in each of `accounts`, and every branch of
-    /// those accounts the book already holds addresses of.
     fn p2pqkh_branches(
         &self,
         key_type: KeyType,

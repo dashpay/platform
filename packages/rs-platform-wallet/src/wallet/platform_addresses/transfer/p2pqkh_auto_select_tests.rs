@@ -21,10 +21,8 @@ use key_wallet::{Mnemonic, Network};
 use simple_signer::signer::SimpleSigner;
 use std::sync::Arc;
 
-/// One Dash, in credits.
 const DASH: Credits = 100_000_000_000;
 
-// key-wallet's `derivation_hardened` test mnemonic
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -32,7 +30,6 @@ fn seed() -> zeroize::Zeroizing<[u8; 64]> {
     Mnemonic::from_phrase(MNEMONIC).unwrap().to_seed("")
 }
 
-/// A book of the first `count` ML-DSA-65 addresses of account 0 of the test mnemonic.
 fn book(count: usize) -> P2pqkhAddressBook {
     let branch = P2pqkhAddressBranch::new(0, DEFAULT_P2PQKH_KEY_TYPE);
     let mut book = P2pqkhAddressBook::default();
@@ -63,7 +60,6 @@ fn ml_dsa_65(addresses: &[PlatformAddress]) -> BTreeMap<PlatformAddress, KeyType
         .collect()
 }
 
-/// `count` inputs of one Dash each, to one output of their sum.
 #[allow(clippy::type_complexity)]
 fn transfer_of(
     addresses: impl Iterator<Item = PlatformAddress>,
@@ -141,7 +137,6 @@ async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_
         estimated <= signed + 4 * inputs.len(),
         "{estimated} > {signed} + 12"
     );
-    // Four keys and their proofs of possession, three witnesses: each some 5,261 bytes.
     assert!(signed > 7 * 5_261 && signed < 7 * 5_400, "{signed}");
 }
 
@@ -185,8 +180,6 @@ async fn should_work_out_the_size_of_the_transfer_its_signer_will_make() {
         estimated <= signed + 4 * inputs.len(),
         "{estimated} > {signed} + 12"
     );
-    // An ML-DSA-65 input is its 1,952 byte key and its 3,309 byte signature, and little
-    // else.
     assert!(signed > 3 * 5_261 && signed < 3 * 5_400, "{signed}");
 }
 
@@ -220,8 +213,6 @@ fn should_refuse_a_selection_of_more_post_quantum_inputs_than_a_transition_holds
         "{message}"
     );
 
-    // Sixteen P2PKH inputs, the input cap, are nowhere near the limit, alone or beside
-    // post-quantum ones.
     let legacy: Vec<PlatformAddress> = (1..=16).map(p2pkh).collect();
     let (inputs, outputs, fee_strategy) = transfer_of(legacy.iter().copied(), 16);
     enforce_max_transfer_size(
@@ -330,7 +321,6 @@ fn should_offer_an_address_the_book_holds_as_empty() {
     };
     book.apply_proven(&records[0].hash, funds(700));
     book.apply_proven(&records[1].hash, funds(0));
-    // records[2] has no proven state.
     let other_account = P2pqkhAddressBranch::new(1, DEFAULT_P2PQKH_KEY_TYPE).slot(0);
     book.insert_derived(other_account, [0x77; 32]).unwrap();
 
@@ -385,8 +375,6 @@ fn should_offer_only_what_the_signer_can_sign_for() {
     let seed_signer = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &book);
     let candidates_of = |signer: &dyn Fn() -> (BTreeSet<PlatformAddress>, BTreeMap<_, _>)| signer();
 
-    // A signer that signs for no `P2pqkh` address: every `P2pkh` address, unasked (this
-    // one would say no to each), and nothing else.
     let none = auto_select_tests::NullSigner;
     let (candidates, key_types) = candidates_of(&|| {
         auto_select_candidate_addresses(legacy.clone(), post_quantum.clone(), &none)
@@ -394,8 +382,6 @@ fn should_offer_only_what_the_signer_can_sign_for() {
     assert_eq!(candidates, legacy);
     assert!(key_types.is_empty());
 
-    // The seed signer by itself holds no `P2pkh` key: only the `P2pqkh` addresses, so a
-    // larger `P2pkh` balance is never chosen for it to fail on.
     let (candidates, key_types) = candidates_of(&|| {
         auto_select_candidate_addresses(legacy.clone(), post_quantum.clone(), &seed_signer)
     });
@@ -405,8 +391,6 @@ fn should_offer_only_what_the_signer_can_sign_for() {
     );
     assert_eq!(key_types.len(), 3);
 
-    // In front of a signer that holds one of the two `P2pkh` keys: that one and the
-    // `P2pqkh` addresses.
     let other = LegacySigner {
         holds: vec![p2pkh(2)],
     };
@@ -420,7 +404,6 @@ fn should_offer_only_what_the_signer_can_sign_for() {
     assert_eq!(candidates.len(), 4);
     assert!(candidates.contains(&p2pkh(2)) && !candidates.contains(&p2pkh(1)));
 
-    // A seed signer built before the last address was derived is not offered that one.
     let earlier = P2pqkhSeedSigner::new(&seed(), Network::Testnet, &self::book(2));
     let (_, key_types) = candidates_of(&|| {
         auto_select_candidate_addresses(BTreeSet::new(), post_quantum.clone(), &earlier)
@@ -466,8 +449,6 @@ fn should_select_a_smaller_input_when_the_largest_ones_do_not_fit() {
     )
     .unwrap();
 
-    // Without the `P2pkh` address nothing smaller covers the amount: the refusal is the
-    // one for the selection the wallet would have made, and says why.
     candidates.pop();
     let error = select_auto_inputs_within_limits(
         candidates,
@@ -499,7 +480,6 @@ fn should_leave_out_the_larger_kind_of_input_when_the_other_kind_fits() {
     let mut key_types = ml_dsa_65(&ml_dsa);
     key_types.insert(slh_dsa, KeyType::SLH_DSA_SHA2_128S);
 
-    // What the selector prefers does not fit.
     let preferred = select_inputs_reduce_output(
         candidates.clone(),
         &outputs,
@@ -724,8 +704,6 @@ impl Signer<PlatformAddress> for SignsP2pqkhOnly {
     }
 }
 
-/// A wallet's platform address handle on `sdk`, holding the `P2pqkh` addresses its
-/// wallet derived at registration, and those addresses.
 pub(in crate::wallet::platform_addresses) async fn wallet_on(
     sdk: impl FnOnce(&[PlatformAddress]) -> dash_sdk::Sdk,
 ) -> (PlatformAddressWallet, Vec<PlatformAddress>) {

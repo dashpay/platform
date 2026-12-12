@@ -1,9 +1,4 @@
 //! Per-wallet portion of [`ClientStartState`](crate::changeset::ClientStartState).
-//!
-//! Everything a single wallet contributes to the startup snapshot: the
-//! key-wallet [`Wallet`] + [`ManagedWalletInfo`] pair, a lean
-//! identity-manager snapshot, and still-unused asset locks bucketed by
-//! account index.
 
 use std::collections::BTreeMap;
 
@@ -70,8 +65,7 @@ pub struct ClientWalletStartState {
     /// [`DashPayBackfillRecord`].
     pub dashpay_backfill: DashPayBackfillRecord,
     /// Funding accounts whose restored pool could not reach a persisted row:
-    /// no key at or below the index may fund an asset lock. See
-    /// [`AddressPoolRestoreStats::funding_issuance_floors`](crate::manager::AddressPoolRestoreStats::funding_issuance_floors).
+    /// no key at or below the index may fund an asset lock.
     ///
     /// A persister that restores pools with
     /// [`restore_account_address_pools`](crate::manager::restore_account_address_pools)

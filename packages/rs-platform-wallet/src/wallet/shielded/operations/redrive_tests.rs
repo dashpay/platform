@@ -79,11 +79,6 @@ impl OrchardProver for UnreachableIdentityProver {
     }
 }
 
-/// Run a self-shield from an identity (`shield_from_identity_to` with no
-/// recipient) on a mock SDK at `platform_version`. When `proved_balance` is
-/// set the mock answers the identity's balance with it, while the managed
-/// identity (the caller's possibly stale copy) claims a huge balance.
-/// Returns the result and the store, to inspect what was armed or recorded.
 async fn identity_shield_on_mock(
     platform_version: &'static PlatformVersion,
     proved_balance: Option<u64>,
@@ -100,7 +95,6 @@ async fn identity_shield_on_mock(
     identity_shield_on_sdk(sdk, proved_balance, amount).await
 }
 
-/// [`identity_shield_on_mock`] on a mock SDK the caller built.
 async fn identity_shield_on_sdk(
     mut sdk: dash_sdk::Sdk,
     proved_balance: Option<u64>,
@@ -170,8 +164,6 @@ async fn should_refuse_an_identity_shield_whose_proved_balance_is_one_credit_sho
         identity_shield_on_mock(PlatformVersion::latest(), Some(amount + fee - 1), amount).await;
 
     let error = result.unwrap_err();
-    // Refused before anything was signed: `NotSent`, unlike the same
-    // verdict from Platform after a broadcast.
     assert_eq!(
         error.payment_delivery(),
         crate::error::PaymentDelivery::NotSent
@@ -198,7 +190,6 @@ async fn should_pass_the_identity_balance_check_when_it_covers_the_amount_and_fe
     let (result, store, id) =
         identity_shield_on_mock(PlatformVersion::latest(), Some(amount + fee), amount).await;
 
-    // The unconfigured mock refuses the nonce fetch that follows the check.
     match result {
         Err(PlatformWalletError::ShieldedBuildError(reason)) => {
             assert!(reason.contains("fetch identity nonce"), "{reason}")
@@ -212,7 +203,6 @@ async fn should_pass_the_identity_balance_check_when_it_covers_the_amount_and_fe
 async fn should_refuse_an_identity_shield_below_its_activation_version() {
     let below = PlatformVersion::get(SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION - 1).unwrap();
 
-    // No balance expectation: the refusal comes before any network read.
     let (result, store, id) = identity_shield_on_mock(below, None, 1_000_000).await;
 
     match result {
@@ -229,9 +219,6 @@ async fn should_refuse_an_identity_shield_below_its_activation_version() {
     assert_nothing_armed_or_recorded(&store, id).await;
 }
 
-/// Answer the proved epoch queries `refresh_protocol_version` sends. The mock
-/// signs its answers with the latest protocol version, as a network that has
-/// activated it would.
 async fn expect_epoch_refresh(sdk: &mut dash_sdk::Sdk) {
     use dash_sdk::platform::types::epoch::EpochQuery;
     use dash_sdk::platform::LimitQuery;
@@ -283,8 +270,6 @@ async fn should_let_an_unpinned_sdk_seeded_below_activation_learn_the_network_s_
 
     let (result, store, id) = identity_shield_on_sdk(sdk, Some(amount + fee), amount).await;
 
-    // Past the activation check and the balance check, the unconfigured mock
-    // refuses the nonce fetch.
     match result {
         Err(PlatformWalletError::ShieldedBuildError(reason)) => {
             assert!(reason.contains("fetch identity nonce"), "{reason}")
@@ -301,7 +286,6 @@ async fn should_refuse_an_identity_shield_when_the_identity_has_no_balance_on_pl
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
-    // The proved answer is "no balance": `IdentityBalance::fetch` returns `Ok(None)`.
     sdk.mock()
         .expect_fetch::<IdentityBalance, Identifier>(identity_id, None)
         .await
@@ -320,11 +304,9 @@ async fn should_refuse_an_identity_shield_when_the_identity_has_no_balance_on_pl
 
 #[tokio::test]
 async fn should_keep_the_sdk_error_when_the_identity_balance_read_fails() {
-    // No balance expectation: the mock fails the read, past the activation check.
     let (result, store, id) =
         identity_shield_on_mock(PlatformVersion::latest(), None, 1_000_000).await;
 
-    // The mock's own refusal of the unanswered read, kept as the cause.
     match result {
         Err(PlatformWalletError::Sdk(error)) => assert!(
             error.to_string().contains("mock expectation not found"),
@@ -339,8 +321,6 @@ async fn should_keep_the_sdk_error_when_the_identity_balance_read_fails() {
 async fn should_report_a_pending_identity_debit_before_the_activation_check() {
     use dpp::identity::v0::IdentityV0;
 
-    // A pinned SDK below the activation refuses without asking the network, standing
-    // in for a probe that cannot run while offline after a restart.
     let below = PlatformVersion::get(SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION - 1).unwrap();
     let sdk = Arc::new(
         dash_sdk::SdkBuilder::new_mock()
@@ -504,7 +484,6 @@ async fn should_release_only_explicitly_abandoned_guard_and_never_redrive_it() {
     store.arm_redrive(id, archived.clone()).unwrap();
     assert!(!has_unresolved_identity_shield(&store, wallet_id, identity_id).unwrap());
     let store = Arc::new(RwLock::new(store));
-    // No mock nonce responses: accidentally retrying would reach an unconfigured SDK.
     redrive_pending_identity_shields(
         &Arc::new(dash_sdk::Sdk::new_mock()),
         &store,
@@ -543,8 +522,6 @@ async fn should_keep_delayed_identity_debit_guard_when_nonce_is_unused_then_fina
             fixtures::redrive(activity_id, [1; 32], vec![], signed_bytes.clone()),
         )
         .unwrap();
-    // A relay returned rejection while retaining the signed debit. Its
-    // accompanying genuine nonce snapshot is still six. Seven can land later.
     assert!(!reconcile_identity_shield_nonce(&mut store, id, activity_id, Some(6), 7).unwrap());
     assert!(validate_identity_nonce_update(6, 7, identity_id.into()).is_valid());
     assert!(has_unresolved_identity_shield(&store, wallet_id, identity_id).unwrap());
@@ -633,8 +610,6 @@ fn nullifier_already_spent_is_a_success_signal() {
         cause: Some(cause),
     });
     assert!(is_nullifier_already_spent(&err));
-    // ...and it still counts as a consensus-rejection shape, so arm
-    // ordering matters: the already-spent check must run first.
     assert!(carries_consensus_rejection(&err));
 
     let other =
@@ -906,10 +881,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
         },
         |_| async { panic!("never broadcast") },
     ));
-    // The submission waits for the store before its anchor step.
     assert!(submitted.as_mut().poll(&mut cx).is_pending());
-    // Freed, the lock goes to the submission first; this request queues
-    // behind it, so the submission's next one, the save, waits for it.
     drop(held);
     let mut ours = Box::pin(store.write());
     assert!(ours.as_mut().poll(&mut cx).is_pending());
@@ -917,7 +889,6 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
     let Poll::Ready(held) = ours.as_mut().poll(&mut cx) else {
         panic!("the store is ours once the submission's anchor step is done");
     };
-    // Dropped while the save waits.
     drop(submitted);
     assert!(!started.is_marked());
     drop(held);
@@ -957,7 +928,6 @@ async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
             reserve_notes_covering(&sdk, &store, id, 1, 2, ShieldedFeeKind::Base)
                 .await
                 .unwrap();
-        // Dropped while the store is busy: its cleanup waits on a task.
         let mut held = store.write().await;
         drop(stale);
         if wallet_replaced {
@@ -977,7 +947,6 @@ async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
         )
         .unwrap();
         drop(held);
-        // The stale cleanup gets the store now.
         for _ in 0..10 {
             tokio::task::yield_now().await;
             tokio::time::sleep(std::time::Duration::from_millis(5)).await;
@@ -1005,8 +974,6 @@ async fn should_not_release_a_newer_attempt_s_notes_from_a_stale_cleanup() {
     }
 }
 
-/// A pending activity entry keyed `id`, as a spend records before it
-/// broadcasts.
 fn pending_entry(id: [u8; 32]) -> ShieldedActivityEntry {
     ShieldedActivityEntry {
         fee: Some(0),
@@ -1229,8 +1196,6 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
     let keys = fixtures::orchard_keys(&[0x42; 64], 0);
     let started = PaymentStarted::default();
 
-    // The spend waits for the store behind this task; this task's next acquisition waits
-    // behind the spend, so the lock passes to it right after the spend's reservation.
     let held = store.write().await;
     let mut spend = Box::pin(private_document_create_from_pool_with_metadata(
         &sdk,
@@ -1250,7 +1215,6 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
     let mut again = Box::pin(store.write());
     assert!(poll!(&mut again).is_pending());
     drop(held);
-    // Reserved, refused by the anchor fetch, and waiting to roll back behind `again`.
     assert!(poll!(&mut spend).is_pending());
     let Poll::Ready(contended) = poll!(&mut again) else {
         panic!("the lock passes on after the reservation");
@@ -1597,8 +1561,6 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
     assert_eq!(attempts(&store).await, 0);
     assert_eq!(pinned_below.mock().request_count(&request).await, 0);
 
-    // A compatible SDK claims an attempt and sends the saved bytes; the mock has
-    // no broadcast answer, so the send is inconclusive and counted.
     let mut compatible = dash_sdk::Sdk::new_mock();
     let compatible_handle = Arc::new(compatible.clone());
     redrive_pending_spends(
@@ -1663,14 +1625,10 @@ async fn should_skip_pruned_exhausted_and_undecodable_redrives_keeping_each() {
     };
     {
         let mut guard = store.write().await;
-        // Pruned anchor (10 not in recorded set) → untouched.
         guard.arm_redrive(id, rec(1, 10, 0)).unwrap();
-        // Recorded anchor but attempts exhausted → untouched.
         guard
             .arm_redrive(id, rec(2, 11, MAX_REDRIVE_ATTEMPTS))
             .unwrap();
-        // Recorded anchor, budget left, garbage bytes → kept, with no
-        // broadcast.
         guard.arm_redrive(id, rec(3, 12, 0)).unwrap();
     }
     let recorded: std::collections::HashSet<[u8; 32]> =
@@ -1750,14 +1708,9 @@ async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
     assert_eq!(left[0].attempts, 1);
 }
 
-// ── Note-consuming spends: saved before the first dispatch ─────────
-
-/// The anchor the tests' spends are built on, and the proved height of
-/// the anchor set it was read from.
 const SPEND_ANCHOR: [u8; 32] = [0x6E; 32];
 const SPEND_ANCHOR_HEIGHT: u64 = 5;
 
-/// The identity the tests' identity create derives.
 const CREATED_IDENTITY: [u8; 32] = [0x33; 32];
 
 fn spend_action() -> SerializedAction {
@@ -1771,7 +1724,6 @@ fn spend_action() -> SerializedAction {
     }
 }
 
-/// The note the tests' spends consume.
 fn spend_note() -> ShieldedNote {
     fixtures::note([1; 32], [0x5C; 32], 1_000_000_000_000, vec![])
 }
@@ -1780,16 +1732,11 @@ fn spend_note() -> ShieldedNote {
 /// waits for them.
 #[derive(Clone, Copy, Debug)]
 enum SpendPath {
-    /// Transfer, unshield, withdrawal and identity top-up
-    /// ([`broadcast_shielded_spend_with_redrive`]): here a
-    /// transfer.
     Shared,
-    /// Identity create ([`broadcast_identity_create_with_redrive`]).
     IdentityCreate,
 }
 
 impl SpendPath {
-    /// A signed transition of the path, as it saves and broadcasts one.
     fn transition(self) -> StateTransition {
         match self {
             Self::Shared => ShieldedTransferTransitionV0 {
@@ -1814,8 +1761,6 @@ impl SpendPath {
         }
     }
 
-    /// Save, broadcast and wait for the path's transition on `sdk`, as
-    /// its production flow does once the transition is built.
     async fn broadcast(
         self,
         sdk: &Arc<dash_sdk::Sdk>,
@@ -1870,8 +1815,6 @@ impl SpendPath {
         }
     }
 
-    /// Settle the path's failed spend, as its production flow does, and
-    /// return the error it reports.
     async fn settle(
         self,
         spend: ReservedSpend,
@@ -1916,8 +1859,6 @@ impl SpendPath {
         }
     }
 
-    /// Whether `error` is the path's report of a spend whose outcome is
-    /// not known.
     fn reads_unconfirmed(self, error: &PlatformWalletError) -> bool {
         match self {
             Self::Shared => matches!(
@@ -1965,7 +1906,6 @@ impl ReservedSpend {
     }
 }
 
-/// Make the store at `path` refuse to save a spend's record.
 fn refuse_record_saves(path: &std::path::Path) {
     rusqlite::Connection::open(path)
         .unwrap()
@@ -1976,16 +1916,12 @@ fn refuse_record_saves(path: &std::path::Path) {
         .unwrap();
 }
 
-/// The store at `path` as a restart opens it, the wallet's note loaded
-/// into it again.
 fn restarted_store(path: &std::path::Path, id: SubwalletId) -> FileBackedShieldedStore {
     let mut store = fixtures::open_store(path);
     store.save_note(id, &spend_note()).unwrap();
     store
 }
 
-/// How many notes of `id` a spend can select, and the status of the
-/// activity row `activity_id`.
 async fn spendable_and_status(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     id: SubwalletId,
@@ -2036,17 +1972,14 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
         None,
         || Ok(()),
         || {
-            // Nothing is dispatched before the record is on the file.
             let durable = FileBackedShieldedStore::open_file_view(&path, 100).unwrap();
             let saved = durable.pending_redrives(id).unwrap();
             assert_eq!(saved.len(), 1);
             assert_eq!(saved[0].st_bytes, signed);
-            // Dispatched; its result never comes.
             std::future::pending::<Result<(), SpendFailure>>()
         },
     ));
     assert!(spend.as_mut().poll(&mut cx).is_pending());
-    // The process exits here: the spend never returns, nothing settles it.
     drop(spend);
     drop(reservation);
     assert!(store.read().await.get_unspent_notes(id).unwrap().is_empty());
@@ -2081,7 +2014,6 @@ async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result
         1
     );
 
-    // The next scan sees the spend's nullifier on chain.
     assert!(restarted
         .write()
         .await
@@ -2138,8 +2070,6 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
                 Err(match outcome {
                     "never delivered" => never_delivered(),
                     "never delivered, re-broadcast claimed" => {
-                        // A redrive pass re-broadcast the saved record
-                        // while the spend's own broadcast ran.
                         store
                             .write()
                             .await
@@ -2392,9 +2322,6 @@ async fn should_not_dispatch_a_spend_whose_record_cannot_be_saved() {
     }
 }
 
-// ── Shields from Platform addresses ────────────────────────────────
-
-/// A signed shield from a Platform address (type 15).
 fn shield_transition() -> StateTransition {
     ShieldTransitionV0 {
         inputs: BTreeMap::from([(SHIELD_INPUT, (SHIELD_NONCE, 2_000_000))]),
@@ -2410,8 +2337,6 @@ fn shield_transition() -> StateTransition {
     .into()
 }
 
-/// A node's refusal of a dispatch, as an offline or overloaded endpoint
-/// answers one.
 fn unavailable() -> dash_sdk::Error {
     use dash_sdk::dapi_client::transport::TransportError;
     use dash_sdk::dapi_client::DapiClientError;
@@ -2422,8 +2347,6 @@ fn unavailable() -> dash_sdk::Error {
     )))
 }
 
-/// A stale-nonce verdict on the shield's input, as a broadcast or as the
-/// result wait returns one.
 fn nonce_verdict(on_the_wait: bool) -> dash_sdk::Error {
     use dpp::consensus::state::address_funds::AddressInvalidNonceError;
 
@@ -2445,17 +2368,13 @@ fn wait_timeout() -> dash_sdk::Error {
     dash_sdk::Error::TimeoutReached(std::time::Duration::from_secs(80), "waiting".to_string())
 }
 
-/// The input address of [`shield_transition`] and the nonce it signed.
 const SHIELD_INPUT: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
 const SHIELD_NONCE: AddressNonce = 1;
 
-/// What [`shield_transition`] signed: its input addresses and nonces.
 fn shield_inputs() -> BTreeMap<PlatformAddress, (AddressNonce, Credits)> {
     shield_transition().inputs().unwrap().clone()
 }
 
-/// A verified result reading the shield's input address at `nonce`, or
-/// with no state when `None`.
 fn input_snapshot(nonce: Option<AddressNonce>) -> StateTransitionProofResult {
     StateTransitionProofResult::VerifiedAddressInfos(BTreeMap::from([(
         SHIELD_INPUT,
@@ -2463,8 +2382,6 @@ fn input_snapshot(nonce: Option<AddressNonce>) -> StateTransitionProofResult {
     )]))
 }
 
-/// An in-memory store holding the pending activity row `activity_id` of a
-/// shield of `id`, and the row's entry.
 async fn recorded_shield(
     id: SubwalletId,
     activity_id: [u8; 32],
@@ -2684,7 +2601,6 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
         );
     }
 
-    // A transition that names no input shows nothing spent.
     let (store, entry) = recorded_shield(id, activity_id).await;
     let settled = settle_shield(
         &store,
@@ -2759,9 +2675,6 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
     );
 }
 
-// ── Identity create: inputs consumed without the identity ──────────
-
-/// The identity a mock read returns for the tests' identity create.
 fn created_identity() -> Identity {
     Identity::new_with_id_and_keys(
         Identifier::from(CREATED_IDENTITY),
@@ -2771,7 +2684,6 @@ fn created_identity() -> Identity {
     .unwrap()
 }
 
-/// An outcome read the SDK could not prove.
 fn unproved() -> dash_sdk::Error {
     dash_sdk::Error::Generic("no proof".to_string())
 }
@@ -2838,15 +2750,10 @@ fn should_judge_an_identity_create_consumed_only_when_its_notes_are_spent_and_it
     );
 }
 
-/// The nullifier of the explicit dummy spend that pads the tests'
-/// identity create to the two actions a bundle carries at least.
 const DUMMY_NULLIFIER: [u8; 32] = [0xD0; 32];
 
-/// The node the tests' identity creates are delivered to.
 const ENDPOINT: &str = "http://127.0.0.1:3010";
 
-/// An identity create spending exactly `notes`: one action per note,
-/// carrying its nullifier, padded with one dummy spend to two actions.
 fn identity_create_spending(notes: &[ShieldedNote]) -> StateTransition {
     let mut actions: Vec<SerializedAction> = notes
         .iter()
@@ -2874,7 +2781,6 @@ fn identity_create_spending(notes: &[ShieldedNote]) -> StateTransition {
     .into()
 }
 
-/// The nullifiers `transition`'s actions carry, as its outcome read names them.
 fn transition_nullifiers(transition: &StateTransition) -> Vec<[u8; 32]> {
     shielded_actions(transition)
         .iter()
@@ -2882,11 +2788,6 @@ fn transition_nullifiers(transition: &StateTransition) -> Vec<[u8; 32]> {
         .collect()
 }
 
-/// A mock SDK whose node `ENDPOINT` is in its address list, and whose
-/// proven reads show `transition`'s anchor recorded, each of its
-/// nullifiers spent where `spent` says so, and its identity absent, or
-/// `created`. Every answer of
-/// a mock SDK is at height 0.
 async fn sdk_reading(
     transition: &StateTransition,
     spent: impl Fn(&[u8; 32]) -> bool,
@@ -2901,7 +2802,6 @@ async fn sdk_reading(
         .with_version(PlatformVersion::latest())
         .build()
         .unwrap();
-    // The clone shares the SDK's list (`AddressList` holds it behind an `Arc`).
     let mut addresses = sdk.address_list().clone();
     addresses.add(ENDPOINT.parse().unwrap());
     sdk.mock()
@@ -3008,7 +2908,6 @@ async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() 
     let path = dir.path().join("tree.sqlite");
     let mut spend = ReservedSpend::at(&path, id, activity_id).await;
     let transition = identity_create_spending(&spend.notes);
-    // Saved and possibly delivered: the mock answers nothing.
     broadcast_identity_create_with_redrive(
         &Arc::new(dash_sdk::Sdk::new_mock()),
         &spend.store,
@@ -3089,9 +2988,6 @@ async fn should_probe_an_identity_create_by_its_proven_nullifiers_and_identity()
     );
 }
 
-// ── A saved spend is re-broadcast only while its captured context holds ──
-
-/// A mock SDK pinned to v13, and a handle to it.
 fn pinned_v13_sdk() -> (dash_sdk::Sdk, Arc<dash_sdk::Sdk>) {
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::get(13).unwrap())
@@ -3101,8 +2997,6 @@ fn pinned_v13_sdk() -> (dash_sdk::Sdk, Arc<dash_sdk::Sdk>) {
     (sdk, handle)
 }
 
-/// The context of a one-note transfer priced and built at `version`, whose fee is the
-/// fee at `version` plus `fee_drift`.
 fn transfer_context(version: u32, network: Option<u32>, fee_drift: u64) -> SpendContext {
     SpendContext {
         operation_version: version,
@@ -3138,8 +3032,6 @@ fn saved_transfer(
 async fn should_not_rebroadcast_a_saved_spend_whose_captured_context_no_longer_holds() {
     use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 
-    // The case, the saved context, the network version the SDK verified, the attempts
-    // already claimed, and whether recovery re-broadcasts.
     #[allow(clippy::type_complexity)]
     let cases: [(&str, Option<SpendContext>, Option<u32>, u32, bool); 7] = [
         ("holds", Some(transfer_context(13, None, 0)), None, 0, true),
@@ -3219,7 +3111,6 @@ async fn should_not_rebroadcast_a_saved_spend_whose_context_moved_while_the_clai
     store.write().await.arm_redrive(id, record).unwrap();
     let recorded = [SPEND_ANCHOR].into_iter().collect();
 
-    // A reader lets the pass load its records, and holds its claim (a write) back.
     let reader = store.read().await;
     let cancel = CancellationToken::new();
     let mut recovery = Box::pin(redrive_pending_spends(
@@ -3227,7 +3118,6 @@ async fn should_not_rebroadcast_a_saved_spend_whose_context_moved_while_the_clai
     ));
     let mut cx = Context::from_waker(Waker::noop());
     assert!(recovery.as_mut().poll(&mut cx).is_pending());
-    // Another task verifies a newer protocol version meanwhile.
     handle
         .mock_verified_protocol_version(PlatformVersion::latest().protocol_version)
         .unwrap();
@@ -3281,8 +3171,6 @@ async fn should_not_send_another_recovery_attempt_when_the_version_is_learned_du
     store.write().await.arm_redrive(id, record).unwrap();
     let recorded = [SPEND_ANCHOR].into_iter().collect();
 
-    // The mock transport logs each execution after counting it and before it answers:
-    // the first one is where the SDK learns the newer version.
     let learner = Arc::clone(&handle);
     let learned = std::sync::atomic::AtomicBool::new(false);
     let _recording = RecordingGuard::install(RecordedEvents::with_hook(move |message| {
@@ -3382,7 +3270,6 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
         &transition,
         "transfer",
         Some(context),
-        // The network moved after the record was saved.
         || Err(moved),
         || async {
             Err::<(), SpendFailure>(
@@ -3394,10 +3281,6 @@ async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_reco
         panic!("the spend is refused when its record is saved");
     };
     assert!(failure.never_delivered);
-    // The process exits before the failure settles: nothing runs, not even the
-    // reservation's release of the notes and their record. Handed over, the
-    // guard drops without releasing them, and with it goes the last handle
-    // on the store, whose file the restart opens.
     drop(spend);
     reservation.hand_over();
     drop(reservation);

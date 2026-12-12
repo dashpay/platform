@@ -102,9 +102,6 @@ fn info(addr: PlatformAddress) -> AddressInfo {
     }
 }
 
-/// Ownership oracle standing in for
-/// `ManagedPlatformAccount::contains_platform_address`: the byte
-/// tags in `owned` are the addresses the sender's account holds.
 fn owned(tags: &[u8]) -> impl Fn(&PlatformAddress) -> bool + '_ {
     move |addr: &PlatformAddress| {
         tags.iter()
@@ -208,10 +205,6 @@ fn external_rejects_when_nothing_is_owned() {
 
 #[test]
 fn rejects_p2sh_recipient_in_both_modes() {
-    // P2SH explicit output, owned remainder. Rejected even in the
-    // external mode, where ownership would otherwise not matter —
-    // the address-type restriction is orthogonal to ownership and
-    // relaxing it is a separate follow-up.
     let mut addresses = BTreeMap::new();
     addresses.insert(PlatformAddress::P2sh([0xBB; 20]), Some(500));
     addresses.insert(p2pkh(0xAA), None);
@@ -262,7 +255,6 @@ fn holds_a_p2pqkh_recipient_to_the_ownership_rules() {
         );
     }
 
-    // An explicit P2PQKH output of someone else, with our remainder of either kind.
     for remainder in [p2pqkh(0xAA), p2pkh(0xAA)] {
         let mut addresses = BTreeMap::new();
         addresses.insert(p2pqkh(0xBB), Some(500));
@@ -349,8 +341,6 @@ fn remainder_fee_strategy_targets_the_remainder_output() {
     let bob = p2pkh(0xBB);
     let carol = p2pkh(0xCC);
 
-    // Case 1: the remainder sorts FIRST. Caller-supplied insertion
-    // order deliberately lists it LAST.
     let mut addresses = BTreeMap::new();
     addresses.insert(bob, Some(500));
     addresses.insert(carol, Some(700));
@@ -362,10 +352,6 @@ fn remainder_fee_strategy_targets_the_remainder_output() {
     let strategy = remainder_fee_strategy(&addresses).unwrap();
     assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(0)]);
 
-    // Case 2: the remainder sorts LAST while the caller listed it
-    // FIRST — the arrangement a naive array-position index gets
-    // wrong (it would answer 0 and charge the fee to Alice's payee
-    // output).
     let mut addresses = BTreeMap::new();
     addresses.insert(carol, None);
     addresses.insert(alice, Some(500));
@@ -374,8 +360,6 @@ fn remainder_fee_strategy_targets_the_remainder_output() {
     let strategy = remainder_fee_strategy(&addresses).unwrap();
     assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(2)]);
 
-    // Resolve the emitted index the way consensus does and confirm
-    // it lands on the `None` bucket, not on a payee.
     let keys: Vec<PlatformAddress> = addresses.keys().copied().collect();
     let AddressFundsFeeStrategyStep::ReduceOutput(index) = strategy[0] else {
         panic!("expected a ReduceOutput step");
@@ -563,7 +547,6 @@ fn address_funding_floor_does_not_block_existing_asset_lock_resume() {
 async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
-    // A P2PKH recipient is creditable on a network shown below protocol version 16.
     wallet.sdk().mock_verified_protocol_version(15).unwrap();
     let address = wallet
         .platform()
@@ -614,7 +597,6 @@ async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
 async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
-    // A P2PKH recipient is creditable on a network shown below protocol version 16.
     wallet.sdk().mock_verified_protocol_version(15).unwrap();
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
     let address = wallet
@@ -700,17 +682,12 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_exte
     assert!(!info.tracked_asset_locks.contains_key(&seen[0]));
 }
 
-/// Funds the wallet's own first platform-payment address, a P2PKH one, from a fresh lock
-/// of the wallet's balance, on `sdk`. Returns the call's error, the recipient, the
-/// outpoints the lock builder reported, and whether any asset lock is tracked afterwards.
 async fn fund_own_p2pkh_address_on(
     sdk: dash_sdk::Sdk,
 ) -> (PlatformWalletError, PlatformAddress, Vec<OutPoint>, bool) {
     fund_own_address_on(sdk, false).await
 }
 
-/// As [`fund_own_p2pkh_address_on`], for the wallet's own first `P2pqkh` address, one of
-/// those derived when the wallet was registered.
 async fn fund_own_p2pqkh_address_on(
     sdk: dash_sdk::Sdk,
 ) -> (PlatformWalletError, PlatformAddress, Vec<OutPoint>, bool) {
@@ -721,7 +698,6 @@ async fn fund_own_address_on(
     sdk: dash_sdk::Sdk,
     post_quantum: bool,
 ) -> (PlatformWalletError, PlatformAddress, Vec<OutPoint>, bool) {
-    // A wallet holds `P2pqkh` addresses only on a backend that stores them.
     let (manager, wallet_id) =
         test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -744,7 +720,6 @@ async fn fund_own_address_on(
     };
     assert_eq!(address.is_p2pqkh(), post_quantum, "{address}");
     assert_eq!(address.is_p2pkh(), !post_quantum, "{address}");
-    // The floor of the newest version the SDK may build at, which covers the older ones.
     let amount_duffs = minimum_address_funding_asset_lock_duffs(1, PlatformVersion::latest())
         .max(minimum_address_funding_asset_lock_duffs(1, sdk.version()));
     let platform = platform_address_wallet_in(
@@ -752,8 +727,6 @@ async fn fund_own_address_on(
         Arc::clone(wallet.wallet_manager()),
         wallet_id,
     );
-    // The handle on `sdk` is a new one: it is handed the addresses the registered
-    // wallet holds.
     let held = wallet.platform().p2pqkh_book().clone();
     platform.hold_p2pqkh_addresses(&held);
     let mut addresses = BTreeMap::new();
@@ -877,7 +850,6 @@ async fn should_refuse_a_p2pqkh_recipient_before_building_an_asset_lock_on_a_net
 
 #[tokio::test]
 async fn should_refuse_a_p2pqkh_remainder_on_a_backend_that_does_not_store_such_addresses() {
-    // The address the same seed derives, taken from a wallet on a backend that stores it.
     let derived = {
         let (manager, wallet_id) =
             test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
@@ -934,8 +906,6 @@ async fn should_refuse_a_p2pqkh_remainder_on_a_backend_that_does_not_store_such_
         .is_empty());
 }
 
-/// One lock was built, was never sent and is untracked again, and no consensus rule
-/// refused the request.
 fn assert_built_and_not_refused_by_a_rule(
     error: &PlatformWalletError,
     seen: &[OutPoint],
@@ -970,8 +940,6 @@ async fn should_refuse_a_p2pkh_recipient_before_building_an_asset_lock_when_the_
     );
 }
 
-/// `error` is the consensus refusal of `address` the SDK's structure check gives, and it
-/// came before any lock was built, tracked or sent.
 fn assert_refused_as_deprecated_before_any_lock(
     error: &PlatformWalletError,
     address: &PlatformAddress,
@@ -1001,8 +969,6 @@ struct TrackedLockFixture {
     out_point: OutPoint,
 }
 
-/// Tracks a lock of `funding_type` at `status` (holding a ChainLock proof unless it is
-/// still `Built`) in a fresh wallet whose platform-address wallet runs on `sdk`.
 async fn tracked_lock_fixture_on(
     sdk: dash_sdk::Sdk,
     funding_type: AssetLockFundingType,
@@ -1044,7 +1010,6 @@ async fn tracked_lock_fixture_on(
                 amount: 1_000_000,
                 status,
                 proof,
-                // Recorded for a shielded funding this wallet built itself.
                 shielded_recipient: (funding_type
                     == AssetLockFundingType::AssetLockShieldedAddressTopUp)
                     .then_some([9; SHIELDED_RECIPIENT_SIZE]),
@@ -1064,8 +1029,6 @@ async fn tracked_lock_fixture_on(
     }
 }
 
-/// [`tracked_lock_fixture_on`] an SDK and a network that both still credit a P2PKH
-/// address, so the recipient check passes and the lock's role decides.
 async fn tracked_lock_fixture(
     funding_type: AssetLockFundingType,
     status: AssetLockStatus,
@@ -1074,8 +1037,6 @@ async fn tracked_lock_fixture(
 }
 
 impl TrackedLockFixture {
-    // Both calls are boxed: the funding future is large, and a test holding several
-    // would overflow a default test thread's stack.
     async fn generic_resume(&self) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
         Box::pin(self.platform.fund_from_asset_lock(
             AssetLockFunding::FromExistingAssetLock {
@@ -1113,10 +1074,6 @@ impl TrackedLockFixture {
     }
 }
 
-/// Whether the call passed authorization and reached the resume: the
-/// fixture's lock transaction has no payload, so the resume's credit
-/// output derivation (`rederive_credit_output_path`) refuses it as an
-/// `AssetLockTransaction`. A resumed lock's failure is never `NotSent`.
 fn reached_resume(result: Result<PlatformAddressChangeSet, PlatformWalletError>) -> bool {
     let Err(error) = result else {
         return false;
@@ -1397,8 +1354,6 @@ async fn should_not_broadcast_a_built_shielded_lock_for_a_recipient_the_network_
     assert_eq!(fixture.tracked_status().await, Some(AssetLockStatus::Built));
 }
 
-/// `error` is the consensus refusal of the fixture's recipient, classed as a resume's
-/// refusal is: never `NotSent`.
 async fn assert_refused_as_deprecated_on_a_resume(
     error: &PlatformWalletError,
     fixture: &TrackedLockFixture,
@@ -1434,10 +1389,6 @@ fn rejects_empty_address_infos_for_non_empty_recipients() {
 
 #[test]
 fn rejects_recipient_with_none_address_info() {
-    // The proof contract violation we actually hit in practice:
-    // proof carries the recipient key but with a `None` value.
-    // Pre-fix, this slipped past the inline `is_empty()` guard
-    // and the asset lock got consumed regardless.
     let mut addresses = BTreeMap::new();
     addresses.insert(p2pkh(1), None);
     let mut address_infos: AddressInfos = AddressInfos::new();
@@ -1452,10 +1403,6 @@ fn rejects_recipient_with_none_address_info() {
 
 #[test]
 fn rejects_recipient_absent_from_address_infos() {
-    // Multi-recipient case: proof present for one address but
-    // missing the other entirely. Without the per-recipient
-    // check, this would also silently consume the lock with
-    // partial crediting.
     let mut addresses = BTreeMap::new();
     addresses.insert(p2pkh(1), Some(500));
     addresses.insert(p2pkh(2), None);

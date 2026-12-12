@@ -11,7 +11,6 @@ use std::cell::Cell;
 use std::convert::Infallible;
 use tokio::runtime::Runtime;
 
-/// A `master_key` callback that supplies `master` and counts its calls.
 fn supply<'a>(
     master: &'a ExtendedPrivKey,
     calls: &'a Cell<u32>,
@@ -55,8 +54,6 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
         ExtendedPubKey::from_priv(&master.derive_priv(&bip44).unwrap())
     );
 
-    // Key reveal stays pool-only: a tracked address resolves, one past
-    // the pool does not.
     let tracked = at(&bip44, &[0, 0]);
     let key = wallet
         .derive_core_address_private_key(&address_at(&tracked), supply(&master, &calls))
@@ -71,12 +68,8 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
             PlatformWalletError::AddressNotFound(_)
         ))
     ));
-    // The test wallet holds no private keys, so the found address asks
-    // for the master key and the missing one does not.
     assert_eq!(calls.get(), 1);
 
-    // The scan finds both chains up to its last index, and the key it
-    // derives is the master's key at that path.
     for path in [
         at(&bip44, &[0, 0]),
         at(&bip44, &[0, 299]),
@@ -97,9 +90,6 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
         );
     }
 
-    // A master key of another wallet derives a key that does not
-    // control the address, and both routes refuse it. A failing key
-    // source reaches the caller unchanged.
     let foreign_seed = Mnemonic::from_phrase(FRENCH).unwrap().to_seed("");
     let foreign_master = ExtendedPrivKey::new_master(Network::Testnet, &*foreign_seed).unwrap();
     let tracked_address = address_at(&tracked);
@@ -125,7 +115,6 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
     }
     calls.set(0);
 
-    // Past the bound, other accounts and another wallet are not found.
     let bip44_account_1 = account_path(AccountType::Standard {
         index: ChildIndex::new_const(1),
         standard_account_type: StandardAccountType::BIP44Account,
@@ -157,7 +146,6 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
     }
     assert_eq!(calls.get(), 0);
 
-    // A mainnet address on this testnet wallet, and no address at all.
     for address in ["XoJA8qE3N2Y3jMLEtZ3vcN42qseZ8LvFf5", "not an address"] {
         std::assert_matches!(
             wallet.find_bip44_address_path(address),
@@ -165,9 +153,6 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
         );
     }
 
-    // A wallet without BIP-44 account 0 has no account xpub and cannot run
-    // the scan, which is not the same as a scan that did not reach the
-    // address.
     let no_bip44 = runtime
         .block_on(manager.create_wallet_from_seed_bytes(
             Network::Testnet,
@@ -193,7 +178,6 @@ fn should_find_scanned_bip44_addresses_while_key_reveal_stays_pool_only() {
     assert_eq!(calls.get(), 0);
 }
 
-/// A `master_key` callback for wallets that must never need one.
 fn no_key_source() -> Result<ExtendedPrivKey, Infallible> {
     panic!("a wallet with resident keys called its key source")
 }

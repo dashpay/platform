@@ -2,24 +2,6 @@
 //! refresh answered by a node behind the block an update landed in, and a
 //! fetch that lands between an update's snapshot and its post-broadcast
 //! apply.
-//!
-//! What is real and what is modelled:
-//! - The fetches are real: `load_identity_by_index_from_master` (the FFI
-//!   `platform_wallet_load_identity_at_index` path DashConnect calls before
-//!   every update) and `refresh_identity`, answered by mock DAPI expectations.
-//!   A lagging node is modelled by answering with the identity as it was one
-//!   block before the update landed. The mock reports every proof at height
-//!   0, which stands for "below the height the cache's balance came from".
-//! - The update's broadcast is not run: the mock SDK cannot answer
-//!   `broadcast_and_wait`. What runs instead is the update's post-broadcast
-//!   local apply, `apply_landed_update`. The scenarios that start an update
-//!   run `update_identity_with_external_signer` up to that broadcast, which
-//!   fails, and read the transition from what its signer was asked to sign.
-//! - The key-limits update's broadcast is not run either; its post-broadcast
-//!   apply (`ManagedIdentity::replace_key`) is called as is.
-//! - The balance a client read after the update (`refresh_identity_balance`)
-//!   is recorded with `persist_refreshed_balance`, the call that path makes,
-//!   at height 100 instead of the mock's flat 0.
 
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -63,15 +45,11 @@ use crate::wallet::platform_wallet::WalletId;
 use crate::{BlockTime, PlatformWallet, PlatformWalletManager};
 
 const SEED: [u8; 64] = [7; 64];
-/// Balance before the update, and after it paid its fee.
 const BALANCE_BEFORE: u64 = 10_000_000;
 const BALANCE_AFTER: u64 = 9_000_000;
-/// The block the update landed in; a lagging node answers from the one below.
 const LANDED_AT: u64 = 100;
 
 fn key(id: u32, level: SecurityLevel) -> IdentityPublicKey {
-    // Key 0 is the MASTER key the seed derives at identity index 0, which a load by index
-    // finds the identity by; the others are placeholders.
     let data = if id == MASTER_KEY_INDEX {
         derive_ecdsa_identity_auth_keypair_from_master(&master(), Network::Testnet, 0, id)
             .unwrap()
@@ -91,7 +69,6 @@ fn key(id: u32, level: SecurityLevel) -> IdentityPublicKey {
     .into()
 }
 
-/// The identity on Platform at revision 1: MASTER 0, HIGH 1, CRITICAL 2.
 fn identity_at_revision_1() -> Identity {
     let mut identity = Identity::default_versioned(PlatformVersion::latest()).unwrap();
     identity.add_public_key(key(0, SecurityLevel::MASTER));
@@ -102,12 +79,10 @@ fn identity_at_revision_1() -> Identity {
     identity
 }
 
-/// The update every scenario lands: add HIGH key 3, disable key 1.
 fn update_payload() -> (Vec<IdentityPublicKey>, Vec<u32>) {
     (vec![key(3, SecurityLevel::HIGH)], vec![1])
 }
 
-/// The identity on Platform once the update landed at revision 2.
 fn identity_at_revision_2() -> Identity {
     let mut identity = identity_at_revision_1();
     let mut key_1 = identity.public_keys()[&1].clone();
@@ -123,13 +98,10 @@ fn master() -> ExtendedPrivKey {
     ExtendedPrivKey::new_master(Network::Testnet, &SEED).unwrap()
 }
 
-/// A wallet from `SEED` holding the identity at revision 1 at index 0, as a
-/// registration or an earlier load leaves it.
 async fn wallet_on(sdk: dash_sdk::Sdk) -> Arc<PlatformWallet> {
     wallet_storing_to(sdk, Arc::new(NoPlatformPersistence)).await
 }
 
-/// [`wallet_on`] over a given store.
 async fn wallet_storing_to<P: PlatformWalletPersistence + 'static>(
     sdk: dash_sdk::Sdk,
     persistence: Arc<P>,
@@ -165,14 +137,10 @@ async fn cached(wallet: &IdentityWallet) -> Identity {
         .clone()
 }
 
-/// What an identity update reads from the cache when it starts: the
-/// revision its transition carries (cache + 1, the same in both trees).
 async fn update_snapshot(wallet: &IdentityWallet) -> u64 {
     cached(wallet).await.revision() + 1
 }
 
-/// The post-broadcast local apply of an update Drive accepted at
-/// `transition_revision`.
 async fn land_update(
     wallet: &IdentityWallet,
     transition_revision: u64,
@@ -191,7 +159,6 @@ async fn land_update(
         .unwrap();
 }
 
-/// A client read the balance after the update from an up-to-date node.
 async fn balance_read_after_update(wallet: &IdentityWallet) {
     let mut wm = wallet.core.wallet_manager.write().await;
     let managed = wm
@@ -228,14 +195,10 @@ fn seen(identity: &Identity) -> Seen {
 
 #[derive(Clone, Copy, Debug)]
 enum Fetch {
-    /// `load_identity_by_index_from_master(0)`: DashConnect before an
-    /// update, pull-to-refresh in Storage Explorer.
     Load,
-    /// `refresh_identity`: the post-trade refresh of the DPNS marketplace.
     Refresh,
 }
 
-/// A mock SDK whose one node answers `fetch` with `answer`.
 async fn sdk_answering(fetch: Fetch, answer: Identity) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::Sdk::new_mock();
     match fetch {
@@ -301,7 +264,6 @@ async fn should_keep_a_landed_update_when_a_lagging_fetch_answers_older() {
             after_fetch.balance, BALANCE_AFTER,
             "{fetch:?}: balance from the newer proof stays"
         );
-        // The next update carries cache + 1, which Drive takes: chain + 1.
         assert_eq!(after_fetch.revision + 1, 3, "{fetch:?}");
     }
 }
@@ -312,7 +274,6 @@ async fn should_keep_a_second_disable_when_two_lagging_fetches_answer_older() {
         let wallet = wallet_on(sdk_answering(fetch, identity_at_revision_2()).await).await;
         let wallet = wallet.identity();
         {
-            // The cache as a fetch at revision 2 left it.
             let mut wm = wallet.core.wallet_manager.write().await;
             wm.get_wallet_info_mut(&wallet.core.wallet_id)
                 .unwrap()
@@ -353,7 +314,6 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         let wallet = wallet_on(sdk_answering(fetch, before.clone()).await).await;
         let wallet = wallet.identity();
         {
-            // The key as registered: the cache took it with the update that added it.
             let mut wm = wallet.core.wallet_manager.write().await;
             wm.get_wallet_info_mut(&wallet.core.wallet_id)
                 .unwrap()
@@ -363,7 +323,6 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
                 .identity = before.clone();
         }
         {
-            // Post-broadcast apply of `update_identity_key_limits_with_external_signer`.
             let mut wm = wallet.core.wallet_manager.write().await;
             wm.get_wallet_info_mut(&wallet.core.wallet_id)
                 .unwrap()
@@ -379,8 +338,6 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         let key_3 = held.public_keys()[&3].clone();
         assert_eq!(key_3.total_budget(), Some(5_000), "{fetch:?}: budget kept");
         assert_eq!(key_3.expires_at(), Some(T2), "{fetch:?}: expiry kept");
-        // The next top-up of 500 is computed from the cached key: above the
-        // 5_000 the chain holds, so consensus takes it as a raise.
         let next_top_up = raised_key_limits(&held, 3, Some(500), None).unwrap();
         assert_eq!(next_top_up.0, Some(5_500), "{fetch:?}");
     }
@@ -394,7 +351,6 @@ async fn should_not_put_the_cache_past_the_chain_when_a_fetch_lands_before_the_a
 
         let transition_revision = update_snapshot(wallet).await;
         assert_eq!(transition_revision, 2);
-        // ... nonce fetch, broadcast, the block commits at revision 2 ...
         run_fetch(wallet, fetch).await;
         assert_eq!(
             cached(wallet).await.revision(),
@@ -415,7 +371,6 @@ async fn should_not_put_the_cache_past_the_chain_when_a_fetch_lands_before_the_a
     }
 }
 
-/// The identity nonce Platform holds in the update scenarios.
 const CHAIN_NONCE: u64 = 7;
 
 /// Signs with a fixed signature the keys in `signable`, and records what it
@@ -435,8 +390,6 @@ impl RecordingSigner {
         }
     }
 
-    /// The key the transition was authorized with and the bytes it signed:
-    /// the last signature asked for (an added key signs first).
     fn authorization(&self) -> (u32, Vec<u8>) {
         self.signed.lock().unwrap().last().cloned().unwrap()
     }
@@ -467,9 +420,6 @@ impl Signer<IdentityPublicKey> for RecordingSigner {
     }
 }
 
-/// A mock SDK whose one node answers an identity fetch with `answer` (no
-/// expectation at all stands for a node that cannot be reached when `reach`
-/// is false) and a nonce fetch with [`CHAIN_NONCE`].
 async fn sdk_for_update(answer: Option<Identity>, reach: bool) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::Sdk::new_mock();
     if reach {
@@ -488,8 +438,6 @@ async fn sdk_for_update(answer: Option<Identity>, reach: bool) -> dash_sdk::Sdk 
     sdk
 }
 
-/// The bytes the MASTER key signs for an update at `revision` with the
-/// identity nonce the wallet takes next.
 fn signable_update(revision: u64, add: &[IdentityPublicKey], disable: &[u32]) -> Vec<u8> {
     let transition: StateTransition = IdentityUpdateTransitionV0 {
         signature: Default::default(),
@@ -505,7 +453,6 @@ fn signable_update(revision: u64, add: &[IdentityPublicKey], disable: &[u32]) ->
     transition.signable_bytes().unwrap()
 }
 
-/// Runs an update up to its broadcast, which the mock cannot answer.
 async fn update_until_broadcast(
     wallet: &IdentityWallet,
     add: Vec<IdentityPublicKey>,
@@ -541,7 +488,6 @@ async fn should_build_an_update_at_the_chains_revision_when_the_cache_is_behind(
     assert_eq!(signing_key, 0);
     assert_eq!(signed, signable_update(3, &added, &[2]));
 
-    // The broadcast did not land, so the cache is at the chain, not past it.
     let held = cached(wallet).await;
     assert_eq!(held.revision(), 2);
     assert_eq!(held.public_keys(), chain.public_keys());
@@ -578,8 +524,6 @@ async fn should_authorize_an_update_with_a_master_key_added_elsewhere() {
     assert_eq!(signed, signable_update(3, &[], &[1]));
 }
 
-/// One signature a [`PrivateKeySigner`] made: the key id, the bytes signed and
-/// the signature.
 type MadeSignature = (u32, Vec<u8>, Vec<u8>);
 
 /// Signs, through dpp, with the private keys it holds for the listed key ids,
@@ -647,7 +591,6 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
     let wallet = wallet.identity();
 
     let signer = PrivateKeySigner {
-        // Key 0's private key is no longer the key's concern: it is disabled.
         private_keys: vec![(0, [0x11; 32]), (4, ml_dsa_seed)],
         ..Default::default()
     };
@@ -937,8 +880,6 @@ async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
     assert_key_unavailable(&error, 4);
 }
 
-/// Asserts `error` is the signer's own key-unavailable report about `key_id`, in the typed
-/// form the FFI boundary maps to code 31.
 fn assert_key_unavailable(error: &PlatformWalletError, key_id: u32) {
     std::assert_matches!(
             error,

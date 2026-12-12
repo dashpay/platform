@@ -38,7 +38,6 @@ fn history_contract() -> Arc<DataContract> {
     )
 }
 
-/// The document Drive writes for `event` of `actor()` with identity contract nonce `nonce`.
 fn history_document(event: TokenEvent, nonce: u64) -> Document {
     let block_info = BlockInfo {
         time_ms: BLOCK_TIME_MS + nonce,
@@ -56,7 +55,6 @@ fn history_document(event: TokenEvent, nonce: u64) -> Document {
         .unwrap()
 }
 
-/// An event of every shape each kind is written in.
 fn events() -> Vec<(TokenHistoryKind, TokenEvent)> {
     let note = || Some("a note".to_string());
     let claim = |recipient| TokenEvent::Claim(recipient, 5, None);
@@ -278,8 +276,6 @@ fn should_refuse_a_configuration_update_whose_item_does_not_decode() {
             if message.contains("changeItem does not decode"));
 }
 
-/// The second property of each index of `kind` that is the token's id, one more property
-/// and the date: what the contract lists a token's `kind` events by, newest first.
 fn properties_indexed_before_the_date(
     contract: &DataContract,
     kind: TokenHistoryKind,
@@ -319,9 +315,6 @@ fn should_offer_each_read_exactly_where_the_contract_has_the_index_for_it() {
         let by_identity = [TokenHistoryRole::Actor, TokenHistoryRole::Subject]
             .into_iter()
             .filter_map(|role| kind.identity_property(role));
-        // What else a kind is indexed by before the date: the emergency action and the
-        // configuration item their own reads select, and the amount of a purchase, which
-        // is no identity.
         let by_other = match kind {
             TokenHistoryKind::EmergencyAction => Some(ACTION),
             TokenHistoryKind::ConfigUpdate => Some(CHANGE_ITEM_TYPE),
@@ -425,7 +418,6 @@ fn should_query_each_dated_kind_by_its_date_index_newest_first() {
     }
 }
 
-/// Every read there is: the kind, and the equality it adds after the token's id.
 fn every_read() -> Vec<(TokenHistoryKind, Option<Selection>)> {
     let mut reads = Vec::new();
     for kind in TokenHistoryKind::ALL {
@@ -534,8 +526,6 @@ fn mock_sdk_at(version: &'static PlatformVersion, held: Vec<Arc<DataContract>>) 
         .unwrap()
 }
 
-/// Has `sdk` answer the read of `page` of the `kind` documents of `token_id()` that match
-/// `selection` with `documents`.
 async fn expect_page(
     sdk: &mut Sdk,
     kind: TokenHistoryKind,
@@ -554,13 +544,10 @@ async fn expect_page(
         .unwrap();
 }
 
-/// A mock SDK whose context provider holds the token history contract, answering the first
-/// page of two `kind` documents of `token_id()` with `documents`.
 async fn sdk_answering(kind: TokenHistoryKind, documents: &[Document]) -> (Sdk, DocumentsPage) {
     sdk_answering_selection(kind, None, documents).await
 }
 
-/// [`sdk_answering`] for the documents that match `selection`.
 async fn sdk_answering_selection(
     kind: TokenHistoryKind,
     selection: Option<Selection>,

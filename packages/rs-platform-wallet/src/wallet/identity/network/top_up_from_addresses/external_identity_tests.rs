@@ -1,17 +1,5 @@
 //! Address top-up of any identity, the wallet's own or someone else's, and
 //! of the deprecated routes running on it, against mock DAPI expectations.
-//!
-//! What is real and what is modelled:
-//! - The identity fetch, the address-nonce lookup, the transition build,
-//!   its signing and its broadcast are real, answered by mock expectations.
-//!   The broadcast expectation is keyed by the exact bytes of the transition
-//!   built from the identity Platform returned.
-//! - The mock SDK cannot answer the result wait with a verifiable proof, so
-//!   no scenario here reaches the success branch through the network (and
-//!   so the balance write-back and the reconciliation of the spent
-//!   addresses, which only run on success): those are driven through the
-//!   composite's seam with a confirmed result. The submitted top-up ends
-//!   `StateTransitionResultUnconfirmed`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -64,7 +52,6 @@ use crate::{PlatformWallet, PlatformWalletManager};
 const ADDRESS: PlatformAddress = PlatformAddress::P2pkh([7; 20]);
 const AMOUNT: u64 = 100_000_000;
 const BALANCE: u64 = 123_000;
-/// An identity the wallet manages, unrelated to the one topped up.
 const OWN_IDENTITY: [u8; 32] = [3; 32];
 
 #[derive(Debug, Default)]
@@ -146,9 +133,6 @@ impl Fixture {
         Self::build(Some(on_platform), AMOUNT).await
     }
 
-    /// `on_platform` `None`: Platform cannot be reached to look the
-    /// identity up, there is no expectation for the request.
-    /// `address_balance` is what Platform holds on [`ADDRESS`].
     async fn build(on_platform: Option<bool>, address_balance: u64) -> Self {
         let mut sdk = SdkBuilder::new_mock()
             .with_version(PlatformVersion::latest())
@@ -180,7 +164,6 @@ impl Fixture {
             &broadcast,
             &Ok(response(BroadcastStateTransitionResponse {})),
         );
-        // A proof the mock cannot verify: the submitted top-up stays unconfirmed.
         save(
             &directory,
             &wait,
@@ -259,7 +242,6 @@ impl Fixture {
         self.top_up_with(vec![(ADDRESS, AMOUNT)]).await
     }
 
-    /// The top-up of any identity, topping up `target`.
     async fn top_up_with(
         &self,
         inputs: Vec<(PlatformAddress, u64)>,
@@ -269,7 +251,6 @@ impl Fixture {
             .await
     }
 
-    /// The deprecated external route, topping up `target`.
     #[allow(deprecated)]
     async fn top_up_external_with(
         &self,
@@ -280,7 +261,6 @@ impl Fixture {
             .await
     }
 
-    /// The deprecated managed route, topping up `identity_id`.
     #[allow(deprecated)]
     async fn top_up_managed_with(
         &self,
@@ -297,7 +277,6 @@ impl Fixture {
             .await
     }
 
-    /// The deprecated managed route, topping up [`OWN_IDENTITY`].
     async fn top_up_own_with(
         &self,
         inputs: Vec<(PlatformAddress, u64)>,
@@ -305,9 +284,6 @@ impl Fixture {
         self.top_up_managed_with(OWN_IDENTITY, inputs).await
     }
 
-    /// One top-up of [`AMOUNT`] from [`ADDRESS`] on each route, named: the
-    /// top-up of any identity and the deprecated external route topping up
-    /// `target`, the deprecated managed route [`OWN_IDENTITY`].
     async fn top_up_on_every_route(&self) -> [(&'static str, Result<u64, PlatformWalletError>); 3] {
         let rows = || vec![(ADDRESS, AMOUNT)];
         [
@@ -317,7 +293,6 @@ impl Fixture {
         ]
     }
 
-    /// Platform knows [`OWN_IDENTITY`] at [`BALANCE`].
     async fn expect_own_identity_on_platform(&mut self) {
         self.sdk
             .mock()
@@ -343,9 +318,6 @@ impl Fixture {
         (broadcasts, waits, self.signer.0.load(Ordering::SeqCst))
     }
 
-    /// The broadcasts and result waits of a top-up of `recipient` signed
-    /// like [`AddressSigner`]: [`Self::submissions`] counts only the
-    /// external recipient's requests, which a managed top-up never matches.
     async fn submissions_for(&mut self, recipient: [u8; 32]) -> (usize, usize) {
         let transition = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
             &identity(recipient),
@@ -384,7 +356,6 @@ async fn should_submit_a_top_up_for_an_identity_the_wallet_does_not_manage() {
             "external route {external}: the top-up must be submitted, got {error:?}"
         );
         assert_eq!(fixture.submissions().await, (1, 1, 1));
-        // The per-recipient count matches the requests a send really makes.
         assert_eq!(fixture.submissions_for([9; 32]).await, (1, 1));
     }
 }
@@ -680,7 +651,6 @@ async fn should_complete_a_removal_while_the_top_up_signer_is_pending() {
                     .await
             })
         };
-        // Bounded: a route that fails before signing never notifies.
         tokio::time::timeout(Duration::from_secs(5), signer.entered.notified())
             .await
             .unwrap_or_else(|_| panic!("managed {managed}: the top-up never reached the signer"));
@@ -836,9 +806,6 @@ impl PlatformWalletPersistence for RecordingPersister {
 const NEW_BALANCE: u64 = 777_000;
 const PROOF_HEIGHT: u64 = 4_242;
 
-/// A wallet whose persister records every store round, one of its own
-/// platform addresses, and (with `managed`) [`OWN_IDENTITY`] in its identity
-/// manager at [`BALANCE`]; the recorded rounds start empty.
 async fn confirmed_top_up_wallet(
     managed: bool,
 ) -> (
@@ -890,10 +857,6 @@ async fn confirmed_top_up_wallet(
     (manager, wallet, persister, spent)
 }
 
-/// Runs the composite's seam with a proof-attested result in place of the
-/// network: `spent` at nonce 4 and balance 5, the identity `identity_id` at
-/// [`NEW_BALANCE`], proved at [`PROOF_HEIGHT`]. Returns the balance the
-/// top-up reports.
 async fn confirm_top_up(
     wallet: &PlatformWallet,
     identity_id: Identifier,
@@ -920,8 +883,6 @@ async fn confirm_top_up(
         .unwrap()
 }
 
-/// The spent address is reconciled and persisted pinned at the proof's
-/// height.
 async fn assert_spent_address_reconciled(
     wallet: &PlatformWallet,
     persister: &RecordingPersister,

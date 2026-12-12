@@ -47,12 +47,9 @@ struct NoChangeLock {
     managed_wallet: ManagedWalletInfo,
     wallet: Wallet,
     txid: Txid,
-    /// What the block check re-emitted (its `updated` records).
     block_updated: Vec<TransactionRecord>,
 }
 
-/// Fund BIP44 with one UTXO, then lock all of it: one input, the burn as
-/// the only output, the credit paid to the shielded top-up keys account.
 async fn no_change_lock() -> NoChangeLock {
     let TestWalletContext {
         mut managed_wallet,
@@ -125,8 +122,6 @@ async fn no_change_lock() -> NoChangeLock {
     let block = managed_wallet
         .check_core_transaction(&lock_tx, in_block(BLOCK_HEIGHT), &mut wallet, true, true)
         .await;
-    // Precondition: the block re-emits the funding slice, matched through
-    // the coin its mempool sighting already removed, and the keys marker.
     let funding_type = managed_wallet
         .first_bip44_managed_account()
         .unwrap()
@@ -158,7 +153,6 @@ async fn no_change_lock() -> NoChangeLock {
     }
 }
 
-/// Only the keys account's detail-less marker of the block's `updated`.
 fn keys_marker_only(updated: Vec<TransactionRecord>) -> Vec<TransactionRecord> {
     updated
         .into_iter()
@@ -166,7 +160,6 @@ fn keys_marker_only(updated: Vec<TransactionRecord>) -> Vec<TransactionRecord> {
         .collect()
 }
 
-/// The held BIP44 slice of `txid`.
 fn held_funding_slice(managed_wallet: &ManagedWalletInfo, txid: &Txid) -> TransactionRecord {
     managed_wallet
         .first_bip44_managed_account()
@@ -177,8 +170,6 @@ fn held_funding_slice(managed_wallet: &ManagedWalletInfo, txid: &Txid) -> Transa
         .expect("the funding account still holds the lock's slice")
 }
 
-/// An input detail no real slice of the lock carries: if a fold picks up
-/// a slice holding it, the row shows two inputs.
 fn foreign_input(template: &TransactionRecord) -> InputDetail {
     InputDetail {
         index: 1,
@@ -186,8 +177,6 @@ fn foreign_input(template: &TransactionRecord) -> InputDetail {
     }
 }
 
-/// Project the block event over a manager holding `managed_wallet` and
-/// return the lock's wallet-level row.
 async fn project_block(
     managed_wallet: ManagedWalletInfo,
     wallet: Wallet,
@@ -246,7 +235,6 @@ async fn should_keep_the_funding_accounting_when_a_block_updates_only_the_keys_m
 #[tokio::test]
 async fn should_prefer_the_events_slice_over_a_held_slice_of_the_same_account() {
     let mut lock = no_change_lock().await;
-    // Mark the held copy so folding it in would show.
     let foreign = foreign_input(&held_funding_slice(&lock.managed_wallet, &lock.txid));
     lock.managed_wallet
         .first_bip44_managed_account_mut()

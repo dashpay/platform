@@ -40,10 +40,6 @@ use crate::{
     validated_shielded_address, ProfilePaymentAddressKind, ProfilePaymentAddressSupport,
 };
 
-// Profile documents require HIGH or CRITICAL authentication; MASTER is reserved
-// for identity operations and cannot authorize an ordinary document write. A key
-// bound to another contract or document type is skipped, a key without limits is
-// preferred, and an expired one or one the signer cannot sign with is skipped.
 fn profile_signing_key<'a>(
     identity: &'a Identity,
     dashpay_contract_id: Identifier,
@@ -61,8 +57,6 @@ fn profile_signing_key<'a>(
     )
 }
 
-/// [`profile_signing_key`], or the refusal of a profile write when the identity has no
-/// eligible key at all.
 fn required_profile_signing_key(
     identity: &Identity,
     dashpay_contract_id: Identifier,
@@ -80,23 +74,10 @@ fn required_profile_signing_key(
         })
 }
 
-// ---------------------------------------------------------------------------
-// Sync profiles
-// ---------------------------------------------------------------------------
-
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Fetch DashPay profile documents from Platform for all managed
     /// identities and cache them on [`ManagedIdentity`].
-    ///
-    /// Fetches through [`Sdk::get_profiles`](dash_sdk::Sdk::get_profiles) (`In`
-    /// queries, not N+1; a failed fetch leaves the cache as is for the next
-    /// sweep), and persists only when the
-    /// fetched profile differs from the cached one — a `None` result clears the
-    /// cache only when a profile is currently stored (both arms guarded so a
-    /// no-change sweep writes nothing). Returns the number of identities whose
-    /// cached profile changed.
     pub async fn sync_profiles(&self) -> Result<u32, PlatformWalletError> {
-        // 1. Collect all managed identity IDs under a short read lock.
         let identity_ids: Vec<Identifier> = {
             let info = self.core.read_info_by_id().await?;
             info.identity_manager
@@ -110,12 +91,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             return Ok(0);
         }
 
-        // 2. The DashPay contract (process-wide cache — no
-        //    per-call re-parse, no network round-trip).
         let dashpay_contract = super::dashpay_contract()?;
 
-        // 3. Fetch (no guard held). A failure logs and leaves the cache as is;
-        //    an id absent from the result is confirmed-absent (`None`).
         let found = match self.fetch_profiles(&dashpay_contract, &identity_ids).await {
             Ok(found) => found,
             Err(e) => {
@@ -131,8 +108,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .map(|id| (*id, found.get(id).cloned().flatten()))
             .collect();
 
-        // 4. Under the write guard: persist-on-change only (mirror the
-        //    None-arm's is_some guard for both directions).
         let mut changed = 0u32;
         let mut wm = self.core.wallet_manager.write().await;
         let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
@@ -153,24 +128,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Profile create / update — external-signer variants
-// ---------------------------------------------------------------------------
-
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Create a DashPay profile document using an externally-supplied
-    /// signer.
-    ///
-    /// Mirrors [`Self::create_profile`] but signing is routed through
-    /// the supplied `&S: Signer<IdentityPublicKey>`. The signing key
-    /// is resolved from the identity's active HIGH or CRITICAL
-    /// authentication keys of `WALLET_SIGNING_KEY_TYPES` — the signer
-    /// is responsible for producing a signature for whatever key is
-    /// picked. Keys `signer.can_sign_with` rejects are skipped.
-    ///
-    /// All other behavior — avatar hashing, document construction,
-    /// local cache update via the persister — is identical to the
-    /// legacy variant.
     pub(crate) async fn create_profile_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -180,17 +138,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // 1. The DashPay data contract the write is built and judged against.
         let dashpay_contract = self.profile_write_contract(&input).await?;
 
-        // 2. The profile fields, with avatar hashes computed from any raw bytes.
         let fields = profile_fields(input)?;
 
-        // 3. The signing key is chosen from the identity as the wallet holds
-        // it. The identity_index is not needed here — the signer is supplied
-        // externally.
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
         let (dashpay_contract, fields) = (&dashpay_contract, &fields);
         let (created, owner_balance, metadata) = signer
@@ -217,11 +168,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await)
     }
 
-    /// Update an existing DashPay profile document using an
-    /// externally-supplied signer.
-    ///
-    /// Mirrors [`Self::update_profile`] but signing is routed through
-    /// the supplied `&S: Signer<IdentityPublicKey>`.
     pub(crate) async fn update_profile_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -231,19 +177,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // 1. The DashPay data contract the write is built and judged against.
         let dashpay_contract = self.profile_write_contract(&input).await?;
 
-        // 2. The profile fields; avatar hashes are computed only when new
-        //    bytes are provided. The SDK merges them onto the on-platform
-        //    document, so unset fields (avatar included) are retained.
         let fields = profile_fields(input)?;
 
-        // 3. The signing key is chosen from the identity as the wallet holds it.
-        // The returned profile overwrites the local cache, so it must
-        // reflect the merged on-platform state, not the partial input.
-        // A key the signer reports unavailable when asked to sign is passed over and the
-        // next eligible key signs: nothing was sent with the first.
         let signer = &SigningAttempts::new(signer);
         let (dashpay_contract, fields) = (&dashpay_contract, &fields);
         let (merged, owner_balance, metadata) = signer
@@ -270,17 +207,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .await)
     }
 
-    /// The DashPay contract a profile write of `input` is built and judged
-    /// against, once `input` sets no address the connected network would not
-    /// take ([`Self::validate_payment_address_update`]).
-    ///
-    /// A write that sets an address uses the contract just fetched from the
-    /// connected network, so the SDK refuses, before signing, what the rules
-    /// of that network refuse: from DashPay v4 (protocol version 16) a P2PKH
-    /// or P2SH Platform address the profile does not already hold. Any other
-    /// write uses the bundled contract (process-wide cache, no round trip):
-    /// a write that sets no address breaks no rule of a newer contract that
-    /// an older network would let pass.
     async fn profile_write_contract(
         &self,
         input: &ProfileUpdate,
@@ -291,11 +217,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
-    /// The key a profile write of `identity_id` is signed with
-    /// ([`required_profile_signing_key`]), chosen from the identity as the
-    /// wallet holds it now: each attempt of a write reads it again, so a key
-    /// disabled while the host was signing is not chosen for the next. The
-    /// wallet manager lock is released before `signer` is asked.
     async fn profile_signing_key_now(
         &self,
         identity_id: &Identifier,
@@ -321,10 +242,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         )
     }
 
-    /// Keep what a confirmed profile write of an own identity proved: the
-    /// owner's balance its proof carries, as every proven document write
-    /// keeps it, and the profile document, cached in the same sanitized form
-    /// the sync path caches and returned.
     pub(super) async fn record_own_profile_write(
         &self,
         identity_id: &Identifier,
@@ -345,14 +262,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Profile-field helpers
-// ---------------------------------------------------------------------------
-
-/// The SDK profile fields for a [`ProfileUpdate`]. The avatar hash and dHash
-/// fingerprint are computed only when new avatar bytes are provided, and the
-/// change to the Platform address becomes a change to each of the two
-/// properties that can hold one ([`platform_address_updates`]).
 fn profile_fields(input: ProfileUpdate) -> Result<ProfileFields, PlatformWalletError> {
     let (platform_payment_address, post_quantum_platform_payment_address) =
         platform_address_updates(input.platform_payment_address);
@@ -377,7 +286,6 @@ fn profile_fields(input: ProfileUpdate) -> Result<ProfileFields, PlatformWalletE
     })
 }
 
-/// Each payment address change of `input`, with the address it changes.
 fn payment_address_updates(
     input: &ProfileUpdate,
 ) -> [(ProfilePaymentAddressKind, &PaymentAddressUpdate); 3] {
@@ -391,10 +299,6 @@ fn payment_address_updates(
     ]
 }
 
-/// Parse a profile document's property map into a [`DashPayProfile`].
-/// Empty strings are normalized to `None`. `avatarHash`/`avatarFingerprint`
-/// are read via `as_bytes_slice` so both `Bytes` and the sized `Bytes32`
-/// representation round-trip.
 fn profile_from_properties(props: &std::collections::BTreeMap<String, Value>) -> DashPayProfile {
     let text = |key: &str| {
         props
@@ -402,7 +306,6 @@ fn profile_from_properties(props: &std::collections::BTreeMap<String, Value>) ->
             .and_then(|v: &Value| v.as_str().map(ToString::to_string))
             .filter(|s| !s.is_empty())
     };
-    // `publicMessage` from the contract is the bio/about-me field.
     let public_message = text("publicMessage");
     let avatar_hash = props
         .get("avatarHash")
@@ -421,9 +324,6 @@ fn profile_from_properties(props: &std::collections::BTreeMap<String, Value>) ->
         avatar_hash,
         avatar_fingerprint,
         public_message,
-        // The raw bytes only: `normalize_persisted_profile` is the one place
-        // that decides whether they are an address. The Platform address is
-        // the one of the profile's two that it publishes for payment.
         core_payment_address: address("corePaymentAddress").map(<[u8]>::to_vec),
         platform_payment_address: published_platform_address(
             address(POST_QUANTUM_PLATFORM_PAYMENT_ADDRESS),
@@ -433,22 +333,9 @@ fn profile_from_properties(props: &std::collections::BTreeMap<String, Value>) ->
     })
 }
 
-// ---------------------------------------------------------------------------
-// Contact-profile sync
-// ---------------------------------------------------------------------------
-
-/// Max length of a DashPay `avatarUrl` (DIP-15). Longer is rejected.
 const MAX_AVATAR_URL_LEN: usize = 2048;
-/// Re-fetch / re-check window for a cached contact profile. A present profile
-/// is refreshed and a confirmed-absent one re-checked at most once per window,
-/// bounding sync cost without the (unprovable-as-a-batch) `$updatedAt`
-/// incremental query.
 const CONTACT_PROFILE_REFRESH_MS: u64 = 60 * 60_000;
 
-/// An `avatarUrl` is cached only if it is a bounded `https://` URL. An
-/// attacker-controlled `http:` / `file:` / `javascript:` / oversized URL is
-/// dropped before it can reach the persistent cache and the UI's image loader
-/// (SSRF / tracking-pixel vector).
 fn is_valid_avatar_url(url: &str) -> bool {
     !url.is_empty() && url.len() <= MAX_AVATAR_URL_LEN && url.starts_with("https://")
 }
@@ -504,19 +391,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// observer could link the `$ownerId In [...]` query to our inbound set,
     /// but the DAPI node that serves our `toUserId == me` query already sees
     /// that whole set, so the profile fetch adds little.
-    ///
-    /// Profiles are refetched after `CONTACT_PROFILE_REFRESH_MS` rather than by
-    /// `$updatedAt`: `$ownerId In [...] AND $updatedAt > marker` cannot be
-    /// proven in one query (an `In` on the first index field plus a range on
-    /// the second is not a contiguous index range). A per-owner `$updatedAt`
-    /// query would lose the batching.
     pub async fn sync_contact_profiles(&self) -> Result<u32, PlatformWalletError> {
         let now_ms = crate::util::now_ms();
         let dashpay_contract = super::dashpay_contract()?;
 
-        // 1. Under a read guard: per owner, the contact ids worth fetching
-        //    this sweep (established ∪ pending senders, minus own identities,
-        //    minus recently-checked).
         let plan: Vec<(Identifier, Vec<Identifier>)> = {
             let wm = self.core.wallet_manager.read().await;
             let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
@@ -561,12 +439,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             return Ok(0);
         }
 
-        // 2. Fetch (no guard held). Per owner: one `get_profiles` call; a
-        //    failure logs and continues so the other owners still land. An id
-        //    requested but absent from the result is confirmed-absent (cached
-        //    as `None` — the negative cache).
-        // One owner's fetched contacts: each contact id paired with its profile, or
-        // `None` when confirmed-absent (the negative cache).
         type OwnerContactProfiles = Vec<(Identifier, Option<DashPayProfile>)>;
         let mut results: Vec<(Identifier, OwnerContactProfiles)> = Vec::new();
         for (owner_id, to_fetch) in plan {
@@ -588,7 +460,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         }
 
-        // 3. Under the write guard: full-replace, persist-on-change.
         let mut written = 0u32;
         {
             let mut wm = self.core.wallet_manager.write().await;
@@ -609,16 +480,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                         written += 1;
                     }
                 }
-                // Persist one changeset per owner. Every owner reaching here had
-                // ≥1 profile (re)fetched this sweep, so `checked_at_ms` advanced
-                // for at least one contact — persist unconditionally, not only on
-                // content change, so the refresh-cache timestamps are durable. A
-                // cold start otherwise reverts each timestamp to the last
-                // content-changing sweep and re-fetches every still-fresh profile.
-                // No meaningful write amplification: the store is paired with the
-                // network fetch that just ran, and fetches are gated to once per
-                // `CONTACT_PROFILE_REFRESH_MS` per contact. A failed store
-                // self-heals on the next sweep.
                 if let Err(e) = self.persister.store(managed.snapshot_changeset().into()) {
                     tracing::warn!(
                         owner = %owner_id,
@@ -632,11 +493,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(written)
     }
 
-    /// The shielded address `identity_id`'s profile publishes on Platform
-    /// now, fetched with proof: `None` when the identity has no profile, or
-    /// its profile carries no valid `shieldedAddress`
-    /// ([`validated_shielded_address`]). Reads nothing from, and writes
-    /// nothing to, the local profile caches.
     #[cfg(feature = "shielded")]
     pub(crate) async fn published_shielded_address(
         &self,
@@ -652,10 +508,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .and_then(|address| validated_shielded_address(&address)))
     }
 
-    /// Fetch profiles through [`Sdk::get_profiles`](dash_sdk::Sdk::get_profiles),
-    /// returning the present profiles keyed by owner id (absent ids are simply
-    /// missing). The `profile` `ownerId` index is unique, so the set lookup
-    /// needs no pagination (≤1 profile per owner).
     async fn fetch_profiles(
         &self,
         dashpay_contract: &Arc<dpp::data_contract::DataContract>,
@@ -676,11 +528,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-/// Parse a profile document into the form the cache stores, for every path
-/// that caches one. An untrusted avatar URL is dropped rather than cached. A
-/// doc that parses to no populated field is `None` (confirmed-absent, the
-/// negative cache), not a cached-present empty profile — so self-heal keeps
-/// it honest.
 fn cacheable_profile(props: &std::collections::BTreeMap<String, Value>) -> Option<DashPayProfile> {
     let mut profile = profile_from_properties(props);
     if profile
@@ -699,15 +546,12 @@ mod tests;
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Which payment addresses a profile write may set on the connected
     /// network: the fields the network's DashPay `profile` type has, and the
-    /// shielded address only in a build with shielded support. Fetches the
-    /// DashPay contract from the network, because the bundled latest schema
-    /// does not prove the network has activated it.
+    /// shielded address only in a build with shielded support.
     pub async fn payment_address_support(
         &self,
     ) -> Result<ProfilePaymentAddressSupport, PlatformWalletError> {
         let contract = self.network_dashpay_contract().await?;
         let profile = profile_type(&contract)?;
-        // A kind can be set when the network has a property that holds it.
         let has = |kind: ProfilePaymentAddressKind| {
             kind.property_names()
                 .iter()
@@ -716,13 +560,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         Ok(ProfilePaymentAddressSupport {
             core: has(ProfilePaymentAddressKind::Core),
             platform: has(ProfilePaymentAddressKind::Platform),
-            // The shielded address also needs a build that can publish it.
             shielded: has(ProfilePaymentAddressKind::Shielded) && cfg!(feature = "shielded"),
         })
     }
 
-    /// The DashPay contract of the connected network, fetched from it: the
-    /// bundled latest contract does not prove the network has activated it.
     async fn network_dashpay_contract(&self) -> Result<DataContract, PlatformWalletError> {
         DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
             .await?
@@ -733,14 +574,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             })
     }
 
-    /// Refuse an update that sets a payment address the network would not
-    /// take: bytes that are not an address of the field's kind, or an address
-    /// whose property the DashPay contract on the connected network does not
-    /// have yet (a post-quantum Platform address before protocol version 16).
-    /// Returns that network's contract, which the write is then judged
-    /// against. An update that sets none is not checked and returns `None`,
-    /// so an address can be removed (and the other fields written) before the
-    /// network has the fields.
     async fn validate_payment_address_update(
         &self,
         input: &ProfileUpdate,
@@ -785,7 +618,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-/// The `profile` document type of the DashPay `contract`.
 fn profile_type(contract: &DataContract) -> Result<DocumentTypeRef<'_>, PlatformWalletError> {
     contract
         .document_type_for_name("profile")

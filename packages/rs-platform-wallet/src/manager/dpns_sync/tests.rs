@@ -39,10 +39,6 @@ impl CompletionCounter {
     }
 }
 
-/// A coordinator over an empty wallet map, wired to a completion
-/// counter, plus the registry that owns its loop thread. No wallets
-/// means a pass runs zero per-wallet syncs (and no network I/O) but
-/// still drives the whole slot → gate → stamp → event protocol.
 fn make_manager_with_registry() -> (
     Arc<DpnsSyncManager>,
     Arc<CompletionCounter>,
@@ -68,7 +64,6 @@ fn make_manager() -> (Arc<DpnsSyncManager>, Arc<CompletionCounter>) {
     (manager, counter)
 }
 
-/// Poll until `counter` has seen at least one completion.
 async fn wait_for_a_completion(counter: &CompletionCounter, what: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while counter.completions() == 0 {
@@ -151,20 +146,15 @@ async fn should_skip_sync_now_while_slot_is_held() {
 async fn should_block_quiesce_until_in_flight_pass_drains() {
     let (mgr, _counter) = make_manager();
 
-    // Hold the slot as an in-flight pass would, for exactly as long as
-    // the test decides — no timer the test could miss on a loaded runner.
     assert!(mgr.wedge_sync_slot_for_test());
 
     let quiesce_fut = mgr.quiesce();
     tokio::pin!(quiesce_fut);
 
-    // While the pass holds the slot, quiesce must stay pending, with
-    // admission already shut.
     assert!(futures::poll!(quiesce_fut.as_mut()).is_pending());
     assert!(mgr.sync_admission_closed());
     assert!(mgr.is_syncing());
 
-    // Once the pass drains, quiesce must return, with admission reopened.
     mgr.release_sync_slot_for_test();
     let drained = tokio::time::timeout(Duration::from_secs(2), quiesce_fut)
         .await
@@ -290,8 +280,6 @@ async fn should_resume_passes_once_the_wedged_pass_drains_after_start() {
     assert!(!mgr.quiesce_within(Duration::from_millis(50)).await);
     assert!(mgr.sync_admission_closed());
 
-    // The loop's first attempt loses the slot CAS to the wedge; it then
-    // polls at `LATCHED_RETRY_INTERVAL`, not the 60 s default.
     Arc::clone(&mgr).start();
     assert!(mgr.is_running());
     tokio::time::sleep(Duration::from_millis(100)).await;

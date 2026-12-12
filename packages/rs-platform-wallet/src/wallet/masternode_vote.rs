@@ -1,26 +1,4 @@
 //! Cast a masternode vote signed with the wallet's own HD voting key.
-//!
-//! A masternode votes on Platform with the key its ProRegTx / ProUpRegTx
-//! registered as the voting key. When that key is one of this wallet's
-//! `ProviderVotingKeys` (`m/9'/coin'/3'/1'/index`), the wallet can sign the
-//! vote itself, so the private key never leaves Rust: the host names the
-//! masternode, the vote poll and the choice, and gets the recorded vote back.
-//!
-//! Everything that decides *which* key signs lives here, so the FFI and the
-//! apps only marshal:
-//!
-//! 1. [`PlatformWallet::masternode_voting_key`] (sync, no network, no seed)
-//!    finds the wallet's voting key whose hash160 is the masternode's
-//!    registered voting key hash, or refuses.
-//! 2. [`PlatformWallet::masternode_cast_vote`] (async) signs the vote with
-//!    that key through a [`key_wallet::signer::Signer`] (on iOS the
-//!    mnemonic-resolver-backed signer, so the seed never becomes resident),
-//!    broadcasts it and waits for the vote Platform recorded.
-//!
-//! What stays Platform's to refuse: a voter identity that does not exist or
-//! whose voting key is disabled, a poll that does not exist or is closed, a
-//! contender that is not in the contest, and a masternode that used up its
-//! vote changes.
 
 use dash_sdk::platform::transition::masternode_vote_keys::{
     put_masternode_vote, MasternodeVoteFailure, VotingKeyProblem,
@@ -39,9 +17,7 @@ use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::{ProviderKeyKind, PROVIDER_KEY_WINDOW};
 
 /// The wallet's `ProviderVotingKeys` key a masternode registered as its
-/// voting key. Produced by [`PlatformWallet::masternode_voting_key`];
-/// consumed by [`PlatformWallet::masternode_cast_vote`]. Built only by the
-/// wallet, so the index, the path and the hash always belong together.
+/// voting key.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct MasternodeVotingKey {
@@ -92,17 +68,12 @@ impl PlatformWallet {
         };
         let network = self.network();
 
-        // Voting keys are non-hardened children: a hint that is not one
-        // names no key, so it is skipped like any other stale hint.
         let hint = index_hint.filter(|hint| ChildIndex::new(*hint).is_ok());
-        // At least the provider-key floor every lookup scans: a restored wallet's
-        // voting pool may not have reached the registered key's index yet.
         let scan = self
             .provider_voting_tracked_window()?
             .max(PROVIDER_KEY_WINDOW);
         for index in hint.into_iter().chain(0..scan) {
             match self.voting_key_matches_at(index, target)? {
-                // No provider-voting-keys account at all: nothing to match.
                 None => return Err(not_in_wallet()),
                 Some(true) => {
                     return Ok(MasternodeVotingKey {
@@ -117,8 +88,6 @@ impl PlatformWallet {
         Err(not_in_wallet())
     }
 
-    /// `Some(matches)` for the voting key derived at `index`; `None` when the
-    /// wallet has no provider-voting-keys account to derive from.
     fn voting_key_matches_at(
         &self,
         index: u32,
@@ -170,8 +139,6 @@ impl PlatformWallet {
     }
 }
 
-/// The network half of [`PlatformWallet::masternode_cast_vote`], taking the
-/// SDK directly.
 async fn execute_masternode_vote<S: CoreSigner + ?Sized + Sync>(
     sdk: &Sdk,
     pro_tx_hash: [u8; 32],
@@ -188,7 +155,6 @@ async fn execute_masternode_vote<S: CoreSigner + ?Sized + Sync>(
         )));
     }
 
-    // Platform names the masternode by the display-order proTxHash.
     let mut display_order = pro_tx_hash;
     display_order.reverse();
     let pro_tx_hash = ProTxHash::from_byte_array(display_order);
@@ -232,9 +198,6 @@ fn describe_voting_key_problem(problem: &VotingKeyProblem) -> String {
     }
 }
 
-/// `m/9'/coin'/3'/1'/index`: the `ProviderVotingKeys` account base path plus
-/// the (non-hardened) key index, exactly as the account's address pool
-/// derives it.
 fn provider_voting_key_path(
     network: Network,
     index: u32,

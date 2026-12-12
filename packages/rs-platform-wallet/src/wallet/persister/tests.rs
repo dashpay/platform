@@ -108,7 +108,6 @@ struct HostCommitsBesideTheStep {
 }
 
 impl HostCommitsBesideTheStep {
-    /// A commit the host makes on the backend, failing for good.
     fn host_commit_drops_the_buffer(&self) {
         self.buffered.store(0, Ordering::SeqCst);
         self.host_commits.fetch_add(1, Ordering::SeqCst);
@@ -138,11 +137,9 @@ impl PlatformWalletPersistence for HostCommitsBesideTheStep {
         _wallet_id: WalletId,
         _changeset: PlatformWalletChangeSet,
     ) -> Result<(), StoreAndCommitError> {
-        // Staged and committed, with nothing in between.
         self.buffered.fetch_add(1, Ordering::SeqCst);
         self.written
             .fetch_add(self.buffered.swap(0, Ordering::SeqCst), Ordering::SeqCst);
-        // The host's commit, held out until the step is over.
         self.host_commit_drops_the_buffer();
         Ok(())
     }
@@ -189,8 +186,6 @@ impl StalledFlushHoldsAnOlderState {
         *self.disk.lock().unwrap()
     }
 
-    /// Let the stalled flush write what it took, and wait for it to
-    /// return.
     fn wait_for_the_stalled_flush(&self) {
         self.let_go.lock().unwrap().send(()).unwrap();
         self.first_returned
@@ -200,8 +195,6 @@ impl StalledFlushHoldsAnOlderState {
             .unwrap();
     }
 
-    /// A persister over this backend whose first flush, made on the
-    /// thread returned, has taken the first state stored and stalled.
     fn with_the_first_state_in_a_stalled_flush() -> (
         Arc<Self>,
         WalletPersister,
@@ -278,8 +271,6 @@ impl PlatformWalletPersistence for StalledFlushHoldsAnOlderState {
         _wallet_id: WalletId,
         _changeset: PlatformWalletChangeSet,
     ) -> Result<(), StoreAndCommitError> {
-        // One step with every other drain: the one in progress is over,
-        // what it took written, before anything is staged.
         self.wait_for_the_stalled_flush();
         let state = self.stores.fetch_add(1, Ordering::SeqCst) + 1;
         let buffered = self.buffer.lock().unwrap().take();
@@ -500,7 +491,6 @@ impl InlineInOneStep {
         Err(failure)
     }
 
-    /// How many records are in the buffer, and how many on disk.
     fn buffered_and_written(&self) -> (u64, u64) {
         (
             self.buffered.load(Ordering::SeqCst),
@@ -618,8 +608,6 @@ fn should_read_the_drops_an_inline_backend_that_commits_in_one_step_reports() {
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
     std::assert_matches!(&stored, Err(NotDurable::Flush(error)) if error.is_transient());
-    // Made on the backend itself, as every plain store is: no ledger
-    // counts it.
     let plain = backend.store(wallet_id, PlatformWalletChangeSet::default());
     assert!(
         plain.as_ref().is_err_and(|error| !error.is_transient()),
@@ -708,7 +696,6 @@ fn should_forget_stored_markers_once_any_flush_of_the_wallet_id_fails_for_good()
     });
     let wallet_id: WalletId = [3; 32];
     let persister = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
-    // A handle of a wallet removed, or created since, under the id.
     let other = WalletPersister::new(wallet_id, Arc::clone(&backend) as _);
     let owner = Identifier::from([9; 32]);
 
@@ -790,8 +777,6 @@ struct PutBack {
 }
 
 impl PutBack {
-    /// A persister over a new one, which its first flush overlaps
-    /// through.
     fn persister() -> (Arc<Self>, WalletPersister) {
         let backend = Arc::new(Self::default());
         let persister = WalletPersister::new([0; 32], Arc::clone(&backend) as _);
@@ -811,7 +796,6 @@ impl PlatformWalletPersistence for PutBack {
     }
     fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
         if self.other_fails.load(Ordering::SeqCst) {
-            // The other flush: what it took is buffered again.
             return Err(PersistenceError::backend_with_kind(
                 PersistenceErrorKind::Transient,
                 "the disk is busy",
@@ -822,8 +806,6 @@ impl PlatformWalletPersistence for PutBack {
             let other = self.persister.get().unwrap().flush();
             self.other_fails.store(false, Ordering::SeqCst);
             assert!(other.is_err_and(|error| error.is_transient()));
-            // The buffer was empty when this flush took it: nothing
-            // written.
             return Ok(());
         }
         self.durable
@@ -899,7 +881,6 @@ fn should_not_answer_for_a_store_while_another_flush_has_not_returned() {
             if self.flushes.fetch_add(1, Ordering::SeqCst) != 0 {
                 return Ok(());
             }
-            // The first flush has not returned yet.
             self.entered.lock().unwrap().send(()).unwrap();
             self.release
                 .lock()
@@ -958,7 +939,6 @@ fn should_not_answer_with_its_own_flush_failure_while_another_flush_has_not_retu
                     )
                 });
             }
-            // The first flush has not returned yet.
             self.entered.lock().unwrap().send(()).unwrap();
             self.release
                 .lock()
@@ -1026,7 +1006,6 @@ fn should_not_answer_with_its_own_flush_failure_when_another_flush_returned_duri
         noop_persistence!(store, load);
         fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
             if self.crossing.load(Ordering::SeqCst) {
-                // The other flush.
                 return if self.other_fails_for_good.load(Ordering::SeqCst) {
                     Err(PersistenceError::backend("the database is corrupt"))
                 } else {
@@ -1157,8 +1136,6 @@ impl WritesTheOlderStateLast {
         *self.disk.lock().unwrap()
     }
 
-    /// A persister over this backend whose first flush, made on the
-    /// thread returned, has taken the first state stored and stalled.
     fn with_the_first_state_in_a_stalled_flush() -> (
         Arc<Self>,
         WalletPersister,
@@ -1285,7 +1262,6 @@ impl DrainedByItsHost {
         })
     }
 
-    /// A commit the host makes on the backend, failing for good.
     fn host_commit_drops_the_buffer(&self) {
         self.buffered.store(0, Ordering::SeqCst);
         self.dropped.fetch_add(1, Ordering::SeqCst);
@@ -1392,8 +1368,6 @@ fn should_not_answer_for_a_withdrawal_when_a_flush_returned_while_it_was_stored(
         second_returned: std::sync::Mutex<mpsc::Receiver<()>>,
     }
     impl WritesTheRecordLast {
-        /// Whether a restart would find the record: it was written, and
-        /// no withdrawal after it.
         fn record_on_disk(&self) -> bool {
             self.disk.lock().unwrap().last() == Some(&Written::Record)
         }
@@ -1499,7 +1473,6 @@ fn should_flush_read_back_notices_without_holding_their_lock() {
     impl PlatformWalletPersistence for Reentrant {
         noop_persistence!(store, load);
         fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            // The first flush notes another commitment before it ends.
             if !self.reentered.swap(true, Ordering::SeqCst) {
                 if let Some(persister) = self.persister.get() {
                     persister.note_read_back_once_durable([[2; 32]]);
@@ -1546,8 +1519,6 @@ fn should_note_no_read_back_when_a_flush_fails_for_good_during_its_own() {
         noop_persistence!(store, load);
         fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
             match self.flushes.fetch_add(1, Ordering::SeqCst) {
-                // The flush under test: before it ends, another, as from
-                // another thread, fails for good.
                 0 => {
                     let overtaking = self.persister.get().unwrap().flush();
                     assert!(overtaking.is_err_and(|error| !error.is_transient()));
@@ -1584,8 +1555,6 @@ fn should_note_no_read_back_while_another_flush_has_not_returned() {
             if self.flushes.fetch_add(1, Ordering::SeqCst) != 0 {
                 return Ok(());
             }
-            // The first flush dropped what was buffered, and has not
-            // returned yet.
             self.entered.lock().unwrap().send(()).unwrap();
             self.release
                 .lock()

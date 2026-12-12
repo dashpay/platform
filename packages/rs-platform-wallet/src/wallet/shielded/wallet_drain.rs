@@ -123,17 +123,10 @@ impl PlatformWallet {
             estimated_recipient_credits: None,
             estimated_lock_duffs: None,
         };
-        // Dash Core relays at most `max_asset_lock_transaction_inputs` (100)
-        // asset-lock inputs and Platform consensus holds an instant proof to
-        // the same bound — tighter than the builder's standard-transaction
-        // limit — so report it before sizing the payload.
         if candidates.len() > max_asset_lock_inputs(self.sdk().version()) {
             preview.status = WalletDrainPreviewStatus::InputLimitMayBeExceeded;
             return Ok(preview);
         }
-        // Only a P2PKH placeholder is needed for the payload size. No wallet
-        // key or address is touched. With no add_funding calls this local
-        // builder carries no live reservation sets.
         let built = core_transaction_builder()
             .set_current_height(height)
             .set_selection_strategy(SelectionStrategy::All)

@@ -30,10 +30,7 @@ use dpp::address_funds::OrchardAddress;
 /// What a shielded token purchase or token pool spend from one wallet needs
 /// from the manager: the
 /// wallet, the shielded coordinator whose store holds its notes, and the
-/// shielded sync that looks for the purchase. Taken from the manager in one
-/// call ([`PlatformWalletManager::shielded_token_purchaser`]) and owned, so a
-/// host runs the purchase, which proves for up to a minute, without holding
-/// the manager.
+/// shielded sync that looks for the purchase.
 pub struct ShieldedTokenPurchaser {
     wallet: Arc<PlatformWallet>,
     coordinator: Arc<NetworkShieldedCoordinator>,
@@ -52,11 +49,6 @@ impl ShieldedTokenPurchaser {
     /// purchase lands, a sync confirms its activity row and marks its notes
     /// spent; a sync also runs the redrive of its saved record. It is
     /// requested, not awaited: a pass already in flight takes its place.
-    ///
-    /// The token's shielded pool is watched first
-    /// ([`NetworkShieldedCoordinator::record_token_pool_watch`]), so the
-    /// bought tokens are found by the same syncs; a watch that cannot be
-    /// recorded refuses the purchase before anything is reserved or sent.
     #[allow(clippy::too_many_arguments)]
     pub async fn purchase<P: OrchardProver>(
         &self,
@@ -68,10 +60,6 @@ impl ShieldedTokenPurchaser {
         total_agreed_price: Credits,
         prover: P,
     ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
-        // The bought tokens land in the token's pool: watch it first, so the
-        // sync that looks for the purchase also finds them. A watch that
-        // cannot be recorded refuses the purchase before anything is sent,
-        // rather than leaving bought tokens no scan reads.
         let watch = ShieldedTokenPoolWatch {
             token_id: Identifier::from(calculate_token_id(
                 &data_contract_id.to_buffer(),
@@ -282,9 +270,6 @@ impl ShieldedTokenPurchaser {
     /// a shielded sync when one has something to find
     /// ([`deposit_needs_shielded_sync`]). Returns the identity's token balance
     /// the result proof shows.
-    ///
-    /// The operation watches the token's pool itself, once it has verified
-    /// the token has one, so the sync finds the note.
     #[allow(clippy::too_many_arguments)]
     pub async fn shield_from_identity<S, P>(
         &self,
@@ -324,11 +309,7 @@ impl ShieldedTokenPurchaser {
     /// token's shielded pool as a note to `account`'s default address
     /// ([`PlatformWallet::shielded_token_purchase_to_pool_from_identity`]),
     /// then request a shielded sync when one has something to find
-    /// ([`deposit_needs_shielded_sync`]). `total_agreed_price` is the most
-    /// the buyer agrees to pay, passed on as given.
-    ///
-    /// The operation watches the token's pool itself, once it has verified
-    /// the token has one, so the sync finds the note.
+    /// ([`deposit_needs_shielded_sync`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn purchase_to_pool_from_identity<S, P>(
         &self,
@@ -371,12 +352,7 @@ impl ShieldedTokenPurchaser {
     /// address
     /// ([`PlatformWallet::shielded_token_mint_to_pool_from_identity`]), then
     /// request a shielded sync when one has something to find
-    /// ([`deposit_needs_shielded_sync`]). `public_note` is passed on as
-    /// given.
-    ///
-    /// The operation watches the token's pool itself, once it has verified
-    /// the token has one and that the identity may mint into it, so the sync
-    /// finds the note.
+    /// ([`deposit_needs_shielded_sync`]).
     #[allow(clippy::too_many_arguments)]
     pub async fn mint_to_pool_from_identity<S, P>(
         &self,
@@ -419,12 +395,7 @@ impl ShieldedTokenPurchaser {
     /// `token_contract_position` of `data_contract_id` would take from
     /// `account`'s notes, from local state alone and reserving nothing
     /// ([`token_pool_spend_preview_for`]): the fee a form shows before
-    /// sending, or the refusal the spend would meet on these notes. It prices
-    /// at the version the spend would sign at, and refuses an SDK whose
-    /// version is not the network's as the spend does
-    /// ([`PlatformWalletError::ShieldedProtocolVersionMismatch`]). Every
-    /// refusal is `NotSent`; one whose variant is otherwise classed possibly
-    /// sent arrives wrapped in [`PlatformWalletError::RefusedBeforeDispatch`].
+    /// sending, or the refusal the spend would meet on these notes.
     pub async fn preview_spend(
         &self,
         account: u32,
@@ -450,10 +421,7 @@ impl ShieldedTokenPurchaser {
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// What a shielded token purchase from `wallet_id` needs
-    /// ([`ShieldedTokenPurchaser`]). Refuses a wallet the manager does not
-    /// hold ([`PlatformWalletError::WalletNotFound`]) and a manager whose
-    /// shielded support is not configured
-    /// ([`PlatformWalletError::ShieldedNotBound`]).
+    /// ([`ShieldedTokenPurchaser`]).
     pub async fn shielded_token_purchaser(
         &self,
         wallet_id: &WalletId,
@@ -515,10 +483,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-/// Whether a token purchase that ended as `result` may be on the network
-/// without being confirmed, so a shielded sync should look for it: accepted
-/// (its proof does not show it executed) or unconfirmed. A refusal before
-/// anything was sent needs none.
 fn purchase_needs_shielded_sync(
     result: &Result<ShieldedTokenPurchaseOutcome, PlatformWalletError>,
 ) -> bool {
@@ -530,9 +494,6 @@ fn purchase_needs_shielded_sync(
     )
 }
 
-/// Whether a token pool spend that ended as `result` may be on the network
-/// without being confirmed, as [`purchase_needs_shielded_sync`] tells for a
-/// purchase.
 fn spend_needs_shielded_sync(
     result: &Result<ShieldedTokenSpendOutcome, PlatformWalletError>,
 ) -> bool {
@@ -544,12 +505,6 @@ fn spend_needs_shielded_sync(
     )
 }
 
-/// Whether a deposit an identity signed into a token's pool (a shield, a
-/// purchase into the pool) that ended as `result` leaves a shielded sync
-/// something to do: it was accepted or is unconfirmed, so its note may be in
-/// the pool, or it was refused because an earlier deposit is unsettled
-/// ([`PlatformWalletError::ShieldedIdentityDebitPending`]), which only a scan
-/// of the pool settles. Any other refusal needs none.
 fn deposit_needs_shielded_sync<T>(result: &Result<T, PlatformWalletError>) -> bool {
     matches!(
         result,
@@ -559,9 +514,6 @@ fn deposit_needs_shielded_sync<T>(result: &Result<T, PlatformWalletError>) -> bo
     )
 }
 
-/// Start one shielded sync pass on `sync` without waiting for it. A pass
-/// already in flight takes its place, and outside a runtime nothing starts:
-/// a later scheduled pass looks for the purchase.
 fn request_shielded_sync(sync: &Arc<ShieldedSyncManager>) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         debug!("shielded token purchase: no runtime to start a sync on; a later pass looks for it");
@@ -627,7 +579,6 @@ mod tests {
     #[test]
     fn should_request_a_sync_for_a_shield_a_scan_can_settle() {
         assert!(deposit_needs_shielded_sync(&Ok(7)));
-        // A purchase into the pool returns nothing and is judged the same.
         assert!(deposit_needs_shielded_sync(&Ok(())));
         assert!(deposit_needs_shielded_sync::<()>(&Err(
             PlatformWalletError::ShieldedSpendUnconfirmed {

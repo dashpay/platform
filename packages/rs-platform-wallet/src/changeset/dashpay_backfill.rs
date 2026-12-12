@@ -1,23 +1,4 @@
 //! Durable record of the DashPay coreHeight backfill (DIP-15 §12.6).
-//!
-//! `reconcile_dashpay_rescan` lowers the wallet's SPV `synced_height` to the
-//! earliest contact-request height among receival contacts whose addresses
-//! were not yet watched when those blocks were first scanned, so the filter
-//! scanner re-matches that range with the contact's addresses in the set.
-//! The guard that stops the recurring sweep from re-lowering the cursor every
-//! pass used to live only in memory (`DashPayState::rescan_triggered`), while
-//! the cursor it lowers is durable: the host persists every
-//! `SyncHeightAdvanced` the engine emits as the rescan climbs. A fresh process
-//! therefore restored a cursor *inside* the climb, saw no guard, and rewound
-//! again — one full re-walk per launch, forever (dashpay/platform#4302).
-//!
-//! [`DashPayBackfillRecord`] is the guard's durable half. It travels with the
-//! wallet's own changeset round (the one that also carries the lowered
-//! cursor), crosses the FFI as its own size-negotiated persistence slot and a
-//! wallet-restore field, and comes back through
-//! [`ClientWalletStartState::dashpay_backfill`].
-//!
-//! [`ClientWalletStartState::dashpay_backfill`]: crate::changeset::ClientWalletStartState::dashpay_backfill
 
 use dpp::prelude::Identifier;
 
@@ -114,13 +95,8 @@ pub struct DashPayBackfillRecord {
     /// [`has_extent`](Self::has_extent) is false.
     pub floor: u32,
     /// Highest cursor a backfill rewound from — the height the scan has to
-    /// climb back to for the backfill to be complete. `0` while no pass has
-    /// rewound anything ([`has_extent`](Self::has_extent)).
+    /// climb back to for the backfill to be complete.
     pub rewound_from: u32,
-    /// Receival accounts the backfill covers, sorted by `(owner, contact,
-    /// account_index)`, at most one entry per account. Private so nothing
-    /// outside this type can break that order, which `covered_from`'s binary
-    /// search relies on; read it through [`covered`](Self::covered).
     covered: Vec<DashPayBackfillCoveredContact>,
     /// In-memory only, never persisted or crossed over the FFI: a cursor a
     /// previous record round still owes the host because that round's
@@ -131,9 +107,7 @@ pub struct DashPayBackfillRecord {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub unpersisted_cursor: Option<u32>,
     /// In-memory only: the `RewindBarrier` epoch the latest contribution to
-    /// [`unpersisted_cursor`](Self::unpersisted_cursor) was recorded in. The
-    /// debt is paid once the host accepts a scan advance from this epoch or
-    /// later — see [`owe_cursor`](Self::owe_cursor).
+    /// [`unpersisted_cursor`](Self::unpersisted_cursor) was recorded in.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub unpersisted_cursor_epoch: Option<u64>,
     /// In-memory only, like [`unpersisted_cursor`](Self::unpersisted_cursor):
@@ -155,20 +129,6 @@ pub struct DashPayBackfillRecord {
 }
 
 /// Whether `persister` can hold a durable [`DashPayBackfillRecord`].
-///
-/// The backend has to store the record at all
-/// ([`stores_dashpay_backfill`](PlatformWalletPersistence::stores_dashpay_backfill)),
-/// and the receival accounts the coverage is about
-/// ([`ACCOUNT_ADDRESS_POOLS`](PersistenceCapabilities::ACCOUNT_ADDRESS_POOLS)):
-/// coverage restored without its account vouches for scripts nothing watches.
-/// The record vouches for the cursor written in the same round, so both
-/// halves have to land together or not at all, and be on disk once `store`
-/// returns. That takes a backend whose `store` is the commit
-/// ([`store_commits_inline`](PlatformWalletPersistence::store_commits_inline))
-/// AND that attests [`PersistenceCapabilities::ATOMIC_CHANGESETS`]: an
-/// inline but non-atomic backend could keep the coverage after rejecting
-/// the cursor, and a buffering one could still drop the round at `flush`.
-/// Any other backend gets session-only coverage — the pre-record guard.
 pub fn persists_backfill_coverage<P>(persister: &P) -> bool
 where
     P: PlatformWalletPersistence + ?Sized,
@@ -226,9 +186,6 @@ impl DashPayBackfillRecord {
     }
 
     /// Owe the host `cursor`, lowered in memory during rewind epoch `epoch`.
-    /// Folds into any debt already owed: the lower cursor, and the later
-    /// epoch — the debt is paid only by an advance the host accepts after the
-    /// latest lowering.
     pub fn owe_cursor(&mut self, cursor: u32, epoch: u64) {
         self.unpersisted_cursor = Some(
             self.unpersisted_cursor
@@ -322,8 +279,6 @@ impl DashPayBackfillRecord {
     /// to, or `None` when every contact it handled was already covered by the
     /// forward scan. Each `(owner, contact, account_index, covered_from)` entry
     /// replaces any existing entry for that receival account.
-    ///
-    /// Returns `true` when the record changed.
     pub fn record_pass(
         &mut self,
         synced_height_before: u32,
@@ -363,11 +318,6 @@ impl DashPayBackfillRecord {
         let Some(pass_floor) = floor else {
             return changed;
         };
-        // A first rewind takes the pass's extent as-is; a later one can only
-        // widen it — deeper floor, higher climb target. "First" is read off
-        // the extent, never off the cover set: `retain` can empty the set
-        // while the extent of the backfill those entries rode is still
-        // being climbed.
         let (new_floor, new_rewound_from) = if !self.has_extent() {
             (pass_floor, synced_height_before)
         } else {

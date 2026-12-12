@@ -67,8 +67,6 @@ macro_rules! group_action {
             signer: &S,
         ) -> Result<$outcome, PlatformWalletError> {
             let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
-            // A key the signer reports unavailable when asked to sign is passed over and the
-            // next eligible key signs: nothing was sent with the first.
             let signer = &SigningAttempts::new(signer);
             let (data_contract, public_note, group_info) = (&data_contract, &public_note, &group_info);
             signer
@@ -96,8 +94,6 @@ macro_rules! group_action {
                             None,
                         )
                         .await
-                        // Keeps the SDK error, so a consensus rejection reaches the FFI
-                        // boundary with its code instead of as rendered text.
                         .map_err(|e| signer.failure($action, e))
                     },
                 )

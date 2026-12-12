@@ -45,17 +45,11 @@ impl PlatformEventHandler for CompletionCounter {
     }
 }
 
-/// Build a manager over an empty wallet map wired to a completion
-/// counter. No wallets means `sync_now` runs zero per-wallet syncs
-/// but still drives the full flag → gate → completion-event protocol
-/// we're testing here.
 fn make_manager() -> (Arc<PlatformAddressSyncManager>, Arc<CompletionCounter>) {
     let (manager, counter, _registry) = make_manager_with_registry();
     (manager, counter)
 }
 
-/// [`make_manager`] plus the registry that owns the loop thread, for
-/// tests that join it.
 fn make_manager_with_registry() -> (
     Arc<PlatformAddressSyncManager>,
     Arc<CompletionCounter>,
@@ -88,20 +82,15 @@ async fn sync_now_fires_completion_when_not_quiescing() {
 async fn quiesce_blocks_until_in_flight_pass_drains() {
     let (mgr, _counter) = make_manager();
 
-    // Hold the slot as an in-flight pass would, for exactly as long as
-    // the test decides — no timer the test could miss on a loaded runner.
     assert!(mgr.wedge_sync_slot_for_test());
 
     let quiesce_fut = mgr.quiesce();
     tokio::pin!(quiesce_fut);
 
-    // While the pass holds the slot, quiesce must stay pending, with
-    // admission already shut.
     assert!(futures::poll!(quiesce_fut.as_mut()).is_pending());
     assert!(mgr.sync_admission_closed());
     assert!(mgr.is_syncing());
 
-    // Once the pass drains, quiesce must return, with admission reopened.
     mgr.release_sync_slot_for_test();
     let drained = tokio::time::timeout(Duration::from_secs(2), quiesce_fut)
         .await
@@ -135,8 +124,6 @@ async fn quiesce_within_times_out_and_leaves_gate_up_when_pass_never_drains() {
 async fn sync_now_bails_when_quiescing() {
     let (mgr, counter) = make_manager();
 
-    // Raise the gate as an in-flight `quiesce()` would (a drain holds
-    // the gate from its first instruction).
     let gate_hold = mgr
         .quiesce_held()
         .await
@@ -144,8 +131,6 @@ async fn sync_now_bails_when_quiescing() {
 
     let summary = mgr.sync_now().await;
 
-    // Empty summary, no host completion callback, slot released so a
-    // later (post-quiesce) pass can still run.
     assert!(summary.is_empty());
     assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 0);
     assert!(!mgr.is_syncing());
@@ -168,7 +153,6 @@ async fn quiesce_held_bars_passes_until_the_guard_drops() {
 
     drop(guard);
 
-    // Admission is restored for ordinary use once the mutation is done.
     assert!(!mgr.sync_admission_closed());
     mgr.sync_now().await;
     assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 1);
@@ -198,7 +182,6 @@ async fn quiesce_sealed_never_reopens_admission() {
     assert!(mgr.sync_now().await.is_empty());
     assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 0);
 
-    // Not even an explicit drain reopens a sealed gate.
     assert!(mgr.quiesce().await);
     assert!(mgr.sync_admission_closed());
     assert!(mgr.sync_now().await.is_empty());
@@ -223,12 +206,10 @@ async fn sync_wallet_is_refused_while_admission_is_shut() {
     assert!(!mgr.is_syncing());
 }
 
-/// Regression for dashpay/platform#5222: a `quiesce` that timed out
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_resumes_passes_once_a_timed_out_drains_pass_clears() {
     let (mgr, counter) = make_manager();
 
-    // Wedge a pass, then let a bounded quiesce time out on it.
     assert!(mgr.wedge_sync_slot_for_test());
     assert!(!mgr.quiesce_within(Duration::from_millis(50)).await);
     assert!(mgr.sync_admission_closed());
@@ -242,8 +223,6 @@ async fn start_resumes_passes_once_a_timed_out_drains_pass_clears() {
     assert!(mgr.sync_admission_closed());
     assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 0);
 
-    // The wedged pass drains: the running loop reopens the gate and
-    // its next pass completes.
     mgr.release_sync_slot_for_test();
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while counter.completions.load(AtomicOrdering::SeqCst) == 0 {

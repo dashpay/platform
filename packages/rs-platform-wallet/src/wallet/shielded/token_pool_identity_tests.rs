@@ -47,7 +47,6 @@ use crate::PaymentDelivery;
 pub(in crate::wallet::shielded) const WALLET: WalletId = [0x11; 32];
 pub(in crate::wallet::shielded) const IDENTITY: [u8; 32] = [0x71; 32];
 pub(in crate::wallet::shielded) const CONTRACT: [u8; 32] = [0x44; 32];
-/// The height the mock SDK proves its answers at.
 pub(in crate::wallet::shielded) const PROOF_HEIGHT: u64 = 500;
 
 /// An in-memory connection with the token pool tables.
@@ -79,7 +78,6 @@ fn depositor() -> TokenPoolDepositor {
     }
 }
 
-/// Run `f` on the test connection.
 pub(in crate::wallet::shielded) async fn on<T>(
     store: &RwLock<TestTables>,
     f: impl FnOnce(&mut Connection) -> Result<T, PlatformWalletError>,
@@ -87,7 +85,6 @@ pub(in crate::wallet::shielded) async fn on<T>(
     store.read().await.with_token_pool_conn(f).unwrap()
 }
 
-/// The nonces the depositor still has deposits written down on.
 async fn recorded_nonces(store: &RwLock<TestTables>, depositor: TokenPoolDepositor) -> Vec<u64> {
     on(store, |conn| pending_deposits(conn, &depositor))
         .await
@@ -96,8 +93,6 @@ async fn recorded_nonces(store: &RwLock<TestTables>, depositor: TokenPoolDeposit
         .collect()
 }
 
-/// Make the scan of the depositor's pool hold `leaves` and report `count` notes proved at
-/// `height`.
 async fn scanned(store: &RwLock<TestTables>, leaves: &[[u8; 32]], count: u64, height: u64) {
     let token = depositor().token_id();
     on(store, |conn| {
@@ -120,7 +115,6 @@ async fn scanned(store: &RwLock<TestTables>, leaves: &[[u8; 32]], count: u64, he
     .await;
 }
 
-/// A contract holding one token at position 0, with or without a shielded pool.
 pub(in crate::wallet::shielded) fn token_contract(has_shielded_pool: bool) -> DataContract {
     let platform_version = PlatformVersion::latest();
     DataContract::V1(DataContractV1 {
@@ -149,10 +143,6 @@ pub(in crate::wallet::shielded) fn token_contract(has_shielded_pool: bool) -> Da
     })
 }
 
-/// A mock SDK pinned at `version` that answers the token's contract with `contract` (none:
-/// the fetch fails), the identity's credits with `credits` (none: proved to have no balance)
-/// and its identity contract nonce word with `nonce` when given, all proved at
-/// [`PROOF_HEIGHT`].
 async fn sdk_with(
     version: &'static PlatformVersion,
     contract: Option<DataContract>,
@@ -187,7 +177,6 @@ async fn sdk_with(
     Arc::new(sdk)
 }
 
-/// The two actions of a deposit's bundle as the builder shapes it, the first carrying `cmx`.
 fn deposit_actions(cmx: [u8; 32]) -> Vec<SerializedAction> {
     let action = |cmx| SerializedAction {
         nullifier: [1; 32],
@@ -200,7 +189,6 @@ fn deposit_actions(cmx: [u8; 32]) -> Vec<SerializedAction> {
     vec![action(cmx), action([0xEE; 32])]
 }
 
-/// The base of a token transition of the depositor's on `nonce`.
 fn token_base(nonce: IdentityNonce) -> TokenBaseTransition {
     let depositor = depositor();
     TokenBaseTransition::V0(TokenBaseTransitionV0 {
@@ -212,7 +200,6 @@ fn token_base(nonce: IdentityNonce) -> TokenBaseTransition {
     })
 }
 
-/// A batch of the depositor's carrying `transition` alone, with nothing signed.
 fn batch_of(transition: TokenTransition) -> BatchTransition {
     BatchTransition::V1(BatchTransitionV1 {
         owner_id: depositor().identity_id,
@@ -221,8 +208,6 @@ fn batch_of(transition: TokenTransition) -> BatchTransition {
     })
 }
 
-/// A shield batch as the builder shapes it (one token transition, a bundle of two actions),
-/// with nothing proved or signed.
 fn shield_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
     batch_of(TokenTransition::Shield(TokenShieldTransition::V0(
         TokenShieldTransitionV0 {
@@ -236,7 +221,6 @@ fn shield_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
     )))
 }
 
-/// A direct purchase into the pool as the builder shapes it, with nothing proved or signed.
 fn purchase_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
     batch_of(TokenTransition::DirectPurchaseToPool(
         TokenDirectPurchaseToPoolTransition::V0(TokenDirectPurchaseToPoolTransitionV0 {
@@ -251,7 +235,6 @@ fn purchase_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
     ))
 }
 
-/// A mint into the pool as the builder shapes it, with nothing proved or signed.
 fn mint_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
     batch_of(TokenTransition::MintToPool(TokenMintToPoolTransition::V0(
         TokenMintToPoolTransitionV0 {
@@ -266,12 +249,8 @@ fn mint_batch(cmx: [u8; 32], nonce: IdentityNonce) -> BatchTransition {
     )))
 }
 
-/// The owner of the contracts built here, who is not the depositor's identity.
 const CONTRACT_OWNER: [u8; 32] = [0x45; 32];
 
-/// A contract holding one token with a shielded pool at position 0 whose manual minting rule
-/// authorizes `minters`, with `groups` and `main_control_group` as given and the mint
-/// destination free to choose or fixed.
 fn mint_contract(
     minters: AuthorizedActionTakers,
     groups: BTreeMap<GroupContractPosition, Group>,
@@ -301,8 +280,6 @@ fn mint_contract(
     DataContract::V1(contract)
 }
 
-/// A group at position 0 in which the depositor's identity holds `own_power` and another
-/// member holds 1, needing `required_power` to act.
 fn group_with_the_depositor(
     own_power: u32,
     required_power: u32,
@@ -328,8 +305,6 @@ impl OrchardProver for UnreachableProver {
     }
 }
 
-/// A key of the kind an identity signs its token transitions with. The refusals here come
-/// before anything is signed.
 pub(in crate::wallet::shielded) fn authentication_key() -> IdentityPublicKey {
     IdentityPublicKey::V0(IdentityPublicKeyV0 {
         id: 1,
@@ -343,8 +318,6 @@ pub(in crate::wallet::shielded) fn authentication_key() -> IdentityPublicKey {
     })
 }
 
-/// A deposit that pays its fee only, refused before its build
-/// ([`refused_deposit_paying`]).
 async fn refused_deposit(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<TestTables>,
@@ -352,8 +325,6 @@ async fn refused_deposit(
     refused_deposit_paying(sdk, store, 0).await
 }
 
-/// A deposit paying `principal` credits besides its fee, refused before its build: the
-/// refusal as the operation reported it.
 async fn refused_deposit_paying(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<TestTables>,
@@ -581,7 +552,6 @@ fn should_ask_for_the_credits_the_batch_rule_asks_for() {
 fn should_reuse_the_nonce_of_a_deposit_that_may_still_execute() {
     let open = BTreeMap::from([(7, None)]);
 
-    // Platform holds 6, or nothing yet: 7 is still to come.
     for proven in [Some(6), None] {
         let verdict = judge_open_deposits(&open, Some(1_000), proven, PROOF_HEIGHT);
         assert_eq!(verdict.nonce, Some(DepositNonce::Reuse(7)));
@@ -591,13 +561,11 @@ fn should_reuse_the_nonce_of_a_deposit_that_may_still_execute() {
 
 #[test]
 fn should_wait_for_the_scan_to_cover_the_height_a_nonce_was_used_at() {
-    // Platform holds 7: it was used at or before the proof's height.
     let first_seen = judge_open_deposits(&BTreeMap::from([(7, None)]), Some(499), Some(7), 500);
     assert_eq!(first_seen.nonce, None);
     assert_eq!(first_seen.newly_consumed, vec![7]);
     assert!(first_seen.settled.is_empty());
 
-    // No scan at all waits too, and a height already kept is not stamped again.
     let unscanned = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), None, Some(9), 900);
     assert_eq!(unscanned.nonce, None);
     assert!(unscanned.newly_consumed.is_empty() && unscanned.settled.is_empty());
@@ -605,12 +573,10 @@ fn should_wait_for_the_scan_to_cover_the_height_a_nonce_was_used_at() {
 
 #[test]
 fn should_not_reuse_a_nonce_already_kept_as_used_when_an_older_proof_shows_it_free() {
-    // 7 was proved used at 500. A node one block behind now proves the word still at 6.
     let behind = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(499), Some(6), 499);
     assert_eq!(behind.nonce, None);
     assert!(behind.settled.is_empty() && behind.newly_consumed.is_empty());
 
-    // The kept height still settles it once the scan covers it, whatever the proof shows.
     let covered = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(500), Some(6), 499);
     assert_eq!(covered.settled, vec![7]);
     assert_eq!(covered.nonce, Some(DepositNonce::Fresh));
@@ -618,8 +584,6 @@ fn should_not_reuse_a_nonce_already_kept_as_used_when_an_older_proof_shows_it_fr
 
 #[test]
 fn should_settle_a_used_nonce_once_the_scan_covers_its_height() {
-    // Judged against the height first kept, not the later proof's: the scan need not catch
-    // up with every new block.
     let verdict = judge_open_deposits(&BTreeMap::from([(7, Some(500))]), Some(500), Some(9), 900);
 
     assert_eq!(verdict.settled, vec![7]);
@@ -641,12 +605,10 @@ async fn should_drop_a_landed_deposit_without_asking_the_network() {
     let depositor = depositor();
     on(&store, |conn| {
         record_deposit(conn, &depositor, 7, [0xA1; 32])?;
-        // A retry built on the same nonce: only one of the two can land.
         record_deposit(conn, &depositor, 7, [0xA2; 32])
     })
     .await;
     scanned(&store, &[[0xA2; 32]], 1, 400).await;
-    // No expectation at all: any read would fail.
     let sdk = sdk_with(PlatformVersion::latest(), None, None, None).await;
 
     let nonce = settle_pending_deposits(&sdk, &store, &depositor)
@@ -687,7 +649,6 @@ async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
         BTreeMap::from([(7, Some(PROOF_HEIGHT))])
     );
 
-    // The scan reaches that height without the commitment: the deposit never landed.
     scanned(&store, &[[0xB0; 32]], 1, PROOF_HEIGHT).await;
     let nonce = prepare_deposit(&used, &store, &depositor, 0, any_pool_token)
         .await
@@ -700,7 +661,6 @@ async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
 async fn should_count_the_scan_as_covering_only_with_every_leaf() {
     let store = TestTables::new();
     let depositor = depositor();
-    // A page proved two notes at height 400, and the scan holds one of them.
     scanned(&store, &[[0xB0; 32]], 2, 400).await;
 
     let pending = on(&store, |conn| pending_deposits(conn, &depositor)).await;
@@ -826,7 +786,6 @@ async fn should_record_a_purchase_by_its_note_commitment_while_its_outcome_is_un
     let pending = on(&store, |conn| pending_deposits(conn, &depositor)).await;
     assert!(pending.landed.is_empty());
 
-    // The scan finds the commitment: the purchase landed.
     scanned(&store, &[[0xC1; 32]], 1, 400).await;
     let pending = on(&store, |conn| pending_deposits(conn, &depositor)).await;
     assert_eq!(pending.landed, BTreeSet::from([9]));
@@ -1094,7 +1053,6 @@ async fn should_record_a_mint_by_its_note_commitment_while_its_outcome_is_unknow
     );
     assert_eq!(recorded_nonces(&store, depositor).await, vec![9]);
 
-    // The scan finds the commitment: the mint landed.
     scanned(&store, &[[0xD1; 32]], 1, 400).await;
     let pending = on(&store, |conn| pending_deposits(conn, &depositor)).await;
     assert_eq!(pending.landed, BTreeSet::from([9]));

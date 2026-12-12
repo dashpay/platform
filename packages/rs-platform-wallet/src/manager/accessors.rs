@@ -62,12 +62,6 @@ use super::PlatformWalletManager;
 /// Snapshot of [`PlatformAddressSyncManager`] tunables and last-event
 /// counters, returned from
 /// [`PlatformWalletManager::platform_address_sync_config_blocking`].
-///
-/// `last_event_wallet_count` was dropped — it aliased
-/// `watch_list_size` (both read `wallets.len()`) and rendering it as
-/// an independent observation in the explorer was misleading. If a
-/// real per-event footprint metric ever lands on the sync manager,
-/// add it back as a separate field sourced from there.
 #[derive(Debug, Clone, Copy)]
 pub struct PlatformAddressSyncConfigSnapshot {
     pub interval_seconds: u64,
@@ -76,18 +70,11 @@ pub struct PlatformAddressSyncConfigSnapshot {
 }
 
 /// One row of the account-balance snapshot returned by
-/// [`PlatformWalletManager::account_balances_blocking`]. Named fields
-/// rather than a positional tuple so adding the next field
-/// (`pool_count`, `last_used_height`, …) doesn't ripple through every
-/// destructuring site.
+/// [`PlatformWalletManager::account_balances_blocking`].
 #[derive(Debug, Clone, Copy)]
 pub struct AccountBalanceRow {
     pub account_type: AccountType,
     /// This wallet's balance in the account, computed from live UTXOs.
-    /// Zero for keys-only accounts and for a contact's watch-only
-    /// `DashpayExternalAccount`, whose outputs belong to the contact.
-    /// The rows sum to the wallet's live Core balance, which can differ
-    /// from the separately published wallet balance until it is refreshed.
     pub balance: WalletCoreBalance,
     pub keys_used: u32,
     pub keys_total: u32,
@@ -112,16 +99,6 @@ pub struct CoreWalletStateSnapshot {
 /// Snapshot of the identity-wallet scan state for a single wallet,
 /// returned from
 /// [`PlatformWalletManager::identity_wallet_state_blocking`].
-///
-/// `last_scanned_index` is sourced from
-/// `IdentityManager::highest_registration_index`, which replaced the
-/// old explicit `last_scanned_index` watermark — see the doc comment
-/// on that accessor.
-///
-/// `scan_pending` is reserved for future use; the gap-limit scan now
-/// resumes implicitly from `highest_registration_index + 1` rather
-/// than carrying a flag on the manager, so this value is always
-/// `false` today.
 #[derive(Debug, Clone, Copy)]
 pub struct IdentityWalletStateSnapshot {
     pub last_scanned_index: u32,
@@ -140,15 +117,6 @@ pub struct PlatformAddressProviderStateSnapshot {
     pub watermark_height: u32,
 }
 
-// `WalletInfoMetadataSnapshot` and `wallet_info_metadata_blocking`
-// were removed: the diagnostic explorer's "PlatformWalletInfo Metadata"
-// section duplicated `CoreWalletStateSnapshot` (heights) and
-// surfaced fields with no active populator (total_transactions is
-// event-driven; first_loaded_at isn't stamped on this path; name /
-// description are wallet-row labels, not part of the in-memory diag
-// surface). Re-add only if a future caller needs the name/description
-// specifically.
-
 /// One row of the tracked-asset-lock list, returned from
 /// [`PlatformWalletManager::tracked_asset_locks_blocking`].
 #[derive(Debug, Clone, Copy)]
@@ -166,11 +134,6 @@ pub struct TrackedAssetLockSnapshot {
 }
 
 /// Snapshot of the per-account metadata for a single account.
-///
-/// Carries no `is_watch_only` or `custom_name`: upstream's
-/// `ManagedCoreFundsAccount` / `ManagedCoreKeysAccount` have neither, and
-/// watch-only is a wallet-level property (read off `Wallet.wallet_type`).
-/// Add such fields here only if the upstream variants gain them.
 #[derive(Debug, Clone, Copy)]
 pub struct AccountMetadataSnapshot {
     pub total_transactions: u64,
@@ -200,14 +163,11 @@ pub struct AccountAddressInfoSnapshot {
     pub address_index: u32,
     pub is_used: bool,
     /// Encoded address as the user would see it (Base58check P2PKH for
-    /// every account variant the explorer surfaces today). Built from
-    /// `AddressInfo.address.to_string()`.
+    /// every account variant the explorer surfaces today).
     pub address: String,
     /// Raw bytes of the public key that derived this address — empty
     /// when `AddressInfo.public_key` is `None` (e.g. address-only
-    /// pools that don't carry the derived key). Variant info (ECDSA /
-    /// EdDSA / BLS) is not surfaced separately; the bytes are typed
-    /// implicitly by the owning account variant.
+    /// pools that don't carry the derived key).
     pub public_key_bytes: Vec<u8>,
 }
 
@@ -257,9 +217,7 @@ pub const WALLET_UTXO_PAGE_DEFAULT: usize = 512;
 pub const WALLET_UTXO_PAGE_MAX: usize = 4096;
 
 /// One store row the store asks the engine to classify — see
-/// [`classify_outpoints`]. `account_type` and `script_pubkey` are the
-/// store's own record of who owns the coin, which the verdict checks
-/// against the engine's pools rather than trusting.
+/// [`classify_outpoints`].
 #[derive(Debug, Clone)]
 pub struct OutpointOwnershipQuery {
     pub account_type: AccountType,
@@ -311,10 +269,6 @@ impl OutpointClass {
 /// Whether `account_type` is a contact's watch-only chain
 /// (`DashpayExternalAccount`): coins there belong to the contact, so the
 /// inventory omits them and the classifier has no verdict for them.
-///
-/// Delegates to key-wallet's exhaustive [`AccountType::is_contact_owned`],
-/// the predicate `account_balances_blocking` and the persistence seam use,
-/// so a future contact-owned account type is left out everywhere at once.
 pub fn is_watch_only_contact(account_type: &AccountType) -> bool {
     account_type.is_contact_owned()
 }
@@ -325,10 +279,6 @@ pub fn is_watch_only_contact(account_type: &AccountType) -> bool {
 /// more follow. `limit` is clamped to `1..=WALLET_UTXO_PAGE_MAX`, with 0
 /// meaning [`WALLET_UTXO_PAGE_DEFAULT`]. An unknown wallet is an empty
 /// terminal page.
-///
-/// A UTXO set that moves between pages (a round landing mid-walk) can drop
-/// a row out of ONE walk or repeat one; both are benign for the insert-only,
-/// idempotent store reconcile this serves, which re-runs on a cadence.
 pub fn wallet_utxos_page(
     wm: &key_wallet_manager::WalletManager<crate::wallet::platform_wallet::PlatformWalletInfo>,
     wallet_id: &WalletId,
@@ -357,10 +307,6 @@ pub fn wallet_utxos_page(
             a.as_funds()
                 .map(|funds| (a.managed_account_type().to_account_type(), funds))
         })
-        // A contact's watch-only chain is not this wallet's money: its
-        // coins never enter the inventory, so no store ever heals them in
-        // as the user's. Decided here, not by the store, so a renumbered
-        // tag or a new watch-only account type cannot repoint the gate.
         .filter(|(account_type, _)| !is_watch_only_contact(account_type))
         .collect();
     accounts.sort_by_key(|account| account.0);
@@ -399,9 +345,7 @@ pub fn wallet_utxos_page(
 }
 
 /// Classify each query's outpoint for `wallet_id` — see [`OutpointClass`]
-/// for the verdicts and the one a reconciler may act on. Positional:
-/// `result[i]` answers `queries[i]`. An unknown wallet answers `Unknown`
-/// for every query.
+/// for the verdicts and the one a reconciler may act on.
 ///
 /// Cost is `queries × funds accounts`, never the size of the inventory,
 /// except for a query left a candidate for [`OutpointClass::KnownUncredited`]
@@ -435,23 +379,14 @@ pub fn classify_outpoints(
         })
         .collect();
 
-    // The candidates for a spend verdict, by position; each is `Unknown`
-    // until the history shows a final spender for it.
     let mut candidates = Vec::new();
     let mut classes: Vec<OutpointClass> = queries
         .iter()
         .enumerate()
         .map(|(position, query)| {
-            // A contact's watch-only chain gets no verdict at all — not
-            // even `Unspent`: its coins are the contact's to spend, never
-            // this wallet's to flip or to count.
             if is_watch_only_contact(&query.account_type) {
                 return OutpointClass::Unknown;
             }
-            // Unspent wins outright: a coin the engine holds in one of the
-            // WALLET's funds accounts is a coin, whichever of them the store
-            // filed it under. A contact account holding the outpoint says
-            // nothing about this wallet's row.
             if accounts
                 .iter()
                 .filter(|(account_type, _)| !is_watch_only_contact(account_type))
@@ -476,8 +411,6 @@ pub fn classify_outpoints(
             OutpointClass::Unknown
         })
         .collect();
-    // A spender the ChainLock already dropped left its inputs behind
-    // (`finalized_spends`); only the rest need the history.
     let (dropped, rest): (Vec<usize>, Vec<usize>) = candidates
         .into_iter()
         .partition(|&position| info.finalized_spends.contains(&queries[position].outpoint));
@@ -488,7 +421,6 @@ pub fn classify_outpoints(
         return classes;
     }
     let Some(chain_locked) = info.last_applied_chain_lock().map(|lock| lock.block_height) else {
-        // No record is final before the wallet's first ChainLock.
         return classes;
     };
     let funds: Vec<_> = accounts.iter().map(|(_, funds)| *funds).collect();
@@ -520,9 +452,6 @@ pub fn classify_outpoints(
 /// a block no ChainLock covers yet, and a released loser input all leave a
 /// coin absent from `utxos` too, and none of those is a verdict; the last
 /// but one earns it in a later run, once a ChainLock reaches its block.
-///
-/// One walk of the history, which ends once every wanted outpoint has a
-/// spender.
 fn final_spends_among(
     accounts: &[&key_wallet::managed_account::ManagedCoreFundsAccount],
     mut wanted: std::collections::HashSet<OutPoint>,
@@ -575,10 +504,6 @@ pub struct WalletIdentityRowSnapshot {
 
 /// One row of the DAPI address ban-list snapshot, returned from
 /// [`PlatformWalletManager::address_ban_info_blocking`].
-///
-/// A platform-wallet-owned mirror of the SDK's `AddressBanInfo` with
-/// `banned_until` already projected to a millisecond Unix timestamp so
-/// the FFI layer can marshal it without depending on `chrono`.
 #[derive(Debug, Clone)]
 pub struct AddressBanInfoSnapshot {
     /// The DAPI node URI.
@@ -597,9 +522,6 @@ pub struct AddressBanInfoSnapshot {
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Persistence contracts attested by this manager's configured backend.
-    ///
-    /// The value is safe to query before wallets are loaded or created and is
-    /// immutable for the manager lifetime because the persistence backend is.
     pub fn persistence_capabilities(&self) -> PersistenceCapabilities {
         self.persister.persistence_capabilities()
     }
@@ -611,11 +533,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
     /// Snapshot of every DAPI address' ban state, including the reason
     /// each address was banned (when recorded).
-    ///
-    /// Delegates to the SDK's `address_ban_info`, projecting the
-    /// `chrono` timestamp into a Unix-epoch millisecond `i64` so the
-    /// FFI layer can marshal it without a `chrono` dependency. This is
-    /// a pure read — no async, no lock contention on the wallet manager.
     pub fn address_ban_info_blocking(&self) -> Vec<AddressBanInfoSnapshot> {
         self.sdk
             .address_ban_info()
@@ -715,10 +632,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// Get a clone of a wallet by its ID.
-    ///
-    /// The lookup is wait-free since the map became an `ArcSwap`, so this
-    /// suspends at no point; it delegates to the synchronous twin and keeps
-    /// its `async` signature for source compatibility with existing callers.
     pub async fn get_wallet(&self, wallet_id: &WalletId) -> Option<Arc<PlatformWallet>> {
         self.get_wallet_blocking(wallet_id)
     }
@@ -735,25 +648,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// List all wallet IDs.
-    ///
-    /// Wait-free like [`Self::get_wallet`]; delegates to the synchronous
-    /// twin and keeps its `async` signature for source compatibility.
     pub async fn wallet_ids(&self) -> Vec<WalletId> {
         self.list_wallet_ids_blocking()
     }
 
     /// Read per-account balance + key-usage snapshots for a wallet.
-    ///
-    /// Returns one [`AccountBalanceRow`] per managed account: the
-    /// wallet's `AccountType`, the live `WalletCoreBalance` (zero on
-    /// keys-only variants by construction, and zero on a contact's
-    /// watch-only `DashpayExternalAccount`, whose coins are the
-    /// contact's), and (`keys_used`,
-    /// `keys_total`) totals across the account's address pools.
-    /// Funds variants and keys variants both expose pools the same
-    /// way, so the count is meaningful in both directions — the
-    /// explorer surfaces it as the headline number on keys-only rows
-    /// where balance has no semantic content.
     ///
     /// Uses `blocking_read` on the wallet manager lock; safe from
     /// non-async FFI context but must NOT be called from within a
@@ -796,16 +695,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .filter(|_| !account_type.is_contact_owned())
                     .map(|a| computed_core_balance(a, last_processed_height))
                     .unwrap_or_default();
-                // Walk every pool on the account, sum
-                // `used` + total entries. Cheap — pools are bounded by
-                // the gap limit.
                 let (keys_used, keys_total) = account
                     .managed_account_type()
                     .address_pools()
                     .iter()
                     .fold((0u32, 0u32), |(used, total), pool| {
-                        // "used" counts only funded addresses; a `Reserved`
-                        // address is handed out but not yet used.
                         let pool_used = pool
                             .addresses()
                             .values()
@@ -824,10 +718,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .collect()
     }
 
-    // -----------------------------------------------------------------
-    // Phase 2 — Manager-level diagnostic snapshots
-    // -----------------------------------------------------------------
-
     /// Atomic snapshot of every wallet id currently registered on the
     /// manager. Cheap (wait-free `ArcSwap` load + `BTreeMap` key clone).
     pub fn list_wallet_ids_blocking(&self) -> Vec<WalletId> {
@@ -836,21 +726,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
     /// Network a registered wallet belongs to, or `None` when the id is
     /// unknown.
-    ///
-    /// Exists for FFI callers that hold a manager handle and a wallet id but
-    /// no wallet handle, and need the network before they can build the
-    /// per-call key material a wallet operation requires (resolving a master
-    /// xpriv, constructing a contact-crypto provider). Blocking and cheap: one
-    /// `RwLock` read, no I/O.
     pub fn wallet_network_blocking(&self, wallet_id: &WalletId) -> Option<key_wallet::Network> {
         let wm = self.wallet_manager.blocking_read();
         Some(wm.get_wallet_info(wallet_id)?.core_wallet.network())
     }
 
     /// Snapshot of [`PlatformAddressSyncManager`] tunables and last-
-    /// pass timestamp. `watch_list_size` is `wallets.len()` — every
-    /// registered wallet participates in each pass since the sync
-    /// manager doesn't keep a separate watch list.
+    /// pass timestamp.
     pub fn platform_address_sync_config_blocking(&self) -> PlatformAddressSyncConfigSnapshot {
         let count = self.wallets.load().len();
         let interval = self.platform_address_sync_manager.interval();
@@ -866,11 +748,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// Snapshot of [`IdentitySyncManager`] tunables and queue depth.
-    /// `queue_depth` reports the number of identities currently in the
-    /// per-identity registry (i.e. the number of identities the next
-    /// pass would touch). The manager doesn't expose a sync method to
-    /// read the registry without an `await`, so we use the
-    /// `interval_secs` getter and a coarse "is_running" probe.
     pub fn identity_sync_config_blocking(&self) -> IdentitySyncConfigSnapshot {
         let interval = self.identity_sync_manager.interval();
         // The registry behind `IdentitySyncManager.state` is async-only
@@ -887,10 +764,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             queue_depth,
         }
     }
-
-    // -----------------------------------------------------------------
-    // Phase 3 — Per-wallet state
-    // -----------------------------------------------------------------
 
     /// Snapshot of the core wallet's SPV bookkeeping for a single
     /// wallet.
@@ -910,24 +783,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// (`synced_height`) to `from_height`, arming an organic filter
     /// rescan.
     ///
-    /// This is the write half of the same mechanism `reconcile_dashpay_rescan`
-    /// uses for historical-contact backfill. It mutates the *shared*
-    /// `wallet_manager` (`Arc<RwLock<..>>`) that the running `DashSpvClient`
-    /// holds a clone of — so the change is observed by the live filter-sync
-    /// loop: on its next tick `FiltersManager` sees this wallet in
-    /// `wallets_behind(committed_height)`, calls `reset_for_rescan()`, rewinds
-    /// its committed height to this wallet's `synced_height`, and re-downloads /
-    /// re-matches compact filters from there.
-    ///
     /// Unlike the `WalletInterface::update_wallet_synced_height` trait method
     /// (which is forward-only and silently ignores a lower value), this calls
     /// the core wallet's unconditional setter only after verifying that
     /// `from_height` is strictly below the current checkpoint. Equal/forward
     /// requests leave the checkpoint untouched; this API can never advance it.
-    ///
-    /// `synced_height` may regress here: that is safe because it is the
-    /// filter-scan checkpoint, decoupled from the monotonic
-    /// `last_processed_height`, so a transient rewind cannot corrupt state.
     ///
     /// The rewound checkpoint lives only in the in-memory `WalletManager`; this
     /// call does not persist it — though the host will persist every height
@@ -937,8 +797,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// `from_height`, it must issue this request again after restart. Requires SPV
     /// running for an immediate effect; otherwise it takes effect when SPV next
     /// starts in the same process and its filter loop first ticks.
-    ///
-    /// Returns `false` when no wallet matches `wallet_id`.
     pub fn spv_rescan_filters_blocking(&self, wallet_id: &WalletId, from_height: u32) -> bool {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
@@ -975,9 +833,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// Snapshot of identity-wallet scan state for a single wallet.
-    /// See [`IdentityWalletStateSnapshot`] for the field doc and the
-    /// upstream renaming history (the legacy `last_scanned_index`
-    /// watermark was replaced with `highest_registration_index`).
     pub fn identity_wallet_state_blocking(
         &self,
         wallet_id: &WalletId,
@@ -1001,12 +856,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// state for a single wallet. Returns
     /// `initialized = false` (with zeroed counters) if the provider
     /// hasn't been built yet.
-    ///
-    /// `accounts_watched` counts platform payment accounts on this
-    /// wallet that the provider tracks; `found_count` and
-    /// `known_balances_count` aggregate across those accounts. The
-    /// provider stores `found` / `addresses` per account, so both are
-    /// summed.
     ///
     /// Acquires the provider's `RwLock` via `blocking_read` — must
     /// not be called from inside a tokio async task.
@@ -1036,10 +885,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             watermark_height: provider.diagnostic_sync_height_u32(),
         })
     }
-
-    // -----------------------------------------------------------------
-    // Phase 4 — Wallet metadata + floating state
-    // -----------------------------------------------------------------
 
     /// Snapshot of the wallet's tracked-asset-lock list. Reads the
     /// `info.tracked_asset_locks` map once under the lock.
@@ -1099,15 +944,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .collect()
     }
 
-    // -----------------------------------------------------------------
-    // Phase 5 — Per-account drill-down
-    // -----------------------------------------------------------------
-
     /// Snapshot of the per-account metadata for one account.
-    ///
-    /// `target` is matched against the canonical `AccountType` projected
-    /// from each `ManagedCoreAccount.managed_account_type` — same
-    /// equality the changeset / persistence path uses.
     pub fn account_metadata_blocking(
         &self,
         wallet_id: &WalletId,
@@ -1119,28 +956,14 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let account = accounts
             .iter()
             .find(|a| &a.managed_account_type().to_account_type() == target)?;
-        // Funds-only fields (`utxos`) live on the funds variant; the
-        // ref-enum delegates the rest. `transactions()` returns an
-        // empty map when `keep-finalized-transactions` is off (the
-        // default — tx history is event-driven), so
-        // `total_transactions` reads 0 in production builds. Both
-        // behaviors are intentional.
         let funds = account.as_funds();
         Some(AccountMetadataSnapshot {
-            // `transactions()` is empty when
-            // `keep-finalized-transactions` is off (the default — tx
-            // history is event-driven), so `total_transactions` reads
-            // 0 in production builds.
             total_transactions: account.transactions().len() as u64,
             total_utxos: funds.map(|a| a.utxos.len() as u64).unwrap_or(0),
         })
     }
 
-    /// Snapshot of the address pools for one account. Each pool
-    /// carries every derived address; pools are returned in the
-    /// order [`crate`]: `address_pools()` exposes them, which is
-    /// `[external, internal]` for `Standard` and a single pool for
-    /// every other variant.
+    /// Snapshot of the address pools for one account.
     pub fn account_address_pools_blocking(
         &self,
         wallet_id: &WalletId,
@@ -1221,9 +1044,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         else {
             return Vec::new();
         };
-        // UTXOs only exist on the funds variant. Keys-only accounts
-        // (identity / asset-lock / provider) never carry UTXOs by
-        // construction, so an empty list is the correct snapshot.
         let Some(funds) = account.as_funds() else {
             return Vec::new();
         };
@@ -1240,17 +1060,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .collect()
     }
 
-    // -----------------------------------------------------------------
-    // Phase 6 — Per-account transactions
-    // -----------------------------------------------------------------
-
     /// Paginated snapshot of an account's transaction list.
-    ///
-    /// `page_offset` skips the first `page_offset` records;
-    /// `page_limit == 0` means "no limit", any other value caps the
-    /// returned slice at `page_limit` rows. Records iterate in
-    /// `BTreeMap<Txid, _>` order — deterministic but not
-    /// chronological.
     pub fn account_transactions_blocking(
         &self,
         wallet_id: &WalletId,
@@ -1269,13 +1079,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         else {
             return Vec::new();
         };
-        // `transactions()` returns an empty map when
-        // `keep-finalized-transactions` is disabled — the default. Tx
-        // history is delivered through the event channel, not stored
-        // in-memory, so a paged readout here is effectively a debug
-        // surface for builds that flip the feature on. The snapshot
-        // type carries the txid as a field of its own, so we walk
-        // values only.
         let iter = account.transactions().values().skip(page_offset);
         let take = if page_limit == 0 {
             usize::MAX
@@ -1289,25 +1092,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// / ProUpRevTx) across all of a wallet's accounts, deduplicated by
     /// txid, each paired with its confirmation height (0 when
     /// unconfirmed). The source for masternode aggregation.
-    ///
-    /// rust-dashcore #876 retains provider-payload records on the
-    /// provider-key accounts (owner / voting / operator / platform) past
-    /// chainlock finalization even with `keep-finalized-transactions` off
-    /// (the mobile default), so — unlike `account_transactions_blocking`
-    /// above — this is populated in every feature configuration. Deduped
-    /// by txid because one ProRegTx matches both the owner- and
-    /// voting-key accounts, so its record is retained on each.
-    ///
-    /// Caveat: records evicted *before* the #876 bump aren't resident
-    /// until a filter rescan re-matches them, so on an existing install
-    /// the set fills in after a Rescan.
-    ///
-    /// Returns `None` only when the wallet id isn't managed (an empty vec
-    /// means "no provider txs yet"). The wallet's `Network` rides along so
-    /// the FFI can encode owner / voting key hashes to base58 addresses,
-    /// plus a DML snapshot (`proTxHash -> is_valid`, `None` when the list
-    /// isn't available yet) so the FFI can derive Active / Inactive /
-    /// Retired / Unknown status.
     pub fn provider_masternode_txs_blocking(
         &self,
         wallet_id: &WalletId,
@@ -1316,10 +1100,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         use key_wallet::managed_account::address_pool::PublicKeyType;
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
-        // Scope the wallet-manager read lock so it's released before we
-        // acquire the SPV client / engine locks for the DML snapshot — the
-        // two never nest. Inside this scope we also read the managed
-        // provider pools (`info.core_wallet` is a `ManagedWalletInfo`).
         let (network, txs, operator_scan_max, platform_index) = {
             let wm = self.wallet_manager.blocking_read();
             let info = wm.get_wallet_info(wallet_id)?;
@@ -1407,17 +1187,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         let dml = self.spv().masternode_validity_snapshot_blocking();
 
-        // Operator (BLS) ownership: derive both serializations for every
-        // index the pool covers (`0..operator_scan_max`). Operator public
-        // keys derive from the account xpub with no seed, so this works for
-        // resident and restored external-signable wallets alike. A v1
-        // ProRegTx carries the key in LEGACY serialization and a v2 in
-        // MODERN, so both forms are indexed under the same index (distinct
-        // byte strings for the same G1 point — no collision).
         let mut operator_index: std::collections::HashMap<[u8; 48], u32> =
             std::collections::HashMap::new();
-        // Clone the `Arc<PlatformWallet>` out of the map snapshot before
-        // deriving (the derive calls take the wallet's own state lock).
         let platform_wallet = self.wallets.load().get(wallet_id).cloned();
         if let Some(platform_wallet) = platform_wallet {
             use crate::wallet::provider_key_at_index::ProviderKeyKind;
@@ -1436,7 +1207,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                             }
                         }
                     }
-                    // First failure ⇒ no operator account (or unavailable) ⇒ stop.
                     Err(_) => break,
                 }
             }
@@ -1445,14 +1215,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         Some((network, txs, dml, operator_index, platform_index))
     }
 
-    // -----------------------------------------------------------------
-    // Phase 7 — Identity manager structure
-    // -----------------------------------------------------------------
-
     /// Snapshot of the wallet's `out_of_wallet_identities` keys
     /// (i.e. observed but un-owned identities the manager tracks).
-    /// Reading the per-identity drill-down still goes through the
-    /// existing `get_managed_identity` FFI.
     pub fn identity_manager_out_of_wallet_ids_blocking(
         &self,
         wallet_id: &WalletId,
@@ -1469,8 +1233,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// Ordered list of `(registration_index, identity_id)` rows for
-    /// a single wallet. `registration_index` is the inner-bucket key,
-    /// so the rows come out in BIP-9 index order.
+    /// a single wallet.
     pub fn identity_manager_wallet_identities_blocking(
         &self,
         wallet_id: &WalletId,
@@ -1495,13 +1258,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Helper conversions used by the snapshot accessors.
-// ---------------------------------------------------------------------------
-
-/// Project upstream `AssetLockFundingType` into the diagnostic FFI's
-/// stable `lock_type: u8`. Variant order pinned to upstream
-/// declaration order.
 fn asset_lock_funding_type_to_u8(
     ty: &key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType,
 ) -> u8 {
@@ -1534,21 +1290,12 @@ fn pool_snapshot(pool: &AddressPool) -> AccountAddressPoolSnapshot {
 }
 
 fn addr_info_snapshot(info: &AddressInfo) -> AccountAddressInfoSnapshot {
-    // The pool derives P2PKH addresses. P2PKH is the
-    // dominant shape here, so pull the 20-byte HASH160 out via
-    // `p2pkh_public_key_hash_bytes`. Non-P2PKH script types simply
-    // surface zeroed bytes — the diagnostic surface stays a flat
-    // `[u8; 20]` either way.
     let mut pubkey_hash = [0u8; 20];
     if let Some(bytes) = info.address.script_pubkey().p2pkh_public_key_hash_bytes() {
         if bytes.len() == 20 {
             pubkey_hash.copy_from_slice(bytes);
         }
     }
-    // Pull the encoded address + raw public-key bytes for the explorer
-    // to display. `info.public_key` is `None` on pools that store only
-    // the script_pubkey without retaining the derivation source, so an
-    // empty `Vec` is the correct shape there.
     let address = info.address.to_string();
     let public_key_bytes = match &info.public_key {
         Some(key_wallet::managed_account::address_pool::PublicKeyType::ECDSA(b))
@@ -1636,8 +1383,6 @@ mod spv_rescan_tests {
                 rewound_height
             );
 
-            // Equal and forward requests are successful no-ops; neither may
-            // advance the filter checkpoint.
             assert!(manager.spv_rescan_filters_blocking(&wallet_id, rewound_height));
             assert!(manager.spv_rescan_filters_blocking(&wallet_id, initial_height + 20));
             assert_eq!(
@@ -1655,11 +1400,6 @@ mod spv_rescan_tests {
     }
 }
 
-/// Read-only [`WalletCoreBalance`] over an account's live UTXO set, with the
-/// exact bucket rules of `ManagedCoreFundsAccount::update_balance` (which
-/// requires `&mut self` and mutates the cache, so it cannot serve a
-/// read-path): locked, else immature, else confirmed when in a block /
-/// InstantSend-locked / trusted change, else unconfirmed.
 fn computed_core_balance(
     account: &key_wallet::managed_account::ManagedCoreFundsAccount,
     last_processed_height: u32,

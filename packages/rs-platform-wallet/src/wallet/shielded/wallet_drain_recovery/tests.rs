@@ -122,7 +122,6 @@ fn should_list_a_drain_lock_by_its_stored_id_or_as_a_resumable_checkpoint() {
     let shielded = AssetLockFundingType::AssetLockShieldedAddressTopUp;
     let address = AssetLockFundingType::AssetLockAddressTopUp;
     for (funding, status, has_id, stored, expected) in [
-        // No operation id: never a drain's lock, whatever the host holds.
         (shielded, AssetLockStatus::Built, false, false, Unaffected),
         (shielded, AssetLockStatus::Built, false, true, Unaffected),
         (
@@ -132,7 +131,6 @@ fn should_list_a_drain_lock_by_its_stored_id_or_as_a_resumable_checkpoint() {
             false,
             Unaffected,
         ),
-        // A stored id owns the lock at every status.
         (shielded, AssetLockStatus::Built, true, true, Hidden),
         (shielded, AssetLockStatus::Broadcast, true, true, Hidden),
         (shielded, AssetLockStatus::ChainLocked, true, true, Hidden),
@@ -143,8 +141,6 @@ fn should_list_a_drain_lock_by_its_stored_id_or_as_a_resumable_checkpoint() {
             true,
             Hidden,
         ),
-        // No stored id: the Built checkpoint is offered, later statuses
-        // follow the host's own rule.
         (shielded, AssetLockStatus::Built, true, false, Offered),
         (
             shielded,

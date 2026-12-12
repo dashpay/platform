@@ -12,12 +12,10 @@ use dpp::state_transition::address_credit_withdrawal_transition::methods::Addres
 use dpp::version::feature_initial_protocol_versions::POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION;
 use key_wallet::{Mnemonic, Network};
 
-/// One Dash, in credits.
 const DASH: Credits = 100_000_000_000;
 
 const CORE_FEE_PER_BYTE: u32 = 1;
 
-// key-wallet's `derivation_hardened` test mnemonic
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -39,7 +37,6 @@ fn ml_dsa_65<'a>(
         .collect()
 }
 
-/// `count` `P2pqkh` addresses, the first holding the most: `count` Dash, down to one.
 fn post_quantum_balances(count: u8) -> BTreeMap<PlatformAddress, Credits> {
     (1..=count)
         .map(|index| (p2pqkh(index), u64::from(count - index + 1) * DASH))
@@ -96,7 +93,6 @@ async fn should_work_out_a_size_no_smaller_than_the_signed_withdrawal() {
     .len();
 
     assert!(estimated >= signed, "{estimated} < {signed}");
-    // Four bytes of nonce an input, and the two bytes a P2SH script is shorter by.
     assert!(
         estimated <= signed + 4 * inputs.len() + 2,
         "{estimated} > {signed} + 14"
@@ -277,8 +273,6 @@ fn should_not_guess_the_size_of_an_input_without_a_key_type() {
     );
 }
 
-/// A funded `P2pqkh` address on `sdk`'s answer to the lookup of `addresses`: the first
-/// holds five Dash, the others nothing.
 fn answer_funding_the_first(sdk: &mut dash_sdk::Sdk, addresses: &[PlatformAddress]) {
     let mut answer = dash_sdk::query_types::AddressInfos::new();
     for (index, address) in addresses.iter().enumerate() {

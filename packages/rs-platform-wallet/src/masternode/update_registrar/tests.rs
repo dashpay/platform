@@ -14,8 +14,6 @@ use secp256k1::{Message, SecretKey};
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
-/// A fixed valid secp256k1 scalar so the test owner keypair is
-/// deterministic.
 const OWNER_SECRET: [u8; 32] = [7u8; 32];
 
 fn owner() -> OwnerSecret {
@@ -101,8 +99,6 @@ fn owner_signature_is_compact_recoverable_over_the_payload_hash() {
         signature[0]
     );
 
-    // Recover and compare against the owner key id — the check Core's
-    // CheckHashSig performs on validation.
     let recovery_id = RecoveryId::try_from(i32::from(signature[0] - 27 - 4)).unwrap();
     let recoverable = RecoverableSignature::from_compact(&signature[1..], recovery_id).unwrap();
     let digest = Message::from_digest(payload.base_payload_hash().to_byte_array());
@@ -220,20 +216,10 @@ fn used_operator_keys_are_refused() {
 
     ensure_operator_key_unused(&summaries, &other_target, &[0xBB; 48], Some(&[0xCC; 48])).unwrap();
 
-    // The target re-asserting its own registered key is not a clash.
     ensure_operator_key_unused(&summaries, &[0x11; 32], &[0xAA; 48], None)
         .expect("the target's own current operator key passes");
 }
 
-/// The full prepare wiring below the network fetches — entry lookup,
-/// owner verification, fresh-key derivation, uniqueness and reuse
-/// preflights, payload assembly — driven through the same seam the
-/// public orchestrator uses, then funded, signed and broadcast. The
-/// public function adds only the SPV summaries read, the txid-bound
-/// ProRegTx fetch and the collateral resolution around this.
-/// A registration payload for masternode `0x11` with an internal
-/// collateral and the test owner key — the ProRegTx side of the
-/// assembly fixtures.
 fn test_registration() -> ProviderRegistrationPayload {
     use dashcore::blockdata::transaction::special_transaction::provider_registration::ProviderMasternodeType;
     use dashcore::OutPoint;
@@ -280,7 +266,6 @@ fn assembles_and_signs_through_the_prepare_wiring() {
         hash160::Hash::hash(&derived_voting.public_key_bytes).to_byte_array();
 
     let summaries = vec![masternode(0x11), masternode(0x22)];
-    // `wallet.network()` gates the payout address.
     let payout_address = DashAddress::dummy(wallet.network(), 3);
     let params = MasternodeUpdateRegistrarParams {
         pro_tx_hash: [0x11; 32],
@@ -315,8 +300,6 @@ fn assembles_and_signs_through_the_prepare_wiring() {
     assert_eq!(placeholder.inputs_hash, InputsHash::all_zeros());
     assert!(placeholder.payload_sig.is_empty());
 
-    // The collateral preflight is wired through: a collateral paid to
-    // the chosen voting key's address refuses the whole assembly.
     let voting_collateral =
         ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(expected_voting_hash));
     let err = assemble_update_registrar_placeholder(
@@ -330,7 +313,6 @@ fn assembles_and_signs_through_the_prepare_wiring() {
     .expect_err("collateral reuse by the chosen voting key is refused");
     std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
-    // Fund, sign and broadcast the assembled placeholder end-to-end.
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -376,8 +358,6 @@ fn assembles_and_signs_through_the_prepare_wiring() {
         );
         assert_eq!(payload.inputs_hash, tx.hash_inputs());
 
-        // The owner signature recovers to the owner key id over the
-        // finished payload hash — Core's CheckHashSig check.
         let recovery_id = RecoveryId::try_from(i32::from(payload.payload_sig[0] - 27 - 4)).unwrap();
         let recoverable =
             RecoverableSignature::from_compact(&payload.payload_sig[1..], recovery_id).unwrap();
@@ -390,7 +370,6 @@ fn assembles_and_signs_through_the_prepare_wiring() {
     });
 }
 
-/// Voting-only parameters for masternode `0x11`.
 fn voting_only_params(wallet: &PlatformWallet) -> MasternodeUpdateRegistrarParams {
     MasternodeUpdateRegistrarParams {
         pro_tx_hash: [0x11; 32],
@@ -499,12 +478,8 @@ fn beyond_window_operator_indices_are_refused() {
         "unexpected error: {err}"
     );
 
-    // Voting keys have the tighter bound: ownership joins against the
-    // managed pool's actual entries, so only registered indices pass.
     let voting_window = wallet.provider_voting_tracked_window().unwrap();
     assert!(voting_window > 0);
-    // Operator index 0 is valid (the fixture's synthetic kept-key
-    // bytes would not reparse), so the voting gate is what fires.
     let params = MasternodeUpdateRegistrarParams {
         pro_tx_hash: [0x11; 32],
         new_operator_key_index: Some(0),
@@ -528,8 +503,6 @@ fn beyond_window_operator_indices_are_refused() {
 
 #[test]
 fn assembly_derives_keys_from_an_async_context_without_panicking() {
-    // The fixture hands back an `Arc`; the orchestrator moves an owned
-    // clone of the wallet handle into the assembly task.
     let wallet = PlatformWallet::clone(&crate::test_support::sync_test_platform_wallet());
     let summaries = vec![masternode(0x11)];
     let params = MasternodeUpdateRegistrarParams {
@@ -546,9 +519,6 @@ fn assembly_derives_keys_from_an_async_context_without_panicking() {
         .unwrap();
     let (placeholder, _owner) = runtime
         .block_on(async move {
-            // A spawned task (not just `block_on`) — the assembly must
-            // survive polling on a worker in an async execution
-            // context, exactly like the FFI drives it.
             tokio::spawn(assemble_update_registrar_placeholder_from_async(
                 wallet,
                 summaries,
@@ -564,7 +534,6 @@ fn assembly_derives_keys_from_an_async_context_without_panicking() {
     assert_eq!(placeholder.pro_tx_hash, Txid::from_byte_array([0x11; 32]));
 }
 
-/// A BIP44-funded core wallet holding one UTXO per value in `outputs`.
 async fn core_with_outputs(
     outputs: &[u64],
 ) -> (
@@ -753,7 +722,6 @@ async fn builds_signs_and_broadcasts_a_pro_up_reg_tx() {
     );
     assert_eq!(payload.payload_sig.len(), 65);
 
-    // The owner signature recovers over the finished payload hash.
     let recovery_id = RecoveryId::try_from(i32::from(payload.payload_sig[0] - 27 - 4)).unwrap();
     let recoverable =
         RecoverableSignature::from_compact(&payload.payload_sig[1..], recovery_id).unwrap();

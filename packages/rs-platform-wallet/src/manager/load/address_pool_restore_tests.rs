@@ -89,8 +89,6 @@ fn should_not_reissue_a_lost_invitation_row_after_restart() {
         .remove(0)
         .clone();
     let lost = probe.highest_generated().map_or(0, |h| h + 1);
-    // Used rows through `lost + 1`, then the unused window the wallet
-    // derived past them.
     let last = lost + 1 + probe.gap_limit();
     derive_through(&mut probe, &key_source, last).unwrap();
     let rows = (0..=last)
@@ -114,8 +112,6 @@ fn should_not_reissue_a_lost_invitation_row_after_restart() {
         )],
     );
 
-    // The selection `AssetLockManager::peek_next_funding_address` makes:
-    // no key source, so only an already derived, unused row is eligible.
     let next = info
         .accounts
         .identity_invitation
@@ -141,7 +137,6 @@ fn should_not_reissue_a_lost_invitation_row_below_the_highest_persisted_row() {
             .address_pools_mut()
             .remove(0)
             .clone();
-        // The unused window the wallet derived past the used rows.
         let last = highest_used + pool.gap_limit();
         derive_through(&mut pool, &key_source, last).unwrap();
         let rows = (0..=last)
@@ -165,7 +160,6 @@ fn should_not_reissue_a_lost_invitation_row_below_the_highest_persisted_row() {
             )],
         );
 
-        // The selection `AssetLockManager::peek_next_funding_address` makes.
         let next = info
             .accounts
             .identity_invitation
@@ -331,7 +325,6 @@ fn should_not_reissue_a_lost_dashpay_payment_address_after_restart() {
         .address_pools()[0]
         .clone();
     let lost = probe.highest_generated().map_or(0, |h| h + 1);
-    // Used rows through `lost + 1`, then the unused window past them.
     let last = lost + 1 + probe.gap_limit();
     derive_through(&mut probe, &key_source, last).unwrap();
     let rows = (0..=last)
@@ -351,7 +344,6 @@ fn should_not_reissue_a_lost_dashpay_payment_address_after_restart() {
         vec![entry(account_type, probe.pool_type(), rows)],
     );
 
-    // The selection `reserve_contact_payment_address` makes.
     let next = info
         .accounts
         .dashpay_external_accounts

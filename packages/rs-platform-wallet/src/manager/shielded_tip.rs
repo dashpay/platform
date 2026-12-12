@@ -18,10 +18,7 @@ use crate::wallet::shielded::{
 
 /// What a shielded tip from one wallet needs from the manager: the wallet,
 /// the shielded coordinator whose store holds its notes, and the shielded
-/// sync that resolves a tip whose outcome is not known. Taken from the
-/// manager in one call ([`PlatformWalletManager::shielded_tip_sender`]) and
-/// owned, so a host runs the send, which proves for up to a minute, without
-/// holding the manager.
+/// sync that resolves a tip whose outcome is not known.
 pub struct ShieldedTipSender {
     wallet: Arc<PlatformWallet>,
     coordinator: Arc<NetworkShieldedCoordinator>,
@@ -41,8 +38,6 @@ impl ShieldedTipSender {
     /// confirmed ([`PlatformWalletError::ShieldedSpendUnconfirmed`]): a sync
     /// sees it executed, sends its saved transition again, or proves it can
     /// no longer execute, which is what lets the recipient be tipped again.
-    /// The sync is requested, not awaited: a pass already in flight takes
-    /// its place.
     #[allow(clippy::too_many_arguments)]
     pub async fn send<P: OrchardProver>(
         &self,
@@ -103,9 +98,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-/// Whether a tip that ended as `result` may be on the network without being
-/// confirmed, so a shielded sync should look for it. A refusal before
-/// anything was sent needs none.
 fn tip_needs_shielded_sync(result: &Result<(), PlatformWalletError>) -> bool {
     matches!(
         result,
@@ -113,9 +105,6 @@ fn tip_needs_shielded_sync(result: &Result<(), PlatformWalletError>) -> bool {
     )
 }
 
-/// Start one shielded sync pass on `sync` without waiting for it. A pass
-/// already in flight takes its place, and outside a runtime nothing starts:
-/// a later scheduled pass looks for the tip.
 fn request_shielded_sync(sync: &Arc<ShieldedSyncManager>) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         debug!("shielded tip: no runtime to start a sync on; a later pass looks for it");

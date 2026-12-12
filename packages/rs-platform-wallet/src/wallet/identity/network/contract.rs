@@ -1,30 +1,4 @@
 //! Data contract create / update operations on `IdentityWallet`.
-//!
-//! These live on `IdentityWallet` (rather than in `rs-sdk-ffi`)
-//! because contract creation is a wallet-level operation: it spans
-//! an identity (the owner), needs the wallet's signer, and changes
-//! local state the persister tracks. Per `swift-sdk/CLAUDE.md`,
-//! "anything that spans identities / platform balances / core sync
-//! / tokens / DashPay / identity key derivation / identity
-//! registration belongs in the `platform-wallet` crate."
-//!
-//! Mirrors the identity-flow shape:
-//!   - Library function takes a `Signer<IdentityPublicKey>` reference
-//!     so the FFI's external `KeychainSigner` trampoline can route
-//!     signing back to Swift / Keychain without crossing seed bytes.
-//!   - Caller passes the contract content as JSON strings (the V1
-//!     serialization format struct is `pub(in crate::data_contract)`
-//!     in `rs-dpp`, so we round-trip through serde_json to construct
-//!     it via the public `DataContractInSerializationFormat::Deserialize`
-//!     entry point).
-//!   - Broadcast goes through
-//!     `dash_sdk::platform::transition::put_contract::PutContract::put_to_platform_and_wait_for_response`
-//!     on the platform-wallet runtime (8 MB worker stack) instead of
-//!     the rs-sdk-ffi runtime (mobile-tuned default stack). That's
-//!     what fixes the `EXC_BAD_ACCESS` in
-//!     `grovedb_query::proofs::encoding::Op::decode` we saw under
-//!     the rs-sdk-ffi path — classic stack-guard fingerprint, not
-//!     memory unsafety.
 
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::SignerRef;
@@ -62,11 +36,6 @@ use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 use super::signing_key::{reports_key_unavailable, SigningAttempts};
 use super::*;
 
-/// The key a data contract create or update (`transition`) of `identity` is
-/// signed with: an AUTHENTICATION key at one of `security_levels`
-/// ([`CONTRACT_CREATE_SIGNING_LEVELS`] or [`CONTRACT_UPDATE_SIGNING_LEVELS`])
-/// with no contract bounds that `signer` can sign with, in
-/// [`super::signing_key::contract_signing_key`]'s order.
 fn contract_signing_key(
     identity: &Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -86,10 +55,6 @@ fn contract_signing_key(
 }
 
 impl IdentityWallet {
-    /// [`contract_signing_key`] of `owner_identity_id` as this wallet holds it
-    /// now: each attempt of a write reads the identity again, so a key
-    /// disabled while the host was signing is not chosen for the next. The
-    /// wallet manager lock is released before `signer` is asked.
     async fn contract_signing_key_now(
         &self,
         owner_identity_id: &Identifier,
@@ -118,23 +83,6 @@ impl IdentityWallet {
         )
     }
 
-    /// The protocol version to build a new contract at again, after dpp refused to build it
-    /// under full validation at `refused_at`, the SDK's version, as not supported.
-    ///
-    /// An SDK that has not heard from the network yet runs at the version it started with,
-    /// which can be one this build of dpp makes no full validation of a document type's
-    /// schema at (protocol versions 1 to 14, [`full_validation_is_built_in`]) on a network
-    /// that is past it. Only dpp knows whether a contract needs that check (one with no
-    /// document type does not), so it is asked first, by building the contract. Where it
-    /// refused, the first version it makes the check at is required of the network through
-    /// the SDK's protocol gate, which asks with a proved request and raises the SDK's version
-    /// from the answer. It refuses with `ProtocolVersionNotActive`: on a network that really
-    /// is below that version, and when the request fails, with its failure as the cause, so a
-    /// failed request is told apart from a contract that does not validate. Nothing is built
-    /// or signed then.
-    ///
-    /// An update needs none of this: it fetches the contract it updates, with a proof, before
-    /// it builds anything.
     async fn version_validating_a_new_contract(
         &self,
         refused_at: &PlatformVersion,
@@ -279,8 +227,6 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // 1. Owner identity + signing key from the wallet manager. A missing
-        //    key is refused here, before the contract is built.
         let signer = &SigningAttempts::new(signer);
         let first_key = self
             .contract_signing_key_now(
@@ -462,17 +408,6 @@ impl IdentityWallet {
             }
         };
 
-        // 3. Broadcast via `PutContract`. This runs on the
-        //    platform-wallet 8 MB-stack worker, so the proof-
-        //    verification recursion in GroveDB doesn't blow the
-        //    stack like it does on the rs-sdk-ffi runtime. The
-        //    SDK fetches+bumps the identity nonce internally and
-        //    overwrites the contract id with the canonical
-        //    `(owner, nonce)` derivation; the placeholder id we
-        //    set above is intentionally discarded.
-        //    A key the signer reports unavailable when asked to sign is
-        //    passed over and the next eligible key signs: nothing was sent
-        //    with the first.
         let data_contract = &data_contract;
         let confirmed = signer
             .sign_with_a_usable_key_after(
@@ -586,9 +521,6 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // 1. Owner identity + signing key from the wallet manager. Contract
-        //    update requires the same key as create. A missing key is refused
-        //    here, before the contract is fetched.
         let signer = &SigningAttempts::new(signer);
         let first_key = self
             .contract_signing_key_now(
@@ -599,12 +531,6 @@ impl IdentityWallet {
             )
             .await?;
 
-        // 2 + 3. Fetch the live contract and build the contract the
-        //    update puts in its place. `preview_data_contract_update`
-        //    builds it the same way, so what a preview reports is what
-        //    this broadcasts.
-        //    A contract that changed since the caller's review is refused
-        //    there, before the draft is built and before any nonce is read.
         let ContractUpdateDraft { updated, .. } = self
             .draft_data_contract_update(
                 owner_identity_id,
@@ -620,15 +546,6 @@ impl IdentityWallet {
             .await?;
         let platform_version = self.core.sdk.version();
 
-        // 4. Build + broadcast the update transition. There's no
-        //    `UpdateContract` SDK extension mirroring `PutContract`,
-        //    so assemble the `DataContractUpdateTransition` directly:
-        //    fetch+bump the identity-contract nonce, sign via the
-        //    external signer, broadcast on the platform-wallet 8 MB
-        //    worker stack, and wait for the contract. The SDK's combined
-        //    broadcast and wait marks a wait that fails after the
-        //    transition may have been accepted as unconfirmed, and waits
-        //    for the affected state, as an update proof requires.
         let new_identity_contract_nonce = self
             .core
             .sdk
@@ -636,9 +553,6 @@ impl IdentityWallet {
             .await
             .map_err(PlatformWalletError::Sdk)?;
 
-        // A key the signer reports unavailable when asked to sign is passed
-        // over and the next eligible key signs the same update, under the
-        // same nonce: nothing is sent until the transition is signed.
         let updated = &updated;
         let transition = signer
             .sign_with_a_usable_key_after(
@@ -676,9 +590,6 @@ impl IdentityWallet {
                     )
                     .await
                     .map_err(|e| {
-                        // The signer's key-unavailable report stays typed, so the
-                        // FFI boundary restores code 31; any other failure to build
-                        // the transition is stringified.
                         if reports_key_unavailable(&e) {
                             PlatformWalletError::Sdk(e.into())
                         } else {
@@ -696,9 +607,6 @@ impl IdentityWallet {
             .await
             .map_err(PlatformWalletError::Sdk)?;
 
-        // The proof-verified contract replaces the SDK's resolver entry, so
-        // a document of a type this update added can be built and verified
-        // on this SDK without another fetch.
         self.register_contract_for_proof_verification(&confirmed);
 
         Ok(confirmed)
@@ -713,11 +621,6 @@ impl IdentityWallet {
     /// the two. A section the update would refuse to build (JSON that does
     /// not parse, a schema the contract parser rejects, a private document
     /// type whose entries do not fit) is the same error here.
-    ///
-    /// The preview says what the update changes, not whether Platform accepts
-    /// it: the contract update rules are checked by the network when the
-    /// update is broadcast. It reads the contract once, so a contract that
-    /// changes between the preview and the update is updated as it is then.
     #[allow(clippy::too_many_arguments)]
     pub async fn preview_data_contract_update(
         &self,
@@ -762,15 +665,6 @@ impl IdentityWallet {
         Ok(preview)
     }
 
-    /// Fetch the contract `contract_id` as Platform holds it and build the
-    /// contract an update with these sections puts in its place: the shared
-    /// first half of `update_data_contract_with_signer` and
-    /// `preview_data_contract_update`. Reads Platform, writes nothing and
-    /// consumes no nonce.
-    ///
-    /// With `expected_current_version`, a contract Platform now holds at
-    /// another version is refused right after the ownership check, before
-    /// the sections are merged, so a build error cannot hide the mismatch.
     #[allow(clippy::too_many_arguments)]
     async fn draft_data_contract_update(
         &self,
@@ -784,12 +678,6 @@ impl IdentityWallet {
         config_json: Option<&str>,
         expected_current_version: Option<u32>,
     ) -> Result<ContractUpdateDraft, PlatformWalletError> {
-        // 2. Fetch the live contract. We seed the update payload from
-        //    it (so omitted sections are preserved) and read its
-        //    current version to bump.
-        // A failed fetch (a timeout, a proof that does not verify) keeps the
-        // SDK's typed error; only a contract that is not there is reported
-        // as invalid input.
         let existing = DataContract::fetch(&self.core.sdk, *contract_id)
             .await
             .map_err(PlatformWalletError::Sdk)?
@@ -799,12 +687,6 @@ impl IdentityWallet {
                 ))
             })?;
 
-        // Reject an owner/contract mismatch *before* touching nonce
-        // state. If `contract_id` belongs to a different owner, the
-        // network would reject the transition anyway — but only after
-        // we'd fetched+bumped the identity-contract nonce for the
-        // supplied pair, turning a bad request into stateful nonce
-        // consumption. Fail it as a local validation error instead.
         if existing.owner_id() != *owner_identity_id {
             return Err(PlatformWalletError::InvalidIdentityData(format!(
                 "Data contract {contract_id} is owned by {}, not {owner_identity_id}; \
@@ -829,13 +711,6 @@ impl IdentityWallet {
             )
         })?;
 
-        // 3. Build the updated serialization-format payload by merging
-        //    the caller's sections onto the fetched contract. `existing`
-        //    is already a valid V1 on-chain contract, so serializing it
-        //    to the canonical `DataContractInSerializationFormat` JSON
-        //    gives us a base that carries every live field (config keeps
-        //    its on-chain version, document/token/group sets are
-        //    complete). We then overlay only what the caller supplied.
         let platform_version = self.core.sdk.version();
         let base_value = contract_format_json(&existing, "existing", platform_version)?;
 
@@ -850,9 +725,6 @@ impl IdentityWallet {
             parse_optional_json("config_json", config_json)?,
         )?;
 
-        // Round-trip through a string instead of `from_value` — see
-        // `create_data_contract_with_signer` for why the tagged-enum
-        // dispatch needs `to_string` + `from_str`.
         let serialized = serde_json::to_string_pretty(&merged_value).map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "Failed to serialize updated contract format: {e}"
@@ -874,9 +746,6 @@ impl IdentityWallet {
                     ))
                 })?;
 
-        // A private document type the update adds, or whose properties it changes, takes entries
-        // that must hold its largest payload, as `PutContract` checks on create; `existing` is the
-        // contract as Platform holds it, so an unchanged type is not checked again.
         ensure_private_document_entries_fit(&updated, Some(&existing))
             .map_err(PlatformWalletError::Sdk)?;
 
@@ -953,10 +822,6 @@ impl DataContractUpdatePreview {
             || self.config_changed
     }
 
-    /// Compare two contracts in their serialization-format JSON
-    /// (`contract_format_json`). Both sides are read in that one form, so a
-    /// section the update did not touch compares equal however the caller
-    /// wrote its JSON.
     fn between(
         current_version: u32,
         new_version: u32,
@@ -983,8 +848,6 @@ impl DataContractUpdatePreview {
     }
 }
 
-/// The members of two JSON objects whose values differ, sorted. A side that
-/// is absent or not an object counts as empty.
 fn object_member_changes(
     existing: Option<&serde_json::Value>,
     updated: Option<&serde_json::Value>,
@@ -1004,9 +867,6 @@ fn object_member_changes(
         .collect()
 }
 
-/// The identities `contract`'s configuration names as moderators: the
-/// appointed set, or the interim set of an elected declaration. Empty when
-/// the contract has no moderation, or only its owner moderates.
 fn named_moderators(contract: &DataContract) -> BTreeSet<Identifier> {
     contract
         .config()
@@ -1016,8 +876,6 @@ fn named_moderators(contract: &DataContract) -> BTreeSet<Identifier> {
         .unwrap_or_default()
 }
 
-/// The identities `updated` names that `existing` does not, and the reverse,
-/// each base58 and sorted.
 fn moderator_changes(
     existing: &BTreeSet<Identifier>,
     updated: &BTreeSet<Identifier>,
@@ -1035,10 +893,6 @@ fn moderator_changes(
     )
 }
 
-/// A document type definition with its `indices` listed by name, so a
-/// reordering of unchanged indexes does not count as a change. Platform
-/// reads indexes by name; a changed index, or a changed property order
-/// within one, still differs.
 fn with_indices_by_name(definition: &serde_json::Value) -> serde_json::Value {
     let mut definition = definition.clone();
     if let Some(serde_json::Value::Array(indices)) = definition.get_mut("indices") {
@@ -1055,9 +909,6 @@ fn with_indices_by_name(definition: &serde_json::Value) -> serde_json::Value {
     definition
 }
 
-/// The keys of the keyed section `section` that `updated` adds to, or
-/// defines differently from, `existing`. A section that is absent or not an
-/// object counts as empty. Keys are sorted, numeric positions by value.
 fn section_changes(
     existing: &serde_json::Value,
     updated: &serde_json::Value,
@@ -1068,10 +919,6 @@ fn section_changes(
     let Some(updated_entries) = updated.get(section).and_then(serde_json::Value::as_object) else {
         return changes;
     };
-    // A document type is compared as text, member order included:
-    // `serde_json::Value` equality ignores the order of an object's members,
-    // but Platform stores and checks it (protocol version 15 refuses a
-    // reorder), so a reordered schema must show as a change.
     let differs = |existing: &serde_json::Value, updated: &serde_json::Value| {
         if section == "documentSchemas" {
             let existing_text = with_indices_by_name(existing).to_string();
@@ -1099,9 +946,6 @@ fn section_changes(
     changes
 }
 
-/// `contract` in its serialization-format JSON, the form the update merges
-/// the caller's sections onto.
-/// `which` names the contract in errors (`existing` or `updated`).
 fn contract_format_json(
     contract: &DataContract,
     which: &str,
@@ -1121,8 +965,6 @@ fn contract_format_json(
     })
 }
 
-/// Parse a required JSON `&str`. `field_name` only feeds the error
-/// message — it has no semantic effect.
 fn parse_required_json(
     field_name: &str,
     s: &str,
@@ -1132,10 +974,6 @@ fn parse_required_json(
     })
 }
 
-/// Parse an optional JSON `&str`. `None` / empty input yields
-/// `Ok(None)` so the caller can omit the field entirely from the
-/// assembled format Value (and let the V1 struct's serde defaults
-/// take over).
 fn parse_optional_json(
     field_name: &str,
     s: Option<&str>,
@@ -1148,28 +986,6 @@ fn parse_optional_json(
     })
 }
 
-/// Overlay the caller-supplied update sections onto `base` — the
-/// serialization-format JSON of the *fetched* on-chain contract.
-///
-/// `base` must be a JSON object (the serialized
-/// `DataContractInSerializationFormat`), already carrying the live
-/// `documentSchemas` / `tokens` / `groups` / `keywords` / `description`
-/// / `config`. The merge is deliberately *additive* so an update that
-/// only touches one section never resets the others to serde defaults:
-///
-/// - `version` is set to `new_version` (the bumped value).
-/// - `documents` / `tokens` / `groups`: each supplied map is merged
-///   key-by-key into the existing map — an entry is added or replaced,
-///   but existing keys the caller didn't mention are kept. (DPP rejects
-///   document-type / token / group *removals* on update, so dropping
-///   the untouched ones would fail the transition.)
-/// - `keywords` / `description` / `config`: overridden wholesale, but
-///   only when the caller actually supplied them. A supplied `config`
-///   that lacks the `$formatVersion` tag inherits the base contract's
-///   on-chain config version so the tagged-enum dispatch still resolves.
-///
-/// The id + owner stay as whatever `base` carries (the fetched
-/// contract's), so the caller cannot retarget the update.
 #[allow(clippy::too_many_arguments)]
 fn merge_contract_update_payload(
     mut base: serde_json::Value,
@@ -1210,11 +1026,6 @@ fn merge_contract_update_payload(
         );
     }
     if let Some(mut v) = config {
-        // `DataContractConfig` is a `#[serde(tag = "$formatVersion")]`
-        // enum and the Swift form-builder sends a bare flags dict. When
-        // the caller omits the tag, inherit the base contract's
-        // on-chain config version so the tagged-enum dispatch resolves
-        // to the variant the network already accepts.
         if let Some(supplied) = v.as_object_mut() {
             if !supplied.contains_key("$formatVersion") {
                 if let Some(existing_tag) = obj
@@ -1232,16 +1043,6 @@ fn merge_contract_update_payload(
     Ok(base)
 }
 
-/// Re-key a caller-supplied tokens or groups map by its contract
-/// positions written in canonical decimal form, the form the fetched
-/// contract's section carries.
-///
-/// The contract parser reads a key as a `u16` position, so `"0"` and
-/// `"00"` would name the same token or group, and one of the two
-/// definitions would be dropped without a word. A key that is not a
-/// position, or two keys naming one position, is refused instead. A
-/// value that is not an object is left for `merge_map_section` to
-/// judge.
 fn canonical_position_keys(
     section: &str,
     supplied: serde_json::Value,
@@ -1278,7 +1079,6 @@ fn merge_map_section(
 ) -> Result<(), PlatformWalletError> {
     let addition = match addition {
         serde_json::Value::Object(map) => map,
-        // An empty / absent section is a no-op overlay (preserve base).
         serde_json::Value::Null => return Ok(()),
         _ => {
             return Err(PlatformWalletError::InvalidIdentityData(format!(

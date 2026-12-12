@@ -25,8 +25,6 @@ fn test_seed() -> Zeroizing<[u8; 64]> {
     Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("")
 }
 
-/// The public key data of the `key_type` key the test wallet derives at
-/// `(identity_index, key_index)` on testnet.
 fn derived_key_data(key_type: KeyType, identity_index: u32, key_index: u32) -> Vec<u8> {
     derive_identity_key_from_seed(
         &test_seed(),
@@ -60,9 +58,6 @@ fn identity_with_keys(keys: Vec<IdentityPublicKey>) -> Identity {
     fixtures::identity(Identifier::from([0x42; 32]), map)
 }
 
-/// The candidates `derive_key_breadcrumbs` builds from a seed: for each
-/// key, the private key the wallet derives for a key of its type at
-/// `(identity_index, key_id)`.
 fn seed_candidates(
     identity: &Identity,
     identity_index: u32,
@@ -152,7 +147,6 @@ fn should_breadcrumb_a_post_quantum_key_the_wallet_derives_at_its_slot() {
             KeyType::ML_DSA_44,
             derived_key_data(KeyType::ML_DSA_44, identity_index, 4),
         ),
-        // The ML_DSA_65 key of another slot under key id 5.
         auth_key(
             5,
             KeyType::ML_DSA_65,
@@ -199,7 +193,6 @@ fn should_breadcrumb_ml_kem_p384_and_composite_keys_the_wallet_derives_at_their_
         key_of(1, Purpose::DECRYPTION, KeyType::ML_KEM_1024, 1),
         key_of(2, Purpose::AUTHENTICATION, KeyType::ECDSA_P384, 2),
         key_of(3, Purpose::TRANSFER, KeyType::ML_DSA_65_ECDSA_P384, 3),
-        // The ECDSA_P384 key of another slot under key id 4.
         key_of(4, Purpose::AUTHENTICATION, KeyType::ECDSA_P384, 9),
     ]);
 
@@ -238,8 +231,6 @@ fn should_leave_a_bls_key_watch_only() {
 #[test]
 fn breadcrumb_decisions_leaves_non_reproducible_key_watch_only() {
     let wallet_id = [0xAB; 32];
-    // A foreign pubkey for key_id 1 (derived at an unrelated slot) — the
-    // seed candidate at (0, 1) won't reproduce it.
     let identity = identity_with_keys(vec![
         auth_key(
             0,
@@ -298,9 +289,6 @@ fn breadcrumb_decision_matches_dpp_ownership_for_every_key() {
             .to_vec()
     };
 
-    // (on-chain key, expected). The keys at ids 3 and 5 are the keys of the
-    // unrelated slot (9, 9), standing in for a FOREIGN key the wallet
-    // can't own.
     let cases: Vec<(IdentityPublicKey, bool)> = vec![
         (
             auth_key(
@@ -404,18 +392,11 @@ fn probe_failure() -> dash_sdk::Error {
     dash_sdk::Error::Generic("dapi unreachable".to_string())
 }
 
-/// Drive a whole scan through the same `ScanTally` production uses, one
-/// probe outcome per element, stopping at the gap limit exactly as
-/// `discover_inner`'s loop does. `Some(())` is a sighting, `None` a
-/// confirmed miss, `Err` an unanswered probe.
 fn run_scan(
     gap_limit: u32,
     outcomes: impl IntoIterator<Item = Result<Option<()>, ()>>,
 ) -> ScanTally {
     let mut tally = ScanTally::default();
-    // Index-carrying like the production loop, which probes from
-    // `start_index` upward — the harness scans from 0, so the element
-    // position IS the index.
     for (index, outcome) in outcomes.into_iter().enumerate() {
         if !tally.should_continue(gap_limit) {
             break;
@@ -545,16 +526,9 @@ fn incomplete_error_carries_the_probe_failure_as_its_source() {
     assert!(error.to_string().contains("dapi unreachable"));
 }
 
-// -----------------------------------------------------------------------
-// Local faults: the scan aborted by something on THIS device rather than
-// by an unanswered probe.
-// -----------------------------------------------------------------------
-
 #[test]
 fn a_locally_aborted_scan_is_never_complete() {
     let mut tally = run_scan(5, [Ok(Some(())), Ok(None)]);
-    // Fault on the index the walk stopped at, exactly as `discover_inner`
-    // records it.
     tally.record_local_fault(2);
 
     let verdict = tally.verdict(0, 3);
@@ -590,8 +564,6 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
 
     assert!(!wallet.state().await.wallet().has_seed());
 
-    // The state the defect preserves: a wallet whose last scan answered
-    // everything, so the next launch takes the shortcut.
     {
         let mut wm = manager.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
@@ -638,12 +610,8 @@ async fn a_spent_enrichment_deadline_does_not_cut_the_scan() {
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
 
-    // Already in the past, so every enrichment iteration would stop on its
-    // first check. The scan must be untouched by it.
     let spent = std::time::Instant::now() - std::time::Duration::from_secs(1);
 
-    // The result itself is the mock's business — what matters is what the
-    // scan recorded on its way through.
     let _ = wallet
         .identity()
         .discover_until(
@@ -951,8 +919,6 @@ async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
         "a stale handle's scan is refused: {result:?}"
     );
 
-    // A scan that finished its lookups before the wallet was replaced publishes
-    // nothing either.
     let published = stale
         .publish_scan_verdict(crate::changeset::IdentityScanStateEntry::completed(0, 1))
         .await;

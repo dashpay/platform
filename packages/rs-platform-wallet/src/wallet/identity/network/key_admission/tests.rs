@@ -102,8 +102,6 @@ fn should_refuse_keys_the_sdks_version_cannot_carry() {
     assert!(refuse_keys_the_sdk_cannot_build(15, 15, [&secp256k1_master()]).is_ok());
 }
 
-/// A mock SDK that builds at `sdk_version` on a network a verified answer showed at
-/// `network_version`, or at none.
 fn sdk_at(sdk_version: u32, network_version: Option<u32>) -> Sdk {
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_version(dpp::version::PlatformVersion::get(sdk_version).unwrap())
@@ -125,9 +123,6 @@ async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
         latest
     );
 
-    // The version returned is the one the keys were checked at, the network's, though the
-    // SDK builds at a newer one: a classical master key passes at 15, a post-quantum one is
-    // refused there.
     assert_eq!(
         refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(15)), [&secp256k1_master()])
             .await

@@ -1,6 +1,5 @@
 use super::*;
 
-/// One Dash in credits.
 const DASH: Credits = 100_000_000_000;
 const CORE_FEE_PER_BYTE: u32 = 1;
 
@@ -46,10 +45,6 @@ fn plan(
     )
 }
 
-/// What the chain requires of any plan: the inputs add up to the amount,
-/// each is at least the per-input minimum and at most the address holds,
-/// there are no more than the protocol allows, and the address the fee
-/// strategy points at keeps the fee.
 fn assert_plan_is_valid(
     plan: &WithdrawalPlan,
     balances: &BTreeMap<PlatformAddress, Credits>,
@@ -83,7 +78,6 @@ fn assert_plan_is_valid(
 
 #[test]
 fn should_draw_five_from_the_two_largest_of_four_three_and_one() {
-    // The largest address sorts last, so the fee strategy has to find it.
     let balances = balances([(1, DASH), (2, 3 * DASH), (9, 4 * DASH)]);
 
     let plan = plan(&balances, 5 * DASH).unwrap();
@@ -149,8 +143,6 @@ fn should_refuse_an_amount_outside_the_range_with_both_bounds() {
 
 #[test]
 fn should_keep_the_largest_input_at_the_minimum_when_the_rest_of_the_amount_is_smaller() {
-    // Two equal addresses and an amount just over one of them: the rest of
-    // the amount is half the per-input minimum, too small to be an input.
     let balances = balances([(1, DASH), (2, DASH)]);
     let amount = DASH + min_input_amount() / 2;
 
@@ -215,8 +207,6 @@ fn should_report_the_same_ceiling_for_the_full_balance_as_for_an_amount() {
     .expect("the account can withdraw everything");
     let amount = plan(&balances, ceiling).unwrap();
 
-    // Withdrawing everything spends both addresses and nets less than
-    // the large one alone, but the ceiling it reports is the account's.
     assert_eq!(everything.inputs.len(), 2);
     assert_eq!(everything.net_withdrawable, 4 * DASH + small - fee_for(2));
     assert_eq!(everything.max_withdrawable, ceiling);
@@ -225,8 +215,6 @@ fn should_report_the_same_ceiling_for_the_full_balance_as_for_an_amount() {
 
 #[test]
 fn should_say_the_largest_address_cannot_hold_the_fee() {
-    // Together the two cover the fee, but neither can hold it back and
-    // still give the per-input minimum.
     let each = fee_for(1) + min_input_amount() - 1;
     let balances = balances([(1, each), (2, each)]);
 
@@ -239,7 +227,6 @@ fn should_say_the_largest_address_cannot_hold_the_fee() {
 
 #[test]
 fn should_report_insufficient_balance_when_no_amount_can_be_withdrawn() {
-    // The only address cannot hold the fee back and still give the minimum.
     let balances = balances([(1, min_input_amount() + fee_for(1) - 1)]);
 
     let err = plan(&balances, DASH).unwrap_err();
@@ -290,7 +277,6 @@ fn should_report_the_protocol_maximum_as_the_ceiling_on_both_paths() {
     );
 
     let protocol_max = max_withdrawal_amount_for(CORE_FEE_PER_BYTE, latest).unwrap();
-    // One address that nets the protocol maximum exactly.
     let fee = AddressCreditWithdrawalTransition::estimate_min_fee(1, false, latest);
     let mut exactly_the_maximum = BTreeMap::new();
     exactly_the_maximum.insert(addr(1), protocol_max + fee);

@@ -133,7 +133,6 @@ fn should_not_show_a_post_quantum_platform_address_as_a_core_address() {
         ),
         None
     );
-    // A truncated or padded Platform address is not an address either.
     for wrong_size in [&stored[..32], &[stored.clone(), vec![0]].concat()[..]] {
         assert_eq!(
             profile_payment_address_to_string(
@@ -269,7 +268,6 @@ fn should_round_trip_a_shielded_address_and_refuse_another_network() {
     )
     .is_err());
 
-    // The same payload under the legacy Bech32 checksum is refused.
     let hrp = bech32::Hrp::parse("tdash").unwrap();
     let mut payload = vec![OrchardAddress::ORCHARD_TYPE];
     payload.extend_from_slice(&raw);

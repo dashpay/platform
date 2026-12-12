@@ -1,15 +1,4 @@
 //! The `P2pqkh` platform addresses a wallet owns, and what Platform is proven to hold for each.
-//!
-//! A `P2pqkh` address is derived from the wallet's seed alone (see
-//! [`derivation`](super::derivation)), and a wallet registered with the manager keeps no seed:
-//! it is made external-signable, and its host holds the mnemonic. So the addresses are derived
-//! while a seed is at hand, at registration and whenever the host hands the seed in again, and
-//! kept here: only their hashes, which is all that receiving at them, showing them and
-//! recording their balances needs. Spending derives the private key from the seed again.
-//!
-//! The book belongs to the wallet's
-//! [`PlatformAddressWallet`](crate::wallet::PlatformAddressWallet), under a lock of its own
-//! that is held only for the length of a read or a write of the book.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -30,10 +19,9 @@ use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 
 /// How many addresses past the last used one a branch keeps derived, and how many a branch
-/// with no used address keeps. The gap limit of the wallet's other platform payment addresses.
+/// with no used address keeps.
 pub const P2PQKH_GAP_LIMIT: u32 = 20;
 
-/// The first index that is not an index of a hardened child.
 const HARDENED_INDEX_END: u32 = 1 << 31;
 
 /// A `P2pqkh` address of a wallet.
@@ -43,18 +31,9 @@ pub struct P2pqkhAddressRecord {
     pub slot: P2pqkhAddressSlot,
     /// The hash of the address.
     pub hash: P2pqkhAddressHash,
-    /// What Platform is proven to hold for the address, as of the height in it. `None` until
-    /// a proof says: the address was derived and no proof has spoken for it yet, so what
-    /// it holds is not known.
-    ///
-    /// The height speaks for the balance. The nonce is the proven one of that height only
-    /// in a state a transition's proof or a refresh wrote: a sync pass that follows balance
-    /// changes moves the balance and the height on and keeps the nonce it started from.
-    /// Ask Platform for the nonce to spend with.
+    /// What Platform is proven to hold for the address, as of the height in it.
     pub funds: Option<AddressFunds>,
-    /// Whether the address is known to have held credits at some time. It stays set when the
-    /// address is emptied and when the proven states are forgotten, so an address that was
-    /// paid once is not offered again and keeps its place in the gap.
+    /// Whether the address is known to have held credits at some time.
     pub used: bool,
 }
 
@@ -77,16 +56,9 @@ impl P2pqkhAddressRecord {
 }
 
 /// The credits of a wallet's `P2pqkh` addresses, as far as proofs have spoken for them.
-///
-/// This is what the wallet last saw, not what the addresses hold now. Each address's balance
-/// is the one its last proof showed, as of that proof's height, and the heights differ from
-/// address to address. A payment received since, or a spend made by another client of the
-/// same seed, is not in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct P2pqkhBalance {
-    /// The sum of the balances last proven, over the addresses a proof has spoken for. It
-    /// can be above what the addresses hold now (a spend made elsewhere) as well as below
-    /// (a payment received since).
+    /// The sum of the balances last proven, over the addresses a proof has spoken for.
     pub proven: Credits,
     /// How many addresses no proof has spoken for yet. They may hold credits the wallet has
     /// not learned of, which [`Self::proven`] then leaves out.
@@ -113,9 +85,7 @@ pub struct P2pqkhAddressEntry {
     pub slot: P2pqkhAddressSlot,
     /// The hash of the address.
     pub hash: P2pqkhAddressHash,
-    /// The proven state to record. `None` records the address alone and leaves what is
-    /// recorded of its funds as it is. In a state a sync pass wrote, the nonce is not
-    /// proven as of the state's height: see [`P2pqkhAddressRecord::funds`].
+    /// The proven state to record.
     pub funds: Option<AddressFunds>,
     /// Whether the address is known to have held credits at some time. A store only ever
     /// sets this: an entry that says `false` leaves a stored `true` as it is.
@@ -142,48 +112,31 @@ pub(crate) enum ProvenStateOutcome {
 /// What [`P2pqkhAddressBook::apply_address_infos`] did with the addresses of a proof.
 #[derive(Debug, Default)]
 pub(crate) struct P2pqkhReconciliation {
-    /// The states recorded, to persist.
     pub(crate) entries: Vec<P2pqkhAddressEntry>,
-    /// How many addresses of the proof are in the book.
     pub(crate) resolved: usize,
-    /// How many of them the book held a later state for.
     pub(crate) stale_skipped: usize,
-    /// How many of them the book held this state for already.
     pub(crate) unchanged_skipped: usize,
 }
 
 /// What a balance sync pass learned of the wallet's `P2pqkh` addresses.
 #[derive(Debug, Default)]
 pub(crate) struct P2pqkhPass {
-    /// The state the pass has for an address: what its scan found at the checkpoint, or the
-    /// state the book held with the balance changes of its catch-up applied. The nonce of a
-    /// state the catch-up moved is the one the pass started from, not a proven one.
     pub(crate) found: BTreeMap<P2pqkhAddressHash, AddressFunds>,
-    /// The addresses the scan proved to hold nothing at its checkpoint.
     pub(crate) absent: BTreeSet<P2pqkhAddressHash>,
-    /// The addresses the pass saw used.
     pub(crate) seen_used: BTreeSet<P2pqkhAddressHash>,
-    /// The height of the scan's checkpoint.
     pub(crate) checkpoint_height: u64,
-    /// The cursor the pass left: the height the next pass follows changes from.
     pub(crate) cursor_height: u64,
-    /// Whether the pass resolved every address it was asked for and reported a time: a scan
-    /// that left an address unresolved, and a pass that did no work, did not.
     pub(crate) complete: bool,
-    /// [`P2pqkhAddressBook::brought_in`] of the book when the pass began.
     pub(crate) began_at: u64,
 }
 
-/// Whether a proven state shows that its address holds credits or has spent some.
 pub(crate) fn shows_use(funds: AddressFunds) -> bool {
     funds.balance > 0 || funds.nonce > 0
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct BranchAddresses {
-    /// The derived addresses, by index.
     addresses: BiBTreeMap<u32, P2pqkhAddressHash>,
-    /// The proven state of each address a proof has spoken for.
     funds: BTreeMap<P2pqkhAddressHash, AddressFunds>,
     /// The addresses known to have held credits at some time. Only ever added to: a proven
     /// state cannot tell an address that was emptied from one that was never paid (its
@@ -193,17 +146,12 @@ struct BranchAddresses {
 
 /// The `P2pqkh` platform addresses a wallet owns, by where their keys are derived, and the
 /// proven state of each.
-///
-/// Two books are equal when they hold the same addresses, states and used markers.
 #[derive(Debug, Clone, Default)]
 pub struct P2pqkhAddressBook {
     branches: BTreeMap<P2pqkhAddressBranch, BranchAddresses>,
     /// The cursor the states are current up to, when a sync pass has said so in this
     /// session: see [`Self::is_current_up_to`]. Never stored and never restored.
     current_up_to: Option<u64>,
-    /// How many times [`Self::current_up_to`] was taken back. A pass sets it only when this
-    /// is what it was when the pass began: a state that came into the book while the pass ran
-    /// is one the pass was not asked for.
     brought_in: u64,
 }
 
@@ -339,17 +287,6 @@ impl P2pqkhAddressBook {
         self.records().any(|record| record.funds.is_none())
     }
 
-    /// Whether a sync pass that starts at `cursor_height` may follow balance changes only:
-    /// every address has a state, and the last pass that ended well left exactly this
-    /// cursor and recorded its states here.
-    ///
-    /// A pass that only follows changes takes each state as what the address held up to the
-    /// block before the cursor. Only a pass makes that true, so only
-    /// [`Self::apply_pass`] says so, and whatever else writes a state that may be older than
-    /// the cursor takes it back: a state read from storage or replayed, and a first state
-    /// from a proof older than the cursor. A reset leaves no address with a state. It is not
-    /// kept across a restart, and a cursor that was replaced (a provider rebuilt, a stored
-    /// or replayed cursor) is another cursor. In each case the next pass scans.
     pub(crate) fn is_current_up_to(&self, cursor_height: u64) -> bool {
         self.current_up_to == Some(cursor_height) && !self.has_unproven()
     }
@@ -359,29 +296,24 @@ impl P2pqkhAddressBook {
         self.current_up_to
     }
 
-    /// See the field.
     pub(crate) fn brought_in(&self) -> u64 {
         self.brought_in
     }
 
-    /// The states are no longer known to be current up to a cursor.
     fn no_longer_current(&mut self) {
         self.current_up_to = None;
         self.brought_in += 1;
     }
 
     /// The lowest address of `branch` that is not known to have held credits: the address to
-    /// receive at next. `None` when every derived address of the branch is used, or none is
-    /// derived: the wallet then needs its seed to derive more
-    /// ([`Self::missing_indexes`]).
+    /// receive at next.
     pub fn first_unused(&self, branch: P2pqkhAddressBranch) -> Option<P2pqkhAddressRecord> {
         self.branch_records(branch).find(|record| !record.used)
     }
 
     /// The indexes of `branch` the wallet should hold an address for and does not: every
     /// index up to [`P2PQKH_GAP_LIMIT`] past the highest used one (or the first
-    /// [`P2PQKH_GAP_LIMIT`], when none is used) that is not derived yet. Empty when the branch
-    /// is complete. Deriving them takes the seed.
+    /// [`P2PQKH_GAP_LIMIT`], when none is used) that is not derived yet.
     pub fn missing_indexes(&self, branch: P2pqkhAddressBranch) -> Vec<u32> {
         let empty = BranchAddresses::default();
         let addresses = self.branches.get(&branch).unwrap_or(&empty);
@@ -465,15 +397,6 @@ impl P2pqkhAddressBook {
 
     /// Records an address read back from storage, or handed in by a replayed changeset, with
     /// the proven state and the used marker kept for it.
-    ///
-    /// The address joins the book unless it disagrees with one the book holds (another
-    /// address at its slot, or its address at another slot): it is then left out and `false`
-    /// is returned, since what the book holds was derived from the seed, or read first.
-    ///
-    /// The proven state is taken by the rule every proven state is
-    /// ([`Self::apply_proven`]): a later one the book already holds stands. So a stored
-    /// snapshot read into a wallet that is running, and has moved on since the snapshot was
-    /// written, does not roll a balance back.
     pub fn restore(
         &mut self,
         slot: P2pqkhAddressSlot,
@@ -487,7 +410,6 @@ impl P2pqkhAddressBook {
         if used {
             self.mark_used(slot, hash);
         }
-        // A state from elsewhere says nothing of the blocks after it.
         if let Some(funds) = funds {
             if let ProvenStateOutcome::Applied(_) = self.apply_proven(&hash, funds) {
                 self.no_longer_current();
@@ -496,8 +418,6 @@ impl P2pqkhAddressBook {
         true
     }
 
-    /// Records every address of `other`, as [`Self::restore`] does, and returns how many were
-    /// left out.
     pub(crate) fn restore_from(&mut self, other: &P2pqkhAddressBook) -> usize {
         other
             .records()
@@ -505,23 +425,12 @@ impl P2pqkhAddressBook {
             .count()
     }
 
-    /// Marks the address `hash` at `slot` used. `true` when it was not marked before.
     fn mark_used(&mut self, slot: P2pqkhAddressSlot, hash: P2pqkhAddressHash) -> bool {
         self.branches
             .get_mut(&slot.branch)
             .is_some_and(|addresses| addresses.used.insert(hash))
     }
 
-    /// Records `incoming`, a state of the address with `hash` that a proof attests as of the
-    /// height in it.
-    ///
-    /// The height decides between two proven states: the later one stands, also when it holds
-    /// fewer credits. At the same height the nonce decides, which only rises. This is the rule
-    /// the wallet's other platform addresses follow (`commit_reconciliation`), so a proof
-    /// read from a lagging node and a transition's own proof never undo each other.
-    ///
-    /// A state that shows the address holding credits, or having spent, marks it used for
-    /// good, whether or not the state itself stands.
     pub(crate) fn apply_proven(
         &mut self,
         hash: &P2pqkhAddressHash,
@@ -553,8 +462,6 @@ impl P2pqkhAddressBook {
         ProvenStateOutcome::Applied(slot)
     }
 
-    /// The changeset entry that records `funds` (or, with `None`, the used marker alone) for
-    /// the address `hash` at `slot`, with the marker as the book holds it now.
     fn entry(
         &self,
         wallet_id: WalletId,
@@ -574,8 +481,6 @@ impl P2pqkhAddressBook {
         }
     }
 
-    /// Records `funds` for the address with `hash` ([`Self::apply_proven`]) and notes in
-    /// `reconciliation` what became of it. Returns whether it was the address's first state.
     fn record_proven(
         &mut self,
         wallet_id: WalletId,
@@ -602,10 +507,6 @@ impl P2pqkhAddressBook {
         first_state
     }
 
-    /// Records what a state transition's proof attests, as of `as_of_height`, for the
-    /// addresses of the book among `address_infos`. An address the proof shows no state for
-    /// is gone from Platform's state (an input spent in full): it holds nothing and its nonce
-    /// starts over.
     pub(crate) fn apply_address_infos(
         &mut self,
         wallet_id: WalletId,
@@ -622,10 +523,6 @@ impl P2pqkhAddressBook {
                 nonce: info.as_ref().map_or(0, |info| info.nonce),
                 as_of_height,
             };
-            // A first state says what the address held at its height, and nothing of the
-            // blocks from there to the cursor: a pass that starts at the cursor never
-            // fetches them. A state the book replaces was current up to the cursor, so the
-            // later one that replaces it is too.
             let first_state = self.record_proven(wallet_id, hash, funds, &mut reconciliation);
             let older_than_the_cursor = self
                 .current_up_to
@@ -637,23 +534,11 @@ impl P2pqkhAddressBook {
         reconciliation
     }
 
-    /// Records what a balance sync pass learned, and returns the rows to store.
-    ///
-    /// A state the pass has for an address is recorded by the rule every proven state is
-    /// ([`Self::apply_proven`]), so a later state a transition's proof left stands. An
-    /// address the scan proved absent, and the catch-up did not see paid since, holds nothing
-    /// as of the checkpoint: that is its state, and the address no longer counts as one no
-    /// proof has spoken for. An address the pass saw used is marked used.
-    ///
-    /// A pass that resolved every address it was asked for leaves the states current up to
-    /// its cursor ([`Self::is_current_up_to`]), unless a state came into the book from
-    /// elsewhere while it ran: the pass was not asked for that one.
     pub(crate) fn apply_pass(
         &mut self,
         wallet_id: WalletId,
         pass: &P2pqkhPass,
     ) -> Vec<P2pqkhAddressEntry> {
-        // The markers first, so that the row of a state carries the marker.
         let mut newly_used = Vec::new();
         for hash in &pass.seen_used {
             if let Some(slot) = self.slot_of(hash) {
@@ -687,24 +572,17 @@ impl P2pqkhAddressBook {
                 entries.push(self.entry(wallet_id, slot, hash, None));
             }
         }
-        // Whatever an earlier pass said no longer holds either way: this pass may have given
-        // an address its first state, as of a checkpoint before that earlier cursor.
         self.current_up_to =
             (pass.complete && pass.began_at == self.brought_in).then_some(pass.cursor_height);
         entries
     }
 
-    /// Forgets every proven state and keeps the addresses and their used markers. For a
-    /// wallet whose host drops what Platform was proven to hold: after it, no address has a
-    /// height its next proof could be older than.
     pub(crate) fn clear_funds(&mut self) {
         for addresses in self.branches.values_mut() {
             addresses.funds.clear();
         }
     }
 
-    /// Every address of the book as a changeset entry of `wallet_id`, with its proven state
-    /// and its used marker.
     pub(crate) fn entries(&self, wallet_id: WalletId) -> Vec<P2pqkhAddressEntry> {
         self.records()
             .map(|record| P2pqkhAddressEntry {
@@ -718,8 +596,6 @@ impl P2pqkhAddressBook {
     }
 }
 
-/// The branch of `key_type` of each platform payment account of `wallet` in the wallet's key
-/// class ([`P2PQKH_KEY_CLASS`]): the branches the wallet derives `P2pqkh` addresses in.
 pub(crate) fn wallet_p2pqkh_branches(
     wallet: &Wallet,
     key_type: KeyType,

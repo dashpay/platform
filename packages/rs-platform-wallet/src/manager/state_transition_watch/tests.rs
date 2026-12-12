@@ -25,8 +25,6 @@ fn addresses(count: usize) -> BTreeSet<PlatformAddress> {
         .collect()
 }
 
-/// Whether a node resolves `filters` against the DashPay contract, as it does before it
-/// serves them.
 fn resolves(filters: &[(StateTransitionFilter, Covered)]) -> bool {
     let platform_version = PlatformVersion::latest();
     let dashpay =
@@ -217,7 +215,6 @@ async fn should_end_a_wait_when_address_streaming_changes() {
     let _ = manager.shutdown().await;
 }
 
-/// A contact request creating a document for `recipient`, signed by another identity.
 fn contact_request_to(recipient: Identifier) -> StateTransition {
     StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
         owner_id: Identifier::from([9u8; 32]),

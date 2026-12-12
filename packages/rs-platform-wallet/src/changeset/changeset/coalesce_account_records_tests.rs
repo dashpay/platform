@@ -73,7 +73,6 @@ fn in_block() -> TransactionContext {
 #[test]
 fn should_coalesce_to_the_latest_record_of_the_highest_rank() {
     let mempool = || TransactionContext::Mempool;
-    // (case, earlier context, later context, (kept net, kept confirmed))
     for (case, earlier, later, kept) in [
         (
             "stale mempool after confirmed",

@@ -1,22 +1,5 @@
 //! Round-trip: a Type 15 Shield bundle built by the wallet's own
 //! builder must be trial-decryptable by the same wallet's IVK.
-//!
-//! This is the exact client-side pair the app exercises end-to-end:
-//!
-//!   * build side — `operations::shield` derives the recipient from
-//!     `OrchardKeySet::default_address` and calls dpp's
-//!     `build_shield_transition`, whose serialized actions are stored
-//!     verbatim on-chain (`ShieldedActionNote::from(&SerializedAction)`
-//!     → `insert_note_op`, all field-name-mapped, no re-encoding);
-//!   * scan side — the sync stream parses the stored item back into
-//!     `ShieldedEncryptedNote {cmx, nullifier, cv_net, encrypted_note}`
-//!     and runs `try_decrypt_note` under the account's prepared IVK.
-//!
-//! So building the transition here and feeding its actions straight
-//! into `try_decrypt_note` reproduces the full client round trip with
-//! the chain's (verbatim) storage cut out of the middle. Exactly one
-//! of the two padded actions must decrypt: the real recipient output.
-//! The other is Orchard's dummy padding output, decryptable by no one.
 
 use std::collections::BTreeMap;
 
@@ -74,9 +57,6 @@ async fn shield_built_note_is_trial_decryptable_by_own_ivk() {
     let keys = OrchardKeySet::from_seed(&seed, Network::Testnet, 0)
         .expect("ZIP-32 derivation from a fixed seed should succeed");
 
-    // Recipient = the wallet's own default address — the same
-    // conversion `operations::shield` performs via
-    // `default_orchard_address`.
     let recipient = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes())
         .expect("default address must convert to OrchardAddress");
 
@@ -87,10 +67,6 @@ async fn shield_built_note_is_trial_decryptable_by_own_ivk() {
         (0u32, 500_000_000_000u64),
     );
 
-    // `OrchardProver` is implemented for `&CachedOrchardProver`
-    // (the cached key lives in a static), so P = `&CachedOrchardProver`
-    // and the builder's `&P` is a double reference — the same shape
-    // `shielded_shield_from_account` passes through `operations::shield`.
     let prover = CachedOrchardProver::new();
     let st = build_shield_transition(
         &recipient,
@@ -101,9 +77,6 @@ async fn shield_built_note_is_trial_decryptable_by_own_ivk() {
         0,
         &&prover,
         [0u8; 36],
-        // Production config (`operations::shield`): the output's
-        // out_ciphertext is keyed to the wallet's own OVK. Irrelevant to
-        // the IVK trial-decryption under test, but kept in lockstep.
         Some(keys.outgoing_viewing_key.clone()),
         PlatformVersion::latest(),
     )
@@ -114,12 +87,8 @@ async fn shield_built_note_is_trial_decryptable_by_own_ivk() {
         panic!("expected a Shield state transition");
     };
 
-    // Output-only bundles pad to exactly 2 actions.
     assert_eq!(v0.actions.len(), 2);
 
-    // Reassemble each action exactly as the chain stores and the sync
-    // stream re-parses it, then trial-decrypt with the same keyset's
-    // prepared IVK — the scanner's exact call.
     let ivk = keys.prepared_ivk();
     let decrypted: Vec<u64> = v0
         .actions
@@ -173,8 +142,6 @@ async fn shield_to_external_recipient_decrypts_for_recipient_and_recovers_for_se
         0,
         &&prover,
         memo,
-        // Production config (`operations::shield`): OVK-keyed to the
-        // SENDER, so the sender's scan can recover the send.
         Some(sender_keys.outgoing_viewing_key.clone()),
         PlatformVersion::latest(),
     )
@@ -195,7 +162,6 @@ async fn shield_to_external_recipient_decrypts_for_recipient_and_recovers_for_se
         })
         .collect();
 
-    // The recipient's scan sees exactly one spendable note of `amount`.
     let recipient_ivk = recipient_keys.prepared_ivk();
     let for_recipient: Vec<u64> = wires
         .iter()
@@ -203,15 +169,11 @@ async fn shield_to_external_recipient_decrypts_for_recipient_and_recovers_for_se
         .collect();
     assert_eq!(for_recipient, vec![amount]);
 
-    // The sender's IVK sees nothing — the note is not ours to spend.
     let sender_ivk = sender_keys.prepared_ivk();
     assert!(wires
         .iter()
         .all(|w| try_decrypt_note(&sender_ivk, w).is_none()));
 
-    // The sender's OVK recovers the send — recipient and memo intact —
-    // which is what drives the pending-row confirmation and the
-    // restore-path `Sent` classification.
     let recovered: Vec<_> = wires
         .iter()
         .filter_map(|w| try_recover_outgoing_note(&sender_keys.outgoing_viewing_key, w))

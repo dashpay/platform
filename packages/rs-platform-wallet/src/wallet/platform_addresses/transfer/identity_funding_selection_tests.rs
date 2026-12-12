@@ -16,7 +16,6 @@ fn p2pqkh(byte: u8) -> PlatformAddress {
     PlatformAddress::P2pqkh([byte; 32])
 }
 
-/// The four `ML_DSA_65` keys a new identity registers at the latest protocol version.
 fn new_identitys_keys() -> Vec<IdentityPublicKey> {
     new_identity_keys(
         &[0x5A; 64],
@@ -138,8 +137,6 @@ fn should_keep_the_fee_the_increase_raises_on_the_first_input() {
     assert_first_input_pays(&selected, &keeps_the_raised, amount, raised_fee);
 }
 
-/// Asserts `selected` consumes `amount` and that its first input keeps `fee` of its
-/// `balances` entry.
 fn assert_first_input_pays(
     selected: &BTreeMap<PlatformAddress, Credits>,
     balances: &[(PlatformAddress, Credits)],

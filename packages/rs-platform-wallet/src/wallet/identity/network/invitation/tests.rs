@@ -1,7 +1,6 @@
 use super::*;
 use key_wallet::bip32::ChildIndex;
 
-/// A real DIP-13 invitation funding path ends in a NORMAL (non-hardened)
 #[test]
 fn funding_index_extracted_from_non_hardened_tail() {
     let path = DerivationPath::from(vec![
@@ -38,8 +37,6 @@ fn funding_index_none_for_empty_path() {
     let path = DerivationPath::from(Vec::<ChildNumber>::new());
     assert_eq!(funding_index_from_path(&path), None);
 }
-
-// --- whose claim it was: only an identity the wallet records ---
 
 mod claimant {
     use crate::test_support::fixtures;
@@ -81,7 +78,6 @@ mod claimant {
         wallet_in_manager().await.1
     }
 
-    /// [`wallet`], with the manager that holds it.
     async fn wallet_in_manager() -> (
         Arc<crate::PlatformWalletManager<NoPlatformPersistence>>,
         IdentityWallet,
@@ -97,7 +93,6 @@ mod claimant {
         (manager, wallet)
     }
 
-    /// Create the test wallet in `manager`, under the id it always gets.
     async fn recreate(
         manager: &crate::PlatformWalletManager<NoPlatformPersistence>,
     ) -> IdentityWallet {
@@ -114,8 +109,6 @@ mod claimant {
             .clone()
     }
 
-    /// The identity a claim from this wallet at `identity_index` creates:
-    /// its key 0 is the wallet's own master key at that index.
     fn claimed_at(identity_index: u32) -> Identity {
         let master = ExtendedPrivKey::new_master(Network::Testnet, &seed()[..]).unwrap();
         let public_key = derive_ecdsa_identity_auth_keypair_from_master(
@@ -149,7 +142,6 @@ mod claimant {
         }
     }
 
-    /// Record `identity` as this wallet's own at `identity_index`.
     async fn record(wallet: &IdentityWallet, identity: &Identity, identity_index: u32) {
         let mut wm = wallet.core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
@@ -320,8 +312,6 @@ mod claimant {
     }
 }
 
-// --- create_invitation: the durable-persistence precondition ---
-
 mod durability_gate {
     use crate::test_support::NoopTestEventHandler as NoopEventHandler;
     use std::sync::Arc;
@@ -431,8 +421,6 @@ mod durability_gate {
     }
 }
 
-// --- create_invitation: the funded voucher's record ---
-
 mod funded_record {
     use crate::test_support::noop_persistence;
     use crate::test_support::NoopTestEventHandler as NoopEventHandler;
@@ -464,20 +452,11 @@ mod funded_record {
     struct BufferingPersistence {
         buffered: Mutex<Vec<PlatformWalletChangeSet>>,
         durable: Mutex<Vec<PlatformWalletChangeSet>>,
-        /// One handle per flush still to be overtaken: a flush through
-        /// the handle, as one from another thread would, takes what was
-        /// buffered before such a flush writes, and fails; the overtaken
-        /// flush then succeeds over nothing.
         overtaken_by: Mutex<Vec<WalletPersister>>,
-        /// Whether the overtaking flush fails transiently, putting back
-        /// what it took once the overtaken one is done, or for good,
-        /// dropping it.
         overtaking_puts_back: AtomicBool,
-        /// While set, a flush is the overtaking one, and fails.
         overtaking: AtomicBool,
     }
 
-    /// The outpoints of the invitation records in `durable`, in order.
     fn invitations_in(durable: &Mutex<Vec<PlatformWalletChangeSet>>) -> Vec<OutPoint> {
         durable
             .lock()
@@ -489,7 +468,6 @@ mod funded_record {
     }
 
     impl BufferingPersistence {
-        /// The outpoints of the invitation records on disk, in order.
         fn durable_invitations(&self) -> Vec<OutPoint> {
             invitations_in(&self.durable)
         }
@@ -517,11 +495,8 @@ mod funded_record {
                     PersistenceError::backend("the database is corrupt")
                 });
             }
-            // Taken in its own statement: the flush below comes back here.
             let overtaking = self.overtaken_by.lock().unwrap().pop();
             if let Some(persister) = overtaking {
-                // The other flush holds what was buffered while this one
-                // runs, over nothing.
                 let taken = std::mem::take(&mut *self.buffered.lock().unwrap());
                 self.overtaking.store(true, Ordering::SeqCst);
                 let overtook = persister.flush();
@@ -551,9 +526,7 @@ mod funded_record {
         buffered: Mutex<Vec<PlatformWalletChangeSet>>,
         durable: Mutex<Vec<PlatformWalletChangeSet>>,
         next_flush_holds: AtomicBool,
-        /// While set, the flush that holds is inside the backend.
         holding: AtomicBool,
-        /// Whether that flush has been handed a record.
         handed_over: AtomicBool,
         entered: Mutex<mpsc::Sender<()>>,
         stored: (Mutex<mpsc::Sender<()>>, Mutex<mpsc::Receiver<()>>),
@@ -562,8 +535,6 @@ mod funded_record {
     }
 
     impl HeldByAnotherFlush {
-        /// A new one, with what tells that the holding flush is inside
-        /// the backend, and what releases it.
         fn new() -> (Arc<Self>, mpsc::Receiver<()>, mpsc::Sender<()>) {
             let (entered, has_entered) = mpsc::channel();
             let (stored, is_stored) = mpsc::channel();
@@ -593,8 +564,6 @@ mod funded_record {
             self.buffered.lock().unwrap().push(changeset);
             if self.holding.load(Ordering::SeqCst) && !self.handed_over.swap(true, Ordering::SeqCst)
             {
-                // The other flush takes the record before a flush of
-                // the storing call can.
                 self.stored.0.lock().unwrap().send(()).unwrap();
                 self.taken
                     .1
@@ -623,7 +592,6 @@ mod funded_record {
                     .unwrap()
                     .recv_timeout(Duration::from_secs(10))
                     .unwrap();
-                // Failed for good: what it took is gone.
                 drop(taken);
                 self.holding.store(false, Ordering::SeqCst);
                 return Err(PersistenceError::backend("the database is corrupt"));

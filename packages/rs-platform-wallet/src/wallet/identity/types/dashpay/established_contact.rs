@@ -1,14 +1,9 @@
 //! Established contact between identities in DashPay
-//!
-//! This module provides the `EstablishedContact` struct representing a bidirectional
-//! relationship (friendship) between two identities where both have sent contact requests.
 
 use super::contact_request::ContactRequest;
 use dpp::prelude::Identifier;
 
 /// An established contact represents a bidirectional relationship between two identities
-///
-/// This is formed when both identities have sent contact requests to each other.
 #[derive(Debug, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct EstablishedContact {
@@ -70,17 +65,6 @@ pub struct EstablishedContact {
     /// contact) was built from, or `None` when no external account is known
     /// to be built for the current reference.
     ///
-    /// Load-bearing for **rotation self-heal across restart**. When the
-    /// contact rotates their receiving xpub the sweep tears down the stale
-    /// external account and re-registers from the new xpub — but if the
-    /// rebuild is deferred (no signer) and the app restarts before it drains,
-    /// the persisted account-registration row (an upsert with no tombstone)
-    /// rebuilds the STALE xpub while `incoming_request` carries the new
-    /// reference. The account-build sweep would then skip the contact (the
-    /// account exists) forever, sending to addresses the contact no longer
-    /// watches. Comparing this marker against `incoming_request.account_reference`
-    /// lets the sweep detect a stale account and tear it down + rebuild.
-    ///
     /// Reset to `None` on (re-)establish and on rotation (the account must be
     /// rebuilt from the new key material). Persisted on the contact's
     /// established rows (`ContactRequestFFI::external_account_reference`, the
@@ -95,14 +79,7 @@ pub struct EstablishedContact {
 
     /// The shielded payment address the contact gave us in their contact
     /// request: the raw 43 bytes `incoming_request.encrypted_shielded_address`
-    /// decrypts to under the request's shared key. Set when the contact's
-    /// external account is built, by the same shared key that opened their
-    /// xpub. `None` when the request carries none, or what it carries is not
-    /// an address this wallet takes (see
-    /// `DashPayView::store_contact_shielded_address`).
-    ///
-    /// Like the label it belongs to the incoming request, so it is reset to
-    /// `None` on (re-)establish and on rotation.
+    /// decrypts to under the request's shared key.
     #[cfg_attr(
         feature = "serde",
         serde(
@@ -137,20 +114,6 @@ impl EstablishedContact {
 
     /// (Re-)establish a contact while **preserving** any user metadata
     /// already attached to a prior `EstablishedContact` for the same pair.
-    ///
-    /// [`EstablishedContact::new`] resets `alias` / `note` / `is_hidden` /
-    /// `accepted_accounts` / `payment_channel_broken` to their defaults —
-    /// so a naive re-establish on every recurring sweep (the sent-side
-    /// reconcile, or a re-ingested reciprocal) would wipe the user's alias,
-    /// note, hide flag, and accepted-accounts list each pass. This
-    /// constructor refreshes the two underlying [`ContactRequest`]s (the
-    /// authoritative on-platform documents may have been re-fetched) but
-    /// carries the metadata forward from `existing`.
-    ///
-    /// `payment_channel_broken` is **reset to `false`** on re-establish:
-    /// re-establishment means a fresh request flowed in, which is exactly
-    /// the "underlying request changed" condition under which the broken
-    /// flag should clear so the account-building sweep retries.
     pub fn reestablish_preserving_metadata(
         existing: &EstablishedContact,
         outgoing_request: ContactRequest,
@@ -164,18 +127,9 @@ impl EstablishedContact {
             note: existing.note.clone(),
             is_hidden: existing.is_hidden,
             accepted_accounts: existing.accepted_accounts.clone(),
-            // A new request superseded the old relationship — clear the
-            // broken flag so the sweep gives the rebuilt channel a chance.
             payment_channel_broken: false,
-            // The label is a property of the (possibly new) incoming
-            // request, not user metadata — drop it so it is re-derived
-            // from the fresh request rather than carried over stale.
             contact_account_label: None,
-            // The external account must be rebuilt from the (possibly new)
-            // incoming request, so the marker resets — the sweep re-registers
-            // and re-stamps it.
             external_account_reference: None,
-            // As the label: it belongs to the incoming request.
             contact_shielded_address: None,
         }
     }

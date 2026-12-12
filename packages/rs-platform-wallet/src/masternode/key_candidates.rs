@@ -2,10 +2,6 @@
 //! by index, each joined against the masternode list so "unused" means
 //! unused network-wide — for operator keys that is a consensus requirement
 //! (they are unique across the list), for voting keys a courtesy default.
-//!
-//! Public-only derivation from the account xpubs; no seed is touched, which
-//! is also why only the secp/BLS families are supported here — Ed25519
-//! platform-node keys derive hardened and would need the seed.
 
 use dashcore::hashes::hash160;
 
@@ -37,14 +33,6 @@ pub struct ProviderKeyCandidate {
 
 /// [`provider_key_candidates`] against the live masternode list — the
 /// operation a host asks for.
-///
-/// Fails with [`PlatformWalletError::MasternodeListUnavailable`] while the
-/// list does not follow the chain: without it a key's usage is unknown, not
-/// "unused", and an operator key already on the list is refused by
-/// consensus. A list restored from disk while sync catches up does not count.
-///
-/// Blocking, and panics on an async runtime worker, like
-/// [`provider_key_candidates`].
 pub fn live_provider_key_candidates_blocking(
     wallet: &PlatformWallet,
     spv: &SpvRuntime,
@@ -96,8 +84,6 @@ pub fn provider_key_candidates(
         )));
     }
 
-    // A registrar update refuses an index outside this window, so a key
-    // past it is not a candidate.
     let window = match kind {
         ProviderKeyKind::Operator => wallet.provider_operator_tracked_window()?,
         _ => wallet.provider_voting_tracked_window()?,

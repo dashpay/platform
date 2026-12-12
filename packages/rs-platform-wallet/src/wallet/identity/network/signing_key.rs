@@ -52,7 +52,6 @@ where
     }
 }
 
-/// Preserve the signer's unavailable-key discriminator through SDK and FFI errors.
 pub(super) fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Error {
     ProtocolError::Generic(format!(
         "{SIGNER_KEY_UNAVAILABLE_PREFIX}Signing key {} is unavailable to signer",
@@ -105,18 +104,6 @@ impl SelectionFailure for PlatformWalletError {
 
 /// The host signer as one operation sees it: a key the signer reported unavailable when asked
 /// to sign is not offered again in that operation.
-///
-/// A host's `can_sign_with` confirms that a private key is stored for the key and can be read.
-/// It does not check that the stored private key is the key's, which could prompt for the
-/// device credential. Signing with one that is not ends in the signer's key-unavailable error,
-/// and the next eligible key may still sign. An operation that chooses its key itself selects
-/// through this signer and signs through it, with
-/// [`sign_with_a_usable_key`](Self::sign_with_a_usable_key).
-///
-/// A key is passed over only when it produced no signature in the operation. Every state
-/// transition these operations broadcast carries the selected key's signature, so nothing
-/// was broadcast in an attempt whose key is passed over, and the next attempt cannot send
-/// anything a second time.
 pub(crate) struct SigningAttempts<'a, S: ?Sized> {
     signer: &'a S,
     keys: Mutex<AttemptedKeys>,
@@ -124,11 +111,8 @@ pub(crate) struct SigningAttempts<'a, S: ?Sized> {
 
 #[derive(Default)]
 struct AttemptedKeys {
-    /// Keys that produced a signature in this operation.
     signed: BTreeSet<KeyID>,
-    /// Keys the signer reported unavailable before they produced a signature.
     unavailable: BTreeSet<KeyID>,
-    /// The key the last such report was about, until [`SigningAttempts::passes_over`] reads it.
     reported: Option<KeyID>,
 }
 
@@ -140,23 +124,6 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
         }
     }
 
-    /// Runs an operation that chooses its own signing key: `select` chooses among the keys
-    /// this signer offers, and `submit` builds, signs and sends with the key chosen. Both ask
-    /// this signer, not the host's.
-    ///
-    /// When `submit` fails and the key is [passed over](Self::passes_over), nothing was sent,
-    /// and `submit` runs again with the next key `select` chooses. When `select` then has no
-    /// key left, the failed attempt is the result: the signer's own report about the key, as
-    /// before. When `select` could not find out ([`SelectionFailure`]), because a read it
-    /// needs to judge the next key failed, that failure is the result. Any other outcome of
-    /// `submit` is the result at once, and `select` failing before anything was signed ends
-    /// the operation as it always did.
-    ///
-    /// A `submit` that reserves its identity nonce through the SDK's write calls gets the same
-    /// nonce in the next attempt: the SDK gives a reservation back when its own signing fails
-    /// before anything was sent, unless a later reservation was made meanwhile, which leaves
-    /// a gap Platform accepts. An operation that reads its nonce itself passes the same one to
-    /// every attempt.
     pub(crate) async fn sign_with_a_usable_key<T, E, Select, Selected, Submit, Submitted>(
         &self,
         select: Select,
@@ -174,9 +141,6 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
             .await
     }
 
-    /// [`sign_with_a_usable_key`](Self::sign_with_a_usable_key) for an operation that chose
-    /// its `first` key earlier, through this signer, to refuse a missing key before its
-    /// other work: `select` is asked only for the keys after it.
     pub(crate) async fn sign_with_a_usable_key_after<T, E, Select, Selected, Submit, Submitted>(
         &self,
         first: IdentityPublicKey,
@@ -204,11 +168,6 @@ impl<'a, S: ?Sized> SigningAttempts<'a, S> {
         }
     }
 
-    /// Whether the failed `attempt`, signed with `key`, sent nothing and may be made again with
-    /// the next eligible key: the signer reported `key` unavailable in it, and `key` produced no
-    /// signature in the operation. `key` is then no longer offered by `can_sign_with`. `false`
-    /// for an attempt that succeeded, for one that failed for any other reason, and for a key
-    /// already passed over, so a selection that offers it again ends the operation.
     fn passes_over<T, E>(&self, key: &IdentityPublicKey, attempt: &Result<T, E>) -> bool {
         let reported = self.keys().reported.take();
         attempt.is_err() && reported == Some(key.id())
@@ -242,8 +201,6 @@ where
                 keys.signed.insert(key.id());
             }
             Err(error) if reports_key_unavailable(error) && !keys.signed.contains(&key.id()) => {
-                // A key reported a second time was offered again by a selection that does
-                // not ask `can_sign_with`: it is not reported, so the operation ends.
                 if keys.unavailable.insert(key.id()) {
                     keys.reported = Some(key.id());
                 }
@@ -266,7 +223,6 @@ where
     }
 
     fn can_sign_with(&self, key: &IdentityPublicKey) -> bool {
-        // The record is read before the host is asked: its answer can take a while.
         if self.keys().unavailable.contains(&key.id()) {
             return false;
         }
@@ -274,7 +230,6 @@ where
     }
 }
 
-/// `key` itself, or the signer-unavailable error when `signer` cannot sign with it.
 pub(super) fn require_available<'a>(
     key: &'a IdentityPublicKey,
     signer: &impl Signer<IdentityPublicKey>,
@@ -286,8 +241,6 @@ pub(super) fn require_available<'a>(
     }
 }
 
-/// The first of the eligible `keys` that `signer` can sign with.
-/// `Ok(None)` means no eligible key; `Err` means eligible keys are unavailable.
 pub(super) fn first_available<'a>(
     keys: impl Iterator<Item = &'a IdentityPublicKey>,
     signer: &impl Signer<IdentityPublicKey>,
@@ -302,23 +255,13 @@ pub(super) fn first_available<'a>(
     unavailable.map_or(Ok(None), |key| Err(signing_key_unavailable(key)))
 }
 
-/// The security levels a contract create accepts: HIGH or stronger short of MASTER, as
-/// consensus does (`DataContractCreateTransition::security_level_requirement`).
 pub(super) const CONTRACT_CREATE_SIGNING_LEVELS: [SecurityLevel; 2] =
     [SecurityLevel::CRITICAL, SecurityLevel::HIGH];
 
-/// The security levels a contract update accepts: CRITICAL only, as consensus does
-/// (`DataContractUpdateTransition::security_level_requirement`).
 pub(super) const CONTRACT_UPDATE_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
-/// The security levels [`master_signing_key`] accepts.
 pub(super) const MASTER_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::MASTER];
 
-/// The key that signs a contract create or update: an AUTHENTICATION key of one of
-/// [`WALLET_SIGNING_KEY_TYPES`] at one of `security_levels`,
-/// [`CONTRACT_CREATE_SIGNING_LEVELS`] or [`CONTRACT_UPDATE_SIGNING_LEVELS`].
-/// These are not batches, so a contract-bound key cannot sign them. A key of a type in
-/// `stopped` comes last, as in [`usable_signing_key`].
 pub(super) fn contract_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -336,13 +279,6 @@ pub(super) fn contract_signing_key<'a>(
     )
 }
 
-/// The MASTER key that authorizes an identity update: the SDK's rule
-/// (`dash_sdk::platform::transition::update_identity::update_signing_key`), so the wallet signs
-/// an update with the key any other client using that rule picks. Platform refuses a disabled
-/// signing key, and the rule skips one; a key of a type in `stopped` it takes last. When the
-/// identity has eligible keys the signer can sign with none of, that is the signer-unavailable
-/// error for the first of them, as for every other operation; the SDK already asked the signer
-/// about each, so it is not asked again.
 pub(super) fn master_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -355,7 +291,6 @@ pub(super) fn master_signing_key<'a>(
     }
 }
 
-/// The security levels a credit transfer or withdrawal accepts, whatever the key's purpose.
 pub(super) const CREDIT_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
 /// The key that signs a credit transfer or withdrawal: a CRITICAL TRANSFER key, or a CRITICAL
@@ -398,10 +333,6 @@ pub(crate) fn credit_signing_key<'a>(
     })
 }
 
-/// [`credit_signing_key`]'s automatic choice among `purposes`, in order: the first purpose
-/// with a key of a type outside `stopped` the signer can sign with; failing that, the first
-/// with a key of a stopped type it can sign with. `Ok(None)` means no key is eligible; `Err`
-/// means eligible keys exist but `signer` cannot reach any of them.
 fn automatic_credit_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -436,10 +367,6 @@ fn automatic_credit_signing_key<'a>(
     }
 }
 
-/// The TRANSFER key the wallet signs `transition`, a credit transfer or a withdrawal to a
-/// chosen address by `identity`, with. Both refusals are `NotSent`: the signer's refusal of
-/// an eligible key, or [`PlatformWalletError::NoUsableSigningKey`] when no key is eligible. A
-/// key of a type in `stopped` comes last, as in [`usable_signing_key`].
 pub(super) fn wallet_credit_signing_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,

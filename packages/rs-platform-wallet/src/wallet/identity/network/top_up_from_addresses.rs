@@ -35,10 +35,6 @@ use super::*;
 #[cfg(test)]
 mod external_identity_tests;
 
-// ---------------------------------------------------------------------------
-// Top-up from platform addresses
-// ---------------------------------------------------------------------------
-
 /// Which identities an address top-up accepts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TopUpScope {
@@ -120,9 +116,6 @@ impl IdentityWallet {
         let inputs = funding_inputs(inputs)?;
         if scope == TopUpScope::ManagedOnly {
             let wm = self.core.wallet_manager.read().await;
-            // Read outside the lifecycle gate: a wallet removed or
-            // re-created since the liveness check is refused here, before
-            // its replacement's state is read or anything is signed.
             let info = self.current_wallet_info(&wm).map_err(|_| self.removed())?;
             if info.identity_manager.identity(identity_id).is_none() {
                 return Err(PlatformWalletError::IdentityNotFound(*identity_id));
@@ -136,8 +129,6 @@ impl IdentityWallet {
             })?
             .ok_or(match scope {
                 TopUpScope::AnyIdentity => PlatformWalletError::IdentityNotFound(*identity_id),
-                // The wallet's own identity, not visible on this node yet:
-                // retryable against an up-to-date node.
                 TopUpScope::ManagedOnly => {
                     PlatformWalletError::IdentityBalanceUnavailable(*identity_id)
                 }
@@ -153,22 +144,10 @@ impl IdentityWallet {
         .await
     }
 
-    /// The refusal of a top-up whose wallet was removed, or re-created under
-    /// its id, since this handle was taken.
     fn removed(&self) -> PlatformWalletError {
         PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
     }
 
-    /// Write a confirmed top-up's proved balance (`new_balance` at the
-    /// proof's `metadata`) back to the identity manager when it holds
-    /// `identity_id`, and return the balance the caller reports: the one the
-    /// manager keeps for a managed identity (a failed cache write stays
-    /// pending for a later retry), `new_balance` otherwise. An identity the
-    /// manager does not hold is left out of it.
-    ///
-    /// `_lifecycle` is the wallet generation's held lifecycle gate: it must
-    /// be held across this manager write and the caller's address
-    /// reconciliation.
     pub(crate) async fn record_top_up_balance(
         &self,
         identity_id: &Identifier,
@@ -191,15 +170,6 @@ impl IdentityWallet {
         }
     }
 
-    /// Build and sign the top-up of `identity` from `inputs`, mapping the SDK
-    /// error the way every address top-up reports it. Nothing is sent.
-    ///
-    /// A signed transition over `max_state_transition_size` (a host signer's
-    /// witness can be any size) is refused here with the SDK's typed
-    /// `StateTransitionMaxSizeExceededError`, by the same check the SDK's
-    /// broadcast makes before its first dispatch
-    /// ([`checked_broadcast_request`]): the SDK would refuse it unsent, and
-    /// the send could not tell that refusal from an endpoint's answer.
     async fn sign_top_up<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         identity: &Identity,
@@ -225,9 +195,6 @@ impl IdentityWallet {
             .iter()
             .map(|(address, (nonce, _))| (*address, *nonce))
             .collect();
-        // A point-in-time check after the identity and nonce reads: a wallet
-        // removed or re-created during them asks the host for no signature.
-        // The decisive check runs under the lifecycle gate once it signed.
         {
             let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm).map_err(|_| self.removed())?;
@@ -259,31 +226,6 @@ impl IdentityWallet {
         })
     }
 
-    /// Broadcast a signed top-up and wait for its result.
-    ///
-    /// Returns the proof-attested post-spend `AddressInfos`, the identity's
-    /// proved new balance and the proof's metadata. The composite
-    /// (`PlatformWallet`) writes a managed identity's balance back
-    /// ([`Self::record_top_up_balance`]) and reconciles the spent
-    /// platform-address balances, routing the returned `AddressInfos`
-    /// through the platform-address wallet's shared reconciliation seam.
-    ///
-    /// The broadcast keeps what every dispatch proved
-    /// ([`broadcast_tracking_delivery`]) and the outcome is settled by
-    /// [`settle_top_up`]: only a top-up refused before anything was sent is
-    /// an ordinary error; once a dispatch may have reached a node, an
-    /// endpoint's refusal included (an address-nonce refusal too), the result
-    /// wait decides, and anything short of a proof bound to this transition
-    /// is the SDK's unconfirmed outcome.
-    ///
-    /// The result proof of this transition authenticates only the state it
-    /// affects (the identity's balance and the input addresses as of the
-    /// proof's block), not that this transition executed. The result stands
-    /// only once the proof shows every input address at or past the nonce
-    /// this transition was signed with and the identity balance above
-    /// `balance_before`, Platform's balance of the identity read before
-    /// signing ([`bind_to_submitted_nonces`]); otherwise the top-up is
-    /// reported unconfirmed and nothing is reconciled from it.
     pub(crate) async fn send_signed_top_up(
         &self,
         signed: SignedTopUp,
@@ -322,36 +264,15 @@ pub(crate) struct SignedTopUp {
     /// Platform's balance of the identity read before signing, the baseline
     /// the proof must show growth from ([`bind_to_submitted_nonces`]).
     balance_before: Credits,
-    /// Each input address with the nonce it was signed with.
     submitted: BTreeMap<PlatformAddress, AddressNonce>,
     state_transition: StateTransition,
     settings: Option<PutSettings>,
 }
 
-/// An SDK error of an address top-up before anything was sent, as the
-/// wallet reports it: kept typed under [`PlatformWalletError::Sdk`] (a
-/// signer-key marker included). No such error is an address-nonce refusal:
-/// a refusal is an endpoint's answer, which [`settle_top_up`] handles.
 fn top_up_error(e: dash_sdk::Error) -> PlatformWalletError {
     preserve_signer_key_unavailable_or(e, PlatformWalletError::Sdk)
 }
 
-/// What a signed top-up's broadcast (`delivery`) and result wait (`wait`,
-/// run only when a dispatch may have reached a node) came to, by the rule
-/// every address and credit spend of this crate follows
-/// ([`BroadcastDelivery`]).
-///
-/// Only a transition that never left the wallet
-/// ([`BroadcastDelivery::NeverDelivered`]: refused before anything was sent)
-/// is an ordinary error: nothing holds its bytes but the wallet. Once a
-/// dispatch may have reached a node, an endpoint's refusal of the broadcast
-/// is no proof, whatever it says: an address-nonce refusal can answer a
-/// transition that endpoint kept or forwarded, or whose nonce an earlier
-/// dispatch already used, so it is never reported as
-/// [`PlatformWalletError::AddressNonceMismatch`] (safe to retry). The
-/// result wait decides: a proof bound to this transition
-/// ([`bind_to_submitted_nonces`]) stands, and every other outcome, a failed
-/// wait or a verdict on it included, is the SDK's unconfirmed outcome.
 async fn settle_top_up<W, Fut>(
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
     balance_before: Credits,
@@ -426,11 +347,6 @@ fn proved_top_up(
     Ok((infos, balance))
 }
 
-/// The input map of an address-funded top-up from its funding rows: rows
-/// naming the same address are one input of their sum. A sum that overflows
-/// is refused with [`PlatformWalletError::InvalidParameter`], and so are no
-/// rows at all: every route calls this before any network I/O, so an empty
-/// top-up is the caller's mistake whatever the identity lookup would say.
 pub(crate) fn funding_inputs(
     rows: impl IntoIterator<Item = (PlatformAddress, Credits)>,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
@@ -451,42 +367,6 @@ pub(crate) fn funding_inputs(
     Ok(inputs)
 }
 
-/// The submitted top-up's result once its proof is bound to this
-/// transition's address nonces (`submitted`) and to the identity balance
-/// it started from (`balance_before`).
-///
-/// An address nonce is used exactly once and only in order (Platform takes
-/// stored + 1), and only the holder of the input addresses' keys (the
-/// signer seam this top-up was signed through) can sign for them. A proof
-/// showing every input address at or past the submitted nonce shows those
-/// nonces consumed: this top-up executed, or a transition signed by the same
-/// seam with the same nonces did and this one never can. Either way it can
-/// no longer execute later. A proof showing an input address before its
-/// submitted nonce (or not at all) is a snapshot that does not reflect this
-/// top-up, which may still execute.
-///
-/// Used nonces alone do not show that the identity was paid: the other
-/// transition may have spent them elsewhere. The result stands only when
-/// the proved identity balance is also above `balance_before`; a balance at
-/// or below it is the snapshot of a top-up that did not reach the identity
-/// (or of an identity that spent at least the top-up amount meanwhile, or
-/// of an identity in debt that the top-up only repaid, its balance staying
-/// at 0; both read the same way and err on the safe side). Every refusal is
-/// the SDK's unconfirmed outcome,
-/// never done: the host must not pay again.
-///
-/// Residual limit: the two checks bind the proof to this transition's
-/// nonces and to some credit of the identity, not to this transition's
-/// execution. A competing transition signed by the same signer seam with
-/// the same nonces (which spends them elsewhere) together with an unrelated
-/// credit to the same identity in the same window satisfies both, and an
-/// unexecuted top-up is then reported done. Closing that fully needs an
-/// execution-bound proof of this transition. The wallet does not serialise
-/// address spends per input address in-process: the address top-up holds
-/// only the wallet generation's shared lifecycle gate (a read guard), and
-/// the per-wallet `shield_guard` single-flight covers the shield-class
-/// operations, not this path, so two concurrent spends from one address
-/// in one process can be signed with the same nonce.
 fn bind_to_submitted_nonces(
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
     balance_before: Credits,
@@ -512,7 +392,6 @@ fn bind_to_submitted_nonces(
     Ok(confirmed)
 }
 
-/// The SDK's unconfirmed outcome for a proof that does not show this top-up.
 fn unconfirmed(reason: String) -> PlatformWalletError {
     PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(Box::new(
         dash_sdk::Error::ExecutionNotProved(reason),

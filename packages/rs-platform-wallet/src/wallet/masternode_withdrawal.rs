@@ -1,29 +1,4 @@
 //! Claim (withdraw) Platform credits from a masternode's owner identity.
-//!
-//! A masternode's Platform rewards accrue on the identity whose id is the
-//! masternode's proTxHash. Two wallet-derived keys can move them to L1 via
-//! an Identity Credit Withdrawal, and Platform treats them differently
-//! (`rs-drive-abci` `signature_purpose_matches_requirements`):
-//!
-//! - the **owner key** (`ProviderOwnerKeys`, registered in the ProRegTx as
-//!   a hash160 → identity key with purpose `OWNER`) may withdraw, but
-//!   only to the node's **registered payout address** — a withdrawal
-//!   signed with it must not carry an output script;
-//! - the **transfer key** — the pubkey behind the registered P2PKH
-//!   payout script (identity key with purpose `TRANSFER`) — may withdraw
-//!   to **any** destination.
-//!
-//! Everything that decides *which* key, *which* derivation path and
-//! *which* output script lives here, so the FFI and the apps only marshal:
-//!
-//! 1. [`PlatformWallet::masternode_withdrawal_keys`] (sync, no network)
-//!    answers which of the two keys this wallet holds — seedless, from
-//!    the account xpubs / address pools — and the payout address.
-//! 2. [`PlatformWallet::masternode_withdraw`] (async) fetches the
-//!    identity, picks the matching identity key, refuses to broadcast if
-//!    the identity doesn't carry it, and signs through a
-//!    [`key_wallet::signer::Signer`] (on iOS the mnemonic-resolver-backed
-//!    signer — the seed never becomes resident).
 
 use std::fmt;
 
@@ -79,10 +54,7 @@ pub enum MasternodeWithdrawalKey {
 }
 
 /// Which masternode-withdrawal signing keys this wallet holds, plus the
-/// node's registered payout address. Produced by
-/// [`PlatformWallet::masternode_withdrawal_keys`]; consumed by the UI (to
-/// decide whether the destination is editable) and by
-/// [`PlatformWallet::masternode_withdraw`] (to derive-sign).
+/// node's registered payout address.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasternodeWithdrawalKeys {
     /// `Some((index, path))` when the masternode's owner key is one of this
@@ -94,7 +66,7 @@ pub struct MasternodeWithdrawalKeys {
     pub transfer_key: Option<DerivationPath>,
     /// The registered payout address (base58 for this wallet's network),
     /// or `None` when the node has no payout script on record or it isn't
-    /// encodable as an address. Owner-key withdrawals always pay here.
+    /// encodable as an address.
     pub payout_address: Option<String>,
     /// hash160 of the registered payout script's pubkey when it is P2PKH
     /// (the `TRANSFER` identity key's data); `None` for P2SH / unknown.
@@ -136,17 +108,12 @@ pub struct MasternodeWithdrawalRequest {
     pub destination: Option<DashAddress>,
 }
 
-/// Default provider-key scan window when the owner pool has no deeper
-/// watermark — the same floor the operator derive-and-compare uses.
 const PROVIDER_KEY_WINDOW: u32 = 20;
 
 impl PlatformWallet {
     /// Which masternode-withdrawal keys this wallet holds for the node
     /// described by `owner_key_hash` / `payout_script`, plus its payout
-    /// address. Seedless: the owner key is found by deriving the
-    /// `ProviderOwnerKeys` public keys from the account xpub and comparing
-    /// hash160s; the transfer key by looking the payout address up in the
-    /// funding accounts' address pools.
+    /// address.
     ///
     /// `owner_key_index_hint` is a durable index the caller already knows
     /// for this owner key (the persisted ownership row, or the host's own
@@ -155,9 +122,6 @@ impl PlatformWallet {
     /// has no watermark (and whose owner key sits above the default scan
     /// window) still resolves. Without a hint — or if the hint doesn't match —
     /// the pool depth (at least [`PROVIDER_KEY_WINDOW`]) is scanned.
-    ///
-    /// Blocking (takes the wallet-manager read lock) — call from a plain
-    /// thread, not from inside the async runtime.
     pub fn masternode_withdrawal_keys(
         &self,
         owner_key_hash: Option<&[u8; 20]>,
@@ -166,8 +130,6 @@ impl PlatformWallet {
     ) -> Result<MasternodeWithdrawalKeys, PlatformWalletError> {
         let network = self.network();
 
-        // Payout script → address (+ the P2PKH pubkey hash that is the
-        // identity's TRANSFER key data).
         let payout_address = payout_script.and_then(|script| {
             DashAddress::from_script(&ScriptBuf::from_bytes(script.to_vec()), network).ok()
         });
@@ -176,16 +138,12 @@ impl PlatformWallet {
                 return None;
             }
             let script = address.script_pubkey();
-            // P2PKH: OP_DUP OP_HASH160 <20> OP_EQUALVERIFY OP_CHECKSIG
             let bytes = script.as_bytes();
             (bytes.len() == 25)
                 .then(|| <[u8; 20]>::try_from(&bytes[3..23]).ok())
                 .flatten()
         });
 
-        // Under the wallet-manager read lock: the owner pool's depth and the
-        // payout address's derivation path. Dropped before the derive loop
-        // below (which takes the wallet's own state lock).
         let (owner_scan_max, transfer_key) = {
             let wm = self.wallet_manager().blocking_read();
             let info = wm.get_wallet_info(&self.wallet_id()).ok_or_else(|| {
@@ -222,9 +180,6 @@ impl PlatformWallet {
             (owner_scan_max, transfer_key)
         };
 
-        // Owner key: verify the caller's hint first, then derive-and-compare
-        // over the pool depth. Seedless — `derive_provider_key_at_index`
-        // reads the account xpub.
         let owner_key = match owner_key_hash {
             Some(target) => {
                 self.find_owner_key(target, owner_scan_max, owner_key_index_hint, network)?
@@ -249,7 +204,6 @@ impl PlatformWallet {
     ) -> Result<Option<(u32, DerivationPath)>, PlatformWalletError> {
         if let Some(hint) = index_hint {
             match self.owner_key_matches_at(hint, owner_key_hash)? {
-                // No provider-owner-keys account at all ⇒ nothing to match.
                 None => return Ok(None),
                 Some(true) => return Ok(Some((hint, provider_owner_key_path(network, hint)?))),
                 Some(false) => {} // stale hint — fall back to the scan
@@ -265,8 +219,6 @@ impl PlatformWallet {
         Ok(None)
     }
 
-    /// `Some(matches)` for the owner key derived at `index`; `None` when the
-    /// wallet has no provider-owner-keys account to derive from.
     fn owner_key_matches_at(
         &self,
         index: u32,
@@ -309,7 +261,6 @@ impl PlatformWallet {
         keys: &MasternodeWithdrawalKeys,
         signer: &S,
     ) -> Result<u64, PlatformWalletError> {
-        // Resolve (path, expected hash160, destination) per signing key.
         let (path, expected_hash160, destination) = match request.signing_key {
             MasternodeWithdrawalKey::Owner => {
                 if request.destination.is_some() {
@@ -343,8 +294,6 @@ impl PlatformWallet {
                         "masternode payout script is not a P2PKH address".to_string(),
                     )
                 })?;
-                // Default destination = the registered payout address; an
-                // explicit one must be for this wallet's network.
                 let destination = match request.destination {
                     Some(address) => address,
                     None => {
@@ -386,19 +335,6 @@ impl PlatformWallet {
     }
 }
 
-/// The network half of a masternode withdrawal, shared by the wallet path
-/// ([`PlatformWallet::masternode_withdraw`], key resolved by derivation) and
-/// the tracked path (`PlatformWalletManager::tracked_masternode_withdraw`,
-/// key supplied by the host): fetch the owner identity (id = display-order
-/// proTxHash), select the OWNER / TRANSFER identity key matching
-/// `expected_hash160`, sign with `signer` at `path` through
-/// [`DerivedKeyIdentitySigner`] (which re-checks the derived key against
-/// `expected_hash160` before emitting a signature), broadcast, and wait for
-/// the proved balance. Error semantics: a failure before the broadcast, or a
-/// broadcast refused before anything was sent, stays retryable; every other
-/// outcome short of a proved result is
-/// [`PlatformWalletError::MasternodeWithdrawalUnconfirmed`]
-/// ([`settle_masternode_withdrawal`]).
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
     sdk: &dash_sdk::Sdk,
@@ -428,9 +364,6 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
     broadcast_masternode_withdrawal(sdk, &state_transition, identity_id, amount_credits).await
 }
 
-/// The local half of [`execute_masternode_withdrawal`]: the owner identity
-/// fetched, its key selected, and the withdrawal built and signed with the
-/// identity id it withdraws from. Nothing is sent.
 #[allow(clippy::too_many_arguments)]
 async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
     sdk: &dash_sdk::Sdk,
@@ -456,7 +389,6 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         )));
     }
 
-    // Owner identity id = display-order proTxHash.
     let mut id_bytes = pro_tx_hash;
     id_bytes.reverse();
     let identity_id = Identifier::from(id_bytes);
@@ -493,9 +425,6 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         path,
         expected_key_hash160: expected_hash160,
     };
-    // The checks an identity withdrawal runs on its key: a CRITICAL key, enabled and unexpired,
-    // of a type Platform verifies, and OWNER only for a withdrawal to the payout address. The
-    // key is named, so no other is chosen in its place whatever an emergency switch stops.
     credit_signing_key(
         &identity,
         Some(&identity_key),
@@ -510,8 +439,6 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
         })
     };
 
-    // Build + sign locally. Nothing has left the wallet yet, so every
-    // error here is definitive and retryable.
     let nonce = sdk
         .get_identity_nonce(identity_id, true, None)
         .await
@@ -537,10 +464,6 @@ async fn sign_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>(
     Ok((state_transition, identity_id))
 }
 
-/// Broadcast the signed masternode withdrawal `state_transition`, keeping
-/// what every dispatch proved ([`broadcast_tracking_delivery`]), then wait
-/// for its result: split so an outcome that is not known stays typed
-/// ([`settle_masternode_withdrawal`]).
 async fn broadcast_masternode_withdrawal(
     sdk: &dash_sdk::Sdk,
     state_transition: &StateTransition,
@@ -554,27 +477,6 @@ async fn broadcast_masternode_withdrawal(
     .await
 }
 
-/// What a signed masternode withdrawal's broadcast (`delivery`) and result
-/// wait (`wait`, run only when a dispatch may have reached a node) came to:
-/// the identity's proved remaining balance, or the error the withdrawal
-/// reports.
-///
-/// Only a transition that never left the wallet
-/// ([`BroadcastDelivery::NeverDelivered`]: refused before anything was sent)
-/// is an ordinary, retryable error: nothing holds its bytes but the wallet,
-/// so it can never execute. Once a dispatch may have reached a node, every
-/// outcome short of the proved balance is
-/// [`PlatformWalletError::MasternodeWithdrawalUnconfirmed`]: a wait that
-/// fails, an endpoint's refusal of the broadcast and a consensus verdict on
-/// either call included. The endpoint that sends a verdict is
-/// unauthenticated, no proof or quorum signature backs it, and one that kept
-/// or forwarded the signed transition can answer with any verdict, while a
-/// retry signs a second withdrawal with the next identity nonce.
-///
-/// The withdrawal keeps no record of its signed transition: what settles an
-/// unconfirmed one is the identity's nonce (once the nonce it signed with
-/// reads as used, it executed or can no longer execute) and the claimable
-/// balance, which the host re-reads before it submits again.
 async fn settle_masternode_withdrawal<W, Fut>(
     identity_id: Identifier,
     amount_credits: u64,
@@ -585,8 +487,6 @@ where
     W: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<StateTransitionProofResult, dash_sdk::Error>>,
 {
-    // What the broadcast was answered with, kept for the reason an
-    // unconfirmed withdrawal reports.
     let broadcast_answer = match delivery {
         BroadcastDelivery::Admitted => None,
         BroadcastDelivery::NeverDelivered(e) => {
@@ -618,8 +518,6 @@ where
         Ok(StateTransitionProofResult::VerifiedPartialIdentity(partial)) => partial
             .balance
             .ok_or_else(|| unconfirmed("the result proof carried no identity balance".to_string())),
-        // Verified, but not the identity balance a withdrawal's result
-        // carries: the remaining balance is not proved.
         Ok(_) => Err(unconfirmed(
             "the result proof did not carry the identity's balance".to_string(),
         )),
@@ -629,11 +527,7 @@ where
 
 /// A [`CoreSigner`] over ONE raw secp256k1 secret, path-agnostic — the
 /// tracked-masternode withdrawal signer, where the key was supplied by the
-/// host (keychain / Keystore) instead of derived from a wallet seed. Every
-/// `sign_ecdsa` call answers with this key regardless of the requested
-/// path; [`DerivedKeyIdentitySigner`] then re-checks the produced public
-/// key against the masternode identity key's hash160, so a wrong key still
-/// cannot produce a broadcastable signature.
+/// host (keychain / Keystore) instead of derived from a wallet seed.
 pub struct RawSecretCoreSigner {
     secret: EcdsaSecretKey,
 }
@@ -674,7 +568,6 @@ impl CoreSigner for RawSecretCoreSigner {
         _path: &DerivationPath,
         sighash: [u8; 32],
     ) -> Result<(EcdsaSignature, EcdsaPublicKey), Self::Error> {
-        // Recoverable signing preserves RFC6979 bytes without low-R grinding.
         Ok((
             self.secret
                 .sign_recoverable(&sighash)
@@ -689,9 +582,6 @@ impl CoreSigner for RawSecretCoreSigner {
     }
 }
 
-/// `m/9'/coin'/3'/2'/index` — the `ProviderOwnerKeys` account base path plus
-/// the (non-hardened) key index, exactly as the account's address pool
-/// derives it.
 pub(crate) fn provider_owner_key_path(
     network: Network,
     index: u32,
@@ -703,24 +593,11 @@ pub(crate) fn provider_owner_key_path(
     Ok(base.child(child))
 }
 
-// ---------------------------------------------------------------------------
-// Signer adapter: key-wallet `Signer` at a fixed path ⇒ dpp identity signer
-// ---------------------------------------------------------------------------
-
 /// Signs identity state transitions with ONE wallet-derived secp256k1 key:
 /// the key at `path`, whose compressed pubkey must hash160 to
 /// `expected_key_hash160` (the masternode identity key's data). Any other
 /// key is refused, so a mismatched identity/wallet pairing can never
 /// produce a signature.
-///
-/// Signature encoding follows `dashcore::signer::sign`: double-SHA256 the
-/// signable bytes, ECDSA-sign, and emit the 65-byte compact *recoverable*
-/// form (`27 + 4 + recid` prefix for a compressed key). The key-wallet
-/// signer returns a plain signature + pubkey, so the recovery id is found
-/// by trial — the same trick `CoreWallet::sign_message` uses.
-///
-/// Shared by the masternode withdrawal (owner / payout key) and the
-/// masternode vote (voting key, `wallet::masternode_vote`).
 pub(crate) struct DerivedKeyIdentitySigner<'a, S: ?Sized> {
     pub(crate) signer: &'a S,
     pub(crate) path: DerivationPath,
@@ -777,8 +654,6 @@ where
                 .await
                 .map_err(|e| {
                     let rendered = e.to_string();
-                    // Keep the typed key-unavailable marker at position 0 so
-                    // the FFI still maps it to `ErrorSigningKeyUnavailable`.
                     if rendered.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX) {
                         ProtocolError::Generic(rendered)
                     } else {
@@ -789,8 +664,6 @@ where
                     }
                 })?;
 
-        // Bind the derived key to the identity key BEFORE emitting anything:
-        // a wrong index / wrong seed yields a different pubkey.
         let derived_hash: [u8; 20] =
             hash160::Hash::hash(&public_key.to_compressed()).to_byte_array();
         if derived_hash != self.expected_key_hash160 {

@@ -30,15 +30,11 @@ use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
 use crate::wallet::shielded::{shielded_identity_account_index, AccountViewingKeys};
 
-/// The slot the fixture's identity holds.
 const IDENTITY_INDEX: u32 = 2;
 const BOB: [u8; 32] = [0x22; 32];
 const CAROL: [u8; 32] = [0x33; 32];
 const ACCOUNT_REFERENCE: u32 = 0x0123_4567;
 
-/// A wallet whose identity holds slot 2, on a network that serves the DashPay contract
-/// of `contract_protocol_version`. With `bind`, the wallet is bound to account 0, which
-/// binds the identity's account too.
 async fn fixture(
     tag: &str,
     contract_protocol_version: u32,
@@ -113,13 +109,10 @@ async fn fixture(
     (wallet, *seed, id)
 }
 
-/// The identity `id` whose MASTER key is the one `seed` derives at `key_slot`.
 fn identity(id: Identifier, seed: &[u8], key_slot: u32) -> Identity {
     fixtures::identity(id, seed_master_key(seed, key_slot))
 }
 
-/// Remove `id` and add it back at `slot`, carrying the MASTER key `seed` derives at
-/// `key_slot`.
 async fn add_back(
     wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
     wallet_id: &WalletId,
@@ -137,7 +130,6 @@ async fn add_back(
         .unwrap();
 }
 
-/// The provider of the wallet's own seed.
 fn own_provider(seed: &[u8; 64]) -> SeedCryptoProvider {
     SeedCryptoProvider::from_seed(*seed, Network::Testnet)
 }
@@ -157,17 +149,12 @@ async fn address_for<C: ContactCryptoProvider + Sync>(
         .map(|derived| derived.address)
 }
 
-/// A wallet's bound shielded viewing keys, by account.
 type BoundKeys = Arc<RwLock<Option<BTreeMap<u32, AccountViewingKeys>>>>;
 
 /// What [`SlotProvider`] does when it is asked for a public key, before it answers.
 enum OnDerive {
-    /// Answers as the seed provider does.
     Answer,
-    /// Fails, as a host provider that cannot reach its seed does.
     Fail,
-    /// Removes the identity and adds it back at `slot` with the key of `key_slot`
-    /// before it answers, once.
     Replace {
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
         wallet_id: WalletId,
@@ -177,9 +164,6 @@ enum OnDerive {
         slot: u32,
         key_slot: u32,
     },
-    /// Binds `with` as the keys of `account`, or unbinds the account when `with` is
-    /// `None`, before it answers, once: what a Clear and a bind again with other keys
-    /// leave in the key map.
     ReplaceKeys {
         keys: BoundKeys,
         account: u32,
@@ -337,14 +321,12 @@ impl ContactCryptoProvider for SlotProvider {
 async fn should_give_a_contact_the_address_of_the_identity_account_with_no_preparation() {
     let (wallet, seed, id) = fixture("contact_address_unprepared", 15, true).await;
     let crypto = own_provider(&seed);
-    // Nothing in this session prepared the identity's shielded account.
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 
     let to_bob = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto)
         .await
         .unwrap();
 
-    // It is the address the identity's own shielded account derives for the request.
     let account = shielded_identity_account_index(IDENTITY_INDEX).unwrap();
     let keys = fixtures::orchard_keys(&seed, account).viewing_keys();
     assert_eq!(
@@ -353,8 +335,6 @@ async fn should_give_a_contact_the_address_of_the_identity_account_with_no_prepa
             .to_raw_address_bytes()
     );
 
-    // The same request gives the same address; another contact, and the same contact
-    // under another account reference, get another.
     assert_eq!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &crypto).await,
         Some(to_bob)
@@ -372,7 +352,6 @@ async fn should_give_a_contact_the_address_of_the_identity_account_with_no_prepa
 #[tokio::test]
 async fn should_send_no_address_when_the_provider_is_of_another_seed() {
     let (wallet, _, id) = fixture("contact_address_other_seed", 15, true).await;
-    // The identity does not carry the key this seed derives at its slot.
     let other = SeedCryptoProvider::from_seed([0x42; 64], Network::Testnet);
 
     assert_eq!(
@@ -416,7 +395,6 @@ async fn should_send_no_address_when_the_identity_account_is_not_bound() {
 
 #[tokio::test]
 async fn should_send_no_address_where_contact_requests_cannot_carry_one() {
-    // Up to protocol version 14 the network's DashPay contract has no property for it.
     let (wallet, seed, id) = fixture("contact_address_before_v3", 14, true).await;
 
     assert_eq!(
@@ -474,11 +452,8 @@ async fn should_send_no_address_for_an_identity_replaced_while_the_address_is_de
     assert!(address.is_some());
 
     for (slot, key_slot, expected) in [
-        // Without the proved key.
         (IDENTITY_INDEX, IDENTITY_INDEX + 3, None),
-        // At another slot, with the key of that slot.
         (IDENTITY_INDEX + 1, IDENTITY_INDEX + 1, None),
-        // As it was.
         (IDENTITY_INDEX, IDENTITY_INDEX, address),
     ] {
         let replacing = SlotProvider::new(
@@ -498,7 +473,6 @@ async fn should_send_no_address_for_an_identity_replaced_while_the_address_is_de
             expected,
             "added back at slot {slot} with the key of slot {key_slot}"
         );
-        // Back as the fixture holds it, for the next case.
         add_back(
             wallet.wallet_manager(),
             &wallet.wallet_id(),
@@ -528,7 +502,6 @@ async fn should_send_without_an_address_when_the_provider_cannot_derive_the_key(
         "the send goes on without an address: {derived:?}"
     );
 
-    // The same provider, answering, gives the address.
     let answering = SlotProvider::new(&seed, OnDerive::Answer);
     assert!(
         address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &answering)

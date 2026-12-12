@@ -10,7 +10,6 @@ use dpp::state_transition::{StateTransition, StateTransitionWitnessSigned};
 use dpp::version::PlatformVersion;
 use key_wallet::Mnemonic;
 
-// key-wallet's `derivation_hardened` test mnemonic
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -18,7 +17,6 @@ fn seed() -> Zeroizing<[u8; 64]> {
     Mnemonic::from_phrase(MNEMONIC).unwrap().to_seed("")
 }
 
-/// A book of the first two addresses of the test mnemonic, as the seed derives them.
 fn book() -> P2pqkhAddressBook {
     let branch = P2pqkhAddressBranch::new(0, DEFAULT_P2PQKH_KEY_TYPE);
     let mut book = P2pqkhAddressBook::default();
@@ -47,7 +45,6 @@ async fn should_sign_a_witness_platform_verifies_for_the_address() {
     for address in addresses(&book) {
         assert!(signer.can_sign_with(&address));
         let witness = signer.sign_create_witness(&address, data).await.unwrap();
-        // The full witness: it carries the key and does not ask to have it stored.
         assert_eq!(
             witness.p2pqkh_form(),
             Some(P2pqkhWitnessForm::CarriesPublicKey)
@@ -56,12 +53,10 @@ async fn should_sign_a_witness_platform_verifies_for_the_address() {
         address
             .verify_bytes_against_witness(&witness, None, data, platform_version)
             .expect("the witness verifies for its address");
-        // And for no other data.
         assert!(address
             .verify_bytes_against_witness(&witness, None, b"other bytes", platform_version)
             .is_err());
 
-        // `sign` gives the signature of that witness.
         let signature = signer.sign(&address, data).await.unwrap();
         let AddressWitness::P2pqkh {
             signature: witness_signature,
@@ -133,13 +128,11 @@ async fn should_refuse_to_sign_with_a_key_that_is_not_the_addresss() {
     other[0] ^= 1;
     let signer = P2pqkhSeedSigner::new(&other, Network::Testnet, &book);
     let address = addresses(&book)[0];
-    // It lists the address, as it cannot tell before deriving.
     assert!(signer.can_sign_with(&address));
     std::assert_matches!(
         signer.sign_create_witness(&address, b"data").await,
         Err(ProtocolError::AddressWitnessError(_))
     );
-    // The same seed on another network derives other keys too.
     let signer = P2pqkhSeedSigner::new(&seed(), Network::Mainnet, &book);
     assert!(signer.sign_create_witness(&address, b"data").await.is_err());
 }
@@ -152,7 +145,6 @@ fn should_not_print_the_seed() {
     assert!(!printed.to_lowercase().contains("ab, ab"));
     assert!(!printed.contains("171"));
 
-    // Nor does the combined signer, which prints nothing of the other signer either.
     let other = OtherSigner;
     let combined = format!(
         "{:?}",

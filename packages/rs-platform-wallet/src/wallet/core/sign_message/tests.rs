@@ -15,13 +15,8 @@ use crate::wallet::core::WalletGeneration;
 use crate::wallet::platform_wallet::WalletId;
 use crate::PlatformWalletError;
 
-/// The message every fixture signs. Short and ASCII, like the withdrawal
-/// amounts and emails CrowdNode signs in production, and the same message
-/// dashj's own `ECKeyTest.verifyMessage` vector uses.
 const MESSAGE: &str = "hello";
 
-/// A `CoreWallet` over a manager fixture. Message signing never broadcasts,
-/// so the broadcaster is irrelevant.
 fn core_wallet(
     wallet_manager: Arc<
         tokio::sync::RwLock<
@@ -40,8 +35,6 @@ fn core_wallet(
     )
 }
 
-/// Verify `signature_base64` against `address` the way an external verifier
-/// would: decode, re-derive the digest from the message alone, recover.
 fn verifies_for(signature_base64: &str, address: &DashAddress) -> bool {
     sign_message::is_signed_by_address(
         &sign_message::from_base64(signature_base64)
@@ -107,10 +100,6 @@ async fn roundtrip_signature_is_a_stable_golden() {
         mnemonic_wallet_manager(MESSAGE_SIGNING_TEST_MNEMONIC).await;
     let core = core_wallet(wm, wallet_id);
 
-    // The first BIP44 external address of the fixed mnemonic on testnet,
-    // pinned alongside the signature so a derivation change fails loudly
-    // here rather than silently producing a valid signature for a
-    // different address.
     assert_eq!(address.to_string(), "yRd4FhXfVGHXpsuZXPNkMrfD9GVj46pnjt");
 
     let signature = core
@@ -129,7 +118,6 @@ async fn unknown_address_is_key_unavailable() {
     let (wm, wallet_id, signer, _) = mnemonic_wallet_manager(MESSAGE_SIGNING_TEST_MNEMONIC).await;
     let core = core_wallet(wm, wallet_id);
 
-    // A well-formed testnet P2PKH address from a different seed.
     let (_, _, _, foreign) = mnemonic_wallet_manager(
         "legal winner thank year wave sausage worth useful legal winner thank yellow",
     )

@@ -5,28 +5,15 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 
-/// English BIP-39 test vector (all-zero entropy). Same fixture the
-/// FFI-side derive tests use, so the derivations here can be
-/// cross-checked against those if a regression ever appears on one
-/// side only.
 const TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-/// Build a key-resident `WalletType::Mnemonic` wallet on `network`
-/// from [`TEST_MNEMONIC`]. `WalletAccountCreationOptions::None`
-/// skips the BLS/EdDSA provider accounts the discovery scan never
-/// touches — the identity-auth derivation walks the master xpriv,
-/// not the per-account collection, so no accounts are needed.
 fn mnemonic_wallet(network: Network) -> Wallet {
     let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::None)
         .expect("from_mnemonic should build a Mnemonic wallet")
 }
 
-/// The BIP-32 master node for [`TEST_MNEMONIC`] on `network` — the
-/// same node `derive_extended_private_key` reconstructs internally
-/// (`RootExtendedPrivKey::new_master(seed).to_extended_priv_key(network)`
-/// is byte-for-byte `ExtendedPrivKey::new_master(network, seed)`).
 fn master_for(network: Network) -> ExtendedPrivKey {
     let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     let seed = mnemonic.to_seed("");
@@ -55,7 +42,6 @@ fn should_derive_identity_key_bytes_only_for_the_key_types_the_wallet_derives() 
     }
 }
 
-/// An AUTHENTICATION identity key of `key_type` with `data`, at key id `id`.
 fn identity_key(id: u32, key_type: KeyType, data: Vec<u8>) -> IdentityPublicKey {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{Purpose, SecurityLevel};
@@ -77,8 +63,6 @@ fn should_derive_seed_tree_identity_keys_at_the_identity_slot() {
     use dpp::util::hash::hash_single;
 
     let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
-    // key-wallet's `derivation_hardened` and `derivation_p384` vectors for this mnemonic:
-    // the private key, and the public key (P-384) or the SHA-256 of the public key.
     for (network, key_type, identity_index, key_index, private_key, public_key) in [
         (
             Network::Testnet,
@@ -162,7 +146,6 @@ fn should_derive_seed_tree_identity_keys_at_the_identity_slot() {
             "{key_type}"
         );
         let derived_public_key = match key_type {
-            // The compressed point, and the hash an ML_DSA_65_HASH256 key holds.
             KeyType::ECDSA_P384 | KeyType::ML_DSA_65_HASH256 => {
                 hex::encode(&derived.public_key_data)
             }
@@ -223,7 +206,6 @@ fn should_derive_an_ecdsa_identity_key_from_the_seed_as_the_master_helper_does()
     }
 }
 
-/// A key's derivation path is DIP-9's ECDSA identity path for a secp256k1 key, the hardened
 #[test]
 fn should_give_each_derived_key_type_its_path_and_read_its_slot_back() {
     for (network, key_type, path) in [
@@ -288,7 +270,6 @@ fn should_give_each_derived_key_type_its_path_and_read_its_slot_back() {
     }
 
     let ml_dsa = identity_key_derivation_path(Network::Testnet, KeyType::ML_DSA_65, 1, 2).unwrap();
-    // Another key type's path, another network's, and paths of no identity key.
     assert_eq!(
         identity_key_slot_from_derivation_path(
             Network::Testnet,
@@ -305,7 +286,6 @@ fn should_give_each_derived_key_type_its_path_and_read_its_slot_back() {
         identity_key_slot_from_derivation_path(Network::Mainnet, KeyType::ML_DSA_65, &ml_dsa),
         None
     );
-    // The P-384 tree's path is not the composite key's, which holds a P-384 half too.
     let p384 = identity_key_derivation_path(Network::Testnet, KeyType::ECDSA_P384, 1, 2).unwrap();
     assert_eq!(
         identity_key_slot_from_derivation_path(
@@ -358,7 +338,6 @@ fn should_keep_a_derived_ecdsa_key_held_uncompressed() {
     .expect("the key held uncompressed is the derived key");
     assert_eq!(&kept.private_key[..], &derived.private_key[..]);
     assert_eq!(kept.public_key_data, uncompressed.to_vec());
-    // Another slot's key held uncompressed is not kept.
     assert!(derive_identity_key_from_seed_for_key(
         &seed,
         network,
@@ -458,10 +437,6 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
         )
         .unwrap()
         .expect("the key derived at the path is the key");
-        // dpp checks no message signature by a hash key (it would reveal the key), so a
-        // HASH160 key's signature is checked against the compressed key it hashes, and an
-        // ML_DSA_65_HASH256 key's (the public key, then the signature) as a state
-        // transition's is.
         match key_type {
             KeyType::ML_DSA_65_HASH256 => {
                 dpp::util::ml_dsa_65::verify_data_signature_with_public_key(
@@ -534,7 +509,6 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
             "{key_type}"
         );
     }
-    // Refused at the key's own path, with the key's own data.
     for key_type in [
         KeyType::ML_KEM_768,
         KeyType::ML_KEM_1024,
@@ -564,8 +538,6 @@ fn master_hash_matches_resident_wallet_hash() {
         let wallet = mnemonic_wallet(network);
         let master = master_for(network);
 
-        // Walk a window matching the discovery scan's MASTER slot
-        // across several identity indices.
         for identity_index in 0..6u32 {
             let resident =
                 derive_identity_auth_key_hash(&wallet, network, identity_index, MASTER_KEY_INDEX)
@@ -586,8 +558,6 @@ fn master_hash_matches_resident_wallet_hash() {
             );
         }
 
-        // Non-MASTER key indices must also agree — the helper is the
-        // generic per-slot derive, not MASTER-pinned.
         let resident = derive_identity_auth_key_hash(&wallet, network, 3, 7).unwrap();
         let from_master =
             derive_identity_auth_key_hash_from_master(&master, network, 3, 7).unwrap();
@@ -599,14 +569,10 @@ fn master_hash_matches_resident_wallet_hash() {
 fn external_signable_errors_but_master_succeeds() {
     let network = Network::Testnet;
 
-    // Reference hash from a key-resident wallet at the probed slot.
     let resident_wallet = mnemonic_wallet(network);
     let expected =
         derive_identity_auth_key_hash(&resident_wallet, network, 0, MASTER_KEY_INDEX).unwrap();
 
-    // Downgrade a clone to ExternalSignable: same wallet id, but the
-    // key material is dropped — exactly the iOS Keychain-backed shape
-    // loaded into the in-process `WalletManager`.
     let mut external = mnemonic_wallet(network);
     external.downgrade_to_external_signable();
 
@@ -619,8 +585,6 @@ fn external_signable_errors_but_master_succeeds() {
         "error should be the External-signable no-private-key failure, got: {msg}"
     );
 
-    // The master-based helper succeeds for the same slot and matches
-    // the key-resident reference hash — this is the rescan fix.
     let master = master_for(network);
     let from_master =
         derive_identity_auth_key_hash_from_master(&master, network, 0, MASTER_KEY_INDEX)
@@ -660,8 +624,6 @@ fn master_hash_matches_registration_keypair_pubkey_hash() {
     }
 }
 
-// ── DashPay Connect keys ──────────────────────────────────────────
-
 const CONNECT_IDENTITY: [u8; 32] = [0x35; 32];
 const CONNECT_LEAF: [u8; 32] = [0x6B; 32];
 
@@ -689,8 +651,6 @@ fn legacy_encryption_key(purpose: ApplicationKeyPurpose) -> ConnectKey {
     }
 }
 
-/// `00 01 .. 1f` and `ff fe .. e0`: asymmetric 256-bit children, so a
-/// swapped identity/contract level or a byte-order slip changes the key.
 fn ascending() -> [u8; 32] {
     std::array::from_fn(|i| i as u8)
 }
@@ -699,7 +659,6 @@ fn descending() -> [u8; 32] {
     std::array::from_fn(|i| 0xFF - i as u8)
 }
 
-/// The keys DIP-13 pins for these inputs (BIP-39 `abandon x11 about`,
 #[test]
 fn connect_keypairs_match_the_pinned_vectors() {
     use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey as SecretKey;
@@ -832,7 +791,6 @@ fn connect_keys_are_distinct_per_kind_purpose_and_rotation() {
     }
 }
 
-/// The raw-level constructors accept exactly the DIP-13 combinations
 #[test]
 fn connect_key_from_parts_builds_the_valid_combinations() {
     let identity_id = Identifier::from(CONNECT_IDENTITY);

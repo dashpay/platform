@@ -14,8 +14,6 @@ fn should_class_a_seed_failure_for_the_whole_run() {
         ))
     };
 
-    // A refusal before any batch builds a lock (mainnet gate, wallet id,
-    // starting count, recipient, batch-0 fee) never sent anything.
     let gate = || PlatformWalletError::ShieldedBuildError("mainnet".to_string());
     let before_any = seed_refusal(gate(), false);
     assert_eq!(before_any.payment_delivery(), PaymentDelivery::NotSent);
@@ -34,7 +32,6 @@ fn should_class_a_seed_failure_for_the_whole_run() {
     assert!(!after_dispatch.is_retryable());
     assert_eq!(after_dispatch.to_string(), refusal().to_string());
 
-    // A lock the funded-lock seam named as held, or a bare held lock.
     let named = || PlatformWalletError::PaymentAlreadyDispatched {
         held_lock: Some(dashcore::OutPoint::new(
             dashcore::Txid::from_byte_array([8; 32]),
@@ -95,8 +92,6 @@ async fn should_class_a_refused_retry_of_the_first_batch_as_dispatched() {
     assert_eq!(first.payment_delivery(), PaymentDelivery::NotSent);
 }
 
-/// Run one batch whose first funding fails with `first` and whose next
-/// one succeeds; the batch's result and the fundings it was called with.
 async fn seed_batch_calls(
     first: PlatformWalletError,
 ) -> (Result<(), PlatformWalletError>, Vec<AssetLockFunding>) {
@@ -157,29 +152,18 @@ async fn should_not_retry_a_batch_whose_timeout_names_no_held_lock() {
 
 #[test]
 fn estimate_batches_rounds_up_and_floors_at_zero() {
-    // 16 notes/batch: 250 from empty -> ceil(250/16) = 16 batches.
     assert_eq!(estimate_batches(0, 250, 16), 16);
-    // Exactly divisible.
     assert_eq!(estimate_batches(0, 32, 16), 2);
-    // One past a boundary needs an extra batch.
     assert_eq!(estimate_batches(0, 33, 16), 3);
-    // Partway there.
     assert_eq!(estimate_batches(100, 250, 16), 10); // ceil(150/16)
                                                     // Already satisfied.
     assert_eq!(estimate_batches(250, 250, 16), 0);
     assert_eq!(estimate_batches(300, 250, 16), 0);
-    // Degenerate per_batch is clamped to 1 (no div-by-zero).
     assert_eq!(estimate_batches(0, 5, 0), 5);
 }
 
 #[test]
 fn batch_size_math_matches_action_count() {
-    // The loop computes notes_this_batch =
-    // min(remaining, max_actions_per_batch).max(1), dummy_outputs =
-    // notes_this_batch - 1, and the on-wire action count must equal
-    // max(1 + dummy_outputs, 2). Verify the coupling across the
-    // boundary cases the loop hits: a full batch is 16 notes from
-    // protocol version 16 and 6 at protocol version 15.
     let latest = PlatformVersion::latest();
     let version_15 = PlatformVersion::get(15).unwrap();
     for (platform_version, remaining, expected_notes, expected_actions) in [

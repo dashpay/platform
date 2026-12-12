@@ -39,8 +39,6 @@ impl PlatformEventHandler for CompletionCounter {
     }
 }
 
-/// A manager with an empty coordinator slot: `sync_now` still runs the
-/// slot → gate → event protocol, which is all these tests exercise.
 fn make_manager() -> (Arc<ShieldedSyncManager>, Arc<CompletionCounter>) {
     let parts = make_manager_parts();
     (parts.manager, parts.counter)
@@ -81,9 +79,6 @@ fn make_manager_parts() -> ManagerParts {
     }
 }
 
-/// A real coordinator over an empty store with no bound wallet: its
-/// pass touches neither the network nor a persister and reports no
-/// wallets.
 fn empty_coordinator(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
     let db_path = dir.join("tree.sqlite");
     let store = fixtures::open_store(&db_path);
@@ -95,10 +90,6 @@ fn empty_coordinator(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
     ))
 }
 
-/// A manager whose coordinator has one wallet registered and scans a
-/// mock pool of two notes. With `gap`, the pool's second fetched range
-/// holds a note as well: the first range ends short of the second one's
-/// start, so the positions between them are in neither.
 async fn make_manager_over_pool(
     dir: &std::path::Path,
     gap: bool,
@@ -123,7 +114,6 @@ async fn make_manager_over_pool(
         }
     };
     let total_count = if gap { u64::from(count) + 1 } else { 2 };
-    // The scan's window of 16 range fetches.
     for range in 0..16u64 {
         let notes = match range {
             0 => vec![opaque(1), opaque(2)],
@@ -177,7 +167,6 @@ async fn make_manager_over_pool(
     )
 }
 
-/// (dashpay/platform#6109) reconciled no wallet's ledger: it sets no
 #[tokio::test]
 async fn should_report_no_completion_for_a_pass_whose_scan_stops_at_a_gap() {
     let dir = tempfile::tempdir().unwrap();
@@ -206,7 +195,6 @@ fn wedge_sync_slot(mgr: &ShieldedSyncManager) {
     assert!(mgr.wedge_sync_slot_for_test());
 }
 
-/// Regression for dashpay/platform#5222, traced on this coordinator in
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_resumes_passes_once_a_timed_out_drains_pass_clears() {
     let (mgr, counter) = make_manager();
@@ -215,8 +203,6 @@ async fn start_resumes_passes_once_a_timed_out_drains_pass_clears() {
     assert!(!mgr.quiesce_within(Duration::from_millis(50)).await);
     assert!(mgr.sync_admission_closed());
 
-    // The loop's first attempt loses the slot CAS to the wedge; it then
-    // polls at `LATCHED_RETRY_INTERVAL`, not the 60 s default.
     Arc::clone(&mgr).start();
     assert!(mgr.is_running());
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -272,7 +258,6 @@ async fn sync_now_reopens_a_drained_latch() {
     assert!(!mgr.sync_admission_closed());
 }
 
-/// born cancelled (dashpay/platform#5200).
 #[tokio::test]
 async fn should_cancel_current_pass_token_on_stop_and_rotate() {
     let (mgr, _counter) = make_manager();
@@ -289,14 +274,8 @@ async fn should_cancel_current_pass_token_on_stop_and_rotate() {
 async fn should_quiesce_promptly_when_pass_observes_cancellation() {
     let (mgr, _counter) = make_manager();
 
-    // Stand-in for a pass parked in a network await that checks its
-    // token: holds the slot until the manager cancels it.
     let holder = Arc::clone(&mgr);
     let pass = tokio::spawn(async move {
-        // Token before the slot, as the production entry points do:
-        // taken after, a quiesce that saw the occupied slot first
-        // would have rotated the parent and this task would wait on
-        // a fresh, uncancelled lineage.
         let pass_cancel = holder.pass_token();
         wedge_sync_slot(&holder);
         pass_cancel.cancelled().await;
@@ -318,7 +297,6 @@ fn completions(counter: &CompletionCounter) -> usize {
     counter.completions.load(AtomicOrdering::SeqCst)
 }
 
-/// Poll until `counter` has seen at least one completion.
 async fn wait_for_a_completion(counter: &CompletionCounter, what: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while completions(counter) == 0 {
@@ -552,7 +530,6 @@ async fn should_not_stamp_or_dispatch_when_cancelled_pass_is_empty() {
     assert_eq!(completions(&parts.counter), 0);
     assert!(!mgr.is_syncing());
 
-    // The stop rotated the token: the next pass is not born cancelled.
     mgr.sync_now(true).await;
     assert_eq!(completions(&parts.counter), 1);
 }

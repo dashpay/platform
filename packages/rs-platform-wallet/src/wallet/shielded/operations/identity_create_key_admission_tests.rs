@@ -36,8 +36,6 @@ impl OrchardProver for UnreachableProver {
     }
 }
 
-/// A mock SDK on a network at the latest protocol version, answering the proved current-epoch
-/// queries the key check sends.
 async fn sdk_at_the_latest_protocol_version() -> Arc<dash_sdk::Sdk> {
     let mut sdk = SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
@@ -77,7 +75,6 @@ async fn sdk_at_the_latest_protocol_version() -> Arc<dash_sdk::Sdk> {
     Arc::new(sdk)
 }
 
-/// The smallest denomination an identity create may take at the latest protocol version.
 fn denomination() -> u64 {
     *PlatformVersion::latest()
         .drive_abci
@@ -89,7 +86,6 @@ fn denomination() -> u64 {
         .unwrap()
 }
 
-/// A store holding one note worth `denomination()` for [`ID`].
 fn store_with_a_note() -> Store {
     let mut store = InMemoryShieldedStore::new();
     let note = super::select_recorded_spends_tests::real_note_worth(0, denomination());

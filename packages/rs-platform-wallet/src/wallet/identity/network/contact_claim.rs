@@ -101,10 +101,6 @@ impl Drop for ContactClaim {
     }
 }
 
-/// Run `apply` on the wallet manager, for a guard released on drop, which
-/// cannot wait for the lock: now when the lock is free, otherwise on a
-/// spawned task. Outside a runtime it is logged, and `what` stays until
-/// restart.
 fn apply_detached(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     what: &'static str,

@@ -1,19 +1,4 @@
 //! DashPay `contactInfo` document sync + publish.
-//!
-//! `contactInfo` carries the owner's PRIVATE per-contact metadata
-//! (alias, note, `displayHidden`) self-encrypted per
-//! [`crate::wallet::identity::crypto::contact_info`] — publishing it
-//! is what makes alias/note/hide survive restore-from-seed and sync
-//! across devices (otherwise they live only on the local device).
-//!
-//! Document identity: the unique index is
-//! `($ownerId, rootEncryptionKeyIndex, derivationEncryptionKeyIndex)`
-//! — one document per contact, distinguished by the (sequential)
-//! derivation index. The contact ↔ document mapping is intentionally
-//! **stateless**: resolving which doc belongs to which contact means
-//! decrypting each doc's `encToUserId` with the keys its own indices
-//! select. No extra local schema, and restore-from-seed recovers
-//! everything from chain.
 
 use dpp::document::{Document, DocumentV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -31,11 +16,8 @@ use crate::wallet::identity::crypto::contact_info::{
     ContactInfoPrivateData,
 };
 
-/// How many `contactInfo` documents [`DashPayView::fetch_contact_info_docs`] asks for at a time.
 const CONTACT_INFO_PAGE: u32 = 100;
 
-/// The query for a page of `identity_id`'s `contactInfo` documents, from `start`, that
-/// [`DashPayView::fetch_contact_info_docs`] sends.
 pub(super) fn contact_info_docs_query(
     identity_id: &Identifier,
     start: Option<
@@ -59,11 +41,6 @@ pub(super) fn contact_info_docs_query(
         sub_queries: vec![],
         group_by: vec![],
         having: vec![],
-        // Load-bearing, not cosmetic: drive answers a bare
-        // secondary-index equality with a verified proof of ABSENCE
-        // (same trap the contact-request queries hit). The order-by
-        // binds the query to the ownerIdAndUpdatedAt index and gives
-        // the deterministic order pagination relies on.
         order_by_clauses: vec![OrderClause {
             field: "$updatedAt".to_string(),
             ascending: true,
@@ -96,12 +73,6 @@ pub(super) struct RawContactInfoDoc {
 }
 
 /// Outcome of [`IdentityWallet::set_contact_info_with_external_signer`].
-///
-/// The local alias/note/hidden state is ALWAYS updated; this reports
-/// whether the self-encrypted `contactInfo` document also reached
-/// Platform, so the UI can tell the user the truth ("synced" vs "saved
-/// on this device, will sync later") instead of unconditionally claiming
-/// a cross-device sync that didn't happen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContactInfoPublishOutcome {
     /// The document was created/updated on Platform — synced cross-device.
@@ -118,16 +89,6 @@ pub enum ContactInfoPublishOutcome {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
-    /// Paginated owner-scoped scan of `contactInfo` documents — fetch + parse the
-    /// **public, key-free** fields. Returns the raw docs that carry all public
-    /// fields PLUS a `rootEncryptionKeyIndex → max(derivationEncryptionKeyIndex)`
-    /// high-water map over ALL owned docs (so a slot held by a doc we can't
-    /// parse/decrypt still reserves its index against new writes — the unique
-    /// index is `($ownerId, rootEncryptionKeyIndex, derivationEncryptionKeyIndex)`).
-    ///
-    /// Single-sources the fetch for BOTH the resident sweep decrypt
-    /// ([`Self::fetch_decrypted_contact_infos`]) and the seedless publish/drain
-    /// (which decrypt via the signer) — no key material is touched here.
     pub(super) async fn fetch_contact_info_docs(
         &self,
         identity_id: &Identifier,
@@ -137,9 +98,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         use dash_sdk::platform::FetchMany;
         use dpp::document::DocumentV0Getters;
 
-        // Paginated retrieve-all — no truncation. contactInfos are owner-scoped
-        // (bounded by the contact count), but a wallet with >100 contacts would
-        // otherwise silently drop the rest, like the old contact-request fetch.
         let mut docs: Vec<(Identifier, Option<Document>)> = Vec::new();
         let mut start: Option<Start> = None;
         loop {
@@ -162,7 +120,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let mut out = Vec::new();
-        // root_index → max derivation_index seen across ALL owned docs.
         let mut high_water: std::collections::BTreeMap<u32, u32> =
             std::collections::BTreeMap::new();
         for (doc_id, maybe_doc) in docs.iter() {
@@ -179,8 +136,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 tracing::warn!(owner = %identity_id, doc = %doc_id, "contactInfo missing key indices");
                 continue;
             };
-            // Record the slot BEFORE any decrypt attempt, so a doc we can't
-            // decrypt still reserves its derivation index against new writes.
             high_water
                 .entry(root_index)
                 .and_modify(|m| *m = (*m).max(derivation_index))
@@ -231,7 +186,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     > {
         let (raw_docs, high_water) = self.fetch_contact_info_docs(identity_id).await?;
 
-        // Resolve the wallet HD slot once; decryption is per-doc.
         let (identity_index, wallet_snapshot) = {
             let wm = self.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
@@ -242,8 +196,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .managed_identity(identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
             let Some(identity_index) = managed.identity_index else {
-                // Watch-only / out-of-wallet identity — no resident HD slot; the
-                // seedless drain handles its contactInfo decrypt via the signer.
                 return Ok((Vec::new(), high_water));
             };
             let wallet = wm.get_wallet(&self.core.wallet_id).ok_or_else(|| {
@@ -295,11 +247,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// Sync `contactInfo` documents for every wallet-owned identity:
     /// fetch, decrypt, and apply alias/note/hidden onto the matching
-    /// established contacts. Remote state wins — local edits publish
-    /// immediately (see [`Self::set_contact_info_with_external_signer`]),
-    /// so convergence is last-writer through Platform.
-    ///
-    /// Returns the number of contacts whose metadata was applied.
+    /// established contacts.
     pub async fn sync_contact_infos(&self) -> Result<u32, PlatformWalletError> {
         let (identity_ids, has_resident_keys): (Vec<Identifier>, bool) = {
             let wm = self.core.wallet_manager.read().await;
@@ -312,10 +260,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .values()
                 .flat_map(|inner| inner.values().map(|m| m.id()))
                 .collect();
-            // The recurring sweep is signerless. Only a resident-key wallet TYPE
-            // (Mnemonic/Seed) can decrypt contactInfo inline here; an
-            // external-signable (seedless) wallet has no resident key material,
-            // so it DEFERS the decrypt to the signer-backed drain.
             let has_resident_keys = wm
                 .get_wallet(&self.core.wallet_id)
                 .map(|w| w.has_seed())
@@ -326,16 +270,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let mut applied = 0u32;
         for identity_id in identity_ids {
             if !has_resident_keys {
-                // Seedless: enqueue a per-owner `ContactInfoDecrypt` op (idempotent
-                // per owner); the drain decrypts via the Keychain signer when one
-                // is available. The sweep itself never derives.
                 self.enqueue_contact_info_decrypt(&identity_id).await;
                 continue;
             }
-            // Resident-key wallet type: decrypt in place (the kept resident path).
-            // Log-and-continue per identity, matching the other sync steps.
-            // The sync path only consumes the decrypted docs; the high-water
-            // map is only needed by the publish path.
             let infos = match self.fetch_decrypted_contact_infos(&identity_id).await {
                 Ok((v, _high_water)) => v,
                 Err(e) => {
@@ -358,9 +295,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 continue;
             };
             for decrypted in infos {
-                // `decrypted` is owned by the loop, so move its already-decoded
-                // `ContactInfoPrivateData` straight in — no field-by-field clone.
-                // Surface a persist failure rather than swallow it.
                 if managed
                     .set_contact_metadata(&decrypted.contact_id, decrypted.data, &self.persister)
                     .map_err(|e| {
@@ -394,7 +328,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             op: PendingContactCryptoOp::ContactInfoDecrypt,
             enqueued_at_ms,
         };
-        // Serialize the queue write with identity removal under the same guard.
         let mut wm = self.core.wallet_manager.write().await;
         let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
             return;
@@ -419,16 +352,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
-    /// Drain a `ContactInfoDecrypt` queue entry: re-fetch `owner_id`'s contactInfo
-    /// documents (key-free scan) and decrypt + apply each via the signer-backed
-    /// `crypto`. Re-fetching means the latest published version always wins.
-    /// Returns the number of contacts whose metadata was applied.
-    ///
-    /// Confused-deputy guard: `owner_id` MUST be a managed identity of this wallet
-    /// (we resolve its HD index); a queue entry naming a non-owned identity errors
-    /// out and is left for the caller to handle, never decrypted under the wrong
-    /// identity. A provider failure (signer unavailable) errors so the caller
-    /// leaves the entry queued for the next drain.
     pub(super) async fn drain_contact_info_decrypt<C: super::ContactCryptoProvider + Sync>(
         &self,
         owner_id: &Identifier,
@@ -448,8 +371,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let (raw_docs, _high_water) = self.fetch_contact_info_docs(owner_id).await?;
 
-        // Decrypt each via the signer (no lock held during the async provider
-        // calls), collecting the decoded metadata to apply afterwards.
         let mut decoded: Vec<(Identifier, ContactInfoPrivateData)> = Vec::new();
         for raw in &raw_docs {
             let root_path = super::identity_auth_derivation_path_for_type(
@@ -469,7 +390,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             match decode_private_data(&opened.private_data) {
                 Ok(data) => decoded.push((Identifier::from(opened.contact_id), data)),
                 Err(e) => {
-                    // A malformed payload is a single bad doc, not a drain failure.
                     tracing::warn!(owner = %owner_id, error = %e, "drain: contactInfo privateData decode failed; skipping doc");
                 }
             }
@@ -482,9 +402,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             .and_then(|info| info.identity_manager.managed_identity_mut(owner_id))
         {
             for (contact_id, data) in decoded {
-                // Surface a persist failure: the caller's `Err` arm leaves this
-                // `ContactInfoDecrypt` entry queued so the alias/note re-applies
-                // next drain, instead of clearing the only retry hook.
                 if managed
                     .set_contact_metadata(&contact_id, data, &self.persister)
                     .map_err(|e| {
@@ -531,30 +448,17 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         use dpp::dashcore::key::rand::{rng, RngCore};
         use dpp::data_contract::accessors::v0::DataContractV0Getters;
 
-        // Build the decrypted-payload struct once: it is both the local
-        // metadata applied to the contact AND (on publish) the plaintext the
-        // `contactInfo` codec encodes — no threading three loose args, and
-        // no duplicate struct literal at the encode site below.
         let metadata = ContactInfoPrivateData {
             alias_name: alias,
             note,
             display_hidden,
-            // Multi-account acceptance isn't populated yet; a metadata
-            // update carries an empty `acceptedAccounts`.
             accepted_accounts: Vec::new(),
         };
 
-        // 0. Size gate BEFORE any local persist. An over-cap alias/note
-        // would fail the broadcast against the contract's 2048-byte
-        // `privateData` cap — a PERMANENT failure with no retry queue —
-        // after step 1 already durably persisted the local metadata,
-        // leaving local state divergent from chain for good. Encode once
-        // here; the encrypt step below reuses these bytes.
         let plaintext = encode_private_data_bounded(&metadata)?;
 
         let dashpay_contract = super::dashpay_contract()?;
 
-        // 1. Local state first — works offline and feeds SwiftData.
         let (established_count, identity_index, root_key_id) = {
             let mut wm = self.core.wallet_manager.write().await;
             let info = wm
@@ -580,9 +484,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
             let established_count = managed.dashpay().established_contacts().len();
             let identity_index = managed.identity_index;
-            // Shared own-ECDH-root selector (same policy as the
-            // contact-request send path); `Option` preserved — a missing
-            // key defers the publish rather than erroring here.
             let root_key_id =
                 crate::wallet::identity::network::contact_requests::select_own_encryption_key(
                     &managed.identity,
@@ -610,10 +511,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             );
             return Ok(ContactInfoPublishOutcome::SkippedWatchOnly);
         };
-        // A key the signer reports unavailable when asked to sign is passed over and the next
-        // eligible key signs the put below (`SigningAttempts`): the SDK signs the document
-        // before it broadcasts, so nothing was sent with a key passed over. The first key is
-        // chosen here, so an identity with none refuses before the documents are read.
         let attempts = SigningAttempts::new(signer);
         let select_signing_key = || async {
             // The identity as the wallet holds it when the key is chosen, read after the lock
@@ -646,19 +543,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             )
         })?;
 
-        // 3. Resolve the existing doc for this contact via the signer: the fetch
-        //    is key-free (fetch_contact_info_docs); decrypt each owned doc's
-        //    encToUserId through the provider and match its contact id. No
-        //    existing match → allocate the next sequential derivation index.
-        //    Signer-present (publish), so we decrypt fresh — never guess the index.
         let (raw_docs, high_water) = self.fetch_contact_info_docs(identity_id).await?;
-        // (doc_id, revision, derivation_index, root_index) — `root_index` is
-        // kept so an update re-seals under the doc's ORIGINAL root, not a
-        // since-rotated current key (see the match below).
         let mut existing: Option<(Identifier, u64, u32, u32)> = None;
         for raw in &raw_docs {
-            // Each doc carries its own root index (our encryption key may have
-            // rotated); build that doc's root path in Rust.
             let raw_root_path = super::identity_auth_derivation_path_for_type(
                 self.core.sdk.network,
                 key_wallet::bip32::KeyDerivationType::ECDSA,
@@ -683,22 +570,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                     ));
                     break;
                 }
-                // Different contact, or a payload we can't open — not our target;
-                // skip (matches the resident path's skip-on-fail).
                 _ => continue,
             }
         }
         let (doc_id, revision, derivation_index, write_root_id) = match existing {
-            // Update path: re-seal under the matched doc's ORIGINAL root index,
-            // not the current `root_key_id`. The contract's unique index is
-            // (ownerId, rootEncryptionKeyIndex, derivationEncryptionKeyIndex);
-            // if our encryption key rotated since the doc was written,
-            // re-rooting a Replace would move the doc's coordinate to
-            // (new_root, idx) and could collide with an independently-allocated
-            // doc there (Drive rejects the Replace). Keeping the original root
-            // holds the coordinate stable. (We can still derive the old root's
-            // keys — rotation disables the identity key but the HD tree still
-            // reproduces the scalar.)
             Some((id, rev, idx, root_idx)) => (Some(id), rev + 1, idx, root_idx),
             None => {
                 // Allocate the next index from the high-water mark over ALL owned
@@ -715,10 +590,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             }
         };
 
-        // 4. Encrypt the payload via the signer — the two hardened-child AES keys
-        //    are derived + wiped in the signer; only ciphertext returns. Root
-        //    path built in Rust at the doc's own root (current key for a fresh
-        //    doc; the original root for an update — see above).
         let root_path = super::identity_auth_derivation_path_for_type(
             self.core.sdk.network,
             key_wallet::bip32::KeyDerivationType::ECDSA,
@@ -732,7 +603,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 &root_path,
                 derivation_index,
                 &contact_id.to_buffer(),
-                // Pre-encoded (and size-gated) in step 0.
                 &plaintext,
                 &iv,
             )
@@ -740,7 +610,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let enc_to_user_id = sealed.enc_to_user_id;
         let private_data = sealed.private_data;
 
-        // 5. Build + put the document through the write helper.
         let mut properties = std::collections::BTreeMap::new();
         properties.insert("encToUserId".to_string(), Value::Bytes32(enc_to_user_id));
         properties.insert(

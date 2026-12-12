@@ -6,7 +6,6 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::{Mnemonic, Wallet};
 use zeroize::Zeroizing;
 
-// key-wallet's `derivation_hardened` test mnemonic
 const MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -34,7 +33,6 @@ fn should_derive_the_address_dpp_pins_for_a_mnemonic() {
         derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, first_slot()).unwrap(),
         key.public_key.hash()
     );
-    // The private key is the one the address is spent with.
     assert_eq!(
         AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &key.private_key).unwrap(),
         key.public_key
@@ -114,8 +112,6 @@ fn should_tell_the_seed_of_an_account_from_another_seed() {
     let mut other = *seed();
     other[0] ^= 1;
     assert!(!owns(&other));
-    // A stored key reads back with the network its prefix names, which for a devnet key
-    // is testnet: the label is not part of what is compared.
     let mut relabeled = account.account_xpub;
     relabeled.network = Network::Devnet;
     assert_ne!(relabeled, account.account_xpub);
@@ -136,7 +132,6 @@ fn should_tell_the_seed_of_an_account_from_another_seed() {
     )
     .unwrap());
 
-    // The same seed on another network derives another account key.
     assert!(!seed_derives_platform_payment_account(
         &seed(),
         Network::Mainnet,

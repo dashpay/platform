@@ -75,7 +75,6 @@ fn should_name_the_registrations_own_output_for_a_null_collateral_txid() {
     );
 }
 
-/// A wallet on `persister`, with the manager that keeps it alive.
 async fn wallet_on(
     persister: Arc<DurabilityTestPersister>,
 ) -> (
@@ -96,7 +95,6 @@ fn some_outpoint() -> OutPoint {
     OutPoint::new(Txid::from_byte_array([0x5E; 32]), 0)
 }
 
-/// How many of the stored changesets carry a lock of `outpoint`.
 fn stores_of(persister: &DurabilityTestPersister, outpoint: &OutPoint) -> usize {
     persister
         .stored
@@ -272,10 +270,6 @@ async fn should_persist_explicit_unlock_and_lock_and_spend_the_collateral_only_w
     );
 }
 
-/// A wallet holding a 1,000 DASH collateral and 5 DASH, with a ProRegTx
-/// naming the collateral restored into its history in `context` without a
-/// transaction check (the mobile restore stages provider transactions
-/// directly). Returns the manager, the wallet and the collateral.
 async fn wallet_with_restored_registration(
     context: TransactionContext,
 ) -> (
@@ -383,9 +377,6 @@ async fn should_lock_a_named_collateral_of_a_restored_registration_only_once_it_
     );
 }
 
-/// A wallet holding one 5 DASH coin, and a transaction paying it a 1,000
-/// DASH coin it has not seen yet. Returns the manager, the wallet, that
-/// transaction and the coin it creates.
 async fn wallet_awaiting_a_collateral() -> (
     Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     WalletId,

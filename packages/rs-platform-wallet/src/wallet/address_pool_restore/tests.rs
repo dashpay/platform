@@ -12,8 +12,6 @@ const BIP44_0: AccountType = AccountType::Standard {
     standard_account_type: StandardAccountType::BIP44Account,
 };
 
-/// The BIP44 account 0 external pool `ManagedWalletInfo::from_wallet`
-/// pre-derives, with the key source that derives it.
 fn external_pool() -> (AddressPool, KeySource) {
     let wallet = Wallet::from_seed_bytes(
         [7u8; 64],
@@ -36,7 +34,6 @@ fn external_pool() -> (AddressPool, KeySource) {
     (pool, wallet.key_source_for_account(BIP44_0))
 }
 
-/// The row a host persisted for `index` of `pool`, marked used.
 fn used_row(pool: &AddressPool, key_source: &KeySource, index: u32) -> AddressInfo {
     let mut probe = pool.clone();
     derive_through(&mut probe, key_source, index).unwrap();

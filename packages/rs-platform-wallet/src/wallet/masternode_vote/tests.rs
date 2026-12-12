@@ -18,17 +18,14 @@ use dpp::voting::votes::resource_vote::ResourceVote;
 use key_wallet::account::StandardAccountType;
 use tokio::task::block_in_place;
 
-/// A masternode's proTxHash in wire order.
 const PRO_TX_HASH: [u8; 32] = [0x21; 32];
 
-/// A seed-bearing test wallet and a signer over its seed.
 async fn wallet_and_signer() -> (PlatformWallet, WalletSigner) {
     let (wallet_manager, wallet_id, _, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     (platform_wallet_in(wallet_manager, wallet_id).await, signer)
 }
 
-/// hash160 of the wallet's voting public key at `index`.
 fn voting_key_hash(wallet: &PlatformWallet, index: u32) -> [u8; 20] {
     let derived = wallet
         .derive_provider_key_at_index(ProviderKeyKind::Voting, index, None, false)
@@ -48,8 +45,6 @@ fn dpns_vote() -> Vote {
     }))
 }
 
-/// A mock SDK that answers the voter identity's nonce fetch and nothing
-/// else, so a vote that gets as far as its broadcast fails there.
 async fn sdk_with_voter_nonce(voting_key_hash: &[u8; 20]) -> Sdk {
     let mut display_order = PRO_TX_HASH;
     display_order.reverse();
@@ -91,7 +86,6 @@ impl CoreSigner for LockedSigner {
 async fn should_find_the_voting_key_at_a_hinted_index() {
     let (wallet, _) = wallet_and_signer().await;
     let network = wallet.network();
-    // Past the scan: only the hint can find it.
     let index = 4100;
 
     let found = block_in_place(|| {
@@ -113,11 +107,9 @@ async fn should_scan_the_voting_pool_when_the_hint_is_stale() {
 
     block_in_place(|| {
         let window = wallet.provider_voting_tracked_window().unwrap();
-        // The last index of the scan, whether the pool or the floor sets it.
         let index = window.max(PROVIDER_KEY_WINDOW) - 1;
         let hash = voting_key_hash(&wallet, index);
 
-        // A hint past the pool, and one that is a hardened index.
         for hint in [None, Some(index + 7), Some(0x8000_0000), Some(u32::MAX)] {
             let found = wallet.masternode_voting_key(Some(&hash), hint).unwrap();
             assert_eq!(found.index, index, "hint {hint:?}");

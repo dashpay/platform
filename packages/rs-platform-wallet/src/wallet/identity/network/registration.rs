@@ -1,60 +1,4 @@
 //! Identity registration and top-up flows.
-//!
-//! Two public entry points — one to register, one to top up:
-//!
-//! - [`register_identity_with_funding`](IdentityWallet::register_identity_with_funding)
-//! - [`top_up_identity_with_funding`](IdentityWallet::top_up_identity_with_funding)
-//!
-//! Each handles pre-flight, funding resolution, submission with
-//! Platform-side retries, IS→CL fallback, and IdentityManager
-//! bookkeeping. The SDK's `_with_signer` calls are issued inline
-//! at the submission site — no thin "primitive" wrappers, since
-//! a primitive that bypasses the recovery layers has no caller in
-//! this codebase. If a single-shot use case ever materialises
-//! (e.g. an external tool managing its own submission policy),
-//! factor it out then; cheaper to add a method than to maintain a
-//! dead one.
-//!
-//! ## Platform-side recovery layers
-//!
-//! Both methods wrap the SDK submission in two retry layers, in
-//! this order:
-//!
-//! 1. **CL-height-too-low** (`InvalidAssetLockProofCoreChainHeightError`,
-//!    consensus code 10506) — Platform's observed Core tip is briefly
-//!    behind the wallet's SPV-verified CL. Bump
-//!    `PutSettings::user_fee_increase` (changes ST signable bytes →
-//!    different ST hash → bypasses Tenderdash's 24h invalid-tx cache)
-//!    and resubmit the same proof. See
-//!    [`submit_with_cl_height_retry`].
-//!
-//! 2. **Unusable IS proof** — Drive rejected the IS lock because its
-//!    signing quorum has rotated out
-//!    (`InvalidInstantAssetLockProofSignatureError`), or the IS proof made
-//!    the transition larger than `max_state_transition_size`
-//!    (`StateTransitionMaxSizeExceededError`, refused by the SDK before
-//!    broadcast), or its funding transaction has more inputs than an IS
-//!    proof may carry (`IdentityAssetLockTransactionTooManyInputsError`;
-//!    from protocol 15 a ChainLock proof is not held to that cap). Detected via
-//!    [`needs_chain_lock_proof`]. Upgrade IS→CL via
-//!    `upgrade_to_persisted_chain_lock_proof`, which attaches the proof to
-//!    the tracked row first, and retry. The CL retry is itself wrapped in
-//!    the CL-height-too-low loop, and a ChainLock proof Platform rejects
-//!    for its height comes off the row (`invalidate_rejected_chain_proof`).
-//!
-//! On the funding-build side, a third recovery handles the
-//! Core-side IS timeout:
-//!
-//! 3. **IS-lock build-time timeout** —
-//!    [`create_funded_asset_lock_proof`](crate::wallet::asset_lock::manager::AssetLockManager::create_funded_asset_lock_proof)
-//!    returns `PlatformWalletError::FinalityTimeout` because the
-//!    IS-lock didn't propagate within 300s. Resolved by
-//!    `resolve_chain_proof_after_is_timeout`: build the ChainLock proof,
-//!    attach it to the row, then resume for the credit-output path.
-//!
-//! All recovery paths share the same outpoint-keyed cleanup —
-//! [`consume_asset_lock`](crate::wallet::asset_lock::manager::AssetLockManager::consume_asset_lock)
-//! — once Platform finally accepts the submission.
 
 use std::collections::BTreeMap;
 
@@ -87,10 +31,6 @@ use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
 use super::*;
-
-// ---------------------------------------------------------------------------
-// register
-// ---------------------------------------------------------------------------
 
 impl IdentityWallet {
     /// Register a new asset-lock-funded identity on Platform.
@@ -171,7 +111,6 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        // Step 1: pre-flight on the caller-supplied keys map.
         if keys_map.is_empty() {
             return Err(PlatformWalletError::InvalidIdentityData(
                 "keys_map must contain at least one identity public key".to_string(),
@@ -198,24 +137,6 @@ impl IdentityWallet {
             }
         }
 
-        // Platform's admission rules for the keys at the protocol version the network proves
-        // now, before a lock is relayed: a registration whose keys it refuses is charged to
-        // the lock. From protocol version 16 it refuses a lasting classical master key. A lock
-        // about to be relayed must also hold what the keys need at that version, with the fee
-        // increase the create is submitted with, which Drive applies to the processing before
-        // it checks that the lock can pay.
-        // - A new lock is checked for both before it is built
-        //   (`refuse_funding_below_the_keys_minimum`).
-        // - A resumed lock that this resume would relay with no finality proof (its row still
-        //   needs a send and its record does not prove it final) is checked for both, its
-        //   recorded amount included (`refuse_a_lock_below_the_keys_minimum`), before the
-        //   resume relays it, whatever its recorded status: a `Broadcast` row records an
-        //   attempt, not a delivery, and the first relay that gets through commits it. Neither
-        //   status proves the lock never reached the network, so a refusal names the lock as
-        //   held: it stays tracked, and an earlier send may still confirm.
-        // - A resumed lock the record proves final goes on without a relay; its keys are
-        //   checked below, inside the funded-lock phase, where a refusal leaves it held as well,
-        //   and its amount is what it is.
         let user_fee_increase = settings
             .and_then(|settings| settings.user_fee_increase)
             .unwrap_or(0);
@@ -258,10 +179,6 @@ impl IdentityWallet {
             }
         }
 
-        // Step 2: resolve funding to a proof + derivation path. The
-        // resolver catches IS-lock timeouts and surfaces them as a
-        // structured outcome carrying the tracked outpoint, so the
-        // CL retry uses the SAME credit output (no new asset lock).
         let ResolvedFunding {
             proof,
             path,
@@ -297,9 +214,6 @@ impl IdentityWallet {
             }
         };
 
-        // Build the placeholder identity ONCE so both the primary
-        // attempt and the IS→CL retry submit the same key set
-        // without a `keys_map` deep clone on the retry path.
         let placeholder = Identity::V0(IdentityV0 {
             id: Identifier::default(),
             public_keys: keys_map,
@@ -307,31 +221,10 @@ impl IdentityWallet {
             revision: 0,
         });
 
-        // Step 3: submit, with two layers of Platform-side fallback:
-        //   - **CL-height-too-low** (transient): bump `user_fee_increase`
-        //     and retry the same proof. See [`submit_with_cl_height_retry`].
-        //   - **Unusable IS proof** (quorum rotated, the IS proof made the
-        //     transition too large, or its funding transaction is over the
-        //     input cap): upgrade IS→CL on the same
-        //     credit-output outpoint — no new asset lock built, no new
-        //     funding-tx broadcast.
-        //
-        // Both retries share the original `placeholder` Identity; the
-        // CL-height retry also iterates inside the IS→CL fallback branch
-        // so a freshly-upgraded CL proof gets the same patience.
-        //
-        // The Core lock exists from here on (broadcast by the resolution, or
-        // the resumed one), so every failure until Platform accepts goes
-        // through the funded-lock seam: never `NotSent`, and the lock is
-        // named as held only for a refusal that proves nothing reached
-        // Platform.
         let proof_out_point = out_point_from_proof(&proof);
         let identity = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
-                // Again before submitting, at the version the network proves now: waiting for
-                // the lock's proof may have taken it across an upgrade. A refusal here, the
-                // version not being provable included, leaves the lock held for a resume.
                 refuse_keys_the_network_refuses_now(
                     &self.core.sdk,
                     placeholder.public_keys().values(),
@@ -367,19 +260,12 @@ impl IdentityWallet {
             })
             .await?;
 
-        // Steps 4 and 5: Platform has accepted the registration; what is
-        // still owed locally never fails it.
         self.finish_accepted_registration(&identity, identity_index, tracked_out_point, key_seed)
             .await;
 
         Ok(identity)
     }
 
-    /// Steps 4 and 5 of [`Self::register_identity_with_funding`]: what the
-    /// wallet still owes locally once Platform has accepted the registration.
-    /// Returns nothing: the identity exists on chain, so nothing here may
-    /// fail the registration, and the lock is consumed whether or not the
-    /// identity could be stored.
     async fn finish_accepted_registration(
         &self,
         identity: &Identity,
@@ -387,10 +273,6 @@ impl IdentityWallet {
         tracked_out_point: Option<OutPoint>,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
     ) {
-        // The keys whose type takes no breadcrumb by itself are checked against
-        // the seed, once it is shown to be this wallet's, before the wallet
-        // manager is locked: reading the seed may call into the host, and
-        // deriving a post-quantum key is not free.
         let seed_verified = self
             .seed_verified_key_ids_from(
                 key_seed,
@@ -434,18 +316,7 @@ impl IdentityWallet {
             }
         }
 
-        // Step 5: clean up the tracked asset lock — Platform has
-        // accepted the registration and the credit output is now
-        // consumed. Both `AssetLockFunding` variants produce a tracked
-        // lock so `tracked_out_point` is always `Some` today; the
-        // `Option` is retained for future variants that may not have
-        // wallet-owned lifecycle.
         if let Some(out_point) = tracked_out_point {
-            // Cleanup failure here can only mean WalletNotFound
-            // (the wallet handle that just registered an identity
-            // vanished). Surface as a warn — the identity DID
-            // register successfully on Platform, so propagating the
-            // error to the caller would be misleading.
             if let Err(e) = self.asset_locks.consume_asset_lock(&out_point).await {
                 tracing::warn!(
                     outpoint = %out_point,
@@ -472,13 +343,6 @@ fn keys_minimum_duffs<'a>(
     )
 }
 
-/// `funding` for a new lock funding an identity create that registers `keys`, submitted with
-/// `user_fee_increase`, at the network's protocol version `network_version`: refused, as
-/// [`PlatformWalletError::IdentityFundingBelowMinimum`] marked as made before anything was
-/// dispatched, when it asks for a lock of a fixed amount below the estimate of what the create
-/// needs ([`keys_minimum_duffs`]). A drain's lock is known only once built, so its floor is
-/// raised to that minimum instead: the builder refuses an undersized drain before anything is
-/// tracked or broadcast. A resumed lock is returned as it is.
 fn refuse_funding_below_the_keys_minimum<'a>(
     funding: AssetLockFunding,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
@@ -517,11 +381,6 @@ fn refuse_funding_below_the_keys_minimum<'a>(
     }
 }
 
-/// Refuses a resumed lock of `amount_duffs` that the resume would relay with no finality proof,
-/// when it holds less than an identity create that registers `keys`, submitted with
-/// `user_fee_increase`, needs at the network's protocol version `network_version`
-/// ([`keys_minimum_duffs`]): as [`PlatformWalletError::IdentityFundingBelowMinimum`], marked as
-/// made before anything was dispatched. The caller classes it for the lock it holds.
 fn refuse_a_lock_below_the_keys_minimum<'a>(
     amount_duffs: u64,
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
@@ -538,10 +397,6 @@ fn refuse_a_lock_below_the_keys_minimum<'a>(
     }
     Ok(())
 }
-
-// ---------------------------------------------------------------------------
-// top-up
-// ---------------------------------------------------------------------------
 
 impl IdentityWallet {
     /// Top up an existing identity's credit balance.
@@ -569,7 +424,6 @@ impl IdentityWallet {
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        // Step 1: retrieve the identity + its HD index.
         let (identity, identity_index) = {
             let wm = self.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
@@ -588,9 +442,6 @@ impl IdentityWallet {
             (identity, index)
         };
 
-        // Step 2: resolve funding. Same IS→CL fallback shape as
-        // `register_identity_with_funding` — see that method for the
-        // architectural rationale.
         let ResolvedFunding {
             proof,
             path,
@@ -626,13 +477,6 @@ impl IdentityWallet {
             }
         };
 
-        // Step 3: submit. Two Platform-side fallback layers (matches
-        // `register_identity_with_funding`): CL-height-too-low retries
-        // bump `user_fee_increase` to bypass Tenderdash's invalid-tx
-        // cache, and an unusable IS proof triggers an IS→CL upgrade on
-        // the same outpoint.
-        // Every failure until Platform accepts goes through the funded-lock
-        // seam, as in `register_identity_with_funding`.
         let proof_out_point = out_point_from_proof(&proof);
         let (mut new_balance, metadata) = self
             .asset_locks
@@ -700,11 +544,6 @@ impl IdentityWallet {
             }
         }
         if let Some(out_point) = tracked_out_point {
-            // Cleanup failure here can only mean WalletNotFound
-            // (the wallet handle that just registered an identity
-            // vanished). Surface as a warn — the identity DID
-            // register successfully on Platform, so propagating the
-            // error to the caller would be misleading.
             if let Err(e) = self.asset_locks.consume_asset_lock(&out_point).await {
                 tracing::warn!(
                     outpoint = %out_point,
@@ -717,20 +556,6 @@ impl IdentityWallet {
         Ok(new_balance)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-// `PlatformWalletError::FinalityTimeout` carries the full `OutPoint`, so
-// the IS→CL fallback reads the outpoint directly off the error payload —
-// no BTreeMap walk by `(funding_type, identity_index)` is needed, which
-// also closes the non-determinism gap when multiple unproven locks share
-// that key.
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests;

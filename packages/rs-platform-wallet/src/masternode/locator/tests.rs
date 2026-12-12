@@ -2,7 +2,6 @@ use super::super::list::test_support::{evonode, ip, masternode};
 use super::*;
 use dashcore::hashes::sha256;
 
-// A fixed secp256k1 secret and its derived ids.
 const SECP_SECRET: [u8; 32] = [0x11u8; 32];
 
 fn secp_key_id() -> [u8; 20] {
@@ -14,8 +13,6 @@ fn wif(network: Network) -> String {
         .unwrap()
         .to_wif()
 }
-
-// --- parsing -----------------------------------------------------------
 
 #[test]
 fn empty_and_garbage_are_rejected() {
@@ -57,7 +54,6 @@ fn ip_forms_parse_to_a_service_address() {
 
 #[test]
 fn sixty_four_hex_yields_every_reading() {
-    // Not a palindrome, so the two proTxHash orientations differ.
     let mut raw = SECP_SECRET;
     raw[0] = 0x01;
     let hex = hex::encode(raw);
@@ -74,8 +70,6 @@ fn sixty_four_hex_yields_every_reading() {
         })
         .collect();
     assert_eq!(kinds, ["protx", "protx", "ecdsa", "bls", "ed25519"]);
-    // First proTxHash reading is the reversal (display → wire), the
-    // second the bytes as given.
     match (&parsed.candidates[0], &parsed.candidates[1]) {
         (MasternodeLocatorInput::ProTxHash(a), MasternodeLocatorInput::ProTxHash(b)) => {
             let mut expected = raw;
@@ -85,7 +79,6 @@ fn sixty_four_hex_yields_every_reading() {
         }
         _ => unreachable!(),
     }
-    // A palindromic hash yields the orientation once.
     let parsed = parse_locator_input(&hex::encode(SECP_SECRET), Network::Mainnet).unwrap();
     assert_eq!(
         parsed
@@ -99,9 +92,6 @@ fn sixty_four_hex_yields_every_reading() {
 
 #[test]
 fn out_of_range_secp_scalar_drops_the_ecdsa_reading() {
-    // 0xFF.. is above the secp256k1 group order, so it cannot be an
-    // owner / voting / payout key; it is still a proTxHash reading and
-    // an ed25519 seed (any 32 bytes).
     let hex = "ff".repeat(32);
     let parsed = parse_locator_input(&hex, Network::Mainnet).unwrap();
     assert!(parsed.candidates.iter().all(|c| !matches!(
@@ -133,8 +123,6 @@ fn wif_parses_and_checks_the_network() {
             expected: Network::Mainnet
         }
     );
-    // Devnet / regtest share the testnet WIF prefix, so a testnet WIF is
-    // fine there.
     assert!(parse_locator_input(&wif(Network::Testnet), Network::Devnet).is_ok());
 }
 
@@ -171,14 +159,12 @@ fn dashmate_node_key_parses_when_consistent() {
     std::assert_matches!(
         &parsed.candidates[0],
         MasternodeLocatorInput::Secret(LocatorSecret::Ed25519(s)) if **s == seed);
-    // Same key as 128 hex chars.
     let parsed = parse_locator_input(&hex::encode(&node_key), Network::Mainnet).unwrap();
     std::assert_matches!(
         &parsed.candidates[0],
         MasternodeLocatorInput::Secret(LocatorSecret::Ed25519(_))
     );
 
-    // A corrupted public half is rejected, not silently accepted.
     node_key[40] ^= 0x01;
     assert_eq!(
         parse_locator_input(
@@ -189,8 +175,6 @@ fn dashmate_node_key_parses_when_consistent() {
         LocatorParseError::NodeKeyMismatch
     );
 }
-
-// --- derivations ---------------------------------------------------------
 
 #[test]
 fn ecdsa_key_id_matches_dashcore_address_hash() {
@@ -216,8 +200,6 @@ fn node_id_is_sha256_prefix_of_the_public_key() {
     let digest = sha256::Hash::hash(&public).to_byte_array();
     assert_eq!(ed25519_node_id(&seed), digest[..20]);
 }
-
-// --- local resolution -------------------------------------------------
 
 fn list() -> Vec<MasternodeListSummary> {
     let mut voting = masternode(1);
@@ -295,8 +277,6 @@ fn platform_node_seed_matches_the_evonode() {
 
 #[test]
 fn shared_key_across_roles_merges_into_one_match() {
-    // A node whose voting key id equals its platform node id bytes is
-    // contrived, but exercises the merge: two candidates, one match.
     let mut both = evonode(7);
     both.voting_key_id = secp_key_id();
     both.platform_node_id = Some(ed25519_node_id(&SECP_SECRET));
@@ -317,8 +297,6 @@ fn nothing_found_is_an_empty_match_list() {
     assert!(ecdsa.is_empty());
     let _ = ip(1);
 }
-
-// --- platform role interpretation ---------------------------------------
 
 fn identity_with(id: [u8; 32], keys: Vec<(Purpose, [u8; 20])>) -> Identity {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -357,7 +335,6 @@ fn owner_identity_yields_owner_or_payout_role_by_purpose() {
     let summaries = list();
     let owner_hash = secp_key_id();
     let payout_hash = [0x77u8; 20];
-    // Owner identity id = display-order proTxHash of node 5.
     let mut display = [5u8; 32];
     display.reverse();
     let identity = identity_with(
@@ -381,7 +358,6 @@ fn owner_identity_yields_owner_or_payout_role_by_purpose() {
             role: MasternodeKeyRole::OwnerPayout
         }]
     );
-    // A key the identity doesn't hold yields nothing.
     assert!(platform_roles_from_identity(&identity, &[0x01u8; 20], &summaries).is_empty());
 }
 
@@ -423,8 +399,6 @@ fn operator_identity_of_a_re_encoded_legacy_key_yields_operator_payout_role() {
     );
 }
 
-/// Operator keys as Dash Core v24.0.0-rc.3 printed them before and after
-/// re-encoding them: (legacy, basic), legacy sign bit clear and set.
 const CORE_RE_ENCODINGS: [(&str, &str); 2] = [
     (
         "06ebb5ebd9079d73577e0900c9c10139d7d7213247e32b9b8823cd80e6a18e16a497ac57508e23b4a0e0510bfc880ad9",
@@ -468,8 +442,6 @@ fn unrelated_identity_yields_nothing() {
     assert!(platform_roles_from_identity(&identity, &secp_key_id(), &list()).is_empty());
 }
 
-// --- verification ------------------------------------------------------
-
 #[test]
 fn verifies_each_role_against_its_reference() {
     let reference = MasternodeKeyReference {
@@ -495,7 +467,6 @@ fn verifies_each_role_against_its_reference() {
             .unwrap(),
         KeyVerification::Unverifiable
     );
-    // Legacy-serialized operator key still matches from the secret.
     assert_eq!(
         verify_masternode_key_text(
             &reference,
@@ -526,7 +497,6 @@ fn verifies_each_role_against_its_reference() {
         .unwrap(),
         KeyVerification::Matches
     );
-    // A WIF in the operator field is not a BLS key.
     assert_eq!(
         verify_masternode_key_text(&reference, MasternodeKeyRole::Operator, &owner, net)
             .unwrap_err(),
@@ -624,8 +594,6 @@ fn should_leave_the_operator_role_unverifiable_by_key_id() {
     );
 }
 
-/// `reference` with `role`'s 20-byte field set to `own` and every other
-/// 20-byte field set to `rest`.
 fn reference_with_role_field(
     role: MasternodeKeyRole,
     own: Option<[u8; 20]>,
@@ -801,7 +769,6 @@ fn reference_from_record_extracts_the_p2pkh_payout_hash() {
     let reference = MasternodeKeyReference::from_record(&record);
     assert_eq!(reference.payout_key_hash, Some([0x55u8; 20]));
     assert_eq!(reference.owner_key_hash, Some([1u8; 20]));
-    // Merge: the summary supplies list fields, the record the rest.
     let merged = MasternodeKeyReference::from_summary(&masternode(1)).merged_with(&reference);
     assert_eq!(merged.voting_key_id, Some([1u8; 20]));
     assert_eq!(merged.payout_key_hash, Some([0x55u8; 20]));

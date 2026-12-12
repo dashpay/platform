@@ -74,11 +74,9 @@ async fn should_call_stop_once_and_latch_the_gate_when_the_drain_times_out() {
     assert_eq!(stops.load(Ordering::SeqCst), 1);
     assert!(sync.admission_closed());
 
-    // Still wedged: admission loses the slot and keeps the latch.
     assert!(matches!(sync.admit(), Admission::Busy));
     assert!(sync.admission_closed());
 
-    // Drained: the next admission clears the latch itself.
     sync.release_slot_for_test();
     assert!(matches!(sync.admit(), Admission::Admitted(_)));
     assert!(!sync.admission_closed());
@@ -158,7 +156,6 @@ async fn should_poll_briskly_behind_a_latched_gate_and_resume_when_it_drains() {
     assert!(!sync.is_running());
 }
 
-/// Wait until `coordinator` has run `passes` passes, failing after a few seconds.
 async fn wait_for_passes(coordinator: &CountingCoordinator, passes: usize, why: &str) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     while coordinator.passes.load(Ordering::SeqCst) < passes {
@@ -187,8 +184,6 @@ async fn should_run_a_pass_when_woken_before_the_interval() {
         .is_some());
 }
 
-/// A streamed loop whose interval is 1 s, so the follow-up waits 1 s while the backstop
-/// waits two minutes.
 fn streamed_counting_coordinator() -> Arc<CountingCoordinator> {
     let coordinator = Arc::new(CountingCoordinator {
         sync: make_loop(),

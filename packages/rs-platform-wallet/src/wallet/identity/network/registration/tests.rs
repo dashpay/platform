@@ -110,10 +110,8 @@ impl PlatformWalletPersistence for RecordingStore {
     }
 }
 
-/// The seed of the wallet `wallet_with_signing_keys_on` creates.
 const WALLET_SEED: [u8; 64] = [7; 64];
 
-/// The breadcrumb of the last row stored for `key_id` of `identity_id`.
 fn stored_breadcrumb(
     store: &RecordingStore,
     identity_id: Identifier,

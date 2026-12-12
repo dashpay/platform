@@ -1,7 +1,6 @@
 use super::*;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 
-/// Helper: create a deterministic wallet from a fixed seed.
 fn test_wallet(network: Network) -> Wallet {
     let seed = [0x42u8; 64];
     Wallet::from_seed_bytes(seed, network, WalletAccountCreationOptions::None).unwrap()
@@ -31,13 +30,11 @@ fn test_derive_contact_xpub_basic() {
 
     let data = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
 
-    // Path: m/9'/1'/15'/0'/(sender)/(recipient) = depth 6
     assert_eq!(data.xpub.depth, 6);
     assert_eq!(data.xpub.network, Network::Testnet);
     assert_eq!(data.compact.parent_fingerprint.len(), 4);
     assert_eq!(data.compact.chain_code.len(), 32);
     assert_eq!(data.compact.public_key.len(), 33);
-    // Compressed public key prefix
     assert!(data.compact.public_key[0] == 0x02 || data.compact.public_key[0] == 0x03);
 }
 
@@ -57,15 +54,9 @@ fn test_derive_contact_xpub_different_accounts() {
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 
-    // Both account indices should produce valid derivations.
-    // NOTE: AccountType::DashpayReceivingFunds uses the index for
-    // account collection management, not in the derivation path itself.
-    // The path is always m/9'/coin'/15'/0'/(sender_id)/(recipient_id).
     let data0 = derive_contact_xpub(&wallet, Network::Testnet, 0, &sender, &recipient).unwrap();
     let data1 = derive_contact_xpub(&wallet, Network::Testnet, 1, &sender, &recipient).unwrap();
 
-    // Both should be valid derivations (may produce same key if index
-    // is not part of derivation path).
     assert!(!data0.compact.public_key.is_empty());
     assert!(!data1.compact.public_key.is_empty());
 }
@@ -91,7 +82,6 @@ fn test_contact_payment_address_derivation() {
     let addr0 = derive_contact_payment_address(&data.xpub, 0, Network::Testnet).unwrap();
     let addr1 = derive_contact_payment_address(&data.xpub, 1, Network::Testnet).unwrap();
 
-    // Different indices produce different addresses.
     assert_ne!(addr0, addr1);
 }
 
@@ -118,7 +108,6 @@ fn test_derive_contact_payment_addresses_batch() {
     let addrs = derive_contact_payment_addresses(&data.xpub, 0, 5, Network::Testnet).unwrap();
 
     assert_eq!(addrs.len(), 5);
-    // All addresses should be unique.
     for i in 0..addrs.len() {
         for j in (i + 1)..addrs.len() {
             assert_ne!(
@@ -129,7 +118,6 @@ fn test_derive_contact_payment_addresses_batch() {
         }
     }
 
-    // Individually derived addresses should match batch results.
     for (i, addr) in addrs.iter().enumerate() {
         let single =
             derive_contact_payment_address(&data.xpub, i as u32, Network::Testnet).unwrap();
@@ -170,12 +158,10 @@ fn compact_xpub_is_69_byte_dip15_plaintext_not_107_byte_encode() {
     assert_eq!(encoded.len(), 107);
     assert_eq!(compact.len(), 69);
 
-    // Byte-exact layout: fingerprint ‖ chaincode ‖ compressed pubkey.
     assert_eq!(&compact[0..4], &data.compact.parent_fingerprint);
     assert_eq!(&compact[4..36], &data.compact.chain_code);
     assert_eq!(&compact[36..69], &data.compact.public_key);
 
-    // And it round-trips through the codec.
     let parsed = platform_encryption::parse_compact_xpub(&compact).unwrap();
     assert_eq!(parsed.parent_fingerprint, data.compact.parent_fingerprint);
     assert_eq!(parsed.chain_code, data.compact.chain_code);
@@ -184,11 +170,6 @@ fn compact_xpub_is_69_byte_dip15_plaintext_not_107_byte_encode() {
 
 #[test]
 fn reconstructed_xpub_derives_identical_addresses() {
-    // Receive-side correctness. After compacting a contact xpub to 69
-    // bytes and reconstructing an ExtendedPubKey from
-    // (chain_code, public_key) with synthesized depth/child-number, address
-    // derivation MUST produce the same addresses as the original xpub —
-    // because non-hardened ckd_pub uses only chain_code + public_key.
     let wallet = test_wallet(Network::Testnet);
     let (sender, recipient) = test_identifiers();
 

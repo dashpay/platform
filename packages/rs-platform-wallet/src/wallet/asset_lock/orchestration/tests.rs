@@ -21,7 +21,6 @@ fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
     assert!(!refuses_resume(&PlatformWalletError::WalletLocked));
 }
 
-/// One address of every type this build has.
 fn every_address_type() -> [PlatformAddress; 4] {
     [
         PlatformAddress::P2pkh([1; 20]),
@@ -42,8 +41,6 @@ fn should_depend_on_the_network_version_for_every_address_type_this_build_has() 
     assert!(!validity_depends_on_network_version(&[]));
 }
 
-/// The decision under test, for a fresh lock, at an SDK at `sdk_version`, reading the
-/// network's version from `network`, and whether it was asked.
 async fn decide_at(
     sdk_version: &PlatformVersion,
     credited: &[&PlatformAddress],
@@ -64,8 +61,6 @@ async fn decide_at(
     (result, asked.get())
 }
 
-/// [`decide_at`] an SDK still at protocol version 14, as an unpinned SDK is before its
-/// first proved read.
 async fn decide_at_14(
     credited: &[&PlatformAddress],
     network: Result<u32, dash_sdk::Error>,
@@ -100,7 +95,6 @@ async fn should_ask_the_network_for_a_post_quantum_address_from_an_sdk_pinned_ab
     }
 }
 
-/// The consensus error `refusal` carries.
 fn consensus_refusal(refusal: &PlatformWalletError) -> &ConsensusError {
     match refusal.dispatched_source() {
         PlatformWalletError::Sdk(source) => source
@@ -193,13 +187,10 @@ async fn should_ask_the_network_only_when_a_core_lock_may_be_sent_for_a_request_
     let at_latest = PlatformVersion::latest();
     let at_14 = PlatformVersion::get(14).unwrap();
     let cases: [(&[&PlatformAddress], &PlatformVersion, bool, bool); 6] = [
-        // Nothing new reaches the network: the SDK's version decides.
         (&[&p2pkh], at_14, false, false),
         (&[&p2pqkh], at_latest, false, false),
         (&[&p2pkh], at_latest, false, true),
-        // The SDK's own version refuses it before anything is asked.
         (&[&p2pkh], at_latest, true, true),
-        // No address for any version to refuse.
         (&[], at_14, true, false),
         (&[], at_latest, true, false),
     ];
@@ -397,22 +388,6 @@ fn explicit_invitation_reclaim_allows_registration_and_topup_only() {
         true,
     ));
 }
-
-// -----------------------------------------------------------------
-// Reconciliation promotion-failure regressions
-//
-// Two tests pin the two failure shapes of the IS→CL promotion inside
-// `reconcile_asset_lock_submit_result`, one per arm of the deliberate
-// catch-all on its `Err` branch:
-//   - `already_consumed_reconciliation_terminates_without_a_chainlock`
-//     pins the BOUNDED-WAIT shape (`FinalityTimeout`);
-//   - `already_consumed_reconciliation_downgrades_non_timeout_promotion_failure`
-//     pins the DEGRADED-LOCAL-STATE shape (`AssetLockProofWait`, from a
-//     failing record lookup).
-// Each first asserts the promotion error variant DIRECTLY, so the two
-// scenarios cannot silently collapse onto the same path, then asserts
-// the shared downgrade outcome.
-// -----------------------------------------------------------------
 
 use crate::changeset::{
     PersistenceCapabilities, PersistenceError, PersistenceErrorKind, PlatformWalletPersistence,
@@ -662,15 +637,6 @@ async fn should_refuse_a_fresh_lock_for_a_post_quantum_address_from_a_pinned_sdk
 /// routes `reconcile_asset_lock_submit_result` through the
 /// `upgrade_to_chain_lock_proof` promotion (a Chain proof would
 /// short-circuit past it).
-///
-/// The built funding transaction is deliberately NOT registered as a
-/// `TransactionRecord` anywhere: `build_asset_lock_transaction` only
-/// reserves inputs, nothing is broadcast, and `NoopTestPersister`
-/// keeps the persistence trait's `Ok(None)` record lookup. Out of the
-/// box the promotion therefore fast-fails with `AssetLockProofWait`
-/// ("transaction not found"); a test that wants the bounded-wait
-/// `FinalityTimeout` shape instead must register a (non-chain-locked)
-/// record for `transaction` first.
 struct InstantReconciliationContext {
     manager: AssetLockManager<AlwaysRejectedBroadcaster>,
     wallet_manager: Arc<tokio::sync::RwLock<key_wallet_manager::WalletManager<PlatformWalletInfo>>>,
@@ -730,8 +696,6 @@ async fn instant_reconciliation_context_with(
         .unwrap();
     let out_point = OutPoint::new(transaction.txid(), 0);
 
-    // An INSTANT proof: this is what selects the `upgrade_to_chain_lock_proof`
-    // arm. A Chain proof would short-circuit and never exercise the wait.
     let instant_proof = AssetLockProof::Instant(InstantAssetLockProof::new(
         InstantLock::default(),
         transaction.clone(),
@@ -769,7 +733,6 @@ async fn instant_reconciliation_context_with(
     }
 }
 
-/// The fixture's lock on `persister`, with a ChainLock proof of it.
 async fn recoverable_lock_on(
     persister: &Arc<DurabilityTestPersister>,
 ) -> (InstantReconciliationContext, AssetLockProof) {
@@ -895,8 +858,6 @@ async fn should_notify_the_host_and_keep_the_lock_when_the_store_commits_inline(
     );
 }
 
-/// The unauthenticated code-24 consensus response that puts
-/// `reconcile_asset_lock_submit_result` on the reconciliation path.
 fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
     dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
         IdentityAssetLockTransactionOutPointAlreadyConsumedError::new(
@@ -956,13 +917,6 @@ async fn should_name_no_lock_after_platform_evidence_of_a_spend() {
     }
 }
 
-/// The downgrade outcome both promotion-failure shapes must share:
-/// `reconcile_asset_lock_submit_result` (called with `None`, exactly
-/// what every production call site passes) still returns the typed
-/// code-24 `AssetLockAlreadyConsumed`, and the tracked row keeps what
-/// it had — no ChainLock proof was obtainable, so nothing may claim
-/// consumption-unknown state, and a later retry can still pick the
-/// proof up.
 async fn assert_downgraded_to_already_consumed(ctx: &InstantReconciliationContext) {
     let error = ctx
         .manager
@@ -1004,10 +958,6 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
 
     let ctx = instant_reconciliation_context().await;
 
-    // Register the funding tx's record (mempool context, NOT chain-
-    // locked) under BIP44 account 0, so the promotion's record lookup
-    // succeeds and the wait reads the record's own context rather than
-    // only the mined-height locator.
     {
         let record = TransactionRecord::new(
             ctx.transaction.clone(),
@@ -1034,10 +984,6 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
             .insert(ctx.out_point.txid, record);
     }
 
-    // Pin the SCENARIO, not just the outcome: the promotion itself must
-    // burn the bound and report `FinalityTimeout` (auto-advanced under
-    // `start_paused`), proving this test exercises the timeout arm of
-    // the reconciliation catch-all and not the fast-fail one.
     let promotion_err = ctx
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
@@ -1055,10 +1001,6 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
 async fn already_consumed_reconciliation_downgrades_non_timeout_promotion_failure() {
     let ctx = instant_reconciliation_context_with(Arc::new(FailingLookupPersister)).await;
 
-    // Pin the SCENARIO first: with the record lookup failing, the
-    // promotion must fail with the NON-timeout `AssetLockProofWait`
-    // fast-fail. If a future fixture change made the record findable,
-    // this assertion — not a silently green downgrade check — fails.
     let promotion_err = ctx
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))

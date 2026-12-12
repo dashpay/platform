@@ -34,7 +34,6 @@ use dpp::ProtocolError;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicUsize;
 
-/// A contract to point token operations at; the key check runs before its tokens matter.
 fn some_contract() -> Arc<DataContract> {
     Arc::new(
         load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap(),
@@ -287,8 +286,6 @@ async fn should_report_every_accepted_purpose_when_no_token_key_is_usable() {
     }
 }
 
-/// A wallet on `sdk` whose identity holds, besides its unbound CRITICAL keys 1 and 2, key
-/// 3: a CRITICAL key bound to the contract group `group`.
 async fn wallet_with_group_bound_key(
     sdk: dash_sdk::Sdk,
     group: Identifier,
@@ -744,8 +741,6 @@ async fn should_report_a_managed_token_key_that_expires_after_selection_as_not_s
     ]);
     let identity_id = identity.id();
     let wallet = wallet_with_identity_on(sdk, identity).await;
-    // Selection reads the clock just before the expiry; the explicit check that follows
-    // reads it at the expiry.
     let clock = ScriptedClock::install([Some(EXPIRES_AT - 1), Some(EXPIRES_AT)]);
     let signer = SignatureCounter::default();
 
@@ -822,7 +817,6 @@ async fn should_offer_a_group_bound_key_only_when_its_group_holds_the_token() {
             .await
             .unwrap();
         let wallet = wallet_with_group_bound_key(sdk, group).await;
-        // The signer holds only the group-bound key, and records what it is asked about.
         let asked = std::sync::Mutex::new(Vec::new());
         let signer = KeyFilter(|key: &IdentityPublicKey| {
             asked.lock().unwrap().push(key.id());
@@ -843,8 +837,6 @@ async fn should_offer_a_group_bound_key_only_when_its_group_holds_the_token() {
             expected.then_some(3),
             "{memberships:?}: {chosen:?}"
         );
-        // Each key once: the unbound keys 1 and 2, then the group-bound key only when its
-        // group covers the token.
         let expected_asked: Vec<dpp::identity::KeyID> =
             if expected { vec![1, 2, 3] } else { vec![1, 2] };
         assert_eq!(*asked.lock().unwrap(), expected_asked, "{memberships:?}");
@@ -924,7 +916,6 @@ async fn should_choose_the_shielded_deposit_signing_key_for_the_token_being_depo
 
 const TOKEN_CONTRACT: [u8; 32] = [0x31; 32];
 
-/// A contract holding one token at position 0.
 fn token_contract() -> DataContract {
     DataContract::V1(DataContractV1 {
         id: Identifier::from(TOKEN_CONTRACT),
@@ -952,9 +943,6 @@ fn token_contract() -> DataContract {
     })
 }
 
-/// A wallet whose identity holds the unbound CRITICAL keys 1 and 2, on a mock SDK that
-/// answers the read of [`token_contract`] and of the identity's nonce for it. It answers
-/// no broadcast.
 async fn token_wallet() -> Arc<crate::PlatformWallet> {
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
@@ -1123,7 +1111,6 @@ async fn should_end_a_token_operation_unavailable_when_no_key_signs() {
 
 #[tokio::test]
 async fn should_end_a_token_operation_on_a_failed_groups_read_after_passing_keys_over() {
-    // The mock answers the contract and the nonce, and no read of the groups.
     let wallet = token_wallet().await;
     {
         let identity_wallet = wallet.identity();

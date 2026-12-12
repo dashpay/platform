@@ -1,33 +1,4 @@
 //! DashPay `contactInfo` self-encryption (DIP-15).
-//!
-//! `contactInfo` documents carry the owner's PRIVATE per-contact metadata
-//! (alias, note, hidden flag, accepted accounts) — encrypted so only the
-//! owner can read them, unlike `contactRequest` payloads which are shared
-//! with the counterparty via ECDH.
-//!
-//! **No reference client has implemented this document type yet**
-//! (DashSync-iOS, dashj and dash-shared-core all lack it), so we
-//! follow the DIP-15 spec exactly so a future client interops:
-//!
-//! - Key derivation (DIP-15): two hardened children of the identity's
-//!   registered ENCRYPTION key in the owner's HD tree:
-//!   `root / 65536' / index'` for `encToUserId`,
-//!   `root / 65537' / index'` for `privateData`, where `root` is the
-//!   identity-auth path of the key referenced by `rootEncryptionKeyIndex`
-//!   and `index` is `derivationEncryptionKeyIndex`.
-//! - `encToUserId`: AES-256-ECB of the 32-byte contact id (two raw blocks,
-//!   no IV/padding — see `platform_encryption`'s rationale).
-//! - `privateData`: `IV(16) ‖ AES-256-CBC(plaintext)`, where the plaintext is
-//!   the DIP-15 "Dash message data" (Bitcoin P2P) serialization:
-//!   `version (u32 LE)`, `aliasName (varstr)`, `note (varstr)`,
-//!   `displayHidden (u8)`, `acceptedAccounts (varInt count + u32 LE[])`.
-//!   `version = major << 16 | minor`: an unknown MAJOR ⇒ discard the whole
-//!   document; an unknown MINOR ⇒ parse the known fields and ignore trailing
-//!   bytes (the forward-compat seam). The contract validates `privateData` by
-//!   LENGTH only (48–2048 bytes; the schema's "array in cbor" description is
-//!   advisory, not enforced), so tiny payloads are padded with trailing zero
-//!   bytes to the 48-byte ciphertext floor — a reader dispatches on `version`
-//!   and ignores them.
 
 use key_wallet::bip32::{ChildIndex, ChildNumber};
 use key_wallet::wallet::Wallet;
@@ -49,15 +20,10 @@ pub const ENC_TO_USER_ID_CHILD: u32 = key_wallet::dip9::DASHPAY_CONTACT_INFO_ENC
 /// Canonical value lives in `key_wallet::dip9`.
 pub const PRIVATE_DATA_CHILD: u32 = key_wallet::dip9::DASHPAY_CONTACT_INFO_PRIVATE_DATA_CHILD;
 
-/// The deployed schema's `privateData` minimum length (bytes, IV included).
 const PRIVATE_DATA_MIN_LEN: usize = 48;
 
-/// Plaintext floor so `IV(16) ‖ AES-256-CBC/PKCS7(plaintext)` reaches the
-/// 48-byte ciphertext floor: a 17-byte plaintext pads to 32 (CBC) + 16 (IV).
 const MIN_PLAINTEXT_LEN: usize = PRIVATE_DATA_MIN_LEN - 16 - 15;
 
-/// The deployed schema's `privateData` maximum length (bytes, IV included):
-/// `"privateData": { "maxItems": 2048 }` in `dashpay.schema.json`.
 const PRIVATE_DATA_MAX_LEN: usize = 2048;
 
 /// Plaintext ceiling so `IV(16) ‖ AES-256-CBC/PKCS7(plaintext)` fits the
@@ -66,11 +32,8 @@ const PRIVATE_DATA_MAX_LEN: usize = 2048;
 /// 2031-byte plaintext pads to a 2032-byte ciphertext; 2032 + 16 = 2048).
 pub const MAX_PLAINTEXT_LEN: usize = PRIVATE_DATA_MAX_LEN - 16 - 1;
 
-/// DIP-15 `version` for the v0 field set: `major(0) << 16 | minor(0)`.
 const PRIVATE_DATA_VERSION_V0: u32 = 0;
 
-/// The major version this codec understands. A document with a different
-/// major version is discarded whole (DIP-15 §"Versioning of Private Data").
 const SUPPORTED_MAJOR: u32 = 0;
 
 /// The pair of AES-256 keys for one `contactInfo` document.
@@ -82,13 +45,6 @@ pub struct ContactInfoKeys {
 }
 
 /// Derive the two `contactInfo` AES keys from the wallet seed.
-///
-/// `root_encryption_key_id` is the identity's registered ENCRYPTION
-/// key id (the document's `rootEncryptionKeyIndex`);
-/// `derivation_index` is the per-document
-/// `derivationEncryptionKeyIndex`. Requires a key-resident wallet;
-/// external-signable wallets have no in-process HD slot and need a
-/// host-side signing hook.
 pub fn derive_contact_info_keys(
     wallet: &Wallet,
     network: Network,
@@ -141,9 +97,7 @@ pub struct ContactInfoPrivateData {
     pub alias_name: Option<String>,
     /// Free-form note.
     pub note: Option<String>,
-    /// Whether the contact is hidden (DIP-15 `displayHidden`). This hides an
-    /// established contact; it is not the ignore feature, which is local to
-    /// each device and covers senders who are not contacts.
+    /// Whether the contact is hidden (DIP-15 `displayHidden`).
     pub display_hidden: bool,
     /// Accepted rotated account-references of an established contact (DIP-15
     /// `acceptedAccounts`). Empty until multi-account is populated.
@@ -152,7 +106,6 @@ pub struct ContactInfoPrivateData {
 
 // --- DIP-15 "Dash message data" (Bitcoin P2P) (de)serialization helpers ---
 
-/// Append a Bitcoin CompactSize var-int.
 fn write_varint(out: &mut Vec<u8>, n: u64) {
     if n < 0xFD {
         out.push(n as u8);
@@ -168,7 +121,6 @@ fn write_varint(out: &mut Vec<u8>, n: u64) {
     }
 }
 
-/// Append a Bitcoin variable-length string (var-int length + UTF-8 bytes).
 fn write_varstr(out: &mut Vec<u8>, s: &str) {
     write_varint(out, s.len() as u64);
     out.extend_from_slice(s.as_bytes());
@@ -241,11 +193,6 @@ fn empty_to_none(s: String) -> Option<String> {
 }
 
 /// Encode the `privateData` plaintext in the DIP-15 var-int format.
-///
-/// Pads with trailing zero bytes up to [`MIN_PLAINTEXT_LEN`] so the
-/// AES-256-CBC ciphertext (IV included) reaches the schema's 48-byte floor.
-/// A DIP-15 reader dispatches on `version` and ignores bytes past the final
-/// v0 field, so the padding round-trips invisibly.
 pub fn encode_private_data(data: &ContactInfoPrivateData) -> Vec<u8> {
     let mut out = Vec::new();
     out.extend_from_slice(&PRIVATE_DATA_VERSION_V0.to_le_bytes());
@@ -288,10 +235,6 @@ pub fn encode_private_data_bounded(
 }
 
 /// Decode a `privateData` plaintext (inverse of [`encode_private_data`]).
-///
-/// Tolerant per DIP-15 versioning: an unknown **major** version discards the
-/// whole document (`Err`); trailing bytes past the known v0 fields (padding,
-/// or a higher **minor** version's extra fields) are ignored.
 pub fn decode_private_data(bytes: &[u8]) -> Result<ContactInfoPrivateData, PlatformWalletError> {
     let mut r = Reader::new(bytes);
 
@@ -308,14 +251,11 @@ pub fn decode_private_data(bytes: &[u8]) -> Result<ContactInfoPrivateData, Platf
     let display_hidden = r.u8()? != 0;
 
     let count = r.varint()?;
-    // Bounded by the read: a bogus huge count errors out on the first missing
-    // u32 (the buffer is ≤ 2048 bytes), so no unbounded allocation.
     let mut accepted_accounts = Vec::new();
     for _ in 0..count {
         accepted_accounts.push(r.u32_le()?);
     }
 
-    // Ignore any trailing bytes (padding / higher-minor fields).
     Ok(ContactInfoPrivateData {
         alias_name,
         note,

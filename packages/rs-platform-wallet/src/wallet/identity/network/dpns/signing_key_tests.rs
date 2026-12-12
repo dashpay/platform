@@ -68,7 +68,6 @@ fn should_register_with_a_key_that_covers_both_dpns_document_types() {
     assert_eq!(chosen.map(|key| key.id()), Some(2));
 }
 
-/// A mock SDK on a network that stores `dpns` as its DPNS contract.
 async fn sdk_storing_dpns(dpns: &DataContract) -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
@@ -81,13 +80,10 @@ async fn sdk_storing_dpns(dpns: &DataContract) -> dash_sdk::Sdk {
     sdk
 }
 
-/// The DPNS contract the SDK bundles for the latest protocol version.
 fn bundled_dpns() -> DataContract {
     load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap()
 }
 
-/// The latest DPNS contract with `domain` and its consumer `tombstone` requiring
-/// CRITICAL, while `preorder` stays HIGH: what a network upgrade could store.
 fn dpns_with_critical_domain() -> DataContract {
     let platform_version = PlatformVersion::latest();
     let mut format = DataContractInSerializationFormat::try_from_platform_versioned(
@@ -124,7 +120,6 @@ async fn should_refuse_an_explicit_registration_key_before_signing() {
             document_type_name: "domain".to_string(),
         }),
     );
-    // `KeyFilter` panics if anything is signed
     let register = |key: IdentityPublicKey| {
         wallet.identity().register_name_with_signer(
             identity.clone(),
@@ -160,8 +155,6 @@ async fn should_refuse_an_explicit_registration_key_before_signing() {
 
 #[tokio::test]
 async fn should_check_the_registration_key_against_the_contract_the_registration_submits() {
-    // The SDK bundles a DPNS contract requiring HIGH; the network stores one whose
-    // `domain` requires CRITICAL, which the registration's documents are built against
     let identity = identity(vec![key(0, SecurityLevel::MASTER)]);
     let wallet = wallet_with_identity_on(
         sdk_storing_dpns(&dpns_with_critical_domain()).await,

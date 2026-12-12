@@ -24,9 +24,6 @@ fn bip44_account_0() -> AccountType {
     }
 }
 
-/// A transaction paying the account's external index 0 (vout 0) and an
-/// index past the gap limit (vout 1), and one paying an index inside the
-/// gap that extends the pool over the far one.
 fn far_and_extending_transactions(wallet: &Wallet) -> (Transaction, Transaction) {
     let account = bip44_account_0();
     let gap = external_gap_limit(wallet, account);
@@ -41,8 +38,6 @@ fn far_and_extending_transactions(wallet: &Wallet) -> (Transaction, Transaction)
     (paying_far, extending)
 }
 
-/// Projects and folds every event the manager queued since the last
-/// drain, as the adapter does for one drain.
 async fn drain(
     manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     receiver: &mut mpsc::UnboundedReceiver<WalletEvent>,
@@ -54,8 +49,6 @@ async fn drain(
     cs
 }
 
-/// The outputs of `txid` the changeset sends as confirmed coins of the
-/// block at `height`, one entry per coin sent.
 fn confirmed_vouts(cs: &CoreChangeSet, txid: Txid, height: u32) -> Vec<u32> {
     let mut vouts: Vec<u32> = cs
         .new_utxos
@@ -83,8 +76,6 @@ async fn should_send_the_coin_a_rescan_of_an_earlier_block_credits() {
     process_block_with_rescans(&manager, wallet_id, &later, 101).await;
     drain(&manager, &mut receiver).await;
 
-    // dash-spv fetches the funding block again for the addresses the
-    // later block derived.
     process_block_once(&manager, wallet_id, &funding, 100).await;
     let rescanned = drain(&manager, &mut receiver).await;
 
@@ -175,8 +166,6 @@ async fn should_send_no_coin_for_an_updated_record_of_an_unknown_wallet() {
     let rescan = receiver.try_recv().unwrap();
     std::assert_matches!(&rescan, WalletEvent::BlockProcessed { updated, .. } if !updated.is_empty());
 
-    // The wallet was removed between the event and its projection: the
-    // manager projecting it no longer holds the wallet.
     let empty = Arc::new(RwLock::new(WalletManager::<PlatformWalletInfo>::new(
         Network::Testnet,
     )));

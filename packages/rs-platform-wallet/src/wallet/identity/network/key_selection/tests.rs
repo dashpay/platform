@@ -11,8 +11,6 @@ use dpp::platform_value::BinaryData;
 use std::collections::{BTreeMap, VecDeque};
 
 thread_local! {
-    /// Readings [`wall_clock_ms`] returns on this thread, in order, before it reads the
-    /// system clock again. Install them with [`ScriptedClock`].
     pub(super) static SCRIPTED_CLOCK: std::cell::RefCell<VecDeque<Option<u64>>> =
         Default::default();
 }
@@ -26,7 +24,6 @@ impl ScriptedClock {
         Self(SCRIPTED_CLOCK.with(|clock| clock.replace(readings.into_iter().collect())))
     }
 
-    /// The scripted readings not yet read.
     pub(crate) fn remaining(&self) -> usize {
         SCRIPTED_CLOCK.with(|clock| clock.borrow().len())
     }
@@ -105,7 +102,6 @@ fn pick(identity: &Identity) -> Option<&IdentityPublicKey> {
 }
 
 const LEVELS: [SecurityLevel; 2] = [SecurityLevel::HIGH, SecurityLevel::CRITICAL];
-/// The key types the wallet's own choice reads, as production passes them.
 const TYPES: [KeyType; 6] = WALLET_SIGNING_KEY_TYPES;
 
 fn hash160(mut key: IdentityPublicKey) -> IdentityPublicKey {
@@ -399,7 +395,6 @@ fn should_prefer_a_raw_public_key_over_a_hash160_key_of_a_weaker_level() {
 
 #[test]
 fn should_sign_with_a_hash160_key_when_the_identity_holds_no_other() {
-    // The default key layout of identities older Dash Evo Tool versions created
     let identity = identity(vec![
         hash160(key(0, SecurityLevel::MASTER)),
         hash160(key(1, SecurityLevel::CRITICAL)),
@@ -533,7 +528,6 @@ fn document_scope() -> SigningScope<'static> {
     }
 }
 
-/// The consensus signature error `error` carries, if it is one.
 pub(crate) fn signature_refusal_of(error: &dash_sdk::Error) -> Option<&SignatureError> {
     match error {
         dash_sdk::Error::Protocol(ProtocolError::ConsensusError(error)) => match error.as_ref() {
@@ -544,7 +538,6 @@ pub(crate) fn signature_refusal_of(error: &dash_sdk::Error) -> Option<&Signature
     }
 }
 
-/// The purposes `error` names when it is Platform's purpose refusal.
 pub(crate) fn refused_purposes(error: &dash_sdk::Error) -> Option<Vec<Purpose>> {
     match error {
         dash_sdk::Error::Protocol(ProtocolError::ConsensusError(error)) => match error.as_ref() {
@@ -780,7 +773,6 @@ fn should_report_the_bounds_verdict_for_each_scope() {
 
 #[test]
 fn should_deny_a_non_batch_signature_exactly_when_dpp_says_the_key_cannot_sign_one() {
-    // Every purpose dpp decodes, so a purpose added later is covered too.
     let purposes: Vec<Purpose> = (0..=u8::MAX)
         .filter_map(|byte| Purpose::try_from(byte).ok())
         .collect();
@@ -909,8 +901,6 @@ fn should_report_a_wrong_key_type_before_a_wrong_purpose_as_drive_does() {
     );
 }
 
-/// Drive verifies an identity signature only by these key types; any other is refused with
-/// `InvalidIdentityPublicKeyTypeError`. No `_` arm: a new `KeyType` breaks the build here.
 fn platform_verifies_signatures_by(key_type: KeyType) -> bool {
     match key_type {
         KeyType::ECDSA_SECP256K1
@@ -1085,7 +1075,6 @@ fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_ty
         document_type: domain,
     }
     .bounds_check(&group_bound);
-    // Resolve the verdict as its docs say, against the memberships DPNS holds in the group.
     let resolves = |held: &[ContractGroupMember]| {
         let holds = |member: &ContractGroupMember| {
             held.contains(member) || held.contains(&ContractGroupMember::Contract)
@@ -1106,9 +1095,7 @@ fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_ty
     let domain_type = ContractGroupMember::DocumentType("domain".to_string());
     let preorder_type = ContractGroupMember::DocumentType("preorder".to_string());
 
-    // Drive also checks the consumed `preorder` type, so `domain` alone is out of bounds.
     assert!(!resolves(std::slice::from_ref(&domain_type)), "{verdict:?}");
-    // And it checks the created `domain` type, so `preorder` alone is out of bounds too.
     assert!(
         !resolves(std::slice::from_ref(&preorder_type)),
         "{verdict:?}"
@@ -1291,9 +1278,6 @@ fn should_prefer_the_smallest_signature_when_the_types_are_taken_in_order() {
         ]),
         Some(KeyType::ECDSA_SECP256K1)
     );
-    // An ML_DSA_44 signature is 2,420 bytes against the 3,309 of ML_DSA_65, so an identity
-    // that holds an eligible key of each signs with the ML_DSA_44 one, and with its ECDSA
-    // key before either.
     assert_eq!(
         pick_preferring(vec![
             key_of_type(1, KeyType::ML_DSA_65),
@@ -1423,13 +1407,10 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
     ]);
     let group_a = Identifier::from([0x77; 32]);
     let group_b = Identifier::from([0x78; 32]);
-    // The memberships of a contract whose token 0 belongs to `group`.
     let token_held_by = |group: Identifier| ContractGroupMembershipsForContract {
         tokens: BTreeMap::from([(0, [group].into())]),
         ..Default::default()
     };
-    // The two steps as the wallet takes them: the second only when the first found no
-    // signable key and memberships were read.
     let pick_token_key =
         |identity: &Identity, memberships: Option<&ContractGroupMembershipsForContract>| {
             let signer = KeyFilter(|_| true);
@@ -1463,7 +1444,6 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
             .map(|key| key.id())
         };
     let holding_a = token_held_by(group_a);
-    // The key bound to the token's contract comes before the group-bound key 3.
     assert_eq!(pick_token_key(&identity, Some(&holding_a)), Some(4));
     // Without it, the group-bound key is taken when its group holds the token, and only
     // then; without the memberships it is not taken at all. The keys bound to another
@@ -1485,8 +1465,6 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
         None
     );
     assert_eq!(pick_token_key(&without_contract_key, None), None);
-    // Two group-bound keys: the one whose group holds the token is taken, whatever the
-    // order of the keys.
     let other_group_key = bound(5, ContractBounds::ContractGroup { id: group_b });
     let two_groups = identity_of_keys(
         without_contract_key
@@ -1501,7 +1479,6 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
         Some(5)
     );
     assert_eq!(pick_token_key(&two_groups, Some(&holding_a)), Some(3));
-    // An unbound key comes before a group-bound key as well, whatever their ids.
     let mut unbound = key_of_type(9, KeyType::ECDSA_SECP256K1);
     {
         use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;

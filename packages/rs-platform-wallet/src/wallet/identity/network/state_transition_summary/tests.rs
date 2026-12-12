@@ -183,7 +183,6 @@ fn a_mixed_batch_summarizes_one_row_per_transition() {
     assert!(summary.is_signed);
     assert_eq!(summary.user_fee_increase, 1);
     assert_eq!(summary.serialized, transition.serialize_to_bytes().unwrap());
-    // The document data has no typed projection.
     assert!(!summary.is_complete());
 
     let StateTransitionSummaryKind::Batch {
@@ -580,7 +579,6 @@ fn a_data_contract_create_is_not_complete_from_its_names() {
         1,
         PlatformVersion::latest().protocol_version,
     );
-    // The format a transition built at the latest protocol version carries
     let contract = DataContractInSerializationFormat::try_from_data_contract_for_transition(
         created.data_contract(),
         PlatformVersion::latest(),
@@ -614,7 +612,6 @@ fn a_data_contract_create_details_show_its_group_declarations() {
         1,
         PlatformVersion::latest().protocol_version,
     );
-    // The format a transition built at the latest protocol version carries
     let contract = DataContractInSerializationFormat::try_from_data_contract_for_transition(
         created.data_contract(),
         PlatformVersion::latest(),
@@ -764,7 +761,6 @@ fn labels_fixed_text_and_separators_are_charged() {
     );
     assert_eq!(budget.used, details.len());
 
-    // Exactly the two lines fit, but not the newline joining them.
     let mut budget = DetailsBudget {
         limit: details.len() - 1,
         used: 0,

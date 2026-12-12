@@ -1,7 +1,4 @@
 //! Pre-send validation for DashPay contact requests.
-//!
-//! Validates that the sender and recipient identities have the correct key
-//! types and purposes before a contact request is submitted to the platform.
 
 use dash_sdk::platform::dashpay::{
     recipient_key_purpose_is_acceptable_on_receive, sender_key_purpose_is_acceptable_on_receive,
@@ -29,12 +26,6 @@ pub struct ContactRequestValidation {
     /// immutable request) is what might change. A purpose-only failure is a
     /// non-permanent skip (log + retry next sweep); a key-TYPE / missing-key /
     /// disabled-key failure stays permanent.
-    ///
-    /// **Read [`is_purpose_only`](Self::is_purpose_only), not this field, to
-    /// decide skip-vs-break.** This flag alone is `true` even when a hard
-    /// (non-purpose) error is *also* present; downgrading to a skip in that
-    /// case would mask a genuinely permanent failure (a disabled / wrong-type
-    /// key) into a retry-forever loop.
     pub purpose_mismatch: bool,
     /// `true` when at least one *non-purpose* hard error was recorded (missing
     /// key, wrong key type, disabled key). Distinguishes "purpose mismatch is
@@ -72,8 +63,7 @@ impl ContactRequestValidation {
     }
 
     /// Add an ABSENT-KEY error: the referenced key id does not exist on the
-    /// identity *today*. Sets `is_valid = false` but NOT `hard_error`, because
-    /// identities gain keys — see [`is_permanent`](Self::is_permanent).
+    /// identity *today*.
     pub fn add_absent_key_error(&mut self, error: String) {
         self.errors.push(error);
         self.is_valid = false;
@@ -104,20 +94,6 @@ impl ContactRequestValidation {
 
     /// Whether this failure can never resolve on its own — the only kind that
     /// may permanently break a contact's payment channel.
-    ///
-    /// The distinction is not "did validation fail" but "can the world change
-    /// such that it stops failing". A `contactRequest` clears consensus without
-    /// consensus checking anything about the keys it names, so a document can
-    /// reference a key id our identity does not have *yet*: identities gain
-    /// keys (that is what the DashPay enablement flow does, and what
-    /// dashwallet-ios#981 exists to notice when it happened on another device).
-    /// Recording that as permanent turns a temporary gap into a relationship
-    /// the user cannot repair — only a fresh request from the CONTACT clears
-    /// the flag.
-    ///
-    /// So an absent key is retryable, alongside a purpose mismatch. What stays
-    /// permanent is what immutable facts make impossible: a key whose *type*
-    /// cannot do ECDH, and a key we have deliberately disabled.
     pub fn is_permanent(&self) -> bool {
         self.hard_error
     }
@@ -202,13 +178,6 @@ pub fn validate_contact_request(
     validation
 }
 
-/// The sender half of [`validate_contact_request`] — the checks that need the
-/// **counterparty's** identity.
-///
-/// Crate-private: external callers go through the complete
-/// [`validate_contact_request`] contract. Split out so the deferred-crypto
-/// drain can run the recipient half first — see [`validate_recipient_key`] for
-/// why that ordering matters, and what it changes for a mixed failure.
 pub(crate) fn validate_sender_key(
     sender_identity: &Identity,
     sender_key_index: u32,
@@ -217,7 +186,6 @@ pub(crate) fn validate_sender_key(
 
     match sender_identity.get_public_key_by_id(sender_key_index) {
         Some(key) => {
-            // Must be ECDSA_SECP256K1 for ECDH.
             if key.key_type() != KeyType::ECDSA_SECP256K1 {
                 validation.add_error(format!(
                     "Sender key {} has type {:?}, but ECDSA_SECP256K1 is required for ECDH",
@@ -226,11 +194,6 @@ pub(crate) fn validate_sender_key(
                 ));
             }
 
-            // ENCRYPTION is the modern convention; legacy dashj documents
-            // reference an AUTHENTICATION key. Both are accepted on receive —
-            // the document is immutable, so rejecting it is a permanent
-            // sentence on a contact the user cannot appeal. Anything else is
-            // still a non-permanent purpose mismatch (skip and retry).
             if !sender_key_purpose_is_acceptable_on_receive(key.purpose()) {
                 validation.add_purpose_error(format!(
                     "Sender key {} has purpose {:?}, but ENCRYPTION or AUTHENTICATION is \
@@ -260,35 +223,6 @@ pub(crate) fn validate_sender_key(
     validation
 }
 
-/// The recipient half of [`validate_contact_request`] — the checks that need
-/// only **our own** identity, which is always already resident.
-///
-/// Split out because the deferred-crypto drain would otherwise pay a Platform
-/// round trip (`Identity::fetch` of the contact) before it could discover that
-/// the request is unusable for a reason it could have known locally. A
-/// purpose-rejected entry stays queued by design — the policy, not the
-/// immutable document, is what might change — so that fetch was repeating on
-/// every sweep, forever. Mainnet logs from one wallet show 27 contacts and 396
-/// such fetch-then-reject cycles in a single session. Running this half first
-/// costs nothing and removes the network entirely from that loop.
-///
-/// # What this changes for a MIXED failure
-///
-/// Deciding on this half alone is a real policy change, not just a reordering.
-/// When our key is purpose-rejected AND the sender's key carries a hard fault
-/// (missing / disabled / wrong type), the composed [`validate_contact_request`]
-/// would merge both, see `hard_error`, and mark the channel permanently
-/// broken. Stopping here classifies it purpose-only and leaves it queued.
-///
-/// That is the intended outcome. The `hard_error` precedence exists to stop a
-/// genuinely permanent fault from becoming a retry-forever loop — but the
-/// forever-loop it guards against was expensive precisely because each retry
-/// fetched. With the fetch gone, a purpose-rejected entry costs a map lookup
-/// per sweep, while marking the channel broken is unappealable by the user:
-/// only a fresh request from the CONTACT clears it. Deferring the broken mark
-/// until the fault is one we can see locally trades a cheap retry for an
-/// irreversible one. A sender-side hard fault still marks the channel broken
-/// the moment our own key stops being the blocker.
 pub(crate) fn validate_recipient_key(
     recipient_identity: &Identity,
     recipient_key_index: u32,
@@ -297,11 +231,8 @@ pub(crate) fn validate_recipient_key(
 
     match recipient_identity.get_public_key_by_id(recipient_key_index) {
         Some(key) => {
-            // Must be an ECDSA variant for ECDH compatibility.
             match key.key_type() {
-                KeyType::ECDSA_SECP256K1 => {
-                    // Ideal type for contact requests.
-                }
+                KeyType::ECDSA_SECP256K1 => {}
                 KeyType::ECDSA_HASH160 => {
                     validation.add_warning(format!(
                         "Recipient key {} is ECDSA_HASH160; full public key is needed for ECDH — \
@@ -400,10 +331,6 @@ pub fn pubkey_binds_expected_key_data(derived_pubkey: &[u8; 33], expected_key_da
     }
 }
 
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
-
 #[cfg(test)]
 mod tests;
 
@@ -415,8 +342,6 @@ mod pubkey_binding_tests {
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
     use dpp::identity::{IdentityPublicKey, Purpose, SecurityLevel};
 
-    /// Derive the compressed secp256k1 pubkey (`[u8; 33]`) for a fixed
-    /// in-range scalar — the shape a breadcrumb re-derivation produces.
     fn fixed_scalar_and_compressed_pubkey() -> ([u8; 32], [u8; 33]) {
         use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey as SecretKey;
         let mut scalar = [0u8; 32];
@@ -435,7 +360,6 @@ mod pubkey_binding_tests {
     #[test]
     fn rejects_wrong_33_byte_pubkey() {
         let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
-        // A syntactically valid compressed-pubkey prefix, wrong key.
         let wrong = [0x02u8; 33];
         assert!(!pubkey_binds_expected_key_data(&pubkey, &wrong));
     }
@@ -452,7 +376,6 @@ mod pubkey_binding_tests {
     fn rejects_wrong_20_byte_hash() {
         use dpp::util::hash::ripemd160_sha256;
         let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
-        // ripemd160_sha256 of an unrelated pubkey — valid-shaped, wrong hash.
         let wrong = ripemd160_sha256(&[0x03u8; 33]);
         assert!(!pubkey_binds_expected_key_data(&pubkey, &wrong));
     }
@@ -473,7 +396,6 @@ mod pubkey_binding_tests {
         let network = dashcore::Network::Testnet;
         let (scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
 
-        // ECDSA_SECP256K1: on-chain data = the 33-byte compressed pubkey.
         let secp_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
             id: 0,
             purpose: Purpose::AUTHENTICATION,
@@ -484,7 +406,6 @@ mod pubkey_binding_tests {
             data: dpp::platform_value::BinaryData::new(pubkey.to_vec()),
             disabled_at: None,
         });
-        // ECDSA_HASH160: on-chain data = ripemd160_sha256 of the pubkey.
         let hash160_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
             id: 1,
             purpose: Purpose::AUTHENTICATION,

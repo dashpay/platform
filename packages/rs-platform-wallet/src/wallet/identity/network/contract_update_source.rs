@@ -1,12 +1,6 @@
 //! Splitting pasted or imported contract JSON into the sections a data
 //! contract update takes (`IdentityWallet::preview_data_contract_update` and
 //! `update_data_contract_with_signer`).
-//!
-//! Each section is returned as JSON text in source order. The order of an
-//! object's members is part of a document type's schema (protocol version 15
-//! refuses a reordering of a stored object's members), so a host must not
-//! re-serialize a section through a JSON reader that sorts or loses keys.
-//! This crate's `serde_json` keeps member order (`preserve_order`).
 
 use crate::error::PlatformWalletError;
 
@@ -31,8 +25,6 @@ pub struct ContractUpdateSource {
     pub carries_shared_definitions: bool,
 }
 
-/// The section names an object is read for, in the order the error lists
-/// them.
 const SECTION_NAMES: [&str; 8] = [
     "documents",
     "documentSchemas",
@@ -51,12 +43,6 @@ const SECTION_NAMES: [&str; 8] = [
 /// `config`. Every other member (`id`, `ownerId`, `version`,
 /// `$formatVersion`, `schemaDefs`, ...) is ignored, so an exported contract
 /// splits as is. A `null` description or config is the same as none.
-///
-/// An object whose members all look like document type schemas (an object
-/// with `properties`, or with `type` equal to `object`) is read as a bare
-/// document schemas map first: a document type may be named `documents`,
-/// `description` or `groups`, and reading such a name as a section would
-/// unwrap or refuse it.
 ///
 /// Every supplied section is returned as given, whatever it holds: a
 /// malformed section reaches the update and is refused there, never dropped
@@ -149,8 +135,6 @@ pub fn split_contract_update_source(
     })
 }
 
-/// Whether `value` looks like a document type schema: an object with
-/// `properties`, or with `type` equal to `object`.
 fn looks_like_document_schema(value: &serde_json::Value) -> bool {
     let Some(schema) = value.as_object() else {
         return false;

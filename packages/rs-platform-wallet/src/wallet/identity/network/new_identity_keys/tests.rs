@@ -13,13 +13,10 @@ const SEED: [u8; 64] = [0x5A; 64];
 const NETWORK: Network = Network::Testnet;
 const IDENTITY_INDEX: u32 = 7;
 
-/// The newest protocol version this build knows.
 fn latest() -> u32 {
     PlatformVersion::latest().protocol_version
 }
 
-/// The protocol version before the first one an identity create carrying the SDK's set is
-/// active at, by dpp's activation rule.
 fn before_post_quantum_keys() -> u32 {
     let keys: Vec<IdentityPublicKeyInCreation> =
         derive_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX)
@@ -31,14 +28,10 @@ fn before_post_quantum_keys() -> u32 {
     active.start() - 1
 }
 
-/// The key ids of `keys`.
 fn key_ids(keys: &[NewIdentityKey]) -> BTreeSet<KeyID> {
     keys.iter().map(|key| key.key.id()).collect()
 }
 
-/// A mock SDK that builds at protocol version `sdk_version`, on a network a verified answer
-/// showed at `network_version`. An unpinned SDK a verified answer reached builds at least
-/// at the network's version; a pin holds it where it is.
 fn sdk_at(sdk_version: u32, network_version: u32) -> Sdk {
     let sdk = dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::get(sdk_version).unwrap())
@@ -267,7 +260,6 @@ async fn should_ask_for_the_seed_only_when_a_key_needs_the_check() {
     use crate::wallet::identity::network::signing_key::tests::wallet_with_signing_keys_on;
     use crate::wallet::persister::NoPlatformPersistence;
 
-    // The seed of the wallet `wallet_with_signing_keys_on` creates.
     const WALLET_SEED: [u8; 64] = [7; 64];
     let wallet =
         wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), Arc::new(NoPlatformPersistence))
@@ -337,7 +329,6 @@ async fn should_ask_for_the_seed_only_when_a_key_needs_the_check() {
         .await
         .is_empty());
 
-    // Keys another wallet's seed derived, checked against that very seed.
     let foreign = new_identity_keys(&SEED, network, IDENTITY_INDEX, latest())
         .unwrap()
         .keys;
@@ -450,7 +441,6 @@ async fn should_refuse_keys_an_sdk_pinned_below_their_version_cannot_build() {
     );
 }
 
-/// A wallet on an SDK at the latest version, whose network a verified answer showed there.
 async fn wallet_at_the_latest_version() -> (
     std::sync::Arc<crate::PlatformWalletManager<crate::test_support::NoopTestPersister>>,
     std::sync::Arc<crate::wallet::PlatformWallet>,
@@ -525,7 +515,6 @@ async fn should_hand_the_keys_to_the_store_only_while_the_wallet_is_the_managers
         expected
     );
 
-    // Removed after the keys were derived.
     let (manager, wallet) = wallet_at_the_latest_version().await;
     let identity = wallet.identity().clone();
     let keys = identity.new_identity_keys_now(&seed, 0).await.unwrap();
@@ -542,7 +531,6 @@ async fn should_hand_the_keys_to_the_store_only_while_the_wallet_is_the_managers
     assert_refused_before_dispatch(&error);
     assert_eq!(calls, 0);
 
-    // Re-created under its id after the keys were derived.
     let (manager, wallet) = wallet_at_the_latest_version().await;
     let identity = wallet.identity().clone();
     let keys = identity.new_identity_keys_now(&seed, 0).await.unwrap();

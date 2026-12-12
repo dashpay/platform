@@ -78,7 +78,6 @@ fn should_keep_a_backends_ledgers_for_as_long_as_the_backend_lives() {
     let backend: Arc<dyn PlatformWalletPersistence> = Arc::new(Failing { inline: false });
     let wallet_id: WalletId = [5; 32];
 
-    // All an earlier handle keeps: the ledger of its own wallet id.
     let earlier = FlushLedgers::of_backend(&backend).of(wallet_id);
     let later = FlushLedgers::of_backend(&backend).of(wallet_id);
     assert!(Arc::ptr_eq(&earlier, &later));
@@ -132,7 +131,6 @@ struct InOneStep {
 }
 
 impl InOneStep {
-    /// A backend that gives `answers` in order, with its ledger.
     fn answering(inline: bool, mut answers: Vec<Result<(), StoreAndCommitError>>) -> Self {
         answers.reverse();
         Self {

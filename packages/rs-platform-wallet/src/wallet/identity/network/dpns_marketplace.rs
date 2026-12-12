@@ -1,32 +1,6 @@
 //! DPNS username marketplace: wallet-level search / sell / delist /
 //! purchase / transfer orchestration, per-name trade history, and the
 //! local name-state bookkeeping behind them.
-//!
-//! The generic document-trade transitions live in `document.rs`
-//! (`set_document_price_with_signer` / `purchase_document_with_signer` /
-//! `transfer_document_with_signer`); this module composes them with the
-//! DPNS specifics the app layer should not own:
-//!
-//! - resolving a name to its `domain` document (with `$price` and the
-//!   document id, which the SDK's `DpnsUsername` drops),
-//! - no signing key picked here: the generic writes select the key
-//!   (`select_document_signing_key`: AUTHENTICATION / ECDSA at the
-//!   document type's required security level, with contract bounds
-//!   allowing `domain` — no hardcoded key ids),
-//! - typed pre-flight checks (not-found / contested / not-for-sale /
-//!   price-changed / insufficient credits),
-//! - local persistence of sale state through the changeset pipeline
-//!   ([`DpnsNameStateEntry`] rows + the legacy `dpns_names` label list),
-//! - the trade-history timeline from the Document History system
-//!   contract.
-//!
-//! Consensus facts this module relies on (verified against rs-drive):
-//! purchase and transfer both REMOVE `$price`
-//! (transfer-to-self is therefore the delist primitive); purchase
-//! requires the transition price to equal the listed price;
-//! `records.identity` is rewritten to the new owner by the protocol on
-//! purchase/transfer; a name inside an active contested-name vote is not
-//! in the documents tree at all.
 
 use super::contact_requests::GatedSigner;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -63,15 +37,9 @@ pub use give_up::{
     DpnsNameGiveUpOutcome, DpnsNameGivenUp,
 };
 
-/// DPNS document type carrying registered names.
 const DPNS_DOCUMENT_TYPE: &str = "domain";
-/// The only DPNS parent domain in production.
 const DPNS_PARENT_DOMAIN: &str = "dash";
 
-/// Document History system contract document types (see
-/// `packages/document-history-contract/schema/v1/...`). All three carry
-/// `dataContractId` / `documentId` and a `byDocument`
-/// (dataContractId, documentId, $createdAt) index.
 const HISTORY_TYPE_TRANSFER: &str = "transfer";
 const HISTORY_TYPE_PURCHASE: &str = "purchase";
 const HISTORY_TYPE_PRICE_UPDATE: &str = "priceUpdate";
@@ -86,20 +54,10 @@ const HISTORY_TYPE_PRICE_UPDATE: &str = "priceUpdate";
 /// pre-flight, it is never broadcast.
 pub const DOCUMENT_TRANSITION_FEE_RESERVE_CREDITS: Credits = 100_000_000;
 
-/// Default page size for marketplace search queries.
 const DEFAULT_SEARCH_LIMIT: u32 = 25;
-/// Page size for the per-identity domain-document sync query.
 const SYNC_QUERY_LIMIT: u32 = 100;
-/// Maximum number of departed names whose history is resolved in one
-/// sync pass. Combined with [`SYNC_QUERY_LIMIT`], this keeps every pass
-/// bounded even when an identity has accumulated a large name set.
 const SYNC_DEPARTURE_LIMIT: usize = 25;
-/// Page size for per-name history queries (per event type).
 const HISTORY_QUERY_LIMIT: u32 = 100;
-
-// ---------------------------------------------------------------------------
-// Public types
-// ---------------------------------------------------------------------------
 
 /// A DPNS `domain` document read straight off Platform, keeping the
 /// marketplace-relevant system fields the SDK's `DpnsUsername` drops:
@@ -132,11 +90,6 @@ pub struct DpnsDomainState {
 }
 
 impl DpnsDomainState {
-    /// Read the marketplace-relevant fields off a DPNS `domain` document.
-    ///
-    /// Errors (rather than fabricating defaults) when required schema
-    /// fields are missing or mistyped — a malformed `$price` must not
-    /// silently read as "not for sale".
     fn from_document(doc: &Document) -> Result<Self, PlatformWalletError> {
         let properties = doc.properties();
         let text = |key: &str| -> Result<String, PlatformWalletError> {
@@ -159,8 +112,6 @@ impl DpnsDomainState {
                     doc.id()
                 ))
             })?;
-        // `records.identity` — same manual map walk as the SDK's
-        // `document_to_dpns_username` (the value is an identifier).
         let records_identity_id = if let Some(Value::Map(records)) = properties.get("records") {
             records
                 .iter()
@@ -183,8 +134,6 @@ impl DpnsDomainState {
         })
     }
 
-    /// Build the local persisted row for this state, tracked for
-    /// `wallet_identity_id` with `status`.
     fn to_entry(
         &self,
         wallet_identity_id: Identifier,
@@ -262,16 +211,6 @@ pub struct DpnsPriceChange {
 }
 
 /// A queued departure whose resolution failed terminally this pass.
-///
-/// Emitted when the persistence lookup for the departed name's
-/// `document_id` fails with a NON-retryable error while Platform
-/// confirms the domain document is absent: the removal delta cannot be
-/// built and retrying cannot make it buildable, so the departure is NOT
-/// resolved — the identity keeps its label (which is what lets a later
-/// pass re-detect the departure once the backend is repaired) and
-/// nothing is written or removed. Reported on the summary so a pass
-/// that had to skip a departure is distinguishable from a pass that
-/// resolved everything.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FailedDpnsDeparture {
     pub identity_id: Identifier,
@@ -308,10 +247,6 @@ impl DpnsMarketplaceSyncSummary {
 }
 
 /// Incremental scan state shared by every clone of one wallet handle.
-///
-/// `seen_normalized_labels` spans all pages in the current ownership
-/// scan. Departures are considered only after the final page, so a name
-/// on a later page is never misclassified as having left the wallet.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct DpnsMarketplaceSyncProgress {
     pub(crate) cursor: Option<Identifier>,
@@ -319,18 +254,6 @@ pub(crate) struct DpnsMarketplaceSyncProgress {
     pub(crate) pending_departures: VecDeque<DpnsNameInfo>,
 }
 
-/// Names that left `identity_id` since the last completed ownership scan:
-/// every label the identity carries, plus every `Owned` marketplace row
-/// tracked for it, whose normalized label the scan did not see.
-///
-/// The label list is the primary trigger: a username fetch never drops a
-/// label from a wallet-owned identity (`apply_fetched_dpns_names` only
-/// merges there), so a departed name normally stays on the list until this
-/// sweep classifies it. The rows are belt-and-braces for a label list lost
-/// without its rows (a restore, or a host that persisted the rows but not
-/// the list): without them the sweep would never classify that departure,
-/// update its row, or refresh a seller's balance. Each normalized label is
-/// queued once, the label list first.
 fn departure_candidates(
     identity_id: &Identifier,
     previous_labels: &[DpnsNameInfo],
@@ -366,35 +289,15 @@ fn departure_candidates(
     departures
 }
 
-// ---------------------------------------------------------------------------
-// System contracts
-// ---------------------------------------------------------------------------
-
-/// The DPNS system contract id (fixed across contract versions).
 fn dpns_contract_id() -> Identifier {
     dpp::data_contracts::SystemDataContract::DPNS.id()
 }
 
-/// The Document History system contract id.
 fn document_history_contract_id() -> Identifier {
     dpp::data_contracts::SystemDataContract::DocumentHistory.id()
 }
 
 impl IdentityWallet {
-    /// Fetch a system contract through this wallet's active SDK/provider.
-    ///
-    /// Goes through `fetch_contract_arc_for_document_op`, which also
-    /// registers the contract with the SDK's context provider so
-    /// document-query and post-broadcast proof verification can resolve
-    /// it. Fetching (rather than loading the bundled system contract)
-    /// guarantees the schema matches the network's ACTIVE contract
-    /// version, and makes the marketplace self-sufficient on hosts that
-    /// never seed the trusted provider's known-contracts list.
-    ///
-    /// Do not put these contracts in a process-global cache: two SDKs on
-    /// the same network can use different providers/devnets or observe a
-    /// different active protocol version. The SDK context owns whatever
-    /// caching is safe for its own lifetime.
     async fn system_contract(
         &self,
         contract_id: Identifier,
@@ -404,17 +307,11 @@ impl IdentityWallet {
             .await
     }
 
-    /// The DPNS data contract for this wallet's active SDK context.
     pub(crate) async fn dpns_contract(&self) -> Result<Arc<DataContract>, PlatformWalletError> {
         self.system_contract(dpns_contract_id(), DPNS_DOCUMENT_TYPE)
             .await
     }
 
-    /// The Document History system contract for this wallet's network —
-    /// the event log DPNS v2's `keeps*History` flags write `transfer` /
-    /// `purchase` / `priceUpdate` documents into. NOT the GroveDB
-    /// `documentsKeepHistory` mechanism (`getDocumentHistory` returns
-    /// empty for DPNS).
     pub(crate) async fn document_history_contract(
         &self,
     ) -> Result<Arc<DataContract>, PlatformWalletError> {
@@ -423,12 +320,6 @@ impl IdentityWallet {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Small helpers
-// ---------------------------------------------------------------------------
-
-/// Best-effort wall-clock ms (same shape as the `acquired_at` stamps in
-/// `dpns.rs`). `0` only if the system clock is before the epoch.
 fn now_ms() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -436,19 +327,10 @@ fn now_ms() -> u64 {
         .unwrap_or(0)
 }
 
-/// Strip an optional ".dash" suffix so callers can pass either "alice"
-/// or "alice.dash".
 fn dpns_label(name: &str) -> &str {
     name.strip_suffix(".dash").unwrap_or(name)
 }
 
-/// Insert one row produced by a marketplace sync pass.
-///
-/// A domain document can appear twice when it moves between two identities
-/// managed by the same wallet: once as the new owner's authoritative `Owned`
-/// row and once as the old owner's departure. The persistent store has one row
-/// per document id, so current ownership must win independently of the
-/// identity-manager's deliberately unspecified iteration order.
 fn insert_sync_row(rows: &mut BTreeMap<Identifier, DpnsNameStateEntry>, entry: DpnsNameStateEntry) {
     let should_replace = rows
         .get(&entry.document_id)
@@ -462,52 +344,6 @@ fn insert_sync_row(rows: &mut BTreeMap<Identifier, DpnsNameStateEntry>, entry: D
     }
 }
 
-/// Resolve the `document_id` of the name `label` as last tracked for
-/// `identity_id` — the id a departure's removal delta has to carry.
-///
-/// Two sources, in order:
-///
-/// 1. `previous_rows`, the snapshot of the in-memory working set taken
-///    at the top of the sync pass. Authoritative when populated, and
-///    free. Retained `Sold`/`Transferred` history can coexist with the
-///    current row under one normalized label, so when several rows
-///    match, the CURRENT one is chosen with the same deterministic
-///    preference the persistence contract requires of backends:
-///    `Owned` ahead of retained history, then the greatest
-///    `last_synced_at_ms`, then the greatest `document_id`.
-/// 2. The persister — when the snapshot has nothing AND the backend
-///    actually implements `get_dpns_name_state`. Today that is the
-///    SQLite backend only. `FFIPersister` has no read slot for this
-///    lookup in its vtable — there is no callback a host could set —
-///    so on the mobile hosts (the Android Room and iOS SwiftData
-///    mirrors) the trait's `Ok(None)` default answers, step 2 finds
-///    nothing, and the restart orphan described below is STILL LIVE
-///    there. That holds until a `get_dpns_name_state` read callback is
-///    added to the persistence vtable, planned with the other batched
-///    vtable/ABI additions rather than piecemeal.
-///
-/// Step 2 is not belt-and-braces; it is the only source that survives a
-/// restart. `PlatformWalletInfo::dpns_name_states` is session-scoped:
-/// the load path builds it EMPTY and nothing rehydrates it (see
-/// [`IdentityWallet::local_dpns_name_states`]). A name that departs
-/// during the FIRST sync pass after a process start therefore finds an
-/// empty snapshot, and without this fallback the pass emits no removal
-/// while still dropping the label — the host mirror is left holding an
-/// owned/listed row that no later pass will ever revisit, because the
-/// label that triggers departure detection is gone.
-///
-/// This function reports the lookup, it does not decide policy. Notably
-/// it does NOT flatten `Err` into `Ok(None)`: those two outcomes call
-/// for opposite handling and the caller
-/// ([`IdentityWallet::resolve_departed_name`]) is the one placed to
-/// tell them apart.
-///
-/// - `Ok(None)` — the backend answered, and either does not index DPNS
-///   rows by label or holds no row. Nothing better is coming; proceed.
-/// - `Err(_)` — a read was attempted and failed. Whether a row exists
-///   is UNKNOWN, so treating it as `Ok(None)` would let a confirmed
-///   Platform absence remove the label with no removal delta behind it,
-///   orphaning the durable row for good.
 fn previous_document_id_for(
     persister: &crate::wallet::persister::WalletPersister,
     identity_id: &Identifier,
@@ -515,16 +351,6 @@ fn previous_document_id_for(
     previous_rows: &BTreeMap<Identifier, DpnsNameStateEntry>,
 ) -> Result<Option<Identifier>, PersistenceError> {
     let normalized_label = convert_to_homograph_safe_chars(label);
-    // Several snapshot rows can match: the map is keyed by document id
-    // and retains `Sold`/`Transferred` history, so one identity can
-    // hold a historical row AND the current row under the same
-    // normalized label (delete + re-register). A first-match in
-    // document-id order could hand back the historical row — removing
-    // it would drop the identity's label while orphaning the actual
-    // current row, and any hit here also prevents the (corrected)
-    // persistence fallback from running. Apply the same deterministic
-    // current-row preference the persistence contract demands of
-    // `get_dpns_name_state` implementations.
     let in_memory = previous_rows
         .values()
         .filter(|entry| {
@@ -546,13 +372,6 @@ fn previous_document_id_for(
         .map(|entry| entry.document_id))
 }
 
-/// The exact-match domain query behind [`IdentityWallet::dpns_name_state`]:
-/// one document, keyed on the parent domain plus the normalized label.
-///
-/// A named builder rather than an inline literal so a test can construct
-/// the identical query when priming a mock SDK — an expectation is keyed
-/// by the encoded request, so a hand-copied duplicate that drifted would
-/// silently stop matching and leave the test asserting nothing.
 fn domain_by_normalized_label_query(
     contract: Arc<DataContract>,
     normalized_label: String,
@@ -585,15 +404,6 @@ fn domain_by_normalized_label_query(
     }
 }
 
-/// One server page of the Document History `byDocument` query behind
-/// [`IdentityWallet::fetch_history_documents`]: history documents of one
-/// type for one source document, in ascending creation order.
-///
-/// A named builder for the same reason as
-/// [`domain_by_normalized_label_query`]: a mock-SDK expectation is keyed
-/// by the encoded request, so a test priming the history lookup must
-/// construct the exact query the production path issues, and a
-/// hand-copied duplicate that drifted would silently stop matching.
 fn history_by_source_document_query(
     contract: Arc<DataContract>,
     history_doc_type: &str,
@@ -684,18 +494,8 @@ struct ResolvedDepartedName {
 }
 
 impl IdentityWallet {
-    // -----------------------------------------------------------------
-    // Queries (network reads, sale state included)
-    // -----------------------------------------------------------------
-
     /// Search DPNS names by prefix, returning full domain state (document
     /// id, owner, `$price`, timestamps) ordered by normalized label.
-    ///
-    /// An empty prefix is a valid alphabetical browse (equality on the
-    /// parent domain + orderBy label). `start_after` is the cursor: pass
-    /// the last row's `document_id` to fetch the next page. There is NO
-    /// server-side price filter or ordering — `$price` is not indexable,
-    /// so the marketplace is search-driven.
     pub async fn search_dpns_names_with_state(
         &self,
         prefix: &str,
@@ -747,8 +547,6 @@ impl IdentityWallet {
         self.dpns_name_state_in_contract(contract, name).await
     }
 
-    /// [`Self::dpns_name_state`] read through `contract`, the DPNS contract the caller
-    /// resolved for the whole operation.
     async fn dpns_name_state_in_contract(
         &self,
         contract: Arc<DataContract>,
@@ -873,7 +671,7 @@ impl IdentityWallet {
 
     /// The tracked marketplace rows (owned names with sale state, plus
     /// retained `Sold`/`Transferred` rows), optionally filtered to one
-    /// wallet identity. Reads the in-memory working set — no network.
+    /// wallet identity.
     ///
     /// **Session-scoped.** This map starts EMPTY on every process start
     /// and is repopulated by the first
@@ -899,8 +697,6 @@ impl IdentityWallet {
             .collect())
     }
 
-    /// Run `query` and convert the returned documents, preserving server
-    /// order (the result map is an `IndexMap`).
     async fn fetch_domain_states(
         &self,
         query: DocumentQuery,
@@ -919,13 +715,6 @@ impl IdentityWallet {
             .collect()
     }
 
-    /// Resolve `name` to its domain state or fail typed: a name hidden
-    /// inside an active contested-name vote is NOT in the documents tree
-    /// (the network would answer any trade with a bare
-    /// `DocumentNotFoundError`), so the miss is classified before it is
-    /// reported — [`PlatformWalletError::ContestedNameNotTradable`] when
-    /// an active contest holds the label,
-    /// [`PlatformWalletError::DpnsNameNotFound`] otherwise.
     async fn fetch_dpns_domain_state_required(
         &self,
         contract: &Arc<DataContract>,
@@ -962,12 +751,6 @@ impl IdentityWallet {
         })
     }
 
-    // -----------------------------------------------------------------
-    // Local bookkeeping
-    // -----------------------------------------------------------------
-
-    /// Upsert marketplace rows (and optional removals) into the in-memory
-    /// working set and emit the changeset so the host mirror persists it.
     async fn record_dpns_name_states(
         &self,
         entries: Vec<DpnsNameStateEntry>,
@@ -989,16 +772,11 @@ impl IdentityWallet {
         for document_id in &cs.removed {
             info.dpns_name_states.remove(document_id);
         }
-        // Same best-effort discipline as `add_dpns_name`: the in-memory
-        // mutation stands for this session; a failed store is logged and
-        // the next sync pass re-emits the same rows (self-healing).
         if let Err(e) = self.persister.store(cs.into()) {
             tracing::error!("Failed to persist DPNS name states: {e}");
         }
     }
 
-    /// Add `label` to `identity_id`'s legacy label list if absent
-    /// (persisting the identity snapshot). No-op when already present.
     async fn add_dpns_label_if_missing(
         &self,
         identity_id: &Identifier,
@@ -1027,9 +805,6 @@ impl IdentityWallet {
         );
     }
 
-    /// Remove `label` from `identity_id`'s legacy label list (persisting
-    /// the identity snapshot). No-op when absent or the identity isn't
-    /// in this wallet.
     async fn remove_dpns_label(&self, identity_id: &Identifier, label: &str) {
         let mut wm = self.core.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
@@ -1044,9 +819,6 @@ impl IdentityWallet {
         managed.remove_dpns_name(label, &self.persister);
     }
 
-    /// `error` from a write signed through `gated`, reported as
-    /// [`PlatformWalletError::WalletRemovedBeforeSend`] when the wallet was
-    /// removed or re-created while the host signed: then nothing was sent.
     pub(super) fn removed_while_signing<S: ?Sized>(
         &self,
         gated: &GatedSigner<'_, S, crate::broadcaster::SpvBroadcaster>,
@@ -1059,7 +831,6 @@ impl IdentityWallet {
         }
     }
 
-    /// Whether `identity_id` is one of this wallet's identities.
     async fn is_wallet_identity(&self, identity_id: &Identifier) -> bool {
         let wm = self.core.wallet_manager.read().await;
         self.current_wallet_info(&wm)
@@ -1083,10 +854,6 @@ impl IdentityWallet {
         }
     }
 
-    // -----------------------------------------------------------------
-    // Sell / delist / transfer / purchase orchestration
-    // -----------------------------------------------------------------
-
     /// List (or re-price) `name` for sale at `price` credits.
     ///
     /// Pre-flight: `price` must be non-zero (see below); the name must
@@ -1095,17 +862,6 @@ impl IdentityWallet {
     /// auto-selected on the owner. On success the local sale state is
     /// persisted from the confirmed document and the updated state
     /// returned.
-    ///
-    /// **`price == 0` is rejected** with
-    /// [`PlatformWalletError::InvalidParameter`] before any network
-    /// work. Consensus would accept the listing, and it would then be
-    /// purchasable by anyone for nothing — the name is gone, credited
-    /// zero, and only a delist (or a race the owner loses) undoes it.
-    /// There is no legitimate caller: a deliberate free handover is
-    /// [`Self::transfer_dpns_name`], which names the recipient. A zero
-    /// reaching here is a host-side bug or a fat-fingered amount field,
-    /// so it fails loudly rather than broadcasting an irreversible
-    /// giveaway.
     pub async fn set_dpns_name_price<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -1116,9 +872,6 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        // Ahead of the operation gate and the domain fetch: nothing about
-        // the on-chain state can make a zero-credit listing valid, so no
-        // lock is worth holding and no round-trip is worth spending.
         if price == 0 {
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "DPNS name {name:?} cannot be listed at 0 credits — a zero price is not a \
@@ -1137,8 +890,6 @@ impl IdentityWallet {
                 state.owner_id
             )));
         }
-        // Signed through the generation-gated signer: a wallet removed while the host
-        // signed sends nothing, and the bookkeeping below runs on this generation.
         let gated = GatedSigner::new(signer, self);
         let confirmed = self
             .set_document_price_in_contract(
@@ -1164,10 +915,6 @@ impl IdentityWallet {
     /// consensus strips `$price` from while leaving ownership unchanged
     /// (DPNS has no dedicated remove-price transition and
     /// `documentsMutable=false` rules out a replace).
-    ///
-    /// The confirmed document is verified to actually carry no `$price`
-    /// and the same owner; if consensus semantics ever change, this
-    /// fails loudly instead of persisting a delist that didn't happen.
     pub async fn delist_dpns_name<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -1189,15 +936,11 @@ impl IdentityWallet {
             )));
         }
         if state.price.is_none() {
-            // Refused before anything is signed: not Platform's verdict on a
-            // submitted delist.
             return Err(PlatformWalletError::DocumentNotForSale {
                 document_id: state.document_id,
             }
             .before_dispatch());
         }
-        // Signed through the generation-gated signer: a wallet removed while the host
-        // signed sends nothing, and the bookkeeping below runs on this generation.
         let gated = GatedSigner::new(signer, self);
         let confirmed = self
             .transfer_document_in_contract(
@@ -1229,10 +972,6 @@ impl IdentityWallet {
 
     /// Transfer `name` to `recipient_id` (gift / off-market handover).
     /// Consensus strips any `$price` on transfer, so this also delists.
-    ///
-    /// Both sides are reconciled locally when they belong to this wallet:
-    /// the sender loses the label (row → `Transferred`), a wallet-owned
-    /// recipient gains it (row → `Owned`).
     pub async fn transfer_dpns_name<S>(
         &self,
         owner_identity_id: &Identifier,
@@ -1261,8 +1000,6 @@ impl IdentityWallet {
                 state.owner_id
             )));
         }
-        // Signed through the generation-gated signer: a wallet removed while the host
-        // signed sends nothing, and the bookkeeping below runs on this generation.
         let gated = GatedSigner::new(signer, self);
         let confirmed = self
             .transfer_document_in_contract(
@@ -1280,8 +1017,6 @@ impl IdentityWallet {
         self.remove_dpns_label(owner_identity_id, &confirmed_state.label)
             .await;
         if self.is_wallet_identity(recipient_id).await {
-            // Both sides ours: the single per-document row tracks the new
-            // owner; the departure is visible through the label removal.
             self.add_dpns_label_if_missing(
                 recipient_id,
                 &confirmed_state.label,
@@ -1310,35 +1045,10 @@ impl IdentityWallet {
     /// Purchase `name` at exactly `expected_price` credits (the price the
     /// user confirmed) for `purchaser_identity_id`.
     ///
-    /// Pre-flight, all typed: name resolution (contested-aware), a
-    /// self-purchase guard, [`PlatformWalletError::DocumentNotForSale`],
-    /// [`PlatformWalletError::InvalidParameter`] for a `$price` of 0
-    /// (not a valid listing — see [`Self::set_dpns_name_price`], which
-    /// refuses to create one),
-    /// [`PlatformWalletError::DocumentPriceChanged`] when the listing no
-    /// longer matches `expected_price`, and
-    /// [`PlatformWalletError::InsufficientIdentityCredits`] when the
-    /// buyer's local balance can't cover
-    /// `expected_price + `[`DOCUMENT_TRANSITION_FEE_RESERVE_CREDITS`].
-    /// The pre-flight refusals are wrapped as
-    /// [`PlatformWalletError::RefusedBeforeDispatch`] (`NotSent`; the typed
-    /// variant is its [`PlatformWalletError::dispatched_source`]).
-    ///
     /// The broadcast transition carries `expected_price` — NEVER the
     /// re-read price — so a listing change between pre-flight and
     /// broadcast is rejected by consensus (code 40109) and surfaces as
     /// the same typed `DocumentPriceChanged`, unwrapped (`MaybeSent`).
-    ///
-    /// On success both sides are reconciled locally: the buyer gains the
-    /// label and the name-state row (`Owned`), and a wallet-owned seller
-    /// loses the label. Both identities' balances are refreshed
-    /// best-effort. Note the seller does NOT get a `Sold` row when both
-    /// parties live in this wallet — rows are keyed by `document_id`
-    /// alone, and the buyer's `Owned` row already occupies that key; the
-    /// seller's departure is represented by the label removal.
-    /// `Sold` rows are written by the sync pass, which sees a name leave
-    /// an identity it still tracks (same keying constraint as
-    /// [`Self::transfer_dpns_name`]).
     pub async fn purchase_dpns_name<S>(
         &self,
         purchaser_identity_id: &Identifier,
@@ -1360,12 +1070,6 @@ impl IdentityWallet {
             )));
         }
         preflight_purchase_price(&state, name, expected_price)?;
-        // Credit pre-flight against the local balance snapshot: Platform
-        // deducts the price as principal first, then the processing fee
-        // must fit in the remainder. The consensus-side
-        // `IdentityInsufficientBalanceError` (typed through
-        // `promote_document_trade_error`) is the backstop for a stale
-        // local balance.
         let available = {
             let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
@@ -1378,7 +1082,6 @@ impl IdentityWallet {
         };
         let required = required_purchase_credits(expected_price)?;
         if available < required {
-            // The local pre-flight, before anything is signed.
             return Err(PlatformWalletError::InsufficientIdentityCredits {
                 identity_id: *purchaser_identity_id,
                 required,
@@ -1386,8 +1089,6 @@ impl IdentityWallet {
             }
             .before_dispatch());
         }
-        // Signed through the generation-gated signer: a wallet removed while the host
-        // signed sends nothing, and the bookkeeping below runs on this generation.
         let gated = GatedSigner::new(signer, self);
         let confirmed = self
             .purchase_document_in_contract(
@@ -1404,7 +1105,6 @@ impl IdentityWallet {
         let now = now_ms();
         let seller_id = state.owner_id;
 
-        // Buyer side: label + row + balance.
         self.add_dpns_label_if_missing(
             purchaser_identity_id,
             &confirmed_state.label,
@@ -1419,11 +1119,6 @@ impl IdentityWallet {
         self.refresh_identity_after_trade(purchaser_identity_id, "purchase (buyer)")
             .await;
 
-        // Seller side, when the seller is also one of this wallet's
-        // identities: the sold name leaves the label list (the host's
-        // main-username selection falls back to the remaining labels off
-        // the mirrored identity row) and the seller's balance — which
-        // just received the sale price — is refreshed.
         if self.is_wallet_identity(&seller_id).await {
             self.remove_dpns_label(&seller_id, &confirmed_state.label)
                 .await;
@@ -1433,25 +1128,15 @@ impl IdentityWallet {
         Ok(confirmed_state)
     }
 
-    // -----------------------------------------------------------------
-    // History
-    // -----------------------------------------------------------------
-
     /// The trade timeline of `name`: registration, price changes,
     /// purchases (with price + counterparties), and transfers — read
     /// from the Document History system contract's `priceUpdate` /
     /// `purchase` / `transfer` documents (`byDocument` index), merged
     /// and ordered by block time ascending.
-    ///
-    /// Works for names that already left the wallet: when the live
-    /// domain document can't be resolved, the document id is taken from
-    /// the local marketplace rows.
     pub async fn dpns_name_history(
         &self,
         name: &str,
     ) -> Result<Vec<DpnsNameHistoryEvent>, PlatformWalletError> {
-        // Resolve the domain document id (live first, local rows for
-        // departed names) and the registration timestamp when known.
         let contract = self.dpns_contract().await?;
         let live = self
             .dpns_name_state_in_contract(Arc::clone(&contract), name)
@@ -1467,15 +1152,10 @@ impl IdentityWallet {
                     .find(|entry| entry.normalized_label == normalized);
                 match local {
                     Some(entry) => (entry.document_id, entry.created_at_ms),
-                    None => {
-                        // Reuse the contested-aware classification for the
-                        // typed error. If the name appeared between the two
-                        // reads (registration race), just use it.
-                        match self.fetch_dpns_domain_state_required(&contract, name).await {
-                            Ok(state) => (state.document_id, state.created_at_ms),
-                            Err(e) => return Err(e),
-                        }
-                    }
+                    None => match self.fetch_dpns_domain_state_required(&contract, name).await {
+                        Ok(state) => (state.document_id, state.created_at_ms),
+                        Err(e) => return Err(e),
+                    },
                 }
             }
         };
@@ -1515,9 +1195,6 @@ impl IdentityWallet {
         Ok(events)
     }
 
-    /// Fetch every history document of one type for a source document via
-    /// the `byDocument` (dataContractId, documentId, $createdAt) index,
-    /// draining its server pages in ascending creation order.
     async fn fetch_history_documents(
         &self,
         source_contract_id: &Identifier,
@@ -1564,10 +1241,6 @@ impl IdentityWallet {
         Ok(all_documents)
     }
 
-    // -----------------------------------------------------------------
-    // Sync
-    // -----------------------------------------------------------------
-
     /// One marketplace sync pass over every identity in this wallet:
     /// refreshes owned-name rows (price/sale state), adds newly observed
     /// names to the legacy label list, detects names that LEFT an
@@ -1582,7 +1255,6 @@ impl IdentityWallet {
         &self,
     ) -> Result<DpnsMarketplaceSyncSummary, PlatformWalletError> {
         let _operation = self.operations.dpns_operation_gate.lock().await;
-        // Snapshot identity ids, their label lists, and the current rows.
         let (identity_ids, labels_by_identity, previous_rows) = {
             let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
@@ -1642,9 +1314,6 @@ impl IdentityWallet {
                         continue;
                     }
                 };
-                // `records.identity` follows ownership on-chain, but filter on
-                // `$ownerId` anyway so a protocol edge (or pre-rewrite record)
-                // can't count someone else's document as ours.
                 let owned: Vec<&DpnsDomainState> = states
                     .iter()
                     .filter(|state| state.owner_id == identity_id)
@@ -1654,7 +1323,6 @@ impl IdentityWallet {
                     .seen_normalized_labels
                     .extend(owned.iter().map(|state| state.normalized_label.clone()));
 
-                // Owned rows: upsert, tracking price changes vs the previous row.
                 for state in &owned {
                     if let Some(prev) = previous_rows.get(&state.document_id) {
                         if prev.wallet_identity_id == identity_id && prev.price != state.price {
@@ -1673,7 +1341,6 @@ impl IdentityWallet {
                     summary.names_tracked += 1;
                 }
 
-                // Newly observed labels → legacy list additions.
                 for state in &owned {
                     let known = previous_labels.iter().any(|name| {
                         convert_to_homograph_safe_chars(&name.label) == state.normalized_label
@@ -1706,9 +1373,6 @@ impl IdentityWallet {
                 }
             }
 
-            // Resolve only a fixed number of departed names per pass. A
-            // transient domain fetch error keeps the item queued and its
-            // label/row intact, so the next pass retries without data loss.
             let mut departures_processed = 0;
             while departures_processed < SYNC_DEPARTURE_LIMIT {
                 let Some(previous_name) = progress.pending_departures.pop_front() else {
@@ -1722,14 +1386,6 @@ impl IdentityWallet {
                         progress.pending_departures.push_front(previous_name);
                         break;
                     }
-                    // Terminal for this pass, but NOT resolved: the label
-                    // stays (so a later scan re-detects the departure and
-                    // requeues it once the backend is repaired), no deltas
-                    // are applied, and the failure is surfaced on the
-                    // summary. Deliberately not requeued in
-                    // `pending_departures`: retrying a non-retryable
-                    // failure within this process cannot succeed, and the
-                    // retained label already guarantees re-detection.
                     DepartureResolution::Failed(error) => {
                         departures_processed += 1;
                         summary.departures_failed.push(FailedDpnsDeparture {
@@ -1774,8 +1430,6 @@ impl IdentityWallet {
             }
         }
 
-        // A current owned row wins when one document moves between two
-        // identities in this wallet during the same pass.
         rows_to_remove.retain(|document_id| !rows_to_write.contains_key(document_id));
         self.record_dpns_name_states(
             rows_to_write.into_values().collect(),
@@ -1788,9 +1442,6 @@ impl IdentityWallet {
             self.refresh_identity_after_trade(&seller, "marketplace sync (sold name)")
                 .await;
         }
-        // A pass that finished after this wallet was removed and re-created under its id
-        // applied nothing (every write above is fenced to this handle's generation), so it
-        // is reported as discarded, not as a refresh the host could record
         {
             let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm)?;
@@ -1799,64 +1450,6 @@ impl IdentityWallet {
         Ok(summary)
     }
 
-    /// Work out what happened to a name that left `identity_id`: fetch
-    /// the domain document by label to learn the new owner, then
-    /// classify the departure through the history contract.
-    ///
-    /// A confirmed missing document removes the stale local row. A
-    /// transport/query error requests a retry and leaves both the label
-    /// and local row untouched.
-    ///
-    /// A live document whose history never departs this identity removes
-    /// the identity's own RECOVERED row, which is the live document only
-    /// when the two ids match: DPNS domain documents are deletable, and
-    /// a label re-registered under a fresh document id leaves the live
-    /// document belonging to the replacement owner, so the removal must
-    /// target the recovered prior incarnation and leave the replacement
-    /// untouched.
-    ///
-    /// A classified Sold/Transferred departure writes the live
-    /// document's historical row; when the recovered prior incarnation
-    /// sits under a different id (the label cycled through this identity
-    /// after a delete + re-registration), that prior row is retired in
-    /// the same changeset — the label drop would otherwise orphan it.
-    ///
-    /// The removal delta needs the departed name's `document_id`, which
-    /// [`previous_document_id_for`] resolves from the in-memory snapshot
-    /// and — when that is empty, as it always is on the first pass after
-    /// a process start — from the persister, on backends that implement
-    /// the lookup (SQLite today; FFI hosts have no read slot yet and
-    /// still resolve nothing — see [`previous_document_id_for`]).
-    ///
-    /// A FAILED persistence read is treated like a failed network read,
-    /// not like "no row": a transient error requests a retry and leaves
-    /// the label, the pending departure and the durable row untouched.
-    /// The alternative — carrying on with no id — is the worst of the
-    /// available outcomes, because the very next step can be a confirmed
-    /// Platform absence, which removes the label with no removal delta
-    /// behind it; the label is what triggers departure detection, so
-    /// nothing ever revisits that row and the mirror keeps an
-    /// owned/listed row for a name the wallet no longer holds, forever.
-    /// Retrying costs one more pass; getting it wrong costs the row.
-    ///
-    /// A NON-transient persistence error (`Fatal` / `Constraint` /
-    /// `LockPoisoned`) cannot be retried into success, so it must not
-    /// park the departure queue — but it does not establish that no
-    /// durable row exists, either. The error is HELD until the pass
-    /// learns whether the id is actually needed: the retry arms resolve
-    /// without it, while every branch that consumes it — a
-    /// confirmed-absent domain document, a live one whose history never
-    /// departs this identity (where the recovered id decides WHICH row
-    /// is removed), or a classified Sold/Transferred departure (where it
-    /// decides whether a prior incarnation must be retired) —
-    /// turns the held error into a
-    /// terminal per-item failure ([`DepartureResolution::Failed`]) —
-    /// the label and the durable row are preserved and the failure is
-    /// surfaced on the sync summary, so the still-present label lets a
-    /// later pass re-detect the departure and finish the removal once
-    /// the backend is repaired, instead of the old degrade-to-`None`
-    /// path resolving the departure with no removal delta and orphaning
-    /// the persisted row for good.
     async fn resolve_departed_name(
         &self,
         identity_id: &Identifier,
@@ -1887,16 +1480,6 @@ impl IdentityWallet {
                         resolution: DepartureResolution::Retry,
                     };
                 }
-                // Non-retryable: HOLD the error instead of acting on it.
-                // Whether it matters depends on what Platform says next —
-                // every RESOLVED outcome consumes the recovered id (as
-                // the removal delta under a confirmed-absent or
-                // history-unrelated live document, or to decide whether a
-                // classified departure must retire a prior incarnation),
-                // but the retry arms (domain fetch, history
-                // classification) fire before the id is read, and failing
-                // them over a broken read slot would turn an ordinary
-                // network retry into a terminal failure.
                 Err(error) => Err(error),
             };
         let state = match self.dpns_name_state(label).await {
@@ -1904,17 +1487,6 @@ impl IdentityWallet {
             Ok(None) => {
                 let previous_document_id = match previous_document_id {
                     Ok(document_id) => document_id,
-                    // Platform confirms the document is gone, but the
-                    // persistence read failed non-retryably: whether a
-                    // durable row exists — and under which id — is
-                    // UNKNOWN. Resolving anyway would drop the label (the
-                    // only trigger for future departure detection) while
-                    // emitting no removal delta, orphaning any persisted
-                    // row for good and reporting a successful sync over
-                    // it. Fail this one departure instead: the label and
-                    // the durable row survive, so the departure is
-                    // re-detected on a later pass and completes once the
-                    // backend is repaired.
                     Err(error) => {
                         tracing::warn!(
                             identity = %identity_id,
@@ -1959,8 +1531,6 @@ impl IdentityWallet {
                     summary: DepartedDpnsName {
                         identity_id: *identity_id,
                         label: label.to_string(),
-                        // Informational only; a held non-transient
-                        // persistence error reads as "id unknown" here.
                         document_id: previous_document_id.ok().flatten(),
                         status: None,
                     },
@@ -1996,21 +1566,6 @@ impl IdentityWallet {
             }
         };
         let Some(sale_status) = status else {
-            // No history event departs THIS identity from the live
-            // document. Usually the live document IS the identity's own
-            // row with its ownership rewritten out from under it, and
-            // removing the live id retires the right row. But DPNS
-            // domain documents are deletable, and a label can be
-            // re-registered under a fresh document id: when the
-            // RECOVERED prior id differs from the live document's, the
-            // live document is that replacement — a document this
-            // identity never held — while the identity's own durable
-            // row still sits under the prior id. Removing the live id
-            // would drop the wrong row AND orphan the durable one for
-            // good, because the label this removal resolves is the only
-            // trigger that would ever revisit it. Resolve the prior
-            // incarnation instead: report and remove the recovered id,
-            // and leave the replacement untouched.
             let departed_document_id = match previous_document_id {
                 Ok(previous_id) => previous_id.unwrap_or(state.document_id),
                 // The held non-retryable persistence error turns out to
@@ -2058,18 +1613,6 @@ impl IdentityWallet {
                 resolution: DepartureResolution::Resolved,
             };
         };
-        // A classified departure normally concerns the identity's own
-        // durable row: the historical entry is keyed by the live
-        // document's id, so writing it replaces that row in place and no
-        // separate removal is needed. But the recovered PRIOR incarnation
-        // may sit under a DIFFERENT id — persisted document A was
-        // deleted, the label was re-registered as B, and B itself passed
-        // through this identity and departed, all before this pass. The
-        // entry then lands under B while the durable row stays under A,
-        // and the caller drops the label — the only trigger that would
-        // ever revisit A — so A would survive as `Owned` forever. Retire
-        // the recovered incarnation alongside the classified entry
-        // whenever its id differs from the live document's.
         let previous_document_id = match previous_document_id {
             Ok(document_id) => document_id,
             // The recovered id decides whether a prior incarnation must
@@ -2155,10 +1698,6 @@ impl IdentityWallet {
     }
 }
 
-// ---------------------------------------------------------------------------
-// History document decoding
-// ---------------------------------------------------------------------------
-
 /// Decode one Document History contract document into a timeline event.
 /// Errors on missing/mistyped required fields rather than fabricating
 /// values (`priceUpdate`/`purchase` must carry `price`, `transfer` must
@@ -2221,36 +1760,11 @@ fn history_event_from_document(
     })
 }
 
-/// The listing-side pre-flight of [`IdentityWallet::purchase_dpns_name`],
-/// as a pure decision over the freshly fetched domain state.
-///
-/// Three typed rejections, and the ORDER is part of the contract the
-/// method's API documentation promises:
-///
-/// 1. no `$price` at all → [`PlatformWalletError::DocumentNotForSale`];
-/// 2. a `$price` of exactly 0 →
-///    [`PlatformWalletError::InvalidParameter`]. Not a listing this
-///    wallet will act on — see [`IdentityWallet::set_dpns_name_price`],
-///    which refuses to create one. Checked BEFORE the `expected_price`
-///    comparison so the caller is told the listing itself is not
-///    purchasable, rather than being told the price moved (which would
-///    invite a retry at 0 that can never succeed);
-/// 3. anything else that differs from `expected_price` →
-///    [`PlatformWalletError::DocumentPriceChanged`].
-///
-/// Only `== 0` is special-cased; every `> 0` listing takes the unchanged
-/// price-match path. Extracted from the `async` method so the ordering
-/// can be pinned directly, without a live Platform to serve the domain
-/// fetch that precedes it.
 fn preflight_purchase_price(
     state: &DpnsDomainState,
     name: &str,
     expected_price: Credits,
 ) -> Result<(), PlatformWalletError> {
-    // Both refusals are the wallet's own reading of the fetched listing,
-    // before anything is signed, so they are `NotSent`
-    // ([`PlatformWalletError::before_dispatch`]); the same variants from
-    // Platform after a submission are not.
     let listed_price = state.price.ok_or_else(|| {
         PlatformWalletError::DocumentNotForSale {
             document_id: state.document_id,

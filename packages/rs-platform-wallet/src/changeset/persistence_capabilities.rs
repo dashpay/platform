@@ -1,9 +1,4 @@
 //! Versioned, feature-specific persistence capability contract.
-//!
-//! Persistence implementations attest only the features they can actually
-//! round-trip. Callers compose the bits required by an operation and fail
-//! closed when any bit is absent; a generic "durable" boolean cannot express
-//! that an otherwise transactional backend is missing one feature callback.
 
 /// Version of the bit assignments in [`PersistenceCapabilities`].
 ///
@@ -29,8 +24,7 @@ impl PersistenceCapabilities {
     /// Invitation records can be persisted.
     pub const INVITATIONS: Self = Self(1 << 1);
     /// Asset-lock funding indices and their owning account/address-pool state
-    /// can be persisted. Restart hydration is the separate `WALLET_RESTORE`
-    /// contract and operation composites require it where needed.
+    /// can be persisted.
     pub const ASSET_LOCK_FUNDING_INDICES: Self = Self(1 << 2);
     /// Source-compatible alias for the original capability name.
     pub const ACCOUNT_ADDRESS_POOLS: Self = Self::ASSET_LOCK_FUNDING_INDICES;
@@ -55,7 +49,6 @@ impl PersistenceCapabilities {
     /// across restarts
     /// ([`persist_tracked_masternodes`](super::PlatformWalletPersistence::persist_tracked_masternodes)
     /// / [`load_tracked_masternodes`](super::PlatformWalletPersistence::load_tracked_masternodes)).
-    /// Without this bit, tracking is session-scoped.
     pub const TRACKED_MASTERNODES: Self = Self(1 << 10);
     /// A stored `CoreChangeSet` whose `sweeps` are non-empty is durably
     /// applied batch by batch and in order: each swept transaction and its
@@ -125,9 +118,7 @@ impl PersistenceCapabilities {
     /// are stored, and loading restores them onto each `ManagedIdentity`
     /// (`ManagedIdentity::apply_private_contact_requests_position`,
     /// `ManagedIdentity::apply_private_shielded_address`), so a relaunch
-    /// reads the store from where it stopped. Without this bit nothing of
-    /// it is written, a restored value is dropped, and each launch reads the
-    /// store from its start.
+    /// reads the store from where it stopped.
     ///
     /// Honoured only together with [`Self::ATOMIC_CHANGESETS`]
     /// ([`Self::PRIVATE_CONTACT_SCAN_STATE_RESTART`]): the scan state is written
@@ -166,15 +157,6 @@ impl PersistenceCapabilities {
     /// balance when the entry carries one, its used marker once set), and a
     /// restart hands every stored address back in
     /// `PlatformAddressSyncStartState::p2pqkh`.
-    ///
-    /// Required, not only reported. Such an address derives from the wallet's
-    /// seed alone, which a stored wallet does not hold, so an address that
-    /// is not stored is one a restarted wallet no longer watches, and what
-    /// is paid to it stays out of sight until the seed is handed in again.
-    /// A wallet therefore holds these addresses only on a backend that
-    /// declares this bit: without it none is derived at registration, none
-    /// can be derived later, and so none is offered to receive at or
-    /// accepted as the wallet's own recipient of a funding.
     pub const PLATFORM_P2PQKH_ADDRESSES: Self = Self(1 << 17);
 
     /// Index of the highest bit declared above. It lives here, beside the
@@ -320,13 +302,6 @@ impl PersistenceCapabilities {
     }
 }
 
-/// Ties `HIGHEST_DECLARED_BIT` to the bit that actually is the highest.
-///
-/// Bumping one without the other stops the build here instead of silently
-/// shrinking what `every_declared_bit_has_a_stable_name` walks — the test
-/// would then pass while a real bit sat outside its range, which is the
-/// failure the test exists to catch. Written as a module-level `const _` so
-/// it is evaluated in every build, test or not.
 const _: () = assert!(
     PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES.bits()
         == 1u64 << PersistenceCapabilities::HIGHEST_DECLARED_BIT,
@@ -409,11 +384,6 @@ mod tests {
 
     #[test]
     fn every_declared_bit_has_a_stable_name() {
-        // Derived from the declared set, not hardcoded: a hardcoded bound
-        // stops at today's highest bit, so the NEXT bit added without a
-        // `KNOWN` entry would gate behaviour while staying invisible to
-        // every `names()`-based diagnostic — exactly what this test exists
-        // to prevent. Walking the whole width cannot go stale.
         for shift in 0..=PersistenceCapabilities::HIGHEST_DECLARED_BIT {
             let bit = PersistenceCapabilities::from_bits_retain(1u64 << shift);
             assert_eq!(
@@ -422,9 +392,6 @@ mod tests {
                 "bit 1 << {shift} is declarable but has no name in KNOWN"
             );
         }
-        // Keeps the bound honest: a bit added above without bumping
-        // `HIGHEST_DECLARED_BIT` would otherwise sit outside the loop and
-        // stay invisible, which is the very failure the loop guards.
         let above = PersistenceCapabilities::from_bits_retain(
             1u64 << (PersistenceCapabilities::HIGHEST_DECLARED_BIT + 1),
         );

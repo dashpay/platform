@@ -5,7 +5,6 @@ use std::sync::{Arc, Mutex};
 
 #[test]
 fn should_keep_the_higher_of_the_caller_minimum_and_the_pool_floor() {
-    // A 5,000,000-credit pool fee is 5,000 duffs, so the pool floor is 5,001.
     assert_eq!(super::drain_lock_floor(None, 5_000_000), 5_001);
     assert_eq!(super::drain_lock_floor(Some(1), 5_000_000), 5_001);
     assert_eq!(super::drain_lock_floor(Some(5_001), 5_000_000), 5_001);
@@ -41,8 +40,6 @@ fn should_keep_the_requested_batch_and_move_an_instant_proof_that_cannot_carry_i
     };
     use dpp::version::PlatformVersion;
 
-    // Protocol version 15, where the 20,480 bytes of a transition bind: six actions
-    // are a full batch and a large InstantSend proof takes room from them.
     let version = PlatformVersion::get(15).unwrap();
     let full_batch = 5;
     let instant = |inputs: u32| {
@@ -73,23 +70,14 @@ fn should_keep_the_requested_batch_and_move_an_instant_proof_that_cannot_carry_i
     assert!(!cannot(2, &instant(7)));
     assert!(cannot(0, &instant(100)));
     assert!(cannot(full_batch, &instant(100)));
-    // The fee is priced from the requested batch alone, whichever proof carries it.
     assert_eq!(shield_from_asset_lock_num_actions(full_batch), 6);
 
-    // From protocol version 16 a transition is up to 65,535 bytes: the InstantSend proof
-    // with the most inputs a lock may have carries the full batch of 16 actions.
     assert!(!instant_proof_cannot_carry_batch(
         15,
         &instant(100),
         PlatformVersion::latest()
     ));
 }
-
-// The preflight is a pure length/cardinality check; the
-// recipient type is irrelevant for what we're testing. Using
-// `u8` as the placeholder type avoids needing to construct a
-// curve-valid `OrchardAddress` (which requires the Orchard
-// crate's spend-key plumbing) inside this crate.
 
 #[test]
 fn drain_completion_requires_a_fully_consumed_lock_in_the_proof_result() {
@@ -155,7 +143,6 @@ fn resume_recipient_pays_the_recorded_one_and_refuses_another() {
             recorded: r,
             requested: q,
         }) if o == out_point && r == recorded.to_raw_bytes() && q == other.to_raw_bytes());
-    // Bytes that are not an address match nothing: refused, not paid.
     std::assert_matches!(
         resume_recipient(
             out_point,
@@ -235,11 +222,6 @@ fn validate_rejects_multi_recipient_for_now() {
 
 #[test]
 fn validate_rejects_explicit_some_for_now() {
-    // Until DPP grows multi-output Orchard bundles for Type 18,
-    // we ignore explicit amounts (the single recipient receives
-    // lock_value - min_fee). Reject explicit `Some(_)` so the
-    // caller's expectation matches the wallet's behaviour
-    // instead of silently dropping the value.
     let v: Vec<(u8, Option<Credits>)> = vec![(0, Some(500_000))];
     let err = validate_shielded_recipients(&v)
         .expect_err("explicit Some must reject until multi-output is wired");
@@ -264,7 +246,6 @@ struct RecordingPersistence {
     store_commits_inline: AtomicBool,
     omit_reconciliation_capabilities: AtomicBool,
     use_full_wallet_restore: AtomicBool,
-    /// Attest the full wallet-drain contract instead of bare reconciliation.
     wallet_drain: AtomicBool,
 }
 
@@ -401,9 +382,6 @@ fn already_consumed_error(out_point: OutPoint) -> dash_sdk::Error {
 
 const DRAIN_OPERATION_ID: [u8; 16] = [0x33; 16];
 
-/// The consumption-report context with its lock tagged as a wallet drain
-/// and a registered Pending operation context, as after a dispatched
-/// drain whose Type18 outcome is still unknown.
 async fn drain_report_context() -> (
     ConsumptionReportContext,
     Arc<AssetLockOperationContext>,
@@ -411,7 +389,6 @@ async fn drain_report_context() -> (
 ) {
     let ctx = consumption_report_context().await;
     ctx.persistence.wallet_drain.store(true, Ordering::SeqCst);
-    // Drains admit inline-committing backends only.
     ctx.persistence
         .store_commits_inline
         .store(true, Ordering::SeqCst);
@@ -444,7 +421,6 @@ async fn live_lock(ctx: &ConsumptionReportContext) -> TrackedAssetLock {
         .clone()
 }
 
-/// Every asset-lock status written for the context's outpoint, in order.
 fn persisted_statuses(ctx: &ConsumptionReportContext) -> Vec<AssetLockStatus> {
     ctx.persistence
         .stored
@@ -475,7 +451,6 @@ async fn settle_completes_drain_on_exact_outpoint_already_consumed_report() {
     let lock = live_lock(&ctx).await;
     assert_eq!(lock.status, AssetLockStatus::DrainCompleted);
     assert!(lock.proof.is_none());
-    // Completion is the only write: no consumption-unknown detour.
     assert_eq!(
         persisted_statuses(&ctx),
         vec![AssetLockStatus::DrainCompleted]
@@ -551,7 +526,6 @@ async fn settle_passes_a_landed_result_through_for_a_drain() {
         .await
         .unwrap();
     assert_eq!(landed, Some(42));
-    // Completion is the caller's step 5, not the settle's.
     assert_eq!(live_lock(&ctx).await.status, AssetLockStatus::ChainLocked);
     assert!(persisted_statuses(&ctx).is_empty());
     assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
@@ -584,8 +558,6 @@ async fn settle_keeps_drain_pending_when_completion_persistence_fails() {
     assert!(persisted_statuses(&ctx).is_empty());
     assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
 
-    // A buffered backend is refused outright, before any write: its
-    // retained changeset could otherwise commit through a later flush.
     ctx.persistence
         .store_commits_inline
         .store(false, Ordering::SeqCst);
@@ -764,8 +736,6 @@ async fn should_name_no_lock_when_a_re_proof_after_an_attempt_fails() {
 async fn should_release_a_speculative_read_queued_behind_resolution() {
     let lock = RwLock::new(());
     let held = lock.write().await;
-    // Speculation queues a read behind the held write; resolution then
-    // releases the write, granting that read before it is polled again.
     let speculate = async {
         let _read = lock.read().await;
         Some(())
@@ -789,7 +759,6 @@ async fn should_return_a_started_speculation_without_waiting_for_it() {
         let _ = started_tx.send(());
         Some(proving)
     };
-    // Resolution only completes once the proof has started.
     let resolve = async move { started_rx.await.is_ok() };
 
     let (resolved, speculative) = resolve_while_speculating(resolve, speculate).await;
@@ -803,8 +772,6 @@ async fn should_return_a_started_speculation_without_waiting_for_it() {
 
 #[tokio::test]
 async fn should_keep_resolving_after_speculation_gives_up() {
-    // Speculation finishes first, so the select runs again afterwards:
-    // polling the completed speculation there would panic.
     let speculate = async { None::<()> };
     let resolve = async { 1 };
 

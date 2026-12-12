@@ -2,7 +2,6 @@ use super::*;
 use crate::test_support::fixtures;
 use crate::{PaymentAddressUpdate, ProfileUpdate};
 
-/// A wallet whose SDK fetches `dashpay` as the network's DashPay contract.
 async fn wallet_on_network_with(dashpay: DataContract) -> crate::PlatformWallet {
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
@@ -54,7 +53,6 @@ async fn should_report_no_payment_address_before_the_network_contract_has_them()
 async fn should_report_each_payment_address_the_network_contract_has() {
     use dpp::system_data_contracts::load_system_data_contract;
     use dpp::version::PlatformVersion;
-    // Protocol version 14's DashPay contract (v2) is the first with the three fields.
     let contract = load_system_data_contract(
         SystemDataContract::Dashpay,
         PlatformVersion::get(14).unwrap(),
@@ -73,7 +71,6 @@ async fn should_report_each_payment_address_the_network_contract_has() {
         ProfilePaymentAddressSupport {
             core: true,
             platform: true,
-            // The shielded address also needs a build that can publish it.
             shielded: cfg!(feature = "shielded"),
         }
     );
@@ -218,10 +215,6 @@ async fn should_sync_address_only_profile_and_retain_it_in_snapshots() {
     );
 }
 
-/// A wallet holding the identity `Identifier::default()` with signing
-/// keys, on a network at `platform_version`: its DashPay contract is that
-/// version's, and the identity's stored profile there has `stored` as its
-/// properties.
 async fn wallet_with_a_stored_profile_on_a_network_at(
     platform_version: &'static dpp::version::PlatformVersion,
     stored: std::collections::BTreeMap<String, Value>,
@@ -285,7 +278,6 @@ async fn wallet_with_a_stored_profile_on_a_network_at(
     .await
 }
 
-/// The stored profile of an owner who published a P2SH Platform address.
 fn profile_with_an_older_platform_address() -> std::collections::BTreeMap<String, Value> {
     [
         ("displayName".to_string(), Value::Text("Alice".into())),
@@ -297,9 +289,6 @@ fn profile_with_an_older_platform_address() -> std::collections::BTreeMap<String
     .into()
 }
 
-/// Whether the write went as far as its one broadcast, which the mock
-/// refuses: it was built, passed every check made before signing, and was
-/// signed.
 fn reached_the_broadcast(error: &PlatformWalletError) -> bool {
     format!("{error:?}").contains("BroadcastStateTransitionRequest")
 }
@@ -319,7 +308,6 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
     for (changed_to, kept) in [
         (PlatformAddress::P2sh([2; 20]), false),
         (PlatformAddress::P2pkh([1; 20]), false),
-        // The address the profile holds
         (PlatformAddress::P2sh([1; 20]), true),
         (PlatformAddress::P2pqkh([3; 32]), true),
         (PlatformAddress::P2pqsh([3; 32]), true),
@@ -350,7 +338,6 @@ async fn should_refuse_a_new_older_platform_address_before_signing_on_a_dashpay_
         }
     }
 
-    // A new profile has no address to keep.
     for (address, taken) in [
         (PlatformAddress::P2pkh([1; 20]), false),
         (PlatformAddress::P2pqkh([3; 32]), true),

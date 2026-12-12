@@ -1,11 +1,6 @@
 //! Shared persisters for tests: one that records what it is handed and
 //! commits it as a buffered backend does, and one that holds another
 //! persister's writes at a gate.
-//!
-//! Both pass the persistence conformance kit
-//! ([`persistence_conformance`](super::persistence_conformance)), so a test
-//! built on them sees the store, flush and failure behaviour the contract
-//! asks of a real backend, not a behaviour of its own.
 
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -60,10 +55,6 @@ type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
 /// buffer in order, a write that fails transiently keeps the buffer and one
 /// that fails for good drops it and counts the drop. Told to take a store
 /// again after a transient failure, it keeps nothing of that store instead.
-///
-/// It attests no capability unless told to, and its `load` hands back an
-/// empty start state unless given one: it records changesets, it does not
-/// rebuild a wallet from them.
 pub struct RecordingPersister {
     store: Arc<RecordingStore>,
     commits_inline: bool,
@@ -208,9 +199,6 @@ impl RecordingPersister {
         Ok(())
     }
 
-    /// Commit the wallet's buffer. `reissued` says the caller will issue the
-    /// changeset again after a transient failure, so nothing of it is kept:
-    /// true only for the `store` of a persister told to take a store again.
     fn commit(
         &self,
         buffer: &mut Buffer,
@@ -219,8 +207,6 @@ impl RecordingPersister {
     ) -> Result<(), PersistenceError> {
         match locked(&self.next_write_failure).take() {
             Some(PersistenceErrorKind::Transient) if reissued => {
-                // Only the changeset this store staged: an earlier one-step
-                // commit that failed transiently left its own for a flush.
                 if let Some(changesets) = buffer.get_mut(&wallet_id) {
                     changesets.pop();
                     if changesets.is_empty() {
@@ -278,8 +264,6 @@ impl PlatformWalletPersistence for RecordingPersister {
         wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        // One hold of the buffer from the staging to the commit: no flush
-        // drains the changeset in between.
         let mut buffer = locked(&self.buffer);
         self.stage(&mut buffer, wallet_id, changeset)?;
         if self.commits_inline {
@@ -393,8 +377,7 @@ impl Gate {
 }
 
 /// Another persister behind a [`Gate`]: its writes wait while the gate is
-/// closed, and everything else goes straight to it. For tests of what runs
-/// beside a write that has not returned.
+/// closed, and everything else goes straight to it.
 pub struct GatedPersister<P> {
     inner: P,
     gate: Gate,

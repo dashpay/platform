@@ -68,10 +68,6 @@ pub fn rebuild_provider_key_account(
 
 /// A wallet with both a BLS `ProviderOperatorKeys` account and an EdDSA
 /// `ProviderPlatformKeys` account, for exercising [`rebuild_provider_key_account`].
-///
-/// Shared across crates (not just this module's own tests) so
-/// `platform-wallet-storage`'s equivalent rebuild tests don't carry a second,
-/// drifting copy — see `test-utils` in this crate's `Cargo.toml`.
 #[cfg(any(test, feature = "test-utils"))]
 pub fn provider_key_test_wallet() -> key_wallet::wallet::Wallet {
     key_wallet::wallet::Wallet::from_seed_bytes(

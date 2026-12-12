@@ -39,11 +39,8 @@ fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
 }
 use super::*;
 
-/// Create a test ShieldedNote with the given value.
 fn test_note(value: u64, position: u64) -> ShieldedNote {
     ShieldedNote {
-        // We use a dummy note field -- in tests the orchard::Note is not needed
-        // for note selection, only value and is_spent matter.
         note_data: Vec::new(),
         position,
         cmx: [0u8; 32],
@@ -61,7 +58,6 @@ fn test_equal_value_notes_select_the_same_in_any_insertion_order() {
     let b = test_note(1_000_000_000_000, 2);
     let forward = vec![a.clone(), b.clone()];
     let reverse = vec![b, a];
-    // One note covers the amount, so which of the two enters the plan is the tie-break.
     let plan = |notes: &[ShieldedNote]| {
         plan_spend(
             notes,
@@ -81,16 +77,12 @@ fn test_equal_value_notes_select_the_same_in_any_insertion_order() {
 fn test_select_exact_amount() {
     let notes = vec![test_note(100, 0), test_note(200, 1), test_note(300, 2)];
     let result = select_notes(&notes, 300, 0).unwrap();
-    // Largest-first: should pick 300 alone
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].value, 300);
 }
 
 #[test]
 fn test_select_for_denomination_rejects_non_member_before_proof() {
-    // A non-member denomination must fail fast (before any note selection / Orchard prove),
-    // even when the wallet holds more than enough value — consensus would reject it anyway at
-    // validate_structure, so burning the prove path on it is pure waste.
     let platform_version = PlatformVersion::latest();
     let notes = vec![test_note(u64::MAX / 2, 0)];
     let err = select_notes_for_denomination(&notes, 12_345, 2, 1, platform_version)
@@ -101,7 +93,6 @@ fn test_select_for_denomination_rejects_non_member_before_proof() {
 
 #[test]
 fn test_select_for_denomination_accepts_member() {
-    // A member denomination with enough value selects successfully.
     let platform_version = PlatformVersion::latest();
     let denomination = 10_000_000_000u64; // 0.1 DASH — a member of both the v12 and v13 sets.
     let notes = vec![test_note(denomination + 1, 0)];
@@ -183,7 +174,6 @@ fn should_bound_a_token_purchase_to_the_notes_that_fit_the_size_limit() {
         assert!(token_purchase_wire_size(3).unwrap() <= max);
         assert!(token_purchase_wire_size(4).unwrap() > max);
     }
-    // The proof share the bound rests on: a two-action and a four-action proof alone.
     assert_eq!(
         Proof::expected_proof_size(2) + Proof::expected_proof_size(4),
         19_072
@@ -227,7 +217,6 @@ fn should_price_a_multi_note_token_purchase_by_its_selected_note_count() {
 fn test_select_needs_multiple() {
     let notes = vec![test_note(100, 0), test_note(200, 1), test_note(150, 2)];
     let result = select_notes(&notes, 300, 0).unwrap();
-    // Largest-first: 200 + 150 = 350 >= 300
     assert_eq!(result.len(), 2);
     let total: u64 = result.iter().map(|n| n.value).sum();
     assert!(total >= 300);
@@ -237,7 +226,6 @@ fn test_select_needs_multiple() {
 fn test_select_with_fee() {
     let notes = vec![test_note(500, 0), test_note(300, 1)];
     let result = select_notes(&notes, 400, 50).unwrap();
-    // Need 450 total. 500 >= 450, so just one note.
     assert_eq!(result.len(), 1);
     assert_eq!(result[0].value, 500);
 }
@@ -282,7 +270,6 @@ fn test_select_notes_with_fee_floors_to_min_actions() {
     let min_fee_2 = compute_minimum_shielded_fee(2, platform_version)
         .expect("fee computation should not overflow");
     let amount = 1_000_000u64;
-    // A single note covering amount + the 2-action fee.
     let notes = vec![test_note(amount + min_fee_2 + 5, 0)];
 
     let (selected, total, exact_fee) =
@@ -290,8 +277,6 @@ fn test_select_notes_with_fee_floors_to_min_actions() {
 
     assert_eq!(selected.len(), 1);
     assert_eq!(total, amount + min_fee_2 + 5);
-    // One selected note → num_actions = max(1, min_actions=2) = 2, so the fee is the
-    // 2-action minimum even though only one note is spent (the Orchard bundle pads to 2).
     assert_eq!(exact_fee, min_fee_2);
 }
 
@@ -299,8 +284,6 @@ fn test_select_notes_with_fee_floors_to_min_actions() {
 fn test_select_notes_with_fee_uses_actual_action_count() {
     let platform_version = PlatformVersion::latest();
     let amount = 1_000_000u64;
-    // Many equal mid-size notes so several are needed; the convergence loop must settle on
-    // a fee that matches the actual selected-note (action) count, not the min_actions floor.
     let note_val = 60_000_000u64;
     let notes: Vec<ShieldedNote> = (0..20).map(|i| test_note(note_val, i)).collect();
 
@@ -316,9 +299,6 @@ fn test_select_notes_with_fee_uses_actual_action_count() {
 
 #[test]
 fn test_select_notes_with_fee_withdrawal_reserves_document_cost() {
-    // A ShieldedWithdrawal must reserve against `compute_shielded_withdrawal_fee` (base +
-    // flat document cost), which is strictly larger than `compute_minimum_shielded_fee`.
-    // Reserving with `ShieldedFeeKind::Withdrawal` must therefore return the higher fee.
     let platform_version = PlatformVersion::latest();
     let base_fee_2 = compute_minimum_shielded_fee(2, platform_version)
         .expect("fee computation should not overflow");
@@ -327,7 +307,6 @@ fn test_select_notes_with_fee_withdrawal_reserves_document_cost() {
     assert!(withdrawal_fee_2 > base_fee_2);
 
     let amount = 1_000_000u64;
-    // A single note that covers amount + the 2-action WITHDRAWAL fee exactly.
     let notes = vec![test_note(amount + withdrawal_fee_2, 0)];
 
     let (selected, total, exact_fee) = select_notes_with_fee(
@@ -346,10 +325,6 @@ fn test_select_notes_with_fee_withdrawal_reserves_document_cost() {
 
 #[test]
 fn test_select_notes_with_fee_unshield_reserves_address_write_cost() {
-    // An Unshield must reserve against `compute_shielded_unshield_fee` (base + flat
-    // `AddBalanceToAddress` output-write cost), which is strictly larger than
-    // `compute_minimum_shielded_fee`. Reserving with `ShieldedFeeKind::Unshield` must therefore
-    // return the higher fee.
     let platform_version = PlatformVersion::latest();
     let base_fee_2 = compute_minimum_shielded_fee(2, platform_version)
         .expect("fee computation should not overflow");
@@ -358,7 +333,6 @@ fn test_select_notes_with_fee_unshield_reserves_address_write_cost() {
     assert!(unshield_fee_2 > base_fee_2);
 
     let amount = 1_000_000u64;
-    // A single note that covers amount + the 2-action UNSHIELD fee exactly.
     let notes = vec![test_note(amount + unshield_fee_2, 0)];
 
     let (selected, total, exact_fee) = select_notes_with_fee(
@@ -377,10 +351,6 @@ fn test_select_notes_with_fee_unshield_reserves_address_write_cost() {
 
 #[test]
 fn test_select_notes_for_denomination_targets_denomination_only() {
-    // IdentityCreateFromShieldedPool uses the exact-equality model: the whole denomination
-    // leaves the pool and the fee is metered FROM it, so selection targets the denomination
-    // itself (NOT denomination + fee). A single note worth exactly the denomination must
-    // therefore satisfy the selection.
     let platform_version = PlatformVersion::latest();
     let denomination = 10_000_000_000u64; // 0.1 DASH in credits (a member of the set)
     let notes = vec![test_note(denomination, 0)];
@@ -400,8 +370,6 @@ fn test_select_notes_for_denomination_targets_denomination_only() {
 
 #[test]
 fn test_select_notes_for_denomination_fee_scales_with_keys() {
-    // The identity-create fee scales with the number of keys, so a larger key set yields a
-    // larger predicted fee for the same denomination + action count.
     let platform_version = PlatformVersion::latest();
     let denomination = 100_000_000_000u64; // 1 DASH in credits
     let notes = vec![test_note(denomination, 0)];
@@ -419,12 +387,9 @@ fn test_select_notes_for_denomination_fee_scales_with_keys() {
 
 #[test]
 fn test_select_notes_for_denomination_rejects_denomination_below_fee() {
-    // If the denomination doesn't exceed the predicted fee, the new identity would be created
-    // with a non-positive balance — the selection must reject up-front.
     let platform_version = PlatformVersion::latest();
     let predicted_fee = compute_shielded_identity_create_fee(2, 1, platform_version)
         .expect("fee computation should not overflow");
-    // A denomination equal to the fee (the boundary) must be rejected (`denomination <= fee`).
     let denomination = predicted_fee;
     let notes = vec![test_note(denomination, 0)];
 
@@ -434,8 +399,6 @@ fn test_select_notes_for_denomination_rejects_denomination_below_fee() {
 
 #[test]
 fn test_select_notes_for_denomination_insufficient_balance() {
-    // Not enough unspent value to cover the denomination → insufficient-balance error
-    // (the denomination is the selection target).
     let platform_version = PlatformVersion::latest();
     let denomination = 10_000_000_000u64;
     let notes = vec![test_note(denomination - 1, 0)];
@@ -447,7 +410,6 @@ fn test_select_notes_for_denomination_insufficient_balance() {
     );
 }
 
-/// A note worth 1 DASH, so the fee never decides how many notes an amount needs.
 const NOTE: u64 = 100_000_000_000;
 
 #[test]
@@ -471,7 +433,6 @@ fn should_plan_a_five_note_spend_at_the_five_action_fee() {
     assert_eq!(plan.amount, amount);
     assert_eq!(plan.total_input, 5 * NOTE);
     assert_eq!(plan.total_debited(), amount + five_action_fee);
-    // The plan is the spend's own selection.
     let (selected, total, fee) = select_notes_with_fee(
         &notes,
         amount,
@@ -592,7 +553,6 @@ fn should_hold_a_plan_only_for_its_own_selection() {
     let notes: Vec<ShieldedNote> = (0..3).map(|i| test_note(NOTE, i)).collect();
     let amount = ShieldedSpendAmount::Exact(2 * NOTE);
     let plan = plan_spend(&notes, kind, amount, platform_version).unwrap();
-    // The plan is checked against the borrowed selection, before any note is cloned.
     fn selected<'a>(
         notes: &'a [ShieldedNote],
         kind: ShieldedSpendKind,
@@ -604,7 +564,6 @@ fn should_hold_a_plan_only_for_its_own_selection() {
     let (same, _, fee) = selected(&notes, kind, platform_version);
     ensure_plan_holds(&plan.digest, kind, 2 * NOTE, fee, &same, platform_version).unwrap();
 
-    // A larger note arrives: one note now covers it, at a different fee.
     let mut grown = notes.clone();
     grown.push(test_note(10 * NOTE, 7));
     let (moved, _, fee) = selected(&grown, kind, platform_version);
@@ -623,7 +582,6 @@ fn should_hold_a_plan_only_for_its_own_selection() {
             .digest,
         plan.digest
     );
-    // The same notes for another kind or amount are another plan.
     let err = ensure_plan_holds(
         &plan.digest,
         kind,
@@ -656,7 +614,6 @@ fn should_sweep_the_large_note_when_dust_costs_more_than_it_adds() {
     )
     .unwrap();
 
-    // A second note is free: one note is already charged for two actions.
     assert_eq!(plan.note_count(), 2);
     assert!(plan.nullifiers.contains(&[0; 32]));
     assert_eq!(plan.fee, two_action_fee);
@@ -689,7 +646,6 @@ fn should_sweep_fewer_notes_than_all_when_one_costs_more_than_it_adds() {
     assert_eq!(plan.fee, fee(3));
     assert_eq!(plan.amount, 3 * NOTE - fee(3));
     assert_eq!(plan.total_debited(), plan.total_input);
-    // The spend run with the plan's amount selects exactly the planned notes.
     let (selected, total, selected_fee) = select_notes_with_fee(
         &notes,
         plan.amount,
@@ -798,7 +754,6 @@ fn should_refuse_an_action_floor_past_the_transition_size_limit() {
         "got {:?}",
         selected.map(|(notes, ..)| notes.len())
     );
-    // At the limit the same note is still quoted.
     assert!(
         select_notes_with_fee(&notes, NOTE, max, ShieldedFeeKind::Base, platform_version).is_ok()
     );

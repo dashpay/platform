@@ -111,7 +111,6 @@ async fn should_still_load_an_identity_registered_with_a_secp256k1_master_key() 
 async fn should_report_an_empty_index_only_when_every_lookup_found_no_identity() {
     let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(&mut sdk, &SEED, NETWORK, 0, &[]).await;
-    // Index 1: the mock has an answer for the secp256k1 lookup alone.
     expect_one_index_lookup(&mut sdk, &SEED, NETWORK, 1, KeyType::ECDSA_SECP256K1, None).await;
     let (wallet, _) = restored_wallet(sdk).await;
 
@@ -137,8 +136,6 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
     let post_quantum = post_quantum_identity(0, 0x65);
     let bip32 = bip32_identity(0, 0x01);
 
-    // The wallet holds the secp256k1 identity at the index, and both are found there:
-    // it keeps the one it holds.
     let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
@@ -176,7 +173,6 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
         );
     }
 
-    // A wallet that holds neither takes the post-quantum one.
     let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
@@ -273,8 +269,6 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
     let network = NETWORK;
     let master = ExtendedPrivKey::new_master(network, &SEED).unwrap();
     let identity_id = Identifier::from([0x5A; 32]);
-    // Registered at index 0 the way registration does it: MASTER, HIGH
-    // and CRITICAL auth keys at key ids 0..=2, all from the seed.
     let levels = [
         SecurityLevel::MASTER,
         SecurityLevel::HIGH,
@@ -300,8 +294,6 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
             (key_id, key)
         })
         .collect();
-    // Key 3: the ML_DSA_65 key the wallet derives at (0, 3). Key 4: a valid
-    // SLH_DSA_SHA2_128S key of the wallet, but the one of slot (0, 9).
     for (key_id, key_type, slot) in [
         (3, KeyType::ML_DSA_65, 3),
         (4, KeyType::SLH_DSA_SHA2_128S, 9),

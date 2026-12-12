@@ -1,12 +1,4 @@
 //! Asset lock tracking.
-//!
-//! Tracks asset lock transactions from build through finality (IS/CL).
-//! Once consumed by a successful identity operation, the lock remains as a
-//! terminal tombstone so exact-outpoint retries stay distinguishable from
-//! foreign or never-tracked locks, including after a wallet restart.
-//!
-//! Private keys are NOT stored here — they are re-derived from
-//! `funding_type` + `identity_index` via the key-wallet's `Wallet`.
 
 use dashcore::{OutPoint, Transaction};
 use dpp::prelude::AssetLockProof;
@@ -52,9 +44,6 @@ pub enum AssetLockStatus {
     InstantSendLocked,
     ChainLocked,
     /// Successfully consumed by an identity registration / top-up.
-    /// Terminal state. The entry persists for historical lookup
-    /// (amount, identity index, funding tx) but is excluded from any
-    /// "still actionable" predicate.
     Consumed,
     /// Core finality is authenticated, but Platform-side consumption is
     /// unknown. Most entries reach this state after reconstruction from a
@@ -123,10 +112,7 @@ impl AssetLockStatus {
     }
 
     /// Whether a resume can still take the lock on: it has no evidence of a
-    /// Platform spend. Not consumed, and not consumption-unknown
-    /// ([`Self::RecoveredFromChain`], where Platform may already have
-    /// consumed it). An allow-list, so a new status is not resumable until
-    /// it is listed here.
+    /// Platform spend.
     pub fn is_resumable(&self) -> bool {
         matches!(
             self,
@@ -145,11 +131,7 @@ pub struct TrackedAssetLock {
     pub out_point: OutPoint,
     pub transaction: Transaction,
     /// Index the funding sources were resolved at — the standard
-    /// (BIP44/BIP32) family index handed to the build. NOT a record of
-    /// which accounts ended up supplying inputs: funding is pooled, so a
-    /// lock can be funded wholly out of a DashPay contact account, which
-    /// carries an index of its own. Consumers that need the funding
-    /// transaction search every family (see `funding_tx_record`).
+    /// (BIP44/BIP32) family index handed to the build.
     pub account_index: u32,
     pub funding_type: AssetLockFundingType,
     pub identity_index: u32,

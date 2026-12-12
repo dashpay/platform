@@ -56,10 +56,6 @@ fn transport_errors_are_ambiguous() {
     );
 }
 
-/// The shape a CheckTx rejection takes when it reaches the SDK from
-/// `broadcast()`: DAPI re-attaches the serialized consensus error as
-/// gRPC metadata and the dapi-client decodes it into
-/// `Error::Protocol(ConsensusError)`.
 fn consensus_metadata_rejection() -> dash_sdk::Error {
     let cause = ConsensusError::BasicError(BasicError::ProtocolVersionParsingError(
         ProtocolVersionParsingError::new("bad version".to_string()),
@@ -86,7 +82,6 @@ fn grpc_err(code: dash_sdk::dapi_grpc::tonic::Code) -> dash_sdk::Error {
 fn should_read_connection_failures_and_rejections_of_a_broadcast_as_refusals() {
     use dash_sdk::dapi_grpc::tonic::Code;
     assert!(broadcast_was_refused(&grpc_err(Code::Unavailable)));
-    // Mempool full / malformed request: server verdicts refusing admission.
     assert!(broadcast_was_refused(&grpc_err(Code::ResourceExhausted)));
     assert!(broadcast_was_refused(&grpc_err(Code::InvalidArgument)));
 }
@@ -95,8 +90,6 @@ fn should_read_connection_failures_and_rejections_of_a_broadcast_as_refusals() {
 fn broadcast_no_response_shapes_are_inconclusive() {
     use dash_sdk::dapi_grpc::tonic::Code;
     assert!(!broadcast_was_refused(&grpc_err(Code::DeadlineExceeded)));
-    // DAPI maps its own tenderdash-side failures (which can postdate
-    // delivery) to Internal.
     assert!(!broadcast_was_refused(&grpc_err(Code::Internal)));
     assert!(!broadcast_was_refused(&dash_sdk::Error::TimeoutReached(
         std::time::Duration::from_secs(30),
@@ -105,7 +98,6 @@ fn broadcast_no_response_shapes_are_inconclusive() {
     assert!(!broadcast_was_refused(&dash_sdk::Error::Generic(
         "transport error: connection reset".to_string()
     )));
-    // …including as the terminal error of an exhausted retry loop.
     assert!(!broadcast_was_refused(
         &dash_sdk::Error::NoAvailableAddressesToRetry(Box::new(grpc_err(Code::DeadlineExceeded)))
     ));

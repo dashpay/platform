@@ -1,18 +1,4 @@
 //! Signs spends from a wallet's `P2pqkh` addresses with keys derived from its seed.
-//!
-//! [`P2pqkhSeedSigner`] is a dpp [`Signer`] of [`PlatformAddress`]es, so it goes wherever an
-//! address signer goes: a transfer, a withdrawal, an identity funded from addresses. It holds
-//! the wallet's seed for as long as it lives, and derives the key of an address each time it
-//! signs for it.
-//!
-//! It signs the witness that carries the public key and does not ask to have it stored
-//! (`AddressWitness::P2pqkh` with `store_public_key` unset), which is valid whatever Platform
-//! holds for the address. The two forms that rest on a stored key (store it, then leave it out
-//! of later witnesses) are not offered here: storing an ML-DSA-65 key costs about as much as
-//! four hundred spends save.
-//!
-//! [`WithP2pqkhSigner`] puts one in front of another address signer, for a transition that
-//! spends from addresses of both kinds.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -32,18 +18,9 @@ use super::derivation::{
 };
 
 /// A signer for the `P2pqkh` addresses a wallet holds, from the wallet's seed.
-///
-/// Built by
-/// [`PlatformAddressWallet::p2pqkh_signer`](crate::wallet::PlatformAddressWallet::p2pqkh_signer),
-/// which checks that the seed is the wallet's. It signs for the addresses the wallet held
-/// when it was built; build another after deriving more.
 pub struct P2pqkhSeedSigner {
-    /// The wallet's BIP39 seed, on the heap, so that moving the signer moves a pointer and
-    /// leaves no copy of the seed behind where the signer was. Wiped on drop.
     seed: Box<Zeroizing<[u8; 64]>>,
-    /// The wallet's network, which decides the coin type its keys derive under.
     network: Network,
-    /// Where the key of each address the wallet holds is derived.
     slots: BTreeMap<P2pqkhAddressHash, P2pqkhAddressSlot>,
 }
 
@@ -58,11 +35,7 @@ impl fmt::Debug for P2pqkhSeedSigner {
 }
 
 impl P2pqkhSeedSigner {
-    /// A signer for the addresses of `book`, with keys derived from `seed` on `network`. The
-    /// caller vouches that `seed` is the seed the addresses were derived from; a key that
-    /// turns out not to hash to its address is refused when it is asked to sign.
     pub(crate) fn new(seed: &[u8; 64], network: Network, book: &P2pqkhAddressBook) -> Self {
-        // Written into its heap allocation, not built on the stack and moved there.
         let mut held = Box::new(Zeroizing::new([0u8; 64]));
         held.copy_from_slice(seed);
         Self {
@@ -109,7 +82,6 @@ impl P2pqkhSeedSigner {
 
 #[async_trait]
 impl Signer<PlatformAddress> for P2pqkhSeedSigner {
-    /// The signature of the witness [`Self::sign_create_witness`] makes, by itself.
     async fn sign(&self, key: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
         let (slot, derived) = self.key_of(key)?;
         AddressPublicKey::sign_witness(
@@ -121,14 +93,11 @@ impl Signer<PlatformAddress> for P2pqkhSeedSigner {
         .map(BinaryData::from)
     }
 
-    /// The witness that carries the public key of `key` and does not ask to have it stored.
     async fn sign_create_witness(
         &self,
         key: &PlatformAddress,
         data: &[u8],
     ) -> Result<AddressWitness, ProtocolError> {
-        // With the public key `key_of` generated and checked against the address, so the key
-        // pair is generated once per signature.
         let (_, derived) = self.key_of(key)?;
         AddressWitness::p2pqkh_carrying_public_key(
             &derived.public_key,
@@ -159,8 +128,6 @@ pub struct WithP2pqkhSigner<'a, S> {
 }
 
 impl<S> fmt::Debug for WithP2pqkhSigner<'_, S> {
-    /// The seed signer as it prints itself, without its seed. The other signer is not
-    /// printed: it is the caller's, and what it holds is not this type's to show.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WithP2pqkhSigner")
             .field("p2pqkh", &self.p2pqkh)

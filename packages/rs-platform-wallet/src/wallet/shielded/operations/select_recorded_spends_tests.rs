@@ -12,7 +12,6 @@ use grovedb_commitment_tree::{ExtractedNoteCommitment, Note, NoteValue, RandomSe
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
-/// Unique temp path for a test tree (no `tempfile` dev-dep).
 pub(super) fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -21,35 +20,21 @@ pub(super) fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("select_recorded_spends_{tag}_{nanos}.sqlite"))
 }
 
-/// A filler leaf commitment for non-owned positions. Any canonical 32-byte
-/// field element works — the probe only needs the tree to grow between
-/// blocks so successive checkpoint roots differ.
 fn filler_cmx(b: u8) -> [u8; 32] {
     let mut c = [0u8; 32];
     c[0] = b;
     c
 }
 
-/// Build one real, spendable Orchard note owned by a fixed test seed and
-/// return the wallet's `ShieldedNote` view of it.
-///
-/// `note_data` is the real serialized note so `deserialize_note` accepts
-/// it, and `cmx` is the note's real extracted commitment so that appending
-/// `cmx` as the leaf at `position` makes `witness(position, d).root(cmx)`
-/// reproduce the tree's anchor at depth `d`.
 pub(super) fn real_note(position: u64) -> ShieldedNote {
     real_note_worth(position, 100_000)
 }
 
-/// [`real_note`] worth `value` credits.
 pub(super) fn real_note_worth(position: u64, value: u64) -> ShieldedNote {
     let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0)
         .expect("ZIP-32 derivation from a fixed seed");
     let recipient = keys.default_address;
 
-    // rho and rseed must be canonical Pallas base-field elements; not every
-    // 32-byte pattern is, so scan deterministically for a valid pair drawn
-    // from disjoint byte regions (mirroring the sync tests' note builders).
     let rho = (1u16..=u16::MAX)
         .find_map(|n| {
             let mut b = [0u8; 32];
@@ -71,8 +56,6 @@ pub(super) fn real_note_worth(position: u64, value: u64) -> ShieldedNote {
         .unwrap();
     let cmx = ExtractedNoteCommitment::from(note.commitment()).to_bytes();
 
-    // `recipient(43) || value(8 LE) || rho(32) || rseed(32)` — the exact
-    // format `deserialize_note` expects.
     let mut note_data = Vec::with_capacity(115);
     note_data.extend_from_slice(&note.recipient().to_raw_address_bytes());
     note_data.extend_from_slice(&note.value().inner().to_le_bytes());
@@ -90,33 +73,24 @@ fn mid_block_selects_prior_recorded_checkpoint_not_depth0() {
     let path = temp_tree_path("midblock");
     let mut store = fixtures::open_store(&path);
 
-    // The owned note lives at position 0, present since block 1.
     let note = real_note(0);
 
-    // Block 1 = positions 0,1,2 (leaf 0 is the owned note's cmx). drive
-    // records ONE anchor per block, at block-processing-end.
     store.append_commitment(&note.cmx, true).unwrap();
     store.append_commitment(&filler_cmx(0xA1), true).unwrap();
     store.append_commitment(&filler_cmx(0xA2), true).unwrap();
     store.checkpoint_tree(3).unwrap();
     let root_block1 = store.tree_anchor().unwrap();
 
-    // Block 2 = positions 3,4,5. Its block-end root is the second recorded
-    // anchor.
     store.append_commitment(&filler_cmx(0xB1), true).unwrap();
     store.append_commitment(&filler_cmx(0xB2), true).unwrap();
     store.append_commitment(&filler_cmx(0xB3), true).unwrap();
     store.checkpoint_tree(6).unwrap();
     let root_block2 = store.tree_anchor().unwrap();
 
-    // Mid-block: the index-chunk sync appends one more commitment (position
-    // 6) and checkpoints there. The depth-0 root is now a state drive never
-    // recorded.
     store.append_commitment(&filler_cmx(0xC1), true).unwrap();
     store.checkpoint_tree(7).unwrap();
     let root_depth0 = store.tree_anchor().unwrap();
 
-    // drive's recorded set is exactly the two block-boundary roots.
     let recorded: HashSet<[u8; 32]> = [root_block1, root_block2].into_iter().collect();
 
     let (spends, anchor) = select_recorded_spends(&store, std::slice::from_ref(&note), &recorded)
@@ -137,8 +111,6 @@ fn fully_synced_returns_depth0_anchor() {
 
     let note = real_note(0);
 
-    // One block, checkpointed exactly on its boundary: depth 0 == a recorded
-    // anchor.
     store.append_commitment(&note.cmx, true).unwrap();
     store.append_commitment(&filler_cmx(0xA1), true).unwrap();
     store.append_commitment(&filler_cmx(0xA2), true).unwrap();
@@ -168,10 +140,8 @@ fn no_recorded_checkpoint_returns_retryable_error() {
     store.append_commitment(&filler_cmx(0xA2), true).unwrap();
     store.checkpoint_tree(3).unwrap();
 
-    // Platform recorded none of this wallet's checkpoint roots.
     let recorded: HashSet<[u8; 32]> = HashSet::new();
 
-    // `SpendableNote` isn't `Debug`, so match rather than `expect_err`.
     let result = select_recorded_spends(&store, std::slice::from_ref(&note), &recorded);
 
     let _ = std::fs::remove_file(&path);
@@ -190,16 +160,12 @@ fn note_newer_than_recorded_checkpoint_breaks_and_returns_retryable_error() {
     let path = temp_tree_path("toonew");
     let mut store = fixtures::open_store(&path);
 
-    // Block 1 = positions 0,1,2 (fillers), checkpointed on its boundary —
-    // the only root Platform recorded.
     store.append_commitment(&filler_cmx(0xA0), true).unwrap();
     store.append_commitment(&filler_cmx(0xA1), true).unwrap();
     store.append_commitment(&filler_cmx(0xA2), true).unwrap();
     store.checkpoint_tree(3).unwrap();
     let root_block1 = store.tree_anchor().unwrap();
 
-    // The owned note is appended AFTER block 1 (position 3) and checkpointed:
-    // present at depth 0, absent from the block-1 checkpoint (depth 1).
     let note = real_note(3);
     store.append_commitment(&note.cmx, true).unwrap();
     store.checkpoint_tree(4).unwrap();
@@ -234,8 +200,6 @@ fn should_refuse_a_note_past_the_latest_checkpoint_as_witness_unavailable() {
     match result {
         Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(message)) => {
             assert!(message.contains("position 1"), "{message}");
-            // Hosts show this text as is (code 88 has no prefix), so it
-            // carries its own way past the refusal.
             assert!(
                 message.contains("after the next shielded sync"),
                 "{message}"
@@ -295,13 +259,6 @@ fn should_refuse_a_note_missing_from_the_tree_as_a_store_error() {
     }
 }
 
-// ---------------------------------------------------------------------
-// Recorded-anchor cache on the spend path (`select_spends_with_anchor_cache`)
-// ---------------------------------------------------------------------
-
-/// A wallet tree one block-boundary checkpoint deep, then left mid-block by
-/// an index-chunk sync: the spend must select the depth-1 root. Returns the
-/// store, the owned note, and that recorded block-boundary root.
 fn mid_block_store(
     tag: &str,
 ) -> (
@@ -323,7 +280,6 @@ fn mid_block_store(
     (path, Arc::new(RwLock::new(store)), note, recorded_root)
 }
 
-/// A stand-in for the network fetch that counts how often it is called.
 async fn counting_fetch(
     calls: &AtomicUsize,
     recorded: &HashSet<[u8; 32]>,
@@ -495,7 +451,6 @@ async fn should_refetch_when_a_sync_grew_the_tree_after_the_fetch() {
     let root_block1 = inner.tree_anchor().unwrap();
     let store = Arc::new(RwLock::new(inner));
 
-    // Prefetched while the wallet was at block 1.
     let cache = RecordedAnchorCache::new();
     cache.insert(
         Arc::new([root_block1].into_iter().collect()),
@@ -504,7 +459,6 @@ async fn should_refetch_when_a_sync_grew_the_tree_after_the_fetch() {
         100,
     );
 
-    // A sync then appends block 2 and checkpoints on its boundary.
     let root_block2 = {
         let mut s = store.write().await;
         s.append_commitment(&filler_cmx(0xB1), true).unwrap();
@@ -544,7 +498,6 @@ async fn should_fetch_without_waiting_while_the_store_is_write_locked() {
         let calls = &calls;
         let platform_set = platform_set.clone();
         move || {
-            // The "sync" finishes while the fetch is in flight.
             drop(sync_guard);
             calls.fetch_add(1, Ordering::SeqCst);
             std::future::ready(Ok((platform_set, 100)))
@@ -578,8 +531,6 @@ async fn should_invalidate_the_cache_when_a_spend_fails() {
     let wallet_id: WalletId = [0x31; 32];
     let id = SubwalletId::new(wallet_id, 0);
 
-    // An unspent note at a position the tree doesn't hold: selectable,
-    // but never witnessable. Its value covers any shielded fee.
     let mut unwitnessable = real_note(50);
     unwitnessable.value = 1_000_000_000_000_000;
     store.write().await.save_note(id, &unwitnessable).unwrap();
@@ -636,8 +587,6 @@ async fn should_keep_another_sdks_cached_set_when_a_spend_fails() {
         100,
     );
 
-    // The other mock SDK has no recorded-anchor expectation, so its
-    // uncached fetch fails.
     let other = Arc::new(dash_sdk::Sdk::new_mock());
     let to = PlatformAddress::P2pkh([0x22; 20]);
     let prover = CachedOrchardProver::new();
@@ -656,7 +605,6 @@ async fn should_keep_another_sdks_cached_set_when_a_spend_fails() {
             },
         )),
     };
-    // A clone shares the mock's request counts.
     let (mut owner, mut other) = ((*owner).clone(), (*other).clone());
     assert_eq!(other.mock().request_count(&anchors_request).await, 1);
     assert_eq!(owner.mock().request_count(&anchors_request).await, 0);

@@ -14,12 +14,9 @@ use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCr
 use std::cell::Cell;
 use std::str::FromStr;
 
-/// The identity the withdrawal tests withdraw from, and the amount.
 const WITHDRAWN_FROM: [u8; 32] = [0x31; 32];
 const WITHDRAWN: u64 = 1_000_000;
 
-/// A node's refusal of a dispatch, as an offline or overloaded endpoint
-/// answers one.
 fn unavailable() -> dash_sdk::Error {
     dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
         Status::new(Code::Unavailable, "test"),
@@ -32,12 +29,10 @@ fn verdict() -> ConsensusError {
     ))
 }
 
-/// A consensus verdict as a broadcast returns one.
 fn broadcast_verdict() -> dash_sdk::Error {
     dash_sdk::Error::Protocol(ProtocolError::ConsensusError(Box::new(verdict())))
 }
 
-/// A consensus verdict as the result wait returns one.
 fn wait_verdict() -> dash_sdk::Error {
     dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
         code: 1,
@@ -311,8 +306,6 @@ async fn signature_verifies_against_the_identity_key_hash() {
     let data = b"identity credit withdrawal signable bytes";
     let signature = adapter.sign(&key, data).await.unwrap();
     assert_eq!(signature.len(), 65);
-    // Same contract as `dashcore::signer::verify_hash_signature`: recover
-    // from double-SHA256(data) and compare hash160s.
     let digest = sha256d::Hash::hash(data).to_byte_array();
     dashcore::signer::verify_hash_signature(&digest, signature.as_slice(), &hash)
         .expect("recoverable signature matches the identity key hash");
@@ -343,15 +336,11 @@ async fn refuses_keys_it_does_not_hold() {
 #[tokio::test]
 async fn refuses_to_sign_when_the_derived_key_differs() {
     let (signer, _, key) = fixture();
-    // Expect a different hash than the signer's key actually derives.
     let adapter = DerivedKeyIdentitySigner {
         signer: &signer,
         path: DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap(),
         expected_key_hash160: [0x99u8; 20],
     };
-    // `key` carries the signer's real hash, so `matches` is false and
-    // nothing is signed; rebuild a key that claims the wrong hash to
-    // reach the post-derivation binding check.
     let claimed = IdentityPublicKey::V0(IdentityPublicKeyV0 {
         id: 0,
         purpose: Purpose::OWNER,
@@ -505,8 +494,6 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
             "an OWNER key cannot withdraw to a chosen address: {result:?}");
     }
 
-    // The mock answers only the identity fetch, so a key that passes the check fails at
-    // the next request, the nonce fetch.
     let result = withdraw(owner_key, None).await;
     std::assert_matches!(
             refused(&result),

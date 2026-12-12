@@ -14,20 +14,6 @@ use crate::wallet::PlatformWallet;
 /// Updates `PlatformWallet`'s lock-free `WalletBalance` atomics when an
 /// upstream `WalletEvent` carries a balance snapshot.
 ///
-/// Upstream's atomic event design embeds the post-change `WalletCoreBalance`
-/// in every variant that mutates balance — `TransactionDetected`,
-/// `TransactionInstantLocked`, and `BlockProcessed`. `SyncHeightAdvanced`
-/// alone has no balance (it's a checkpoint marker, not a state change).
-/// This handler routes each balance-bearing event into the per-wallet
-/// `WalletBalance` atomics so SwiftUI subscribers see the new totals.
-///
-/// Registered in `PlatformWalletManager`'s handler list. The handler
-/// holds a handle on the manager's `wallets` map (a *separate*
-/// structure from the heavily-contended `wallet_manager` SPV write
-/// lock). SPV holds the wallet-manager write lock for the entire
-/// duration of block processing — looking the balance up through *that*
-/// lock would silently lose every event during initial sync.
-///
 /// The map is an [`ArcSwap`] so this lookup is wait-free and can never
 /// fail: `load()` always returns the latest published map, even while a
 /// manager lifecycle write (wallet insert / remove / load) is publishing
@@ -78,38 +64,16 @@ impl EventHandler for BalanceUpdateHandler {
             | WalletEvent::BlockProcessed {
                 wallet_id, balance, ..
             }
-            // A sweep is the one event that can lower the balance: the
-            // removed transactions' outputs are gone from the UTXO set.
-            // The snapshot it carries is post-removal, like every other
-            // variant's, so it routes identically — dropping it would
-            // leave the corrected-away amount on screen until the next
-            // balance-bearing event happened to arrive.
             | WalletEvent::TransactionsSwept {
                 wallet_id, balance, ..
             }
-            // A truncation drops what a replaced branch recorded, so it can
-            // lower or raise the balance; its snapshot is post-truncation.
             | WalletEvent::ChainTruncated {
                 wallet_id, balance, ..
             } => (wallet_id, balance),
-            // No balance on SyncHeightAdvanced — checkpoint advance only.
             WalletEvent::SyncHeightAdvanced { .. } => return,
-            // No balance on ChainLockProcessed — chainlocks only
-            // promote finality (`InBlock` → `InChainLockedBlock`)
-            // and/or advance `last_applied_chain_lock`; neither
-            // changes UTXO state or balances.
             WalletEvent::ChainLockProcessed { .. } => return,
         };
 
-        // Wait-free snapshot of the wallets map; cannot fail or block, so
-        // a lifecycle write cannot cost a snapshot. A wallet absent
-        // from the snapshot is one still inside its creation window: it is
-        // registered in the inner manager (and therefore SPV-visible)
-        // several `.await`s before it is published here. Both creation
-        // paths close that window by re-seeding the atomics from the inner
-        // wallet immediately after publishing — `register_wallet` and
-        // `load_from_persistor` alike — so the window costs a snapshot, not
-        // the balance.
         let Some(wallets) = self.wallets.upgrade() else {
             return;
         };

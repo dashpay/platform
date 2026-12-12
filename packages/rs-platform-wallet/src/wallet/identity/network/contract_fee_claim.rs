@@ -1,14 +1,4 @@
 //! Claim a data contract's fee pots on `IdentityWallet` (protocol version 14).
-//!
-//! A document type may charge a fee for actions on its documents (`actionFees`); the owner
-//! part collects in the contract's owner pot and the moderators part in its moderators pot. A
-//! `ContractFeeClaim` transition pays a pot out. rs-sdk builds, signs and proves the claim
-//! (`dash_sdk::platform::transition::contract_fee_claim`); Drive decides whether it is
-//! allowed, whether the pot was already paid out this epoch and how it is split. This module
-//! orchestrates the claim for an identity this wallet holds and keeps the balances the proof
-//! shows, and answers which of the wallet's identities may claim which pot, from the owners
-//! of that knowledge: dpp's [`ContractFeePot::recipients`] for the team a contract names, and
-//! rs-sdk's [`ModerationTeam`] for an elected contract's seated team.
 
 use super::signing_key::SignerRef;
 use std::collections::BTreeSet;
@@ -54,10 +44,6 @@ pub enum ModeratorsPotTeam {
 
 /// Which identities of a wallet may claim which fee pot of a contract, as the contract and,
 /// for an elected contract, the moderation charters contract read when this was asked.
-///
-/// It says who may sign a claim, nothing more: whether the pot holds enough to pay everyone
-/// something and whether it was already paid out in the current epoch are Drive's checks at
-/// claim time, refused with their consensus errors.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractFeeClaimEligibility {
     /// The contract asked about.
@@ -134,9 +120,6 @@ impl IdentityWallet {
         Ok(claimed)
     }
 
-    /// Keep the balance of every identity of this wallet that the proof of `claimed` shows,
-    /// as of the proof's block (`metadata`); the balances of identities this wallet does not
-    /// hold are ignored.
     async fn persist_claimed_balances(
         &self,
         claimed: &ClaimedContractFees,
@@ -193,7 +176,6 @@ impl IdentityWallet {
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))
     }
 
-    /// The ids of the signing identities this wallet holds.
     pub(super) async fn wallet_signing_identity_ids(
         &self,
     ) -> Result<Vec<Identifier>, PlatformWalletError> {
@@ -208,15 +190,6 @@ impl IdentityWallet {
             .wallet_identity_ids(&self.core.wallet_id))
     }
 
-    /// Runs a contract user moderation or a contract fee claim of `identity_id`, an identity
-    /// this wallet holds, that signs with the key the SDK's rule chooses
-    /// (`signing_key_for_moderation`): `submit` signs (through `attempts`), broadcasts and
-    /// waits, as the identity it is given, with the key it is given. A key the signer reports
-    /// unavailable when asked to sign is passed over and `submit` runs again with the next key
-    /// the rule chooses ([`SigningAttempts`]): rs-sdk signs before it broadcasts, so nothing
-    /// was sent with a key passed over. Each key is chosen from the identity as the wallet
-    /// holds it then, which `submit` is given, so a key disabled while the host refused the
-    /// previous one is not chosen.
     pub(super) async fn sign_with_a_moderation_key<S, T, Submit, Submitted>(
         &self,
         identity_id: &Identifier,
@@ -233,9 +206,6 @@ impl IdentityWallet {
         attempts
             .sign_with_a_usable_key(
                 || async {
-                    // The identity as this handle's wallet generation holds it now: a wallet
-                    // removed and imported again while the host signed supplies no key. The
-                    // lock is released before the signer is asked.
                     let identity = self.wallet_signing_identity(identity_id).await?;
                     let key_id = signing_key_for_moderation(&identity, attempts)?;
                     let key = identity
@@ -253,7 +223,6 @@ impl IdentityWallet {
                     Ok::<_, PlatformWalletError>(key)
                 },
                 |key| {
-                    // The identity the key was chosen from, just now.
                     let identity = chosen
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -296,10 +265,6 @@ impl IdentityWallet {
     }
 }
 
-/// Who moderates `contract` and shares its moderators pot, given the team of its seated
-/// charter (`seated_team`, read only for a contract that declares elected moderation and
-/// ignored for any other): the seated team once an elected contract has one, otherwise the
-/// team its declaration names, or nobody for a contract that declares no moderation.
 pub(super) fn moderators_team(
     contract: &DataContract,
     seated_team: Option<&ModerationTeam>,
@@ -312,8 +277,6 @@ pub(super) fn moderators_team(
     }
 }
 
-/// Whether `contract` declares elected moderation, the case in which Drive reads the seated
-/// charter before it judges a claim of the moderators pot or a moderation.
 pub(super) fn declares_elected_moderation(contract: &DataContract) -> bool {
     contract
         .config()
@@ -325,18 +288,6 @@ pub(super) fn declares_elected_moderation(contract: &DataContract) -> bool {
 /// Which of `candidates` may claim which fee pot of `contract`, given the team of the
 /// contract's seated charter (`seated_team`, read only for a contract that declares elected
 /// moderation; ignored for any other).
-///
-/// The owner pot is claimed by its recipient, the contract owner. The moderators pot of an
-/// elected contract with a seated charter is claimed by the charter's leader or an active
-/// member ([`ModerationTeam::contains`]); otherwise by the recipients the contract names
-/// ([`ContractFeePot::recipients`]), which is nobody for a contract that declares no
-/// moderation. This is the choice Drive's claim validation makes.
-///
-/// It is recipient-based, not key-based: a candidate is named for a pot when it is a recipient
-/// of the pot, whether or not the wallet's signer holds a key it can claim with. A claim needs
-/// a CRITICAL authentication key without contract bounds; a named identity without one fails
-/// at claim time ([`IdentityWallet::claim_contract_fees_with_signer`]), and a host shows that
-/// error where the claim was asked for.
 pub fn contract_fee_claim_eligibility(
     contract: &DataContract,
     seated_team: Option<&ModerationTeam>,

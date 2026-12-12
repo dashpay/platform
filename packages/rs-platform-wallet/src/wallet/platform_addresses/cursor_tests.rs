@@ -3,9 +3,6 @@
 //! the last pass saw. A pass that did work hands it to the wallet and to the store whole, as
 //! the SDK returned it, so that a wallet opened from the store resumes where the wallet that
 //! wrote it would have.
-//!
-//! `sqlite_platform_address_cursor.rs` in `platform-wallet-storage` runs the cursors of this
-//! test through the SQLite store.
 
 use std::collections::BTreeMap;
 
@@ -19,7 +16,6 @@ use crate::wallet::PlatformWallet;
 
 type Cursor = (u64, u64, u64);
 
-/// The result of a pass that returned `cursor` and changed no balance.
 fn pass(cursor: Cursor) -> AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress> {
     let mut result = AddressSyncResult::new();
     result.new_sync_height = cursor.0;
@@ -28,7 +24,6 @@ fn pass(cursor: Cursor) -> AddressSyncResult<PlatformAddressTag, PlatformP2PKHAd
     result
 }
 
-/// Ends a pass that returned `returned`, as `sync_balances` does once the SDK is back.
 async fn end_a_pass(wallet: &PlatformWallet, returned: Cursor) {
     let mut guard = wallet.platform().provider.write().await;
     let provider = guard.as_mut().unwrap();
@@ -44,14 +39,11 @@ async fn end_a_pass(wallet: &PlatformWallet, returned: Cursor) {
         .unwrap();
 }
 
-/// The cursor the wallet holds.
 async fn held(wallet: &PlatformWallet) -> Cursor {
     let (height, timestamp, recent_block) = cursor(wallet).await;
     (height, timestamp.unwrap_or(0), recent_block)
 }
 
-/// The cursor of a store that has taken `stored`, every changeset merged into the one before
-/// it as a store that buffers its writes merges them.
 fn in_the_store(stored: &PlatformAddressChangeSet) -> Cursor {
     (
         stored.sync_height.unwrap_or(0),
@@ -68,12 +60,9 @@ async fn should_hand_the_store_the_cursor_the_wallet_takes() {
 
     for returned in [
         (1101, 1_700_000_100, 1100),
-        // The height went back, and the pass saw no recent block.
         (1001, 1_700_000_050, 0),
-        // A scan is owed.
         (1201, 0, 1200),
         (1301, 1_700_000_300, 1300),
-        // And owed again, at a lower height.
         (1250, 0, 0),
     ] {
         let writes = store.address_writes();
