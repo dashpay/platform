@@ -4,8 +4,10 @@ use crate::drive::contract::paths::{contract_keeping_history_root_path, contract
 use crate::drive::Drive;
 use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation::CalculatedCostOperation;
+use crate::util::grove_operations::QueryTarget;
 use crate::util::storage_flags::StorageFlags;
 use dpp::block::epoch::Epoch;
+use dpp::data_contract::document_type::MAX_DOCUMENT_TYPE_NAME_LENGTH;
 use dpp::fee::fee_result::FeeResult;
 use dpp::version::PlatformVersion;
 use grovedb::batch::key_info::KeyInfo;
@@ -16,9 +18,14 @@ use grovedb_storage::rocksdb_storage::RocksDbStorage;
 use integer_encoding::VarInt;
 use std::ops::AddAssign;
 
-/// The most bytes a document type name takes, the longest key a tree in a contract's tree holds
-/// as its root node's.
-const MAX_DOCUMENT_TYPE_NAME_SIZE: u32 = 64;
+/// How many times a fetch opens a contract's history tree: once to read the current-version
+/// reference and once to follow it. Each opening loads the tree's root node, a version of the
+/// contract while it has few.
+const HISTORY_TREE_OPENINGS: usize = 2;
+
+/// The tree elements a fetch reads in a contract's tree: its root node, loaded when the tree is
+/// opened, and the history tree at its root key.
+const CONTRACT_TREE_ELEMENT_READS: usize = 2;
 
 impl Drive {
     /// Generation 0: the reads `fetch_contract` 0 makes of a contract that keeps its history,
@@ -69,8 +76,10 @@ impl Drive {
         let version_size = largest + flags;
 
         let mut cost = OperationCost::default();
-        // Opening the contract's tree to read its root key, and the history tree twice
-        for path in [&root, &history, &history] {
+        // Opening the contract's tree once, to read its root key, and the history tree each time
+        let openings =
+            std::iter::once(&root).chain(std::iter::repeat_n(&history, HISTORY_TREE_OPENINGS));
+        for path in openings {
             GroveDb::add_worst_case_get_merk_at_path::<RocksDbStorage>(
                 &mut cost,
                 path,
@@ -78,17 +87,16 @@ impl Drive {
                 grove_version,
             )?;
         }
-        // The opening of the contract's tree loads its root node, a tree element (the documents
-        // tree, which the three keys of a contract's tree keep on top), and the read of its root
-        // key the history tree. A tree element holds the key of its own root node, for the
-        // documents tree a document type name of at most 64 bytes (`validate_document_type_name`),
-        // with its length
-        let tree_element_size = flags
-            + TreeType::NormalTree.inner_node_type().cost()
-            + 3
-            + 1
-            + MAX_DOCUMENT_TYPE_NAME_SIZE;
-        for _read in ["root node on opening", "root key"] {
+        // The contract's tree holds tree elements (the documents tree, which its three keys keep
+        // on top as its root node, the history tree at its root key, the other tree), each sized
+        // as Drive's stateless tree target counts a tree element with `flags`, plus the key of the
+        // element's own root node and that key's length: for the documents tree a document type
+        // name, the longest such key
+        let max_root_key = MAX_DOCUMENT_TYPE_NAME_LENGTH as u64;
+        let tree_element_size = QueryTarget::QueryTargetTree(flags, TreeType::NormalTree).len()
+            + max_root_key.required_space() as u32
+            + max_root_key as u32;
+        for _ in 0..CONTRACT_TREE_ELEMENT_READS {
             cost.add_assign(GroveDb::worst_case_for_get_raw(
                 &root,
                 &current,
@@ -105,7 +113,8 @@ impl Drive {
             TreeType::NormalTree,
             grove_version,
         )?);
-        for _opening in 0..2 {
+        // The version again, loaded as the history tree's root node at each opening
+        for _ in 0..HISTORY_TREE_OPENINGS {
             cost.add_assign(GroveDb::worst_case_for_get_raw(
                 &history,
                 &version,

@@ -4,9 +4,12 @@
 use crate::drive::contract::estimated_stored_contract_size;
 use crate::drive::contract::paths::{contract_keeping_history_root_path, contract_root_path};
 use crate::drive::Drive;
+use crate::error::drive::DriveError;
+use crate::error::Error;
 use crate::fees::op::LowLevelDriveOperation::CalculatedCostOperation;
 use crate::util::storage_flags::StorageFlags;
 use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
+use assert_matches::assert_matches;
 use dpp::block::block_info::BlockInfo;
 use dpp::block::epoch::Epoch;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -74,7 +77,7 @@ fn drive_holding_a_largest_contract(
                 None,
                 grove_version,
             )
-            .unwrap()
+            .value
             .expect("expected the current-version reference");
         let Element::Reference(SiblingReference(encoded_time), max_hops, _) = current else {
             panic!("expected a sibling reference, got {current:?}");
@@ -94,7 +97,7 @@ fn drive_holding_a_largest_contract(
                 None,
                 grove_version,
             )
-            .unwrap()
+            .value
             .expect("expected to store the reference with grown flags");
         (
             contract_keeping_history_root_path(&contract_id).to_vec(),
@@ -106,7 +109,7 @@ fn drive_holding_a_largest_contract(
     drive
         .grove
         .insert(path.as_slice(), &key, largest, None, None, grove_version)
-        .unwrap()
+        .value
         .expect("expected to store the largest contract item");
     (drive, contract_id)
 }
@@ -186,9 +189,11 @@ fn should_not_estimate_before_protocol_version_16() {
     let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
     let drive = setup_drive_with_initial_state_structure(Some(platform_version));
     let epoch = Epoch::new(0).expect("expected the epoch");
-    assert!(drive
-        .estimated_contract_fetch_cost(&epoch, platform_version)
-        .is_err());
+    assert_matches!(
+        drive.estimated_contract_fetch_cost(&epoch, platform_version),
+        Err(Error::Drive(DriveError::VersionNotActive { method, known_versions }))
+            if method == "estimated_contract_fetch_cost" && known_versions == vec![0]
+    );
 }
 
 /// A real contract, decodable, keeping its history or not: the fetch a block bills for it, at
