@@ -1229,6 +1229,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 keyType: keyType,
                 fields: breadcrumbFields
             )
+            scheduleIdentitySlotScan(publicKey: publicKey, walletId: walletId)
             return .failure(.derivedKeyNotTheKey(keyType: keyType, message: message))
         } catch PlatformWalletError.signingKeyUnavailable {
             Self.logIdentitySignFailure(
@@ -1260,6 +1261,97 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     /// this line a failed seed-derived signature reaches a report as the
     /// stored-key fallback's `publicKeyNotFound`. The key is written as a
     /// reference, never as its bytes.
+    private static let slotScanLock = NSLock()
+    nonisolated(unsafe) private static var slotScanStarted = false
+
+    /// DIAGNOSTIC ONLY (not for merge): once per process, after a breadcrumb
+    /// derived another key, look for the slot at which `walletId`'s mnemonic
+    /// derives each ECDSA_SECP256K1 key of the same identity, over identity
+    /// indices 0..<5 and key indices 0..<16. Logs, per key, its id and the
+    /// slot found (or none). No key material is logged.
+    func scheduleIdentitySlotScan(publicKey: Data, walletId: Data) {
+        Self.slotScanLock.lock()
+        let alreadyStarted = Self.slotScanStarted
+        Self.slotScanStarted = true
+        Self.slotScanLock.unlock()
+        guard !alreadyStarted, walletId.count == 32 else { return }
+
+        DispatchQueue.global(qos: .utility).async { [self] in
+            let ecdsaType = KeyType.ecdsaSecp256k1.rawValue
+            let context = ModelContext(self.modelContainer)
+            guard let anchor = try? context.fetch(FetchDescriptor<PersistentPublicKey>(
+                predicate: #Predicate<PersistentPublicKey> { $0.publicKeyData == publicKey }
+            )).first else {
+                SDKLogger.event("identity_key_slot_scan_skipped", category: .lifecycle, severity: .warning,
+                                fields: ["reason": .publicText("no_row")])
+                return
+            }
+            let identityId = anchor.identityId
+            let rows = ((try? context.fetch(FetchDescriptor<PersistentPublicKey>(
+                predicate: #Predicate<PersistentPublicKey> { $0.identityId == identityId }
+            ))) ?? []).filter { UInt8($0.keyType) == ecdsaType }
+            let targets: [(keyId: Int32, data: Data)] = rows.map { ($0.keyId, $0.publicKeyData) }
+
+            var found: [Int32: (identityIndex: UInt32, keyIndex: UInt32)] = [:]
+            var deriveFailure: String?
+            scan: for identityIndex in UInt32(0)..<5 {
+                for keyIndex in UInt32(0)..<16 {
+                    var key = DerivedIdentityKeyFFI()
+                    let result = withExtendedLifetime(self.mnemonicResolver) {
+                        walletId.withUnsafeBytes { walletBytes -> PlatformWalletFFIResult in
+                            dash_sdk_derive_identity_key_of_type_at_slot_with_resolver(
+                                self.network.ffiValue,
+                                walletBytes.bindMemory(to: UInt8.self).baseAddress,
+                                self.mnemonicResolver.handle,
+                                ecdsaType,
+                                identityIndex,
+                                keyIndex,
+                                nil,
+                                0,
+                                &key
+                            )
+                        }
+                    }
+                    defer { dash_sdk_derived_identity_key_free(&key) }
+                    do {
+                        try result.check()
+                    } catch {
+                        deriveFailure = String(describing: type(of: error))
+                        break scan
+                    }
+                    guard let dataPtr = key.public_key_data, key.public_key_data_len > 0 else { continue }
+                    let derived = Data(bytes: dataPtr, count: Int(key.public_key_data_len))
+                    for target in targets where target.data == derived && found[target.keyId] == nil {
+                        found[target.keyId] = (identityIndex, keyIndex)
+                    }
+                    if found.count == targets.count { break scan }
+                }
+            }
+
+            for target in targets.sorted(by: { $0.keyId < $1.keyId }) {
+                var fields: [String: SDKLogValue] = [
+                    "key_id": .integer(Int64(target.keyId)),
+                    "key_reference": .keyedReference(target.data),
+                ]
+                if let slot = found[target.keyId] {
+                    fields["matched"] = .boolean(true)
+                    fields["identity_index"] = .unsignedInteger(UInt64(slot.identityIndex))
+                    fields["key_index"] = .unsignedInteger(UInt64(slot.keyIndex))
+                } else {
+                    fields["matched"] = .boolean(false)
+                }
+                SDKLogger.event("identity_key_slot_scan", category: .lifecycle, severity: .warning, fields: fields)
+            }
+            SDKLogger.event("identity_key_slot_scan_done", category: .lifecycle, severity: .warning, fields: [
+                "ecdsa_rows": .integer(Int64(targets.count)),
+                "matched": .integer(Int64(found.count)),
+                "identity_indices": .publicText("0..<5"),
+                "key_indices": .publicText("0..<16"),
+                "derive_failure": .publicText(deriveFailure ?? "none"),
+            ])
+        }
+    }
+
     static func logIdentitySignFailure(
         _ event: String,
         publicKey: Data,
