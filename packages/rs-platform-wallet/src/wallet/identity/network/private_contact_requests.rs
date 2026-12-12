@@ -2822,6 +2822,7 @@ mod tests {
         OrchardKeySet, PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore,
         SubwalletId,
     };
+    use crate::KeyExchangeKeySlot;
     use crate::PlatformWalletManager;
     use dash_sdk::error::ContextProviderError;
     use dash_sdk::platform::private_document_entries::{
@@ -15771,6 +15772,429 @@ mod tests {
             Some(SECOND_SIGNING_KEY_ID)
         );
         assert!(broadcasts_of(&alice_wallet, &transition).await > 0, "sent");
+    }
+
+    /// The key id of the key a key exchange is written to in the provisioning tests.
+    const KEY_EXCHANGE_KEY_ID: KeyID = 4;
+
+    /// The protocol version before the key exchange contract: no key is provisioned there.
+    fn classical() -> &'static PlatformVersion {
+        PlatformVersion::get(15).expect("protocol version 15")
+    }
+
+    /// The `ML_KEM_768_ECDH_P384` public key `phrase`'s seed derives at identity index 0 and
+    /// `key_id` in the hardened tree.
+    fn ml_kem_public_key(phrase: &str, key_id: KeyID) -> Vec<u8> {
+        use dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
+        use dpp::util::ml_kem_768_ecdh_p384;
+
+        let private_key = derive_seed_tree_identity_private_key(
+            &seed(phrase),
+            Network::Testnet,
+            KeyType::ML_KEM_768_ECDH_P384,
+            0,
+            key_id,
+        )
+        .expect("the ML-KEM key derives");
+        let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] = private_key
+            .as_slice()
+            .try_into()
+            .expect("an ML-KEM private key");
+        ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
+            .expect("the encapsulation key")
+            .to_vec()
+    }
+
+    /// [`identity`] with the key a key exchange is written to at [`KEY_EXCHANGE_KEY_ID`]: an
+    /// `ML_KEM_768_ECDH_P384` DECRYPTION key bound to the key exchange contract's
+    /// `keyExchange` type, as `phrase`'s seed derives it.
+    fn identity_with_key_exchange_key(phrase: &str, id: [u8; 32]) -> Identity {
+        let mut identity = identity(phrase, id);
+        identity.add_public_key(IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: KEY_EXCHANGE_KEY_ID,
+            purpose: Purpose::DECRYPTION,
+            security_level: SecurityLevel::MEDIUM,
+            contract_bounds: Some(
+                dpp::identity::contract_bounds::ContractBounds::SingleContractDocumentType {
+                    id: dpp::data_contracts::SystemDataContract::KeyExchange.id(),
+                    document_type_name:
+                        dash_sdk::platform::key_exchange::KEY_EXCHANGE_DOCUMENT_TYPE_NAME
+                            .to_string(),
+                },
+            ),
+            key_type: KeyType::ML_KEM_768_ECDH_P384,
+            read_only: false,
+            data: BinaryData::new(ml_kem_public_key(phrase, KEY_EXCHANGE_KEY_ID)),
+            disabled_at: None,
+        }));
+        identity
+    }
+
+    /// [`wallet_at`] at `platform_version`, on a network a verified answer showed at
+    /// `network_version`.
+    async fn wallet_proved_at(
+        phrase: &str,
+        own: &Identity,
+        known: &[&Identity],
+        platform_version: &'static PlatformVersion,
+        network_version: u32,
+    ) -> (PlatformWalletManager<NoPersistence>, Arc<PlatformWallet>) {
+        wallet_at(
+            Arc::new(NoPersistence),
+            phrase,
+            own,
+            known,
+            vec![],
+            platform_version,
+            Some(network_version),
+        )
+        .await
+    }
+
+    /// The wallet tells a host whether an identity has yet to add the key a key exchange is
+    /// written to, and where: the key id after the identity's highest, at its identity index.
+    /// It derives the key there from its own seed only, and reads no seed to say the key is
+    /// not needed. On a network that proves a version without key exchanges neither applies.
+    #[tokio::test]
+    async fn should_give_the_slot_of_the_key_exchange_key_an_identity_lacks_and_derive_it() {
+        let with_key = identity_with_key_exchange_key(ALICE_PHRASE, ALICE);
+        let without = without_key(&with_key, KEY_EXCHANGE_KEY_ID);
+        let bob = identity(BOB_PHRASE, BOB);
+        let latest = PlatformVersion::latest();
+
+        let (_manager, alice_wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &with_key,
+            &[&with_key, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        let iw = alice_wallet.identity();
+        assert_eq!(
+            iw.key_exchange_key_slot(&with_key.id())
+                .await
+                .expect("a slot"),
+            None
+        );
+        assert!(!iw
+            .identity_needs_key_exchange_key(&with_key.id())
+            .await
+            .expect("the answer"));
+
+        let (_manager, alice_wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &without,
+            &[&without, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        let iw = alice_wallet.identity();
+        let slot = iw
+            .key_exchange_key_slot(&without.id())
+            .await
+            .expect("an answer")
+            .expect("the identity lacks the key");
+        // Keys 0, 1 and 2 remain: the key goes after them.
+        assert_eq!(slot.key_id, DECRYPTION_KEY_ID + 1);
+        assert_eq!(slot.identity_index, 0);
+        assert_eq!(slot.identity_id, without.id());
+        assert!(iw
+            .identity_needs_key_exchange_key(&without.id())
+            .await
+            .expect("the answer"));
+        let derived = iw
+            .key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+            .await
+            .expect("the wallet's own seed derives it");
+        assert_eq!(derived.key.id(), slot.key_id);
+        assert_eq!(
+            derived.key.data().as_slice(),
+            ml_kem_public_key(ALICE_PHRASE, slot.key_id).as_slice(),
+            "the key the identity registers at that id"
+        );
+        assert_eq!(derived.key.purpose(), Purpose::DECRYPTION);
+        let refused = iw.key_exchange_key_at(&seed(BOB_PHRASE), &slot).await;
+        assert!(
+            matches!(
+                source_of(&refused),
+                Err(PlatformWalletError::SeedMismatch { .. })
+            ),
+            "{refused:?}"
+        );
+
+        // A network that proves protocol version 15 has no key exchanges: no slot.
+        let (_manager, alice_wallet) =
+            wallet_proved_at(ALICE_PHRASE, &without, &[&without, &bob], classical(), 15).await;
+        assert_eq!(
+            alice_wallet
+                .identity()
+                .key_exchange_key_slot(&without.id())
+                .await
+                .expect("an answer"),
+            None
+        );
+    }
+
+    /// Whether the key is needed is the network's proved version's answer, not the SDK's: an
+    /// SDK pinned at the latest version on a network that proves 15 offers no slot, and one
+    /// pinned at 15 on a network that proves the latest is told the identity lacks the key
+    /// and refused the key it cannot build an identity update with.
+    #[tokio::test]
+    async fn should_decide_the_key_exchange_key_by_the_network_version_not_the_sdk_pin() {
+        let without = without_key(
+            &identity_with_key_exchange_key(ALICE_PHRASE, ALICE),
+            KEY_EXCHANGE_KEY_ID,
+        );
+        let bob = identity(BOB_PHRASE, BOB);
+        let latest = PlatformVersion::latest();
+
+        let (_manager, ahead) =
+            wallet_proved_at(ALICE_PHRASE, &without, &[&without, &bob], latest, 15).await;
+        assert_eq!(
+            ahead
+                .identity()
+                .key_exchange_key_slot(&without.id())
+                .await
+                .expect("an answer"),
+            None,
+            "an SDK pinned above the network offers no key the network does not take"
+        );
+
+        let (_manager, behind) = wallet_proved_at(
+            ALICE_PHRASE,
+            &without,
+            &[&without, &bob],
+            classical(),
+            latest.protocol_version,
+        )
+        .await;
+        let slot = behind
+            .identity()
+            .key_exchange_key_slot(&without.id())
+            .await
+            .expect("an answer")
+            .expect("the network has key exchanges");
+        // Asked with no seed, as a host asks before it unlocks the mnemonic
+        let refused = behind
+            .identity()
+            .refuse_if_sdk_cannot_add_key_exchange_key(&slot);
+        assert!(
+            matches!(
+                source_of(&refused),
+                Err(PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. })
+            ),
+            "{refused:?}"
+        );
+        let refused = behind
+            .identity()
+            .key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+            .await;
+        assert!(
+            matches!(
+                source_of(&refused),
+                Err(PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. })
+            ),
+            "{refused:?}"
+        );
+    }
+
+    /// The slot is planned from the identity as the network holds it, not the wallet's cache:
+    /// a key another device added at the id after the cached highest moves the slot past it,
+    /// and an update that landed without its confirmation, so the network already holds the
+    /// key, leaves nothing to add.
+    #[tokio::test]
+    async fn should_plan_the_key_exchange_key_slot_from_the_identity_the_network_holds() {
+        let with_key = identity_with_key_exchange_key(ALICE_PHRASE, ALICE);
+        let without = without_key(&with_key, KEY_EXCHANGE_KEY_ID);
+        let bob = identity(BOB_PHRASE, BOB);
+        let latest = PlatformVersion::latest();
+
+        let mut public_keys = without.public_keys().clone();
+        let mut another = public_keys.get(&DECRYPTION_KEY_ID).expect("a key").clone();
+        let IdentityPublicKey::V0(v0) = &mut another else {
+            panic!("a v0 key");
+        };
+        v0.id = DECRYPTION_KEY_ID + 1;
+        v0.data = vec![3u8; 33].into();
+        public_keys.insert(DECRYPTION_KEY_ID + 1, another);
+        let added_elsewhere = Identity::V0(IdentityV0 {
+            id: without.id(),
+            public_keys,
+            balance: without.balance(),
+            revision: without.revision() + 1,
+        });
+
+        let (_manager, alice_wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &without,
+            &[&added_elsewhere, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        let slot = alice_wallet
+            .identity()
+            .key_exchange_key_slot(&without.id())
+            .await
+            .expect("an answer")
+            .expect("the identity lacks the key");
+        assert_eq!(
+            slot.key_id,
+            DECRYPTION_KEY_ID + 2,
+            "past the key another device added"
+        );
+
+        let (_manager, alice_wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &without,
+            &[&with_key, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        assert_eq!(
+            alice_wallet
+                .identity()
+                .key_exchange_key_slot(&without.id())
+                .await
+                .expect("an answer"),
+            None,
+            "the network already holds the key"
+        );
+    }
+
+    /// A slot derives a key only on the wallet that holds its identity at its identity
+    /// index: a slot for an identity the wallet does not hold, or at another index, is
+    /// refused before the seed is read, as a key derived there is not the one the identity's
+    /// wallet opens exchanges with.
+    #[tokio::test]
+    async fn should_derive_the_key_exchange_key_only_for_a_slot_of_this_wallet() {
+        let without = without_key(
+            &identity_with_key_exchange_key(ALICE_PHRASE, ALICE),
+            KEY_EXCHANGE_KEY_ID,
+        );
+        let bob = identity(BOB_PHRASE, BOB);
+        let latest = PlatformVersion::latest();
+        let (_manager, alice_wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &without,
+            &[&without, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        let iw = alice_wallet.identity();
+        let slot = iw
+            .key_exchange_key_slot(&without.id())
+            .await
+            .expect("an answer")
+            .expect("the identity lacks the key");
+
+        let of_another_identity = KeyExchangeKeySlot {
+            identity_id: bob.id(),
+            ..slot.clone()
+        };
+        let refused = iw
+            .key_exchange_key_at(&seed(ALICE_PHRASE), &of_another_identity)
+            .await;
+        assert!(
+            matches!(
+                source_of(&refused),
+                Err(PlatformWalletError::IdentityNotFound(id)) if *id == bob.id()
+            ),
+            "{refused:?}"
+        );
+
+        let at_another_index = KeyExchangeKeySlot {
+            identity_index: slot.identity_index + 1,
+            ..slot.clone()
+        };
+        let refused = iw
+            .key_exchange_key_at(&seed(ALICE_PHRASE), &at_another_index)
+            .await;
+        assert!(
+            matches!(
+                source_of(&refused),
+                Err(PlatformWalletError::KeyDerivation(_))
+            ),
+            "{refused:?}"
+        );
+
+        // Another wallet that holds the same identity at the same index, from the same seed
+        // (a wallet restored beside this one, or one that found the identity after a master
+        // key rotation): the slot is this wallet's, and the other wallet does not derive at it
+        let (_other_manager, other_wallet) = wallet_proved_at(
+            ALICE_PHRASE,
+            &without,
+            &[&without, &bob],
+            latest,
+            latest.protocol_version,
+        )
+        .await;
+        let refused = other_wallet
+            .identity()
+            .key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+            .await;
+        assert!(
+            matches!(
+                source_of(&refused),
+                Err(PlatformWalletError::KeyDerivation(message)) if message.contains("another wallet")
+            ),
+            "{refused:?}"
+        );
+        // The wallet that gave it still derives there
+        iw.key_exchange_key_at(&seed(ALICE_PHRASE), &slot)
+            .await
+            .expect("the issuing wallet derives the key");
+    }
+
+    /// The answer is about an identity this wallet holds, on every network: one it does not
+    /// hold is `IdentityNotFound` there too, and a wallet removed since its handle was taken is
+    /// `WalletNotFound`, not an answer about whatever wallet the manager holds under its id.
+    #[tokio::test]
+    async fn should_answer_the_key_exchange_key_check_only_for_a_held_identity_of_the_wallet() {
+        let alice = identity(ALICE_PHRASE, ALICE);
+        let bob = identity(BOB_PHRASE, BOB);
+        for (platform_version, network_version) in [
+            (
+                PlatformVersion::latest(),
+                PlatformVersion::latest().protocol_version,
+            ),
+            (classical(), 15),
+        ] {
+            let (manager, alice_wallet) = wallet_proved_at(
+                ALICE_PHRASE,
+                &alice,
+                &[&alice, &bob],
+                platform_version,
+                network_version,
+            )
+            .await;
+            let iw = alice_wallet.identity().clone();
+            let not_held = iw.identity_needs_key_exchange_key(&bob.id()).await;
+            assert!(
+                matches!(
+                    source_of(&not_held),
+                    Err(PlatformWalletError::IdentityNotFound(id)) if *id == bob.id()
+                ),
+                "{network_version}: {not_held:?}"
+            );
+
+            manager
+                .remove_wallet(&alice_wallet.wallet_id())
+                .await
+                .expect("removed");
+            let removed = iw.identity_needs_key_exchange_key(&alice.id()).await;
+            assert!(
+                matches!(
+                    source_of(&removed),
+                    Err(PlatformWalletError::WalletNotFound(_))
+                ),
+                "{network_version}: {removed:?}"
+            );
+        }
     }
 
     /// A private contact request whose first signing key the host reports unavailable when

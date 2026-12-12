@@ -8,7 +8,7 @@ use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIde
 use dpp::consensus::ConsensusError;
 use dpp::fee::Credits;
 use dpp::identifier::Identifier;
-use dpp::identity::{KeyType, Purpose, SecurityLevel};
+use dpp::identity::{KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::{AddressNonce, CoreBlockHeight};
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -1153,6 +1153,23 @@ pub enum PlatformWalletError {
     #[error("Key derivation failed: {0}")]
     KeyDerivation(String),
 
+    /// An identity update would add a key the identity, as the network holds it, cannot
+    /// take: a key id it already holds, or a key whose hash one of its keys already has.
+    /// check_tx does not catch it, so Platform finds it only in a block, in validation or when
+    /// the write fails, depending on the keys and the protocol version. The managed wallet
+    /// refuses it here, before anything is signed, and sends nothing. A retry of the same update meets the
+    /// same refusal: the host plans the addition again from the identity as it is now, which
+    /// for the key a key exchange is written to is
+    /// `IdentityWallet::key_exchange_key_slot` again.
+    #[error(
+        "identity {identity_id} already holds key ids {key_ids:?} or the same keys this update \
+         adds; nothing was sent: plan the addition again from the identity as it is now"
+    )]
+    IdentityUpdateKeysAlreadyHeld {
+        identity_id: Identifier,
+        key_ids: Vec<KeyID>,
+    },
+
     #[error("Wallet is locked — unlock it before performing this operation")]
     WalletLocked,
 
@@ -2104,7 +2121,8 @@ impl PlatformWalletError {
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
             | Self::ShieldedKeyDerivation(_)
-            | Self::ShieldedNotBound => NotSent,
+            | Self::ShieldedNotBound
+            | Self::IdentityUpdateKeysAlreadyHeld { .. } => NotSent,
             // Sync, which moves no money.
             Self::ShieldedSyncFailed(_) | Self::ShieldedTreeUpdateFailed(_) => NotSent,
             // The contact-request gates refuse before anything is sealed,
@@ -2508,6 +2526,8 @@ impl PlatformWalletError {
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
+                // An addition to plan again from the identity as it is now
+                | Self::IdentityUpdateKeysAlreadyHeld { .. }
                 | Self::ShieldedSyncFailed(_)
                 | Self::ShieldedTreeUpdateFailed(_)
                 | Self::PrivateContactRequestNeedsPrivateReply(_)
@@ -3627,7 +3647,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 143;
+    const VARIANT_COUNT: usize = 144;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3779,6 +3799,7 @@ mod payment_delivery_tests {
             E::CoreFundsAwaitingFinality { .. } => 140,
             E::KeyExchangeNoShieldedFunds { .. } => 141,
             E::KeyExchangeSendUnsupported => 142,
+            E::IdentityUpdateKeysAlreadyHeld { .. } => 143,
         }
     }
 
@@ -3809,6 +3830,13 @@ mod payment_delivery_tests {
             ),
             (E::WalletRemovedBeforeSend(s()), NotSent),
             (E::WalletRemovedBeforeKeysStored(s()), NotSent),
+            (
+                E::IdentityUpdateKeysAlreadyHeld {
+                    identity_id: Identifier::default(),
+                    key_ids: vec![4],
+                },
+                NotSent,
+            ),
             (
                 E::IdentityKeysNeedNewerSdkVersion {
                     sdk_version: 15,

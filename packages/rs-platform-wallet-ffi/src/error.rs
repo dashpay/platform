@@ -2117,6 +2117,7 @@ impl PlatformWalletFFIResult {
             | PlatformWalletError::IdentityAlreadyExists(..)
             | PlatformWalletError::NoPrimaryIdentity
             | PlatformWalletError::InvalidIdentityData(..)
+            | PlatformWalletError::IdentityUpdateKeysAlreadyHeld { .. }
             | PlatformWalletError::IdentityIndexNotSet(..)
             | PlatformWalletError::IdentityDiscoveryIncomplete { .. }
             | PlatformWalletError::ContactRequestNotFound(..)
