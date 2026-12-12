@@ -773,6 +773,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let document_type = dashpay_contract

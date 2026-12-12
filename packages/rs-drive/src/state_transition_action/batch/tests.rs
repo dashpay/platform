@@ -413,6 +413,7 @@ fn make_replace_v0() -> DocumentReplaceTransitionActionV0 {
         creator_id: Some(Identifier::from([0xCC; 32])),
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
         property_constraint_reads: Default::default(),
         stored_owner_id: None,
         storage_holder_id: None,
@@ -3012,6 +3013,7 @@ fn stamp_test_replace_action(protocol_version: u32) -> DocumentReplaceTransition
         creator_id: Some(Identifier::from([0xCC; 32])),
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
         property_constraint_reads: Default::default(),
         stored_owner_id: None,
         storage_holder_id: None,
@@ -3090,6 +3092,41 @@ fn should_stamp_fetched_contract_version_on_replace_conversion() {
         Document::try_from_owned_replace_transition_action(action, owner_id, platform_version)
             .expect("owned replace conversion");
     assert_eq!(owned.contract_version(), Some(STAMP_TEST_CONTRACT_VERSION));
+}
+
+/// The editor a replace action carries is recorded on the document by the replace conversion
+/// of protocol version 16 (generation 2) alone: generation 1, which protocol version 15
+/// selects, records none, whichever arm builds the document.
+#[test]
+fn should_record_the_editor_a_replace_carries_from_protocol_version_16() {
+    let owner_id = Identifier::from([0xDD; 32]);
+    let editor_id = Identifier::from([0xEE; 32]);
+    let platform_version_15 = PlatformVersion::get(15).expect("expected protocol version 15");
+    for (platform_version, recorded) in [
+        (PlatformVersion::latest(), Some(editor_id)),
+        (platform_version_15, None),
+    ] {
+        let mut replace = stamp_test_replace_action(platform_version.protocol_version);
+        replace.set_editor_id(Some(editor_id));
+        let borrowed =
+            Document::try_from_replace_transition_action(&replace, owner_id, platform_version)
+                .expect("borrowed replace conversion");
+        let owned =
+            Document::try_from_owned_replace_transition_action(replace, owner_id, platform_version)
+                .expect("owned replace conversion");
+        assert_eq!(
+            borrowed.editor_id(),
+            recorded,
+            "{}",
+            platform_version.protocol_version
+        );
+        assert_eq!(
+            owned.editor_id(),
+            recorded,
+            "{}",
+            platform_version.protocol_version
+        );
+    }
 }
 
 /// A create drops a transient value (the DPNS `domain`'s `preorderSalt`)

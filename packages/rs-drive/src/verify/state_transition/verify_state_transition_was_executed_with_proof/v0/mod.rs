@@ -685,6 +685,17 @@ impl Drive {
                                         }
                                     }
                                 }
+                                // The revision names the signer as `$editorId` when it is not
+                                // the owner, and no one when the owner wrote it
+                                if in_the_owners_name
+                                    && document.editor_id()
+                                        != expected_editor_id(
+                                            documents_batch_transition.owner_id(),
+                                            document.owner_id(),
+                                        )
+                                {
+                                    return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not name the expected editor after replace, got: [{}], state transition is [{}]", document, replace_transition))));
+                                }
 
                                 let transient_fields = document_type
                                     .transient_fields()
@@ -710,7 +721,10 @@ impl Drive {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not have the transfer executed after expected transfer with id {}", transfer_transition.base().id()))));
                                 }
                                 // On a type with permissions the transferred document is at least
-                                // at the revision the transfer gave it, and unlisted at it
+                                // at the revision the transfer gave it, and at that revision it is
+                                // unlisted and names its sender as `$editorId` when that is not the
+                                // previous owner, which the proof does not hold: the signer, or no
+                                // one. A later revision is a later write's
                                 if writes_in_the_owners_name
                                     && document_type.permissions().is_some()
                                     && proved_at_the_write_revision(
@@ -718,9 +732,12 @@ impl Drive {
                                         transfer_transition.revision(),
                                         "transfer",
                                     )?
-                                    && document.properties().contains_key(PRICE)
+                                    && (document.properties().contains_key(PRICE)
+                                        || document.editor_id().is_some_and(|editor_id| {
+                                            editor_id != documents_batch_transition.owner_id()
+                                        }))
                                 {
-                                    return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution held a listed document at the revision of transfer with id {}", transfer_transition.base().id()))));
+                                    return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not show the document a transfer leaves, at its revision, after transfer with id {}", transfer_transition.base().id()))));
                                 }
 
                                 Ok((root_hash, BTreeMap::from([(document.id(), Some(document))])))
@@ -741,15 +758,23 @@ impl Drive {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not contain expected document update of price after price update with id {}", update_price_transition.base().id()))));
                                 }
                                 // On a type with permissions the repriced document is at least at
-                                // the revision the price update gave it
+                                // the revision the price update gave it, and at that revision it
+                                // names the signer as `$editorId` when it is not the owner. A later
+                                // revision is a later write's
                                 if writes_in_the_owners_name
                                     && document_type.permissions().is_some()
-                                {
-                                    proved_at_the_write_revision(
+                                    && proved_at_the_write_revision(
                                         &document,
                                         update_price_transition.revision(),
                                         "price update",
-                                    )?;
+                                    )?
+                                    && document.editor_id()
+                                        != expected_editor_id(
+                                            documents_batch_transition.owner_id(),
+                                            document.owner_id(),
+                                        )
+                                {
+                                    return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not name the expected editor after price update with id {}", update_price_transition.base().id()))));
                                 }
                                 Ok((root_hash, BTreeMap::from([(document.id(), Some(document))])))
                             }
@@ -760,7 +785,9 @@ impl Drive {
                                     return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not have the transfer executed after expected transfer with id {}", purchase_transition.base().id()))));
                                 }
                                 // On a type with permissions the purchased document is at least at
-                                // the revision the purchase gave it, and unlisted at it
+                                // the revision the purchase gave it, and at that revision it is
+                                // unlisted and names no editor: its buyer, the new owner, wrote it.
+                                // A later revision is a later write's
                                 if writes_in_the_owners_name
                                     && document_type.permissions().is_some()
                                     && proved_at_the_write_revision(
@@ -768,9 +795,10 @@ impl Drive {
                                         purchase_transition.revision(),
                                         "purchase",
                                     )?
-                                    && document.properties().contains_key(PRICE)
+                                    && (document.properties().contains_key(PRICE)
+                                        || document.editor_id().is_some())
                                 {
-                                    return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution held a listed document at the revision of purchase with id {}", purchase_transition.base().id()))));
+                                    return Err(Error::Proof(ProofError::IncorrectProof(format!("proof of state transition execution did not show the document a purchase leaves, at its revision, after purchase with id {}", purchase_transition.base().id()))));
                                 }
 
                                 Ok((root_hash, BTreeMap::from([(document.id(), Some(document))])))
@@ -3325,9 +3353,11 @@ impl Drive {
     /// `writes_in_the_owners_name` (verifier generation 2, or a producer that writes
     /// in the owner's name), neither does any write but a create on a document type
     /// with permissions: another identity may replace or reprice a document in the
-    /// owner's name, transfer it or delete it, a transfer to an identity leaves what
-    /// its purchase does, and the proved document, or its absence, does not say who
-    /// signed.
+    /// owner's name, transfer it or delete it, and what the proved document records
+    /// (its owner, revision and `$editorId`), or its absence, does not identify the
+    /// write that left it. An owner's transfer to an identity leaves what that
+    /// identity's replace or purchase would, and a moderator's change keeps the
+    /// editor of the write before it.
     fn state_transition_proof_binds_execution(
         state_transition: &StateTransition,
         known_contracts_provider_fn: &ContractLookupFn,
@@ -3956,6 +3986,12 @@ fn proved_at_the_write_revision(
             document.id()
         )))),
     }
+}
+
+/// The `$editorId` a document written by `signer_id` records on a type with permissions, whose
+/// owner after the write is `owner_id`: the signer when it is not the owner, else none.
+fn expected_editor_id(signer_id: Identifier, owner_id: Identifier) -> Option<Identifier> {
+    (signer_id != owner_id).then_some(signer_id)
 }
 
 #[cfg(test)]

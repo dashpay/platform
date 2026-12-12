@@ -15,6 +15,11 @@
 //! `moderation` config (config version 2, protocol version 14), whose documents are always
 //! written in this format; a document without the stamp sets neither bit, so its bytes are
 //! as they were before the bits were given a meaning.
+//!
+//! Bit 2048 marks `$editorId`, the identity that wrote the revision when it is not the
+//! document's owner, which only a document type with `permissions` (protocol version 16)
+//! records. Only such a type writes or reads it: every other type's bytes, whatever they hold,
+//! are read as they were before the bit was given a meaning.
 
 use crate::data_contract::document_type::{DecodedValueBudget, DocumentTypeRef};
 use crate::data_contract::errors::DataContractError;
@@ -31,6 +36,7 @@ use crate::ProtocolError;
 
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
+use crate::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
 use crate::document::v0::DocumentV0;
 use crate::version::PlatformVersion;
 use byteorder::{BigEndian, ReadBytesExt};
@@ -226,6 +232,20 @@ impl DocumentV0 {
         if let Some(moderated_by) = &self.moderated_by {
             bitwise_exists_flag |= 1024;
             time_fields_data_buffer.extend(moderated_by.as_slice());
+        }
+
+        // $editorId, which only a document type with permissions records, and only its
+        // reader reads
+        if let Some(editor_id) = &self.editor_id {
+            if document_type.permissions().is_none() {
+                return Err(ProtocolError::NotSupported(format!(
+                    "a document of type {} can not record $editorId: only a document type with \
+                     permissions records one",
+                    document_type.name()
+                )));
+            }
+            bitwise_exists_flag |= 2048;
+            time_fields_data_buffer.extend(editor_id.as_slice());
         }
 
         buffer.extend(bitwise_exists_flag.to_be_bytes().as_slice());
@@ -510,6 +530,20 @@ impl DocumentV0 {
             None
         };
 
+        // Read on a document type with permissions alone, which exists from protocol version 16:
+        // every other reads the bytes as before, the bit unread
+        let editor_id = if timestamp_flags & 2048 > 0 && document_type.permissions().is_some() {
+            let mut editor_id = [0; 32];
+            buf.read_exact(&mut editor_id).map_err(|_| {
+                DataContractError::CorruptedSerialization(
+                    "error reading editor_id from serialized document".to_string(),
+                )
+            })?;
+            Some(Identifier::new(editor_id))
+        } else {
+            None
+        };
+
         // Now we deserialize the price which might not be necessary unless called for by the document type
 
         let price = if document_type.trade_mode().seller_sets_price() {
@@ -605,6 +639,7 @@ impl DocumentV0 {
             creator_id,
             moderated_at,
             moderated_by,
+            editor_id,
         })
     }
 }

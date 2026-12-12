@@ -1,5 +1,6 @@
 use crate::version::drive_versions::drive_state_transition_method_versions::v5::DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V5;
 use crate::version::drive_versions::drive_state_transition_method_versions::{
+    DriveDocumentFromActionVersions,
     DriveStateTransitionActionConvertToHighLevelOperationsMethodVersions,
     DriveStateTransitionMethodVersions,
 };
@@ -9,7 +10,8 @@ use crate::version::drive_versions::drive_state_transition_method_versions::{
 /// stored document's owner, which document permissions let another identity write: the owner
 /// keeps the document and keys its `$ownerId` index paths, its storage flags name whoever holds
 /// its storage, and the signer's nonce is bumped. A write by the owner is written as before.
-/// Every other selector matches v5.
+/// `document_from_replace_transition_action` 2 records as `$editorId` the identity writing a
+/// replace when that is not the document's owner. Every other selector matches v5.
 pub const DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6: DriveStateTransitionMethodVersions =
     DriveStateTransitionMethodVersions {
         convert_to_high_level_operations:
@@ -18,5 +20,9 @@ pub const DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V6: DriveStateTransitionMethodV
                 document_update_price_transition: 2, // changed: written in the owner's name
                 ..DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V5.convert_to_high_level_operations
             },
+        document_from_action: DriveDocumentFromActionVersions {
+            document_from_replace_transition_action: 2, // changed: records the editor
+            ..DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V5.document_from_action
+        },
         ..DRIVE_STATE_TRANSITION_METHOD_VERSIONS_V5
     };

@@ -403,6 +403,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let s = format!("{}", doc);
@@ -433,6 +434,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let s = format!("{}", doc);
@@ -474,6 +476,7 @@ mod tests {
             creator_id: Some(creator),
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let s = format!("{}", doc);
@@ -504,6 +507,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let s = format!("{}", doc);
@@ -537,6 +541,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         doc.increment_revision()
@@ -564,6 +569,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         let result = doc.increment_revision();
@@ -695,6 +701,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
         let err = doc.increment_revision().expect_err("MAX + 1 must overflow");
         match err {
@@ -727,6 +734,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         };
         let document: Document = v0.clone().into();
         match document {
@@ -759,6 +767,7 @@ mod tests {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
         let s = format!("{}", doc);
         assert!(
@@ -828,6 +837,7 @@ mod json_convertible_tests {
             creator_id: Some(Identifier::new([0xc3; 32])),
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         })
     }
 
@@ -915,6 +925,28 @@ mod json_convertible_tests {
         assert_eq!(
             map.get("$moderatedBy"),
             Some(&&platform_value::Value::Identifier([0xd4; 32]))
+        );
+        assert_eq!(Document::from_object(value).expect("from_object"), original);
+    }
+
+    /// `$editorId` travels through JSON and Value as a system field, and an unedited document
+    /// carries no such key.
+    #[test]
+    fn should_carry_the_editor_through_json_and_value() {
+        let unedited = fixture().to_json().expect("to_json");
+        assert!(unedited.get("$editorId").is_none());
+
+        let mut original = fixture();
+        original.set_editor_id(Some(Identifier::new([0xe5; 32])));
+        let json = original.to_json().expect("to_json");
+        assert_eq!(json["$editorId"], json!(Identifier::new([0xe5; 32])));
+        assert_eq!(Document::from_json(json).expect("from_json"), original);
+
+        let value = original.to_object().expect("to_object");
+        let map = value.to_btree_ref_string_map().expect("a map");
+        assert_eq!(
+            map.get("$editorId"),
+            Some(&&platform_value::Value::Identifier([0xe5; 32]))
         );
         assert_eq!(Document::from_object(value).expect("from_object"), original);
     }

@@ -341,6 +341,7 @@ mod tests {
             transferred_at: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
             created_at_block_height: None,
             updated_at_block_height: None,
             transferred_at_block_height: None,

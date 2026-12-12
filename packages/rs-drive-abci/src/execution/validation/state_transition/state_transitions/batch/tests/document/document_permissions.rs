@@ -3,9 +3,10 @@
 //! membership the contract owner keeps) fix the text of, and the contract owner deletes; a
 //! `notice` only the contract owner posts; a listed `item` an editor annotates and only its
 //! owner reprices; a `gift` its owner gives and an editor passes on to anyone but itself, by
-//! rules reading the actor, the stored owner and the recipient; a `badge`, unique by owner and
-//! name, its owner and the editors transfer and reprice and only editors buy; and a `plain`
-//! type without permissions, owner-only as before.
+//! rules reading the actor, the stored owner and the recipient; an `article` kept with its
+//! history, which editors fix as they fix pages; a `badge`, unique by owner and name, its owner
+//! and the editors transfer and reprice and only editors buy; and a `plain` type without
+//! permissions, owner-only as before.
 //!
 //! A grantee's write is written in the owner's name; a write no rule could permit is refused
 //! before any read, one a role or a condition refuses is refused once the reads are made and
@@ -27,6 +28,9 @@ mod document_permissions_tests {
     use crate::platform_types::platform::{PlatformRef, PlatformStateRef};
     use dpp::data_contract::document_type::permissions::{
         DocumentAction, DocumentTypePermissionsGetters,
+    };
+    use drive::query::document_history_drive_query::{
+        DocumentHistoryDriveQuery, DocumentHistoryFilter,
     };
     use dpp::version::DefaultForPlatformVersion;
     use crate::platform_types::platform_state::PlatformState;
@@ -239,6 +243,23 @@ mod document_permissions_tests {
                             "actions": ["transfer"],
                             "when": { "notEqual": ["$ownerId", "$actorId"] }
                         }
+                    }
+                },
+                "article": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "documentsKeepHistory": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "title": { "type": "string", "maxLength": 64, "position": 0 },
+                        "text": { "type": "string", "maxLength": 256, "position": 1 }
+                    },
+                    "required": ["title", "text"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "authorEdits": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] },
+                        "editorsFixText": { "roles": "@editors", "actions": ["replace"], "fields": ["text"] }
                     }
                 },
                 "badge": {
@@ -1792,5 +1813,147 @@ mod document_permissions_tests {
             other => panic!("expected the member's event, got {other:?}"),
         };
         assert!(charged <= required, "{charged} > {required}");
+    }
+
+    /// The editor of the document `type_name` `id` as stored.
+    fn stored_editor(setup: &Setup, type_name: &str, id: Identifier) -> Option<Identifier> {
+        setup
+            .stored(type_name, id)
+            .expect("the document is stored")
+            .editor_id()
+    }
+
+    /// Each revision records who wrote it when that is not the owner, and the history keeps each
+    /// revision's editor: the editor's fix names the editor, the author's own edit names no one.
+    #[tokio::test]
+    async fn should_record_who_wrote_each_revision_when_not_its_owner() {
+        let mut setup = Setup::new().await;
+        let (article, result) = setup
+            .create(
+                Who::Author,
+                "article",
+                &[("title", "Home".into()), ("text", "draft".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneWrites");
+        assert_eq!(stored_editor(&setup, "article", article.id()), None);
+
+        let result = setup
+            .replace(
+                Who::Editor,
+                "article",
+                &article,
+                &[("text", "fixed".into())],
+            )
+            .await;
+        assert_successful(&result, "editorsFixText");
+        assert_eq!(
+            stored_editor(&setup, "article", article.id()),
+            Some(setup.editor.id),
+            "the editor's fix names the editor"
+        );
+
+        let fixed = setup.stored("article", article.id()).expect("the article");
+        let result = setup
+            .replace(Who::Author, "article", &fixed, &[("text", "final".into())])
+            .await;
+        assert_successful(&result, "authorEdits");
+        assert_eq!(
+            stored_editor(&setup, "article", article.id()),
+            None,
+            "the author's edit names no one"
+        );
+
+        let document_type = setup
+            .contract
+            .document_type_for_name("article")
+            .expect("the type");
+        let history = setup
+            .platform
+            .drive
+            .fetch_document_history(
+                &DocumentHistoryDriveQuery {
+                    contract_id: setup.contract.id().to_buffer(),
+                    document_type_name: "article".to_string(),
+                    document_id: article.id().to_buffer(),
+                    filter: DocumentHistoryFilter::StartAtTime(0),
+                    limit: Some(10),
+                },
+                document_type,
+                None,
+                PlatformVersion::latest(),
+            )
+            .expect("expected to read the history");
+        let editors: Vec<(Option<u64>, Option<Identifier>)> = history
+            .entries
+            .iter()
+            .map(|entry| (entry.document.revision(), entry.document.editor_id()))
+            .collect();
+        assert_eq!(
+            editors,
+            vec![
+                (Some(1), None),
+                (Some(2), Some(setup.editor.id)),
+                (Some(3), None)
+            ],
+            "each kept revision keeps its editor"
+        );
+    }
+
+    /// A price update or a transfer by an identity other than the owner names it as the editor,
+    /// the owner's names no one, and a purchase names no one: its buyer becomes the owner.
+    #[tokio::test]
+    async fn should_set_and_clear_the_editor_on_price_updates_transfers_and_purchases() {
+        let mut setup = Setup::new().await;
+        let badge = authors_badge(&mut setup).await;
+        let id = badge.id();
+
+        let result = setup
+            .update_price_of(Who::Editor, "badge", &badge, 700)
+            .await;
+        assert_successful(&result, "editorsBroker reprices");
+        assert_eq!(stored_editor(&setup, "badge", id), Some(setup.editor.id));
+        let listed = setup.stored("badge", id).expect("the badge");
+        let result = setup
+            .update_price_of(Who::Author, "badge", &listed, 600)
+            .await;
+        assert_successful(&result, "ownerTrades reprices");
+        assert_eq!(stored_editor(&setup, "badge", id), None);
+
+        let listed = setup.stored("badge", id).expect("the badge");
+        let result = setup
+            .update_price_of(Who::Editor, "badge", &listed, 500)
+            .await;
+        assert_successful(&result, "editorsBroker reprices again");
+        let repriced = setup.stored("badge", id).expect("the badge");
+        let result = setup.transfer(Who::Author, &repriced, Who::Stranger).await;
+        assert_successful(&result, "ownerTrades transfers");
+        assert_eq!(
+            stored_editor(&setup, "badge", id),
+            None,
+            "the owner's transfer clears the editor's"
+        );
+
+        let given = setup.stored("badge", id).expect("the badge");
+        let result = setup.transfer(Who::Editor, &given, Who::Author).await;
+        assert_successful(&result, "editorsBroker transfers");
+        assert_eq!(
+            stored_editor(&setup, "badge", id),
+            Some(setup.editor.id),
+            "a grantee's transfer names it"
+        );
+
+        let returned = setup.stored("badge", id).expect("the badge");
+        let result = setup
+            .update_price_of(Who::Editor, "badge", &returned, 400)
+            .await;
+        assert_successful(&result, "editorsBroker lists it");
+        let listed = setup.stored("badge", id).expect("the badge");
+        assert_eq!(listed.editor_id(), Some(setup.editor.id));
+        let result = setup.purchase(Who::Editor, "badge", &listed, 400).await;
+        assert_successful(&result, "editorsBuy");
+        let bought = setup.stored("badge", id).expect("the badge");
+        assert_eq!(bought.owner_id(), setup.editor.id);
+        assert_eq!(bought.editor_id(), None, "a purchase names no editor");
     }
 }

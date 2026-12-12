@@ -93,6 +93,12 @@ export interface DocumentObject {
   $moderatedAt?: bigint;
   /** The moderator who last wrote them */
   $moderatedBy?: Identifier;
+  /**
+   * On a type with permissions, who wrote a replace, price update or transfer in the stored
+   * owner's name when it was not that owner. Kept through a moderator's field change; absent
+   * after an owner's write or a purchase, which does not mean the current owner signed.
+   */
+  $editorId?: Identifier;
   $dataContractId: Identifier;
   $type: string;
   [key: string]: unknown;
@@ -119,6 +125,12 @@ export interface DocumentJSON {
   $moderatedAt?: string;
   /** The moderator who last wrote them */
   $moderatedBy?: string;
+  /**
+   * On a type with permissions, who wrote a replace, price update or transfer in the stored
+   * owner's name when it was not that owner. Kept through a moderator's field change; absent
+   * after an owner's write or a purchase, which does not mean the current owner signed.
+   */
+  $editorId?: string;
   $dataContractId: string;
   $type: string;
   [key: string]: unknown;
@@ -352,6 +364,7 @@ impl DocumentWasm {
             creator_id: None,
             moderated_at: None,
             moderated_by: None,
+            editor_id: None,
         });
 
         Ok(DocumentWasm::new(
@@ -462,6 +475,16 @@ impl DocumentWasm {
     #[wasm_bindgen(getter = moderatedBy)]
     pub fn moderated_by(&self) -> Option<IdentifierWasm> {
         self.document.moderated_by().map(Into::into)
+    }
+
+    /// On a document type with `permissions`, the identity that wrote a replace, price update or
+    /// transfer in the stored owner's name when it was not that owner; `undefined` for an owner's
+    /// write or a purchase. A moderator's field change keeps the previous value, and
+    /// `moderatedBy` names the moderator. An absent value does not say the current owner signed:
+    /// after an owner's transfer the owner is the recipient, who signed nothing.
+    #[wasm_bindgen(getter = editorId)]
+    pub fn editor_id(&self) -> Option<IdentifierWasm> {
+        self.document.editor_id().map(Into::into)
     }
 
     #[wasm_bindgen(getter = documentTypeName)]

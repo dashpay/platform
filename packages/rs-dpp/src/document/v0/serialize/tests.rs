@@ -1,10 +1,13 @@
 use super::*;
 use crate::data_contract::accessors::v0::{DataContractV0Getters, DataContractV0Setters};
 use crate::data_contract::config::DataContractConfig;
+use crate::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
 use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use crate::data_contract::document_type::methods::DocumentTypeBasicMethods;
 use crate::data_contract::document_type::random_document::CreateRandomDocument;
 use crate::data_contract::document_type::{DocumentPropertyType, DocumentType};
+use crate::document::Document;
+use crate::tests::fixtures::document_permissions::grants;
 use crate::tests::json_document::json_document_to_contract;
 use integer_encoding::VarInt;
 use platform_value::{Identifier, Value};
@@ -570,6 +573,7 @@ fn doc_with_ids() -> DocumentV0 {
         creator_id: None,
         moderated_at: None,
         moderated_by: None,
+        editor_id: None,
     }
 }
 
@@ -1230,6 +1234,132 @@ fn should_refuse_the_moderation_stamp_in_an_older_format() {
             .expect("expected to deserialize the stamped document"),
         document
     );
+}
+
+/// The grants contract (document permissions, protocol version 16) and its `award` type.
+fn awards() -> DataContract {
+    DataContract::from_value(
+        platform_value::to_value(grants()).expect("the contract converts"),
+        true,
+        PlatformVersion::latest(),
+    )
+    .expect("expected the grants contract to register")
+}
+
+/// `$editorId` has a place in format 3 alone, behind presence bit 2048 after the moderation
+/// stamp, on a document type with permissions: an older format refuses a document carrying it
+/// rather than dropping it, and format 3 adds its 32 bytes and reads it back, alone and beside
+/// the stamp.
+#[test]
+fn should_keep_the_editor_of_a_type_with_permissions_in_format_3_only() {
+    let platform_version = PlatformVersion::latest();
+    let contract = awards();
+    let document_type = contract
+        .document_type_for_name("award")
+        .expect("expected the award type");
+    let Document::V0(mut document) = document_type
+        .random_document(Some(9), platform_version)
+        .expect("expected random document");
+    let unedited = document
+        .serialize_specific_version(document_type, &contract, 3)
+        .expect("format 3 serializes the document");
+    document.editor_id = Some(Identifier::new([6; 32]));
+
+    for (format, written) in [
+        ("0", document.serialize_v0(document_type)),
+        ("1", document.serialize_v1(document_type)),
+        ("2", document.serialize_v2(document_type)),
+        (
+            "1 by version",
+            document.serialize_specific_version(document_type, &contract, 1),
+        ),
+        (
+            "2 by version",
+            document.serialize_specific_version(document_type, &contract, 2),
+        ),
+    ] {
+        let error = written.expect_err("an older format can not hold the editor");
+        assert!(
+            error.to_string().contains("$editorId"),
+            "format {format}: expected the refusal to name the editor, got {error}"
+        );
+    }
+    let edited = document
+        .serialize_specific_version(document_type, &contract, 3)
+        .expect("format 3 holds the editor");
+    assert_eq!(
+        edited.len(),
+        unedited.len() + 32,
+        "the editor adds its 32 bytes and nothing else"
+    );
+    assert_eq!(
+        DocumentV0::from_bytes(&edited, document_type, platform_version)
+            .expect("expected to deserialize the edited document"),
+        document
+    );
+
+    document.moderated_at = Some(1_700_000_000_000);
+    document.moderated_by = Some(Identifier::new([5; 32]));
+    let stamped = document
+        .serialize_specific_version(document_type, &contract, 3)
+        .expect("format 3 holds the stamp and the editor");
+    assert_eq!(
+        DocumentV0::from_bytes(&stamped, document_type, platform_version)
+            .expect("expected to deserialize the stamped, edited document"),
+        document
+    );
+}
+
+/// A document type without permissions, every type before protocol version 16, neither writes
+/// nor reads `$editorId`: at protocol version 15 format 3 refuses to write one, and reads bytes
+/// setting bit 2048 as it read them before the bit had a meaning, the bit unread.
+#[test]
+fn should_neither_write_nor_read_the_editor_on_a_type_without_permissions() {
+    // Protocol version 15, the last shipped, reads the bytes as before
+    let platform_version = PlatformVersion::get(15).expect("protocol version 15");
+    let mut contract = json_document_to_contract(
+        "../rs-drive/tests/supporting_files/contract/dashpay/dashpay-contract.json",
+        false,
+        platform_version,
+    )
+    .expect("expected to load dashpay contract");
+    contract.set_config(
+        DataContractConfig::default_for_version(platform_version).expect("a latest config"),
+    );
+    let document_type = contract
+        .document_type_for_name("contactRequest")
+        .expect("expected contactRequest document type");
+    let Document::V0(mut document) = document_type
+        .random_document(Some(11), platform_version)
+        .expect("expected random document");
+    let plain = document
+        .serialize_specific_version(document_type, &contract, 3)
+        .expect("format 3 serializes the document");
+
+    // The high byte of the presence mask is the first byte the moderator's bit (1024) changes
+    let mut moderated = document.clone();
+    moderated.moderated_by = Some(Identifier::new([5; 32]));
+    let moderated = moderated
+        .serialize_specific_version(document_type, &contract, 3)
+        .expect("format 3 serializes the moderated document");
+    let mask_high = plain
+        .iter()
+        .zip(moderated.iter())
+        .position(|(a, b)| a != b)
+        .expect("the moderator's bit changes the mask");
+    let mut flagged = plain.clone();
+    flagged[mask_high] |= 0x08;
+    assert_eq!(
+        DocumentV0::from_bytes(&flagged, document_type, platform_version)
+            .expect("expected the flagged bytes to read as before"),
+        DocumentV0::from_bytes(&plain, document_type, platform_version)
+            .expect("expected the bytes to read")
+    );
+
+    document.editor_id = Some(Identifier::new([6; 32]));
+    assert!(document
+        .serialize_specific_version(document_type, &contract, 3)
+        .is_err());
 }
 
 #[test]
