@@ -11,6 +11,8 @@ use dashcore::{
     Address, Block, BlockHash, CompactTarget, Network, OutPoint, ScriptBuf, Transaction,
     TxMerkleNode, TxOut,
 };
+use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
+use dpp::prelude::AssetLockProof;
 use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
@@ -19,17 +21,20 @@ use key_wallet::managed_account::transaction_record::{
 };
 use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 use key_wallet::wallet::managed_wallet_info::{ManagedAccountOperations, ManagedWalletInfo};
 use key_wallet::Wallet;
 use platform_wallet::changeset::{
-    spawn_wallet_event_adapter, AccountAddressPoolEntry, AccountRegistrationEntry, CoreChangeSet,
-    PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
+    spawn_wallet_event_adapter, AccountAddressPoolEntry, AccountRegistrationEntry,
+    AssetLockChangeSet, AssetLockEntry, CoreChangeSet, PlatformWalletChangeSet,
+    PlatformWalletPersistence, WalletMetadataEntry,
 };
 use platform_wallet::key_wallet_manager::{WalletEvent, WalletInterface, WalletManager};
 use platform_wallet::test_support::core_fixtures::{foreign_address, outside, pay, spend_of};
+use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::wallet::platform_wallet::PlatformWalletInfo;
 use platform_wallet_storage::sqlite::migrations;
-use platform_wallet_storage::sqlite::schema::{blob, core_state};
+use platform_wallet_storage::sqlite::schema::{asset_locks, blob, core_state};
 use platform_wallet_storage::{LoadCtx, SqlitePersister, SqlitePersisterConfig};
 use rusqlite::{params, Connection};
 use std::collections::BTreeSet;
@@ -396,27 +401,56 @@ async fn should_keep_a_lock_internal_when_its_credit_key_is_past_the_persisted_p
     );
 }
 
-/// Build a wallet-funded asset-lock record carrying the pre-credit-aware
-/// `Internal` direction label, as stored by an older V022 backfill.
-fn legacy_internal_asset_lock_record(
+/// Build a wallet-funded legacy `Internal` asset-lock record with arbitrary
+/// credit outputs and an optional external regular output.
+fn legacy_internal_multi_credit_lock_record(
     input_seed: u8,
-    credit_address: &Address,
+    credit_outputs: Vec<TxOut>,
+    external_output: Option<TxOut>,
 ) -> TransactionRecord {
     let funding_addr = foreign_address(1);
     let change_addr = foreign_address(2);
-    let mut tx = spend_of(
-        &[outside(input_seed)],
-        vec![
-            TxOut {
-                value: 60_000,
-                script_pubkey: ScriptBuf::new_op_return(&[]),
-            },
-            pay(39_000, &change_addr),
-        ],
-    );
+    let total_credit: u64 = credit_outputs.iter().map(|output| output.value).sum();
+    let external_value = external_output.as_ref().map_or(0, |output| output.value);
+    let fee = 1_000;
+    let funding_value = 100_000;
+    let change_value = funding_value - total_credit - external_value - fee;
+
+    let mut outputs = vec![
+        TxOut {
+            value: total_credit,
+            script_pubkey: ScriptBuf::new_op_return(&[]),
+        },
+        pay(change_value, &change_addr),
+    ];
+    let mut output_details = vec![
+        OutputDetail {
+            index: 0,
+            role: OutputRole::Unspendable,
+            address: None,
+            value: total_credit,
+        },
+        OutputDetail {
+            index: 1,
+            role: OutputRole::Change,
+            address: Some(change_addr),
+            value: change_value,
+        },
+    ];
+    if let Some(ext) = external_output {
+        let ext_addr = Address::from_script(&ext.script_pubkey, Network::Testnet).ok();
+        output_details.push(OutputDetail {
+            index: 2,
+            role: OutputRole::Sent,
+            address: ext_addr,
+            value: ext.value,
+        });
+        outputs.push(ext);
+    }
+    let mut tx = spend_of(&[outside(input_seed)], outputs);
     tx.version = 3;
     tx.special_transaction_payload = Some(TransactionPayload::AssetLockPayloadType(
-        AssetLockPayload::new(vec![pay(60_000, credit_address)]),
+        AssetLockPayload::new(credit_outputs),
     ));
     TransactionRecord::new(
         tx,
@@ -429,25 +463,34 @@ fn legacy_internal_asset_lock_record(
         TransactionDirection::Internal,
         vec![InputDetail {
             index: 0,
-            value: 100_000,
+            value: funding_value,
             address: funding_addr,
         }],
-        vec![
-            OutputDetail {
-                index: 0,
-                role: OutputRole::Unspendable,
-                address: None,
-                value: 60_000,
-            },
-            OutputDetail {
-                index: 1,
-                role: OutputRole::Change,
-                address: Some(change_addr),
-                value: 39_000,
-            },
-        ],
-        -61_000,
+        output_details,
+        change_value as i64 - funding_value as i64,
     )
+}
+
+/// Build a wallet-funded single-credit legacy `Internal` asset-lock record.
+fn legacy_internal_asset_lock_record(
+    input_seed: u8,
+    credit_address: &Address,
+) -> TransactionRecord {
+    legacy_internal_multi_credit_lock_record(input_seed, vec![pay(60_000, credit_address)], None)
+}
+
+fn insert_core_tx_row(conn: &Connection, wallet_id: &[u8; 32], record: &TransactionRecord) {
+    let bytes = blob::encode(record).unwrap();
+    conn.execute(
+        "INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) \
+         VALUES (?1, ?2, 0, ?3)",
+        params![
+            wallet_id.as_slice(),
+            record.txid.as_byte_array().as_slice(),
+            bytes,
+        ],
+    )
+    .unwrap();
 }
 
 /// A database already at V025 with a row labeled `Internal` by the old V022
@@ -485,18 +528,7 @@ fn should_reclassify_v025_foreign_credit_asset_lock_on_v026_upgrade_and_match_fr
         .unwrap();
     seed_wallet_and_pool(&upgraded);
     for record in [&foreign_record, &own_record] {
-        let bytes = blob::encode(record).unwrap();
-        upgraded
-            .execute(
-                "INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) \
-                 VALUES (?1, ?2, 0, ?3)",
-                params![
-                    wallet_id.as_slice(),
-                    record.txid.as_byte_array().as_slice(),
-                    bytes,
-                ],
-            )
-            .unwrap();
+        insert_core_tx_row(&upgraded, &wallet_id, record);
     }
 
     migrations::run(&mut upgraded).unwrap();
@@ -569,5 +601,344 @@ fn should_reclassify_v025_foreign_credit_asset_lock_on_v026_upgrade_and_match_fr
         blob::encode(&upgraded_own).unwrap(),
         blob::encode(&fresh_own).unwrap(),
         "upgraded V025->V026 DB must match fresh DB for own-credit asset lock"
+    );
+}
+
+fn seed_v025_file_db(wallets: &[[u8; 32]]) -> (tempfile::TempDir, std::path::PathBuf, Connection) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("wallet.db");
+    let mut conn = Connection::open(&path).unwrap();
+    conn.pragma_update(None, "foreign_keys", true).unwrap();
+    migrations::runner()
+        .set_target(refinery::Target::Version(25))
+        .run(&mut conn)
+        .unwrap();
+    for wallet_id in wallets {
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![wallet_id.as_slice()],
+        )
+        .unwrap();
+    }
+    (dir, path, conn)
+}
+
+fn chain_proof(out_point: OutPoint) -> Option<AssetLockProof> {
+    Some(AssetLockProof::Chain(ChainAssetLockProof {
+        core_chain_locked_height: 200,
+        out_point,
+    }))
+}
+
+fn restored_asset_lock_entry(record: &TransactionRecord, credit_index: u32) -> AssetLockEntry {
+    let out_point = OutPoint::new(record.txid, credit_index);
+    let Some(TransactionPayload::AssetLockPayloadType(payload)) =
+        &record.transaction.special_transaction_payload
+    else {
+        panic!("expected asset lock payload");
+    };
+    let credit = &payload.credit_outputs[credit_index as usize];
+    AssetLockEntry {
+        out_point,
+        transaction: record.transaction.clone(),
+        account_index: 0,
+        funding_type: AssetLockFundingType::IdentityRegistration,
+        identity_index: 0,
+        amount_duffs: credit.value,
+        status: AssetLockStatus::RecoveredFromChain,
+        proof: chain_proof(out_point),
+        operation_id: None,
+        shielded_recipient: None,
+    }
+}
+
+fn insert_asset_lock_entry(conn: &mut Connection, wallet_id: &[u8; 32], entry: &AssetLockEntry) {
+    let mut cs = AssetLockChangeSet::default();
+    cs.asset_locks.insert(entry.out_point, entry.clone());
+    let tx = conn.transaction().unwrap();
+    asset_locks::apply(&tx, wallet_id, &cs).unwrap();
+    tx.commit().unwrap();
+}
+
+fn insert_raw_asset_lock_row(
+    conn: &Connection,
+    wallet_id: &[u8; 32],
+    out_point: OutPoint,
+    status: &str,
+    lifecycle_blob: &[u8],
+) {
+    let pk_outpoint = blob::encode_outpoint(&out_point).unwrap();
+    conn.execute(
+        "INSERT INTO asset_locks \
+             (wallet_id, outpoint, status, account_index, identity_index, amount_duffs, lifecycle_blob) \
+         VALUES (?1, ?2, ?3, 0, 0, 60000, ?4)",
+        params![wallet_id.as_slice(), pk_outpoint, status, lifecycle_blob],
+    )
+    .unwrap();
+}
+
+/// A V025 database carrying a restored own-credit asset lock whose credit key
+/// is absent from `core_address_pool` keeps `Internal` across V026 when
+/// validated `asset_locks` lifecycle rows vouch for every credit output; an
+/// external regular output still keeps direction `Outgoing` via
+/// `wallet_accounting`.
+#[test]
+fn should_preserve_internal_on_v025_to_v026_for_own_asset_lock_evidence_without_pool_rows() {
+    let wallet_id = [0x61; 32];
+    let (_dir, path, mut conn) = seed_v025_file_db(&[wallet_id]);
+
+    let own_single = legacy_internal_asset_lock_record(31, &foreign_address(61));
+    let own_multi = legacy_internal_multi_credit_lock_record(
+        32,
+        vec![
+            pay(25_000, &foreign_address(62)),
+            pay(35_000, &foreign_address(63)),
+        ],
+        None,
+    );
+    let pool_credit = foreign_address(64);
+    let own_pool_and_lifecycle = legacy_internal_multi_credit_lock_record(
+        33,
+        vec![pay(25_000, &foreign_address(65)), pay(35_000, &pool_credit)],
+        None,
+    );
+    let own_with_external = legacy_internal_multi_credit_lock_record(
+        34,
+        vec![pay(50_000, &foreign_address(66))],
+        Some(pay(10_000, &foreign_address(67))),
+    );
+
+    // Only `pool_credit` is in `core_address_pool`; all other own credits exist
+    // only in `asset_locks`, mirroring a pre-V026 restored wallet.
+    conn.execute(
+        "INSERT INTO core_address_pool \
+             (wallet_id, account_type, account_index, pool_type, address_index, script) \
+         VALUES (?1, 'identity_registration', 0, 2, 0, ?2)",
+        params![wallet_id.as_slice(), pool_credit.script_pubkey().as_bytes()],
+    )
+    .unwrap();
+
+    for record in [
+        &own_single,
+        &own_multi,
+        &own_pool_and_lifecycle,
+        &own_with_external,
+    ] {
+        insert_core_tx_row(&conn, &wallet_id, record);
+    }
+    for entry in [
+        restored_asset_lock_entry(&own_single, 0),
+        restored_asset_lock_entry(&own_multi, 0),
+        restored_asset_lock_entry(&own_multi, 1),
+        restored_asset_lock_entry(&own_pool_and_lifecycle, 0),
+        restored_asset_lock_entry(&own_with_external, 0),
+    ] {
+        insert_asset_lock_entry(&mut conn, &wallet_id, &entry);
+    }
+    drop(conn);
+
+    // Upgrade via the public `SqlitePersister::open` entrypoint.
+    let persister = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+
+    for (label, txid, expected_direction) in [
+        (
+            "single-credit restored own lock must stay Internal",
+            own_single.txid,
+            TransactionDirection::Internal,
+        ),
+        (
+            "multi-credit restored own lock with every index tracked must stay Internal",
+            own_multi.txid,
+            TransactionDirection::Internal,
+        ),
+        (
+            "lock with credits covered across pool + asset_locks must stay Internal",
+            own_pool_and_lifecycle.txid,
+            TransactionDirection::Internal,
+        ),
+        (
+            "own credit plus external regular output must still be Outgoing via wallet_accounting",
+            own_with_external.txid,
+            TransactionDirection::Outgoing,
+        ),
+    ] {
+        let row = persister
+            .get_core_tx_record(wallet_id, &txid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (row.direction, row.net_amount),
+            (expected_direction, -61_000),
+            "{label}"
+        );
+    }
+}
+
+/// On V025 -> V026 migration via the public entrypoint, mixed own/foreign
+/// credits, unrelated locks, invalid `asset_locks` rows (mismatched outpoint,
+/// transaction, amount, index, status, proof, or corrupt/oversized blob), and
+/// another wallet's valid `asset_locks` row must never classify a lock as
+/// `Internal`.
+#[test]
+fn should_reclassify_v025_mixed_invalid_and_wrong_wallet_asset_lock_evidence_as_outgoing() {
+    let wallet_a = [0x71; 32];
+    let wallet_b = [0x72; 32];
+    let (_dir, path, mut conn) = seed_v025_file_db(&[wallet_a, wallet_b]);
+
+    // 1. Mixed own/foreign: credit 0 tracked in `asset_locks`, credit 1 foreign.
+    let mixed = legacy_internal_multi_credit_lock_record(
+        41,
+        vec![
+            pay(30_000, &foreign_address(71)),
+            pay(30_000, &foreign_address(72)),
+        ],
+        None,
+    );
+    insert_core_tx_row(&conn, &wallet_a, &mixed);
+    insert_asset_lock_entry(&mut conn, &wallet_a, &restored_asset_lock_entry(&mixed, 0));
+
+    // 2. Wrong wallet: wallet_b owns a valid `asset_locks` row for the same txid/vout,
+    //    wallet_a does not.
+    let wrong_wallet = legacy_internal_asset_lock_record(42, &foreign_address(73));
+    insert_core_tx_row(&conn, &wallet_a, &wrong_wallet);
+    insert_core_tx_row(&conn, &wallet_b, &wrong_wallet);
+    insert_asset_lock_entry(
+        &mut conn,
+        &wallet_b,
+        &restored_asset_lock_entry(&wrong_wallet, 0),
+    );
+
+    // 3. Invalid evidence: mismatched `out_point` in blob vs PK.
+    let bad_blob_outpoint = legacy_internal_asset_lock_record(43, &foreign_address(74));
+    insert_core_tx_row(&conn, &wallet_a, &bad_blob_outpoint);
+    {
+        let mut entry = restored_asset_lock_entry(&bad_blob_outpoint, 0);
+        entry.out_point = OutPoint::new(bad_blob_outpoint.txid, 1);
+        let blob_bytes = asset_locks::encode_entry_for_test(&entry).unwrap();
+        insert_raw_asset_lock_row(
+            &conn,
+            &wallet_a,
+            OutPoint::new(bad_blob_outpoint.txid, 0),
+            "recovered_from_chain",
+            &blob_bytes,
+        );
+    }
+
+    // 4. Invalid evidence: stored transaction in `lifecycle_blob` does not match the record's tx.
+    let bad_stored_tx = legacy_internal_asset_lock_record(44, &foreign_address(75));
+    insert_core_tx_row(&conn, &wallet_a, &bad_stored_tx);
+    {
+        let mut entry = restored_asset_lock_entry(&bad_stored_tx, 0);
+        entry.transaction = legacy_internal_asset_lock_record(99, &foreign_address(99)).transaction;
+        insert_asset_lock_entry(&mut conn, &wallet_a, &entry);
+    }
+
+    // 5. Invalid evidence: `amount_duffs` disagrees with credit output value.
+    let bad_amount = legacy_internal_asset_lock_record(45, &foreign_address(76));
+    insert_core_tx_row(&conn, &wallet_a, &bad_amount);
+    {
+        let mut entry = restored_asset_lock_entry(&bad_amount, 0);
+        entry.amount_duffs = 59_999;
+        insert_asset_lock_entry(&mut conn, &wallet_a, &entry);
+    }
+
+    // 6. Invalid evidence: corrupt non-decodable `lifecycle_blob`.
+    let corrupt_blob = legacy_internal_asset_lock_record(46, &foreign_address(77));
+    insert_core_tx_row(&conn, &wallet_a, &corrupt_blob);
+    insert_raw_asset_lock_row(
+        &conn,
+        &wallet_a,
+        OutPoint::new(corrupt_blob.txid, 0),
+        "recovered_from_chain",
+        &[0xDE, 0xAD, 0xBE, 0xEF],
+    );
+
+    // 7. Invalid evidence: out-of-range payload index (`vout = 1` on a 1-credit lock).
+    let wrong_index = legacy_internal_asset_lock_record(47, &foreign_address(78));
+    insert_core_tx_row(&conn, &wallet_a, &wrong_index);
+    {
+        let mut entry = restored_asset_lock_entry(&wrong_index, 0);
+        entry.out_point = OutPoint::new(wrong_index.txid, 1);
+        entry.proof = chain_proof(entry.out_point);
+        insert_asset_lock_entry(&mut conn, &wallet_a, &entry);
+    }
+
+    // 8. Invalid evidence: typed `status` column disagrees with `lifecycle_blob` status.
+    let bad_status = legacy_internal_asset_lock_record(48, &foreign_address(79));
+    insert_core_tx_row(&conn, &wallet_a, &bad_status);
+    {
+        let entry = restored_asset_lock_entry(&bad_status, 0);
+        let blob_bytes = asset_locks::encode_entry_for_test(&entry).unwrap();
+        insert_raw_asset_lock_row(&conn, &wallet_a, entry.out_point, "built", &blob_bytes);
+    }
+
+    // 9. Invalid evidence: proof outpoint disagrees with row outpoint.
+    let bad_proof = legacy_internal_asset_lock_record(49, &foreign_address(80));
+    insert_core_tx_row(&conn, &wallet_a, &bad_proof);
+    {
+        let mut entry = restored_asset_lock_entry(&bad_proof, 0);
+        entry.proof = chain_proof(OutPoint::new(bad_proof.txid, 1));
+        insert_asset_lock_entry(&mut conn, &wallet_a, &entry);
+    }
+
+    // 10. Invalid evidence: oversized `lifecycle_blob` past `SQLITE_LIMIT_LENGTH`.
+    let oversize_blob = legacy_internal_asset_lock_record(50, &foreign_address(81));
+    insert_core_tx_row(&conn, &wallet_a, &oversize_blob);
+    {
+        let pk_outpoint = blob::encode_outpoint(&OutPoint::new(oversize_blob.txid, 0)).unwrap();
+        let huge = (platform_wallet_storage::SIZE_LIMIT_BYTES * 2 + 1) as i64;
+        conn.execute(
+            "INSERT INTO asset_locks \
+                 (wallet_id, outpoint, status, account_index, identity_index, amount_duffs, lifecycle_blob) \
+             VALUES (?1, ?2, 'recovered_from_chain', 0, 0, 60000, zeroblob(?3))",
+            params![wallet_a.as_slice(), pk_outpoint, huge],
+        )
+        .unwrap();
+    }
+
+    // 11. Unrelated lock: wallet_a tracks `mixed` credit 0 on `foreign_address(71)`,
+    //     but has no `asset_locks` row for this separate txid paying the same address.
+    let unrelated_lock = legacy_internal_asset_lock_record(51, &foreign_address(71));
+    insert_core_tx_row(&conn, &wallet_a, &unrelated_lock);
+
+    drop(conn);
+
+    // Upgrade via the public `SqlitePersister::open` entrypoint (enforces
+    // `SQLITE_LIMIT_LENGTH = 2 * SIZE_LIMIT_BYTES` and runs V026 in Strict mode).
+    let persister = SqlitePersister::open(SqlitePersisterConfig::new(path)).unwrap();
+
+    for (label, txid) in [
+        ("mixed own/foreign credits", mixed.txid),
+        ("wrong wallet asset lock", wrong_wallet.txid),
+        ("mismatched blob outpoint", bad_blob_outpoint.txid),
+        ("mismatched stored transaction", bad_stored_tx.txid),
+        ("mismatched amount_duffs", bad_amount.txid),
+        ("corrupt lifecycle_blob", corrupt_blob.txid),
+        ("out-of-range payload index", wrong_index.txid),
+        ("mismatched status column", bad_status.txid),
+        ("mismatched proof outpoint", bad_proof.txid),
+        ("oversize lifecycle_blob", oversize_blob.txid),
+        ("unrelated asset lock on same script", unrelated_lock.txid),
+    ] {
+        let row = persister
+            .get_core_tx_record(wallet_a, &txid)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (row.direction, row.net_amount),
+            (TransactionDirection::Outgoing, -61_000),
+            "{label}: must be reclassified as Outgoing"
+        );
+    }
+
+    // Wallet B's own record with its own valid `asset_locks` row stays Internal.
+    let wallet_b_row = persister
+        .get_core_tx_record(wallet_b, &wrong_wallet.txid)
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        (wallet_b_row.direction, wallet_b_row.net_amount),
+        (TransactionDirection::Internal, -61_000),
+        "owning wallet's own asset lock must remain Internal"
     );
 }

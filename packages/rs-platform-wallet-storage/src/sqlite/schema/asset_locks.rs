@@ -14,18 +14,24 @@ use rusqlite::{params, OptionalExtension, Transaction};
 use serde::{Deserialize, Serialize};
 
 use dpp::prelude::AssetLockProof;
+use key_wallet::managed_account::transaction_record::TransactionRecord;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-use platform_wallet::changeset::{AssetLockChangeSet, SHIELDED_RECIPIENT_SIZE};
+use platform_wallet::changeset::{
+    asset_lock_credit_outputs, AssetLockChangeSet, SHIELDED_RECIPIENT_SIZE,
+};
 use platform_wallet::wallet::asset_lock::tracked::AssetLockStatus;
 use platform_wallet::wallet::platform_wallet::WalletId;
 
 use crate::sqlite::error::WalletStorageError;
 use crate::sqlite::load_ctx::{LoadCtx, LoadSite};
 use crate::sqlite::schema::blob;
+use crate::sqlite::util::safe_cast::{i64_to_u32, i64_to_u64, u64_to_i64};
 
 use {
-    dashcore::OutPoint, platform_wallet::changeset::AssetLockEntry,
-    platform_wallet::wallet::asset_lock::tracked::TrackedAssetLock, rusqlite::Connection,
+    dashcore::{OutPoint, TxOut},
+    platform_wallet::changeset::AssetLockEntry,
+    platform_wallet::wallet::asset_lock::tracked::TrackedAssetLock,
+    rusqlite::Connection,
     std::collections::BTreeMap,
 };
 
@@ -64,6 +70,20 @@ struct AssetLockRecoveryRow {
     operation_id: Option<Vec<u8>>,
     shielded_recipient: Option<Vec<u8>>,
     lifecycle_blob: Vec<u8>,
+}
+
+/// Raw columns read lazily from one `asset_locks` row before decoding so an
+/// oversized or mistyped column is never materialized past `SQLITE_LIMIT_LENGTH`.
+struct RawCreditLockRow {
+    account_index: Option<i64>,
+    identity_index: Option<i64>,
+    amount_duffs: Option<i64>,
+    status: Option<String>,
+    lifecycle_blob: Option<Vec<u8>>,
+    operation_id: Option<Vec<u8>>,
+    operation_id_valid: bool,
+    shielded_recipient: Option<Vec<u8>>,
+    shielded_recipient_valid: bool,
 }
 
 /// Encode an [`AssetLockEntry`] to its on-disk `lifecycle_blob` form via the
@@ -467,6 +487,128 @@ pub fn status_of(
         ctx,
     )?;
     Ok(Some(tracked.status))
+}
+
+/// Whether `wallet_id` holds a valid tracked `asset_locks` row matching
+/// `record`'s asset-lock transaction and `credit_index`-th credit output.
+///
+/// Reuses [`decode_row`] under [`LoadCtx::strict`] so status drift, corrupt
+/// blobs, and outpoint/account mismatches are rejected as ownership evidence.
+/// Oversized or malformed rows return `Ok(false)` rather than failing repair;
+/// SQLite errors (including transient ones) still propagate.
+pub(crate) fn has_validated_credit_lock(
+    conn: &Connection,
+    wallet_id: &WalletId,
+    record: &TransactionRecord,
+    credit_index: usize,
+    credit_output: &TxOut,
+) -> Result<bool, WalletStorageError> {
+    let Ok(vout) = u32::try_from(credit_index) else {
+        return Ok(false);
+    };
+    let record_credits = asset_lock_credit_outputs(&record.transaction);
+    if record.transaction.txid() != record.txid
+        || record_credits.get(credit_index) != Some(credit_output)
+    {
+        return Ok(false);
+    }
+    let expected_outpoint = OutPoint::new(record.txid, vout);
+    let op_bytes = blob::encode_outpoint(&expected_outpoint)?;
+    let limit = u64_to_i64(
+        "asset_locks.lifecycle_blob.limit",
+        blob::BLOB_SIZE_LIMIT_BYTES as u64,
+    )?;
+    // CASE is lazy in SQLite: oversized or mistyped columns evaluate to NULL
+    // without materializing past SQLITE_LIMIT_LENGTH.
+    let mut stmt = conn.prepare_cached(
+        "SELECT \
+             CASE WHEN typeof(account_index) = 'integer' THEN account_index END, \
+             CASE WHEN typeof(identity_index) = 'integer' THEN identity_index END, \
+             CASE WHEN typeof(amount_duffs) = 'integer' THEN amount_duffs END, \
+             CASE WHEN typeof(status) = 'text' AND length(status) <= 64 THEN status END, \
+             CASE WHEN typeof(lifecycle_blob) = 'blob' AND length(lifecycle_blob) <= ?3 THEN lifecycle_blob END, \
+             CASE WHEN typeof(operation_id) = 'blob' AND length(operation_id) = 16 THEN operation_id END, \
+             operation_id IS NULL OR (typeof(operation_id) = 'blob' AND length(operation_id) = 16), \
+             CASE WHEN typeof(shielded_recipient) = 'blob' AND length(shielded_recipient) = 43 THEN shielded_recipient END, \
+             shielded_recipient IS NULL OR (typeof(shielded_recipient) = 'blob' AND length(shielded_recipient) = 43) \
+         FROM asset_locks \
+         WHERE wallet_id = ?1 AND outpoint = ?2",
+    )?;
+    let Some(raw) = stmt
+        .query_row(params![wallet_id.as_slice(), &op_bytes[..], limit], |row| {
+            Ok(RawCreditLockRow {
+                account_index: row.get(0)?,
+                identity_index: row.get(1)?,
+                amount_duffs: row.get(2)?,
+                status: row.get(3)?,
+                lifecycle_blob: row.get(4)?,
+                operation_id: row.get(5)?,
+                operation_id_valid: row.get(6)?,
+                shielded_recipient: row.get(7)?,
+                shielded_recipient_valid: row.get(8)?,
+            })
+        })
+        .optional()?
+    else {
+        return Ok(false);
+    };
+    if !raw.operation_id_valid || !raw.shielded_recipient_valid {
+        return Ok(false);
+    }
+    let (
+        Some(account_index),
+        Some(identity_index),
+        Some(amount_duffs),
+        Some(status),
+        Some(blob_bytes),
+    ) = (
+        raw.account_index,
+        raw.identity_index,
+        raw.amount_duffs,
+        raw.status,
+        raw.lifecycle_blob,
+    )
+    else {
+        return Ok(false);
+    };
+    let Ok((_, decoded_outpoint, tracked)) = decode_row(
+        &op_bytes,
+        account_index,
+        &blob_bytes,
+        &status,
+        raw.operation_id,
+        raw.shielded_recipient,
+        &LoadCtx::strict(),
+    ) else {
+        return Ok(false);
+    };
+    let Ok(typed_identity_index) = i64_to_u32("asset_locks.identity_index", identity_index) else {
+        return Ok(false);
+    };
+    let Ok(typed_amount) = i64_to_u64("asset_locks.amount_duffs", amount_duffs) else {
+        return Ok(false);
+    };
+    if decoded_outpoint != expected_outpoint
+        || tracked.out_point != expected_outpoint
+        || tracked.identity_index != typed_identity_index
+        || tracked.amount != typed_amount
+        || tracked.amount != credit_output.value
+        || tracked.transaction.txid() != record.txid
+        || asset_lock_credit_outputs(&tracked.transaction) != record_credits
+    {
+        return Ok(false);
+    }
+    match &tracked.proof {
+        Some(proof) if proof.out_point() != Some(expected_outpoint) => return Ok(false),
+        Some(AssetLockProof::Instant(instant))
+            if instant.instant_lock.txid != record.txid
+                || instant.output() != Some(credit_output) =>
+        {
+            return Ok(false);
+        }
+        Some(_) | None => {}
+    }
+    Ok(true)
 }
 
 /// Status-filtered rehydration feed: every asset lock **except** terminal
