@@ -186,8 +186,8 @@ pub fn derive_platform_node_public_keys(
     Ok(out)
 }
 
-/// Why [`insert_platform_node_key`] or [`insert_platform_node_entry`] could not
-/// store a platform-node key.
+/// Why [`insert_platform_node_key`], [`insert_platform_node_entry`], or
+/// [`restore_platform_node_entry`] could not store a platform-node entry.
 #[derive(Debug, thiserror::Error)]
 pub enum PlatformNodePoolError {
     /// The wallet has no managed provider-platform account.
@@ -210,6 +210,43 @@ pub enum PlatformNodePoolError {
         #[source]
         source: KeyWalletError,
     },
+}
+
+/// Build and insert one restored platform-node entry into a hardened
+/// `ProviderPlatformKeys` [`AddressPool`] at hardened `index`, preserving
+/// `state` and any public key already stored at `index` when `public_key` is
+/// `None`.
+///
+/// This is the single owner shared by typed (`Some(public_key)`) and keyless
+/// (`None`) platform-node restoration as well as [`insert_platform_node_entry`]:
+/// every entry receives the canonical `ProviderPlatformKeys` account path plus
+/// the hardened child `index'`.
+///
+/// As with [`insert_platform_node_entry`], `address` and `public_key` are
+/// stored verbatim and are **not** re-derived against the 20-byte platform node
+/// id (`SHA256(pubkey)[..20]`, rust-dashcore #884).
+///
+/// # Errors
+/// [`PlatformNodePoolError::InvalidChildIndex`] when `index` cannot form a
+/// hardened child number, or [`PlatformNodePoolError::PoolRefused`] when `pool`
+/// refuses the entry.
+pub fn restore_platform_node_entry(
+    pool: &mut AddressPool,
+    network: Network,
+    index: u32,
+    address: Address,
+    public_key: Option<[u8; 32]>,
+    state: AddressState,
+) -> Result<(), PlatformNodePoolError> {
+    let resolved_key = public_key
+        .map(|bytes| PublicKeyType::EdDSA(bytes.to_vec()))
+        .or_else(|| {
+            pool.addresses()
+                .get(&index)
+                .and_then(|info| info.public_key.clone())
+        });
+    let info = platform_node_entry(network, index, address, resolved_key, state)?;
+    insert_built_platform_node_entry(pool, info)
 }
 
 /// Build and insert one platform-node (Ed25519) entry into a hardened
@@ -238,8 +275,12 @@ pub fn insert_platform_node_entry(
     public_key: [u8; 32],
     used: bool,
 ) -> Result<(), PlatformNodePoolError> {
-    let info = platform_node_entry(network, index, address, public_key, used)?;
-    insert_built_platform_node_entry(pool, info)
+    let state = if used {
+        AddressState::Used
+    } else {
+        AddressState::Available
+    };
+    restore_platform_node_entry(pool, network, index, address, Some(public_key), state)
 }
 
 fn insert_built_platform_node_entry(
@@ -297,13 +338,13 @@ fn platform_node_pool(
         .ok_or(PlatformNodePoolError::MissingHardenedPool)
 }
 
-/// The pool entry of the platform-node key at hardened `index`.
+/// The pool entry of a platform-node address at hardened `index`.
 fn platform_node_entry(
     network: Network,
     index: u32,
     address: Address,
-    public_key: [u8; 32],
-    used: bool,
+    public_key: Option<PublicKeyType>,
+    state: AddressState,
 ) -> Result<AddressInfo, PlatformNodePoolError> {
     let account_path = AccountType::ProviderPlatformKeys.derivation_path(network);
     let child = ChildIndex::new(index)
@@ -314,14 +355,10 @@ fn platform_node_entry(
     children.push(child);
     Ok(AddressInfo {
         address,
-        public_key: Some(PublicKeyType::EdDSA(public_key.to_vec())),
+        public_key,
         index,
         path: DerivationPath::from(children),
-        state: if used {
-            AddressState::Used
-        } else {
-            AddressState::Available
-        },
+        state,
     })
 }
 
@@ -381,8 +418,14 @@ pub fn populate_platform_node_pool(
     for key in keys {
         let payload = Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id));
         let address = Address::new(network, payload);
-        let entry = platform_node_entry(network, key.index, address, key.public_key, false)
-            .map_err(&to_key_derivation)?;
+        let entry = platform_node_entry(
+            network,
+            key.index,
+            address,
+            Some(PublicKeyType::EdDSA(key.public_key.to_vec())),
+            AddressState::Available,
+        )
+        .map_err(&to_key_derivation)?;
         entries.push(entry);
     }
     // Insert into a copy and keep it only once every key landed, so a
@@ -1778,6 +1821,92 @@ mod platform_node_pool_tests {
         )
         .expect_err("hardened child index >= 2^31 must fail");
 
+        assert!(matches!(
+            err,
+            PlatformNodePoolError::InvalidChildIndex { index, .. } if index == invalid_index
+        ));
+    }
+
+    #[test]
+    fn should_restore_keyless_platform_node_entry_preserving_state_and_existing_key() {
+        let wallet = provider_key_test_wallet();
+        let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 2)
+            .expect("platform-node derivation");
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let pool = platform_node_pool(&mut wallet_info).expect("AbsentHardened pool");
+
+        let addr0 = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(keys[0].node_id)),
+        );
+        let addr1 = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(keys[1].node_id)),
+        );
+        let mut expected_path0 =
+            AccountType::ProviderPlatformKeys.derivation_path(Network::Testnet);
+        expected_path0.push(ChildNumber::Hardened(ChildIndex::ZERO));
+
+        // 1. Keyless restore into an empty slot records the hardened path and Reserved state.
+        restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            0,
+            addr0.clone(),
+            None,
+            AddressState::Reserved { at: 42 },
+        )
+        .expect("restore reserved keyless entry");
+        let entry0 = pool.addresses().get(&0).expect("restored keyless entry");
+        assert_eq!(entry0.address, addr0);
+        assert_eq!(entry0.public_key, None);
+        assert_eq!(entry0.path, expected_path0);
+        assert_eq!(entry0.state, AddressState::Reserved { at: 42 });
+
+        // 2. Typed restore records EdDSA public key and Available state.
+        restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            1,
+            addr1.clone(),
+            Some(keys[1].public_key),
+            AddressState::Available,
+        )
+        .expect("restore typed entry");
+        let expected_key1 = Some(PublicKeyType::EdDSA(keys[1].public_key.to_vec()));
+        assert_eq!(pool.addresses()[&1].public_key, expected_key1);
+        assert_eq!(pool.addresses()[&1].state, AddressState::Available);
+
+        // 3. Keyless restore over an existing slot preserves its public key while updating state.
+        restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            1,
+            addr1.clone(),
+            None,
+            AddressState::Used,
+        )
+        .expect("restore keyless overlay preserving existing key");
+        let entry1 = pool.addresses().get(&1).expect("updated entry");
+        assert_eq!(entry1.address, addr1);
+        assert_eq!(entry1.public_key, expected_key1);
+        assert_eq!(entry1.state, AddressState::Used);
+        assert_eq!(pool.highest_used(), Some(1));
+
+        // 4. Invalid hardened child index is rejected with InvalidChildIndex.
+        let invalid_index = 1 << 31;
+        let err = restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            invalid_index,
+            Address::new(
+                Network::Testnet,
+                Payload::PubkeyHash(PubkeyHash::from_byte_array([0x55; 20])),
+            ),
+            None,
+            AddressState::Available,
+        )
+        .expect_err("hardened child index >= 2^31 must fail");
         assert!(matches!(
             err,
             PlatformNodePoolError::InvalidChildIndex { index, .. } if index == invalid_index

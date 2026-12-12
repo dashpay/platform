@@ -22,7 +22,7 @@ use rusqlite::{params, Connection, Row, Rows, Transaction};
 use platform_wallet::changeset::AccountAddressPoolEntry;
 use platform_wallet::wallet::platform_wallet::WalletId;
 use platform_wallet::wallet::provider_key_at_index::{
-    insert_platform_node_entry, PlatformNodePoolError,
+    restore_platform_node_entry, PlatformNodePoolError,
 };
 
 use key_wallet::managed_account::address_pool::{
@@ -570,6 +570,112 @@ fn read_pool_public_key(
     }
 }
 
+/// Coordinates for logging and refusing rows in a single restored pool.
+struct PoolLogContext<'a> {
+    wallet_id: &'a WalletId,
+    account_type: &'a AccountType,
+    contact: Option<&'a str>,
+    pool_type: AddressPoolType,
+}
+
+impl PoolLogContext<'_> {
+    fn refuse(&self, address_index: Option<u32>, reason: &'static str) -> WalletStorageError {
+        refuse_pool_row(
+            self.wallet_id,
+            self.account_type,
+            self.contact,
+            &self.pool_type,
+            address_index,
+            reason,
+        )
+    }
+}
+
+struct PoolRowOverlay {
+    state: AddressState,
+    stored_reservation: bool,
+    preserved_public_key: Option<PublicKeyType>,
+}
+
+fn overlaid_address_state(used: bool, reserved: Option<u64>) -> AddressState {
+    if used {
+        AddressState::Used
+    } else if let Some(at) = reserved {
+        AddressState::Reserved { at }
+    } else {
+        AddressState::Available
+    }
+}
+
+/// Check a stored pool row against any existing entry or duplicate address in
+/// `pool` and compute its overlaid usage/reservation state.
+fn prepare_pool_row_overlay(
+    pool: &AddressPool,
+    log: &PoolLogContext<'_>,
+    index: u32,
+    address: &Address,
+    public_key: Option<&PublicKeyType>,
+    used_stored: bool,
+    reserved: Option<u64>,
+) -> Result<PoolRowOverlay, WalletStorageError> {
+    let previous = pool.addresses().get(&index);
+    if previous.is_some_and(|info| {
+        info.address != *address
+            || public_key
+                .zip(info.public_key.as_ref())
+                .is_some_and(|(a, b)| a != b)
+    }) {
+        return Err(log.refuse(
+            Some(index),
+            "core pool row conflicts with its derived address or key",
+        ));
+    }
+    if pool
+        .address_index(address)
+        .is_some_and(|other| other != index)
+    {
+        return Err(log.refuse(
+            Some(index),
+            "core pool address has multiple derivation indices",
+        ));
+    }
+    let stored_reservation = !used_stored && reserved.is_some();
+    // Chain-derived usage takes precedence over an older pool snapshot.
+    let used = used_stored || previous.is_some_and(|info| info.is_used());
+    let state = overlaid_address_state(used, reserved);
+    let preserved_public_key = previous.and_then(|info| info.public_key.clone());
+    Ok(PoolRowOverlay {
+        state,
+        stored_reservation,
+        preserved_public_key,
+    })
+}
+
+fn map_platform_node_pool_error(
+    error: PlatformNodePoolError,
+    log: &PoolLogContext<'_>,
+    index: u32,
+) -> WalletStorageError {
+    match error {
+        PlatformNodePoolError::InvalidChildIndex { index, source }
+        | PlatformNodePoolError::PoolRefused { index, source } => {
+            tracing::error!(
+                wallet_id = %hex::encode(log.wallet_id),
+                account_type = %AccountType::ProviderPlatformKeys,
+                pool_type = ?AddressPoolType::AbsentHardened,
+                address_index = index,
+                "provider platform pool row refused; its wallet does not load"
+            );
+            WalletStorageError::AccountRecordInvalid { e: source }
+        }
+        PlatformNodePoolError::NoManagedAccount | PlatformNodePoolError::MissingHardenedPool => log
+            .refuse(
+                Some(index),
+                "provider platform pool entry could not be inserted",
+            ),
+    }
+}
+
 /// Decodes a SQLite `BLOB` script column directly into an address payload
 /// without copying raw script bytes into a `Vec<u8>`.
 struct DecodedScriptPayload(Result<Payload, AddressError>);
@@ -581,89 +687,229 @@ impl FromSql for DecodedScriptPayload {
     }
 }
 
+/// Validates that a SQLite `public_key` column is a `BLOB` without allocating a
+/// `Vec<u8>`, copying the 32-byte EdDSA key inline when present.
+struct CheckedPublicKeyBlob {
+    eddsa: Option<[u8; EDDSA_PUBLIC_KEY_LEN]>,
+}
+
+impl FromSql for CheckedPublicKeyBlob {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let bytes = value.as_blob()?;
+        Ok(Self {
+            eddsa: bytes.try_into().ok(),
+        })
+    }
+}
+
+fn oversize_blob_len(len: i64) -> Option<usize> {
+    let len_bytes = usize::try_from(len).unwrap_or(usize::MAX);
+    (len_bytes > blob::BLOB_SIZE_LIMIT_BYTES).then_some(len_bytes)
+}
+
+/// Deferred read of `(length(script), script)` for one platform-node pool row.
 enum ScannedScript {
-    NotRead,
+    Oversize { len_bytes: usize },
     Sqlite(rusqlite::Error),
     Decoded(Result<Address, AddressError>),
 }
 
+impl ScannedScript {
+    fn oversize_len(&self) -> Option<usize> {
+        match self {
+            Self::Oversize { len_bytes } => Some(*len_bytes),
+            Self::Sqlite(_) | Self::Decoded(_) => None,
+        }
+    }
+
+    fn into_decoded(self) -> Result<Result<Address, AddressError>, WalletStorageError> {
+        match self {
+            Self::Decoded(decoded) => Ok(decoded),
+            Self::Sqlite(err) => Err(err.into()),
+            Self::Oversize { len_bytes } => Err(WalletStorageError::BlobTooLarge {
+                len_bytes,
+                limit_bytes: blob::BLOB_SIZE_LIMIT_BYTES,
+            }),
+        }
+    }
+}
+
+/// Deferred read of `(length(public_key), public_key, key_type)` for a typed
+/// platform-node pool row.
+enum ScannedTypedPublicKey {
+    Oversize { len_bytes: usize },
+    Sqlite(rusqlite::Error),
+    NullabilityMismatch,
+    InvalidKeyType,
+    WrongLength,
+    WrongCurve,
+    EdDSA([u8; EDDSA_PUBLIC_KEY_LEN]),
+}
+
+impl ScannedTypedPublicKey {
+    fn oversize_len(&self) -> Option<usize> {
+        match self {
+            Self::Oversize { len_bytes } => Some(*len_bytes),
+            Self::Sqlite(_)
+            | Self::NullabilityMismatch
+            | Self::InvalidKeyType
+            | Self::WrongLength
+            | Self::WrongCurve
+            | Self::EdDSA(_) => None,
+        }
+    }
+
+    fn into_staged(
+        self,
+        log: &PoolLogContext<'_>,
+        index: u32,
+    ) -> Result<StagedPlatformNodeKey, WalletStorageError> {
+        match self {
+            Self::EdDSA(bytes) => Ok(StagedPlatformNodeKey::EdDSA(bytes)),
+            Self::WrongCurve => Ok(StagedPlatformNodeKey::WrongCurve),
+            Self::Sqlite(err) => Err(err.into()),
+            Self::Oversize { len_bytes } => Err(WalletStorageError::BlobTooLarge {
+                len_bytes,
+                limit_bytes: blob::BLOB_SIZE_LIMIT_BYTES,
+            }),
+            Self::NullabilityMismatch => Err(log.refuse(
+                Some(index),
+                "core_address_pool.public_key and key_type nullability differ",
+            )),
+            Self::InvalidKeyType => {
+                Err(log.refuse(Some(index), "core_address_pool.key_type is outside 0..=2"))
+            }
+            Self::WrongLength => Err(WalletStorageError::blob_decode(
+                "core_address_pool.public_key has the wrong length for key_type",
+            )),
+        }
+    }
+}
+
+enum StagedPlatformNodeKey {
+    EdDSA([u8; EDDSA_PUBLIC_KEY_LEN]),
+    WrongCurve,
+}
+
 struct ScannedKeylessRow {
     index_raw: Result<i64, rusqlite::Error>,
-    script_len: Result<i64, rusqlite::Error>,
     script: ScannedScript,
     used_raw: Result<i64, rusqlite::Error>,
     reserved_at: Result<Option<i64>, rusqlite::Error>,
 }
 
-struct ScannedPlatformNodeRow {
+struct ScannedTypedRow {
     index_raw: Result<i64, rusqlite::Error>,
-    script_len: Result<i64, rusqlite::Error>,
     script: ScannedScript,
-    key_len: Result<Option<i64>, rusqlite::Error>,
-    public_key_bytes: Option<Result<Vec<u8>, rusqlite::Error>>,
-    key_type: Result<Option<i64>, rusqlite::Error>,
+    public_key: ScannedTypedPublicKey,
     used_raw: Result<i64, rusqlite::Error>,
     reserved_at: Result<Option<i64>, rusqlite::Error>,
-    is_typed: bool,
 }
 
-enum PlatformNodeRow {
+enum ScannedPlatformNodeRow {
+    Typed(ScannedTypedRow),
+    Keyless(Box<ScannedKeylessRow>),
+}
+
+enum StagedPlatformNodeRow {
     Typed {
         index: u32,
-        script: Option<Result<Address, AddressError>>,
-        public_key: PublicKeyType,
+        script: Result<Address, AddressError>,
+        public_key: StagedPlatformNodeKey,
         used_raw: i64,
         reserved_at: Result<Option<i64>, rusqlite::Error>,
-        inserted: Option<(Address, bool)>,
     },
     Keyless(Box<ScannedKeylessRow>),
 }
 
-fn scan_platform_node_row(
-    row: &Row<'_>,
-    blob_size_limit: i64,
-    network: Network,
-) -> ScannedPlatformNodeRow {
-    let index_raw: Result<i64, rusqlite::Error> = row.get(0);
-    let script_len: Result<i64, rusqlite::Error> = row.get(1);
-    // Decode each script as its row arrives so raw script bytes are never
-    // retained across rows while error reporting stays deferred to its phase.
-    let script = match &script_len {
-        Ok(len) if *len >= 0 && *len <= blob_size_limit => {
-            match row.get::<_, DecodedScriptPayload>(2) {
+enum DeferredPlatformNodeRow {
+    TypedReservation {
+        address: Address,
+        used_stored: bool,
+        used: bool,
+        reserved_at: Result<Option<i64>, rusqlite::Error>,
+    },
+    Keyless(Box<ScannedKeylessRow>),
+}
+
+fn scan_script(row: &Row<'_>, network: Network) -> ScannedScript {
+    // Decode each bounded script as its row arrives so raw script bytes are
+    // never retained across rows while error reporting stays deferred.
+    match row.get::<_, i64>(1) {
+        Err(err) => ScannedScript::Sqlite(err),
+        Ok(len) => match oversize_blob_len(len) {
+            Some(len_bytes) => ScannedScript::Oversize { len_bytes },
+            None => match row.get::<_, DecodedScriptPayload>(2) {
                 Ok(DecodedScriptPayload(result)) => {
                     ScannedScript::Decoded(result.map(|payload| Address::new(network, payload)))
                 }
                 Err(err) => ScannedScript::Sqlite(err),
+            },
+        },
+    }
+}
+
+fn scan_public_key(row: &Row<'_>) -> Option<ScannedTypedPublicKey> {
+    let key_len = match row.get::<_, Option<i64>>(3) {
+        Ok(len) => len,
+        Err(err) => return Some(ScannedTypedPublicKey::Sqlite(err)),
+    };
+    if let Some(len) = key_len {
+        if let Some(len_bytes) = oversize_blob_len(len) {
+            return Some(ScannedTypedPublicKey::Oversize { len_bytes });
+        }
+    }
+    let key_type = match row.get::<_, Option<i64>>(5) {
+        Ok(kind) => kind,
+        Err(err) => return Some(ScannedTypedPublicKey::Sqlite(err)),
+    };
+    match (key_len, key_type) {
+        (None, None) => None,
+        (Some(_), None) | (None, Some(_)) => Some(ScannedTypedPublicKey::NullabilityMismatch),
+        (Some(len), Some(kind)) => {
+            let expected = match kind {
+                KEY_TYPE_ECDSA => ECDSA_PUBLIC_KEY_LEN,
+                KEY_TYPE_EDDSA => EDDSA_PUBLIC_KEY_LEN,
+                KEY_TYPE_BLS => BLS_PUBLIC_KEY_LEN,
+                _ => return Some(ScannedTypedPublicKey::InvalidKeyType),
+            };
+            if usize::try_from(len).unwrap_or(usize::MAX) != expected {
+                return Some(ScannedTypedPublicKey::WrongLength);
+            }
+            match row.get::<_, CheckedPublicKeyBlob>(4) {
+                Ok(CheckedPublicKeyBlob { eddsa }) => match kind {
+                    KEY_TYPE_EDDSA => Some(match eddsa {
+                        Some(bytes) => ScannedTypedPublicKey::EdDSA(bytes),
+                        None => ScannedTypedPublicKey::WrongLength,
+                    }),
+                    _ => Some(ScannedTypedPublicKey::WrongCurve),
+                },
+                Err(err) => Some(ScannedTypedPublicKey::Sqlite(err)),
             }
         }
-        _ => ScannedScript::NotRead,
-    };
-    let key_len: Result<Option<i64>, rusqlite::Error> = row.get(3);
-    let key_type: Result<Option<i64>, rusqlite::Error> = row.get(5);
-    let is_typed = !matches!((&key_len, &key_type), (Ok(None), Ok(None)));
-    let expected_key_len = match &key_type {
-        Ok(Some(KEY_TYPE_ECDSA)) => Some(ECDSA_PUBLIC_KEY_LEN),
-        Ok(Some(KEY_TYPE_EDDSA)) => Some(EDDSA_PUBLIC_KEY_LEN),
-        Ok(Some(KEY_TYPE_BLS)) => Some(BLS_PUBLIC_KEY_LEN),
-        _ => None,
-    };
-    let public_key_bytes = match (&key_len, expected_key_len) {
-        (Ok(Some(len)), Some(expected)) if *len == expected as i64 => Some(row.get(4)),
-        _ => None,
-    };
+    }
+}
+
+fn scan_platform_node_row(row: &Row<'_>, network: Network) -> ScannedPlatformNodeRow {
+    let index_raw: Result<i64, rusqlite::Error> = row.get(0);
+    let script = scan_script(row, network);
+    let public_key = scan_public_key(row);
     let used_raw: Result<i64, rusqlite::Error> = row.get(6);
     let reserved_at: Result<Option<i64>, rusqlite::Error> = row.get(7);
-    ScannedPlatformNodeRow {
-        index_raw,
-        script_len,
-        script,
-        key_len,
-        public_key_bytes,
-        key_type,
-        used_raw,
-        reserved_at,
-        is_typed,
+    match public_key {
+        Some(public_key) => ScannedPlatformNodeRow::Typed(ScannedTypedRow {
+            index_raw,
+            script,
+            public_key,
+            used_raw,
+            reserved_at,
+        }),
+        None => ScannedPlatformNodeRow::Keyless(Box::new(ScannedKeylessRow {
+            index_raw,
+            script,
+            used_raw,
+            reserved_at,
+        })),
     }
 }
 
@@ -675,239 +921,152 @@ fn scan_platform_node_row(
 /// reservation timestamps and keyless rows.
 fn restore_platform_node_pool(
     rows: &mut Rows<'_>,
-    blob_size_limit: i64,
-    wallet_id: &WalletId,
-    account_type: &AccountType,
-    contact: Option<&str>,
+    log: &PoolLogContext<'_>,
     pool: &mut AddressPool,
     ctx: &LoadCtx,
 ) -> Result<i64, WalletStorageError> {
-    let pool_type = pool.pool_type();
     let network = pool.network();
     let mut scanned = Vec::new();
     while let Some(row) = rows.next()? {
-        scanned.push(scan_platform_node_row(row, blob_size_limit, network));
+        scanned.push(scan_platform_node_row(row, network));
     }
 
     // Phase 1a: check maximum typed blob lengths before structural checks.
-    let mut max_typed_script_len: Option<i64> = None;
-    let mut max_typed_key_len: Option<i64> = None;
-    for row in scanned.iter().filter(|row| row.is_typed) {
-        if let Ok(len) = row.script_len {
-            max_typed_script_len = Some(max_typed_script_len.map_or(len, |cur| cur.max(len)));
-        }
-        if let Ok(Some(len)) = row.key_len {
-            max_typed_key_len = Some(max_typed_key_len.map_or(len, |cur| cur.max(len)));
-        }
+    if let Some(len_bytes) = scanned
+        .iter()
+        .filter_map(|row| match row {
+            ScannedPlatformNodeRow::Typed(typed) => typed.script.oversize_len(),
+            ScannedPlatformNodeRow::Keyless(_) => None,
+        })
+        .max()
+    {
+        return Err(WalletStorageError::BlobTooLarge {
+            len_bytes,
+            limit_bytes: blob::BLOB_SIZE_LIMIT_BYTES,
+        });
     }
-    if let Some(len) = max_typed_script_len {
-        blob::check_size(len)?;
-    }
-    if let Some(len) = max_typed_key_len {
-        blob::check_size(len)?;
+    if let Some(len_bytes) = scanned
+        .iter()
+        .filter_map(|row| match row {
+            ScannedPlatformNodeRow::Typed(typed) => typed.public_key.oversize_len(),
+            ScannedPlatformNodeRow::Keyless(_) => None,
+        })
+        .max()
+    {
+        return Err(WalletStorageError::BlobTooLarge {
+            len_bytes,
+            limit_bytes: blob::BLOB_SIZE_LIMIT_BYTES,
+        });
     }
 
     // Phase 1b: validate every typed row's structure, width, and column types
     // before any curve check or script decode.
     let mut staged = Vec::with_capacity(scanned.len());
     for row in scanned {
-        if !row.is_typed {
-            staged.push(PlatformNodeRow::Keyless(Box::new(ScannedKeylessRow {
-                index_raw: row.index_raw,
-                script_len: row.script_len,
-                script: row.script,
-                used_raw: row.used_raw,
-                reserved_at: row.reserved_at,
-            })));
-            continue;
-        }
+        let row = match row {
+            ScannedPlatformNodeRow::Keyless(keyless) => {
+                staged.push(StagedPlatformNodeRow::Keyless(keyless));
+                continue;
+            }
+            ScannedPlatformNodeRow::Typed(typed) => typed,
+        };
         let index = i64_to_u32("core_address_pool.address_index", row.index_raw?)?;
-        blob::check_size(row.script_len?)?;
-        let script = match row.script {
-            ScannedScript::Decoded(decoded) => decoded,
-            ScannedScript::Sqlite(err) => return Err(err.into()),
-            ScannedScript::NotRead => {
-                return Err(refuse_pool_row(
-                    wallet_id,
-                    account_type,
-                    contact,
-                    &pool_type,
-                    Some(index),
-                    "core_address_pool.script is NULL",
-                ));
-            }
-        };
-        let (key_len, key_type) = match (row.key_len?, row.key_type?) {
-            (Some(len), Some(kind)) => (len, kind),
-            _ => {
-                return Err(refuse_pool_row(
-                    wallet_id,
-                    account_type,
-                    contact,
-                    &pool_type,
-                    Some(index),
-                    "core_address_pool.public_key and key_type nullability differ",
-                ));
-            }
-        };
-        let expected = match key_type {
-            KEY_TYPE_ECDSA => ECDSA_PUBLIC_KEY_LEN,
-            KEY_TYPE_EDDSA => EDDSA_PUBLIC_KEY_LEN,
-            KEY_TYPE_BLS => BLS_PUBLIC_KEY_LEN,
-            _ => {
-                return Err(refuse_pool_row(
-                    wallet_id,
-                    account_type,
-                    contact,
-                    &pool_type,
-                    Some(index),
-                    "core_address_pool.key_type is outside 0..=2",
-                ));
-            }
-        };
-        blob::check_fixed_width(
-            key_len,
-            expected,
-            "core_address_pool.public_key has the wrong length for key_type",
-        )?;
-        let bytes = match row.public_key_bytes {
-            Some(bytes) => bytes?,
-            None => {
-                return Err(refuse_pool_row(
-                    wallet_id,
-                    account_type,
-                    contact,
-                    &pool_type,
-                    Some(index),
-                    "core_address_pool.public_key is NULL for a typed row",
-                ));
-            }
-        };
+        let script = row.script.into_decoded()?;
+        let public_key = row.public_key.into_staged(log, index)?;
         let used_raw = row.used_raw?;
-        let public_key = match key_type {
-            KEY_TYPE_ECDSA => PublicKeyType::ECDSA(bytes),
-            KEY_TYPE_EDDSA => PublicKeyType::EdDSA(bytes),
-            _ => PublicKeyType::BLS(bytes),
-        };
-        staged.push(PlatformNodeRow::Typed {
+        staged.push(StagedPlatformNodeRow::Typed {
             index,
-            script: Some(script),
+            script,
             public_key,
             used_raw,
             reserved_at: row.reserved_at,
-            inserted: None,
         });
     }
 
     // Phase 2: validate typed curves, report any typed script-decode errors,
     // and insert through the shared platform-node owner before touching
     // `reserved_at` or keyless rows.
-    for row in &mut staged {
-        let PlatformNodeRow::Typed {
-            index,
-            script,
-            public_key,
-            used_raw,
-            inserted,
-            ..
-        } = row
-        else {
-            continue;
-        };
-        let PublicKeyType::EdDSA(bytes) = public_key else {
-            return Err(refuse_pool_row(
-                wallet_id,
-                account_type,
-                contact,
-                &pool_type,
-                Some(*index),
-                "provider platform pool row does not carry an EdDSA public key",
-            ));
-        };
-        let public_key: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
-            refuse_pool_row(
-                wallet_id,
-                account_type,
-                contact,
-                &pool_type,
-                Some(*index),
-                "provider platform pool row has the wrong EdDSA public-key length",
-            )
-        })?;
-        let address = match script.take() {
-            Some(Ok(address)) => address,
-            Some(Err(source)) => {
-                // Match `load_used_addresses_with_ctx`'s `used = 1` filter so
-                // `used = 1` is not double-counted while other nonzero values still report.
-                if *used_raw == 1 {
-                    continue;
-                }
-                ctx.tolerate_at(
-                    LoadSite::UndecodableAddressScript,
-                    SiteCoords {
-                        wallet_id: Some(*wallet_id),
-                        account_type,
-                        contact: contact_log_id(wallet_id, account_type),
-                        affected: 1,
-                        detail: Some(&pool_type),
-                    },
-                    WalletStorageError::from(source),
-                )?;
-                continue;
+    let mut deferred = Vec::with_capacity(staged.len());
+    for row in staged {
+        match row {
+            StagedPlatformNodeRow::Keyless(keyless) => {
+                deferred.push(DeferredPlatformNodeRow::Keyless(keyless));
             }
-            None => continue,
-        };
-        let used_stored = *used_raw != 0;
-        let used = used_stored
-            || pool
-                .addresses()
-                .get(index)
-                .is_some_and(|info| info.is_used());
-        let network = pool.network();
-        insert_platform_node_entry(pool, network, *index, address.clone(), public_key, used)
-            .map_err(|error| match error {
-                PlatformNodePoolError::InvalidChildIndex { index, source }
-                | PlatformNodePoolError::PoolRefused { index, source } => {
-                    tracing::error!(
-                        wallet_id = %hex::encode(wallet_id),
-                        account_type = %AccountType::ProviderPlatformKeys,
-                        pool_type = ?AddressPoolType::AbsentHardened,
-                        address_index = index,
-                        "provider platform pool row refused; its wallet does not load"
-                    );
-                    WalletStorageError::AccountRecordInvalid { e: source }
-                }
-                PlatformNodePoolError::NoManagedAccount
-                | PlatformNodePoolError::MissingHardenedPool => refuse_pool_row(
-                    wallet_id,
-                    account_type,
-                    contact,
-                    &pool_type,
-                    Some(*index),
-                    "provider platform pool entry could not be inserted",
-                ),
-            })?;
-        *inserted = Some((address, used));
+            StagedPlatformNodeRow::Typed {
+                index,
+                script,
+                public_key,
+                used_raw,
+                reserved_at,
+            } => {
+                let StagedPlatformNodeKey::EdDSA(public_key) = public_key else {
+                    return Err(log.refuse(
+                        Some(index),
+                        "provider platform pool row does not carry an EdDSA public key",
+                    ));
+                };
+                let address = match script {
+                    Ok(address) => address,
+                    Err(source) => {
+                        // Match `load_used_addresses_with_ctx`'s `used = 1` filter so
+                        // `used = 1` is not double-counted while other nonzero values still report.
+                        if used_raw == 1 {
+                            continue;
+                        }
+                        ctx.tolerate_at(
+                            LoadSite::UndecodableAddressScript,
+                            SiteCoords {
+                                wallet_id: Some(*log.wallet_id),
+                                account_type: log.account_type,
+                                contact: contact_log_id(log.wallet_id, log.account_type),
+                                affected: 1,
+                                detail: Some(&log.pool_type),
+                            },
+                            WalletStorageError::from(source),
+                        )?;
+                        continue;
+                    }
+                };
+                let used_stored = used_raw != 0;
+                let used = used_stored
+                    || pool
+                        .addresses()
+                        .get(&index)
+                        .is_some_and(|info| info.is_used());
+                restore_platform_node_entry(
+                    pool,
+                    network,
+                    index,
+                    address.clone(),
+                    Some(public_key),
+                    overlaid_address_state(used, None),
+                )
+                .map_err(|error| map_platform_node_pool_error(error, log, index))?;
+                deferred.push(DeferredPlatformNodeRow::TypedReservation {
+                    address,
+                    used_stored,
+                    used,
+                    reserved_at,
+                });
+            }
+        }
     }
 
     // Phase 3: apply typed reservation timestamps (reading/validating them only
-    // after typed insertion succeeded) and restore keyless rows.
+    // after typed insertion succeeded) and restore keyless rows through the
+    // shared platform-node owner and storage overlay.
     let mut restored_reservations: i64 = 0;
-    for row in staged {
+    for row in deferred {
         match row {
-            PlatformNodeRow::Typed {
-                used_raw,
+            DeferredPlatformNodeRow::TypedReservation {
+                address,
+                used_stored,
+                used,
                 reserved_at,
-                inserted,
-                ..
             } => {
-                let Some((address, used)) = inserted else {
-                    continue;
-                };
                 let reserved = reserved_at?
                     .map(|at| i64_to_u64("core_address_pool.reserved_at", at))
                     .transpose()?;
-                let used_stored = used_raw != 0;
                 if !used {
                     if let Some(at) = reserved {
                         pool.reserve(&address, at);
@@ -915,24 +1074,9 @@ fn restore_platform_node_pool(
                 }
                 restored_reservations += i64::from(!used_stored && reserved.is_some());
             }
-            PlatformNodeRow::Keyless(row) => {
+            DeferredPlatformNodeRow::Keyless(row) => {
                 let index = i64_to_u32("core_address_pool.address_index", row.index_raw?)?;
-                blob::check_size(row.script_len?)?;
-                let decoded_script = match row.script {
-                    ScannedScript::Decoded(decoded) => decoded,
-                    ScannedScript::Sqlite(err) => return Err(err.into()),
-                    ScannedScript::NotRead => {
-                        return Err(refuse_pool_row(
-                            wallet_id,
-                            account_type,
-                            contact,
-                            &pool_type,
-                            Some(index),
-                            "core_address_pool.script is NULL",
-                        ));
-                    }
-                };
-                let address = match decoded_script {
+                let address = match row.script.into_decoded()? {
                     Ok(address) => address,
                     Err(source) => {
                         if row.used_raw? != 0 {
@@ -941,11 +1085,11 @@ fn restore_platform_node_pool(
                         ctx.tolerate_at(
                             LoadSite::UndecodableAddressScript,
                             SiteCoords {
-                                wallet_id: Some(*wallet_id),
-                                account_type,
-                                contact: contact_log_id(wallet_id, account_type),
+                                wallet_id: Some(*log.wallet_id),
+                                account_type: log.account_type,
+                                contact: contact_log_id(log.wallet_id, log.account_type),
                                 affected: 1,
-                                detail: Some(&pool_type),
+                                detail: Some(&log.pool_type),
                             },
                             WalletStorageError::from(source),
                         )?;
@@ -957,57 +1101,18 @@ fn restore_platform_node_pool(
                     .reserved_at?
                     .map(|at| i64_to_u64("core_address_pool.reserved_at", at))
                     .transpose()?;
-                let child =
-                    ChildIndex::new(index)
-                        .map(ChildNumber::Hardened)
-                        .map_err(|source| WalletStorageError::AccountRecordInvalid {
-                            e: KeyWalletError::Bip32(source),
-                        })?;
-                let mut path = pool.base_path().clone();
-                path.push(child);
-                let previous = pool.addresses().get(&index);
-                if previous.is_some_and(|info| info.address != address) {
-                    return Err(refuse_pool_row(
-                        wallet_id,
-                        account_type,
-                        contact,
-                        &pool_type,
-                        Some(index),
-                        "core pool row conflicts with its derived address or key",
-                    ));
-                }
-                if pool
-                    .address_index(&address)
-                    .is_some_and(|other| other != index)
-                {
-                    return Err(refuse_pool_row(
-                        wallet_id,
-                        account_type,
-                        contact,
-                        &pool_type,
-                        Some(index),
-                        "core pool address has multiple derivation indices",
-                    ));
-                }
-                let stored_reservation = !used_stored && reserved.is_some();
-                let used = used_stored || previous.is_some_and(|info| info.is_used());
-                let state = if used {
-                    AddressState::Used
-                } else if let Some(at) = reserved {
-                    AddressState::Reserved { at }
-                } else {
-                    AddressState::Available
-                };
-                let info = key_wallet::AddressInfo {
-                    address,
-                    public_key: previous.and_then(|info| info.public_key.clone()),
+                let overlay = prepare_pool_row_overlay(
+                    pool,
+                    log,
                     index,
-                    path,
-                    state,
-                };
-                pool.insert(info)
-                    .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
-                restored_reservations += i64::from(stored_reservation);
+                    &address,
+                    None,
+                    used_stored,
+                    reserved,
+                )?;
+                restore_platform_node_entry(pool, network, index, address, None, overlay.state)
+                    .map_err(|error| map_platform_node_pool_error(error, log, index))?;
+                restored_reservations += i64::from(overlay.stored_reservation);
             }
         }
     }
@@ -1173,6 +1278,12 @@ pub(crate) fn restore_pools(
                     u32::try_from(stored).unwrap_or(u32::MAX),
                 )?;
             }
+            let log = PoolLogContext {
+                wallet_id,
+                account_type: &account_type,
+                contact: contact.as_deref(),
+                pool_type,
+            };
             if account_type == AccountType::ProviderPlatformKeys
                 && pool_type == AddressPoolType::AbsentHardened
             {
@@ -1186,15 +1297,7 @@ pub(crate) fn restore_pools(
                     pool_type_to_i64(pool_type),
                     blob_size_limit,
                 ])?;
-                restored_reservations += restore_platform_node_pool(
-                    &mut rows,
-                    blob_size_limit,
-                    wallet_id,
-                    &account_type,
-                    contact.as_deref(),
-                    pool,
-                    ctx,
-                )?;
+                restored_reservations += restore_platform_node_pool(&mut rows, &log, pool, ctx)?;
                 continue;
             }
             let mut stale_rows = 0;
@@ -1323,57 +1426,25 @@ pub(crate) fn restore_pools(
                         "core pool row has no derived entry to be checked against",
                     ));
                 }
-                let previous = pool.addresses().get(&index);
-                if previous.is_some_and(|info| {
-                    info.address != address
-                        || public_key
-                            .as_ref()
-                            .zip(info.public_key.as_ref())
-                            .is_some_and(|(a, b)| a != b)
-                }) {
-                    return Err(refuse_pool_row(
-                        wallet_id,
-                        &account_type,
-                        contact.as_deref(),
-                        &pool_type,
-                        Some(index),
-                        "core pool row conflicts with its derived address or key",
-                    ));
-                }
-                if pool
-                    .address_index(&address)
-                    .is_some_and(|other| other != index)
-                {
-                    return Err(refuse_pool_row(
-                        wallet_id,
-                        &account_type,
-                        contact.as_deref(),
-                        &pool_type,
-                        Some(index),
-                        "core pool address has multiple derivation indices",
-                    ));
-                }
-                let stored_reservation = !used && reserved.is_some();
-                // Chain-derived usage takes precedence over an older pool snapshot.
-                let used = used || previous.is_some_and(|info| info.is_used());
-                let state = if used {
-                    AddressState::Used
-                } else if let Some(at) = reserved {
-                    AddressState::Reserved { at }
-                } else {
-                    AddressState::Available
-                };
+                let overlay = prepare_pool_row_overlay(
+                    pool,
+                    &log,
+                    index,
+                    &address,
+                    public_key.as_ref(),
+                    used,
+                    reserved,
+                )?;
                 let info = key_wallet::AddressInfo {
                     address,
-                    public_key: public_key
-                        .or_else(|| previous.and_then(|info| info.public_key.clone())),
+                    public_key: public_key.or(overlay.preserved_public_key),
                     index,
                     path,
-                    state,
+                    state: overlay.state,
                 };
                 pool.insert(info)
                     .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
-                restored_reservations += i64::from(stored_reservation);
+                restored_reservations += i64::from(overlay.stored_reservation);
             }
             if stale_rows > 0 {
                 ctx.note_degraded(
@@ -1495,7 +1566,10 @@ pub(crate) fn restore_pools(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use dashcore::PubkeyHash;
     use key_wallet::bip32::ChildIndex;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::wallet::{ManagedWalletInfo, Wallet};
 
     /// In-memory connection with the full schema migrated in, so tests insert
     /// through the production DDL.
@@ -2093,13 +2167,33 @@ mod tests {
             params![&w[..], &large_unreadable_script[..], &[0x44u8; 32][..]],
         )
         .unwrap();
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                (wallet_id, account_type, account_index, key_class, pool_type, \
+                 address_index, script, public_key, key_type, used) \
+             VALUES (?1, 'provider_platform_keys', 0, 0, 3, 5, ?2, zeroblob(?3), 1, 0)",
+            params![&w[..], valid_script.as_bytes(), blob_size_limit + 1],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                (wallet_id, account_type, account_index, key_class, pool_type, \
+                 address_index, script, public_key, key_type, used) \
+             VALUES (?1, 'provider_platform_keys', 0, 0, 3, 6, ?2, ?3, 0, 0)",
+            params![&w[..], valid_script.as_bytes(), "a".repeat(33)],
+        )
+        .unwrap();
 
         // Decoded addresses carry no heap allocation and staged script /
-        // keyless row types have a small fixed footprint independent of script length.
+        // key / keyless row types have a small fixed footprint independent of script length.
         assert!(!std::mem::needs_drop::<Address>());
         assert!(
             std::mem::size_of::<ScannedScript>() <= 128,
             "ScannedScript must stay small and fixed-size"
+        );
+        assert!(
+            std::mem::size_of::<ScannedTypedPublicKey>() <= 128,
+            "ScannedTypedPublicKey must stay small and fixed-size"
         );
         assert!(
             std::mem::size_of::<ScannedKeylessRow>() <= 512,
@@ -2119,47 +2213,300 @@ mod tests {
         let mut rows = stmt.query(params![&w[..], blob_size_limit]).unwrap();
         let mut scanned = Vec::new();
         while let Some(row) = rows.next().unwrap() {
-            scanned.push(scan_platform_node_row(
-                row,
-                blob_size_limit,
-                Network::Testnet,
-            ));
+            scanned.push(scan_platform_node_row(row, Network::Testnet));
         }
-        assert_eq!(scanned.len(), 5);
+        assert_eq!(scanned.len(), 7);
 
         // Row 0: 256 KiB unreadable keyless script reduces to unit error variant;
         // no Vec<u8> is stored on the scanned keyless row.
-        assert!(!scanned[0].is_typed);
-        assert!(scanned[0].public_key_bytes.is_none());
         assert!(matches!(
-            scanned[0].script,
-            ScannedScript::Decoded(Err(AddressError::UnrecognizedScript))
+            &scanned[0],
+            ScannedPlatformNodeRow::Keyless(row)
+                if matches!(
+                    row.script,
+                    ScannedScript::Decoded(Err(AddressError::UnrecognizedScript))
+                )
         ));
 
         // Row 1: valid keyless P2PKH script decodes directly to its Address.
         assert!(matches!(
-            &scanned[1].script,
-            ScannedScript::Decoded(Ok(addr)) if *addr == valid_address
+            &scanned[1],
+            ScannedPlatformNodeRow::Keyless(row)
+                if matches!(&row.script, ScannedScript::Decoded(Ok(addr)) if *addr == valid_address)
         ));
 
         // Row 2: TEXT script preserves rusqlite InvalidColumnType naming `script`.
         assert!(matches!(
-            &scanned[2].script,
-            ScannedScript::Sqlite(rusqlite::Error::InvalidColumnType(
-                2,
-                col,
-                rusqlite::types::Type::Text,
-            )) if col == "script"
+            &scanned[2],
+            ScannedPlatformNodeRow::Keyless(row)
+                if matches!(
+                    &row.script,
+                    ScannedScript::Sqlite(rusqlite::Error::InvalidColumnType(
+                        2,
+                        col,
+                        rusqlite::types::Type::Text,
+                    )) if col == "script"
+                )
         ));
 
-        // Row 3: script above blob cap is not read.
-        assert!(matches!(scanned[3].script, ScannedScript::NotRead));
-
-        // Row 4: 256 KiB unreadable typed script also reduces to unit error variant.
-        assert!(scanned[4].is_typed);
+        // Row 3: script above blob cap is recorded as Oversize without reading column 2.
         assert!(matches!(
-            scanned[4].script,
-            ScannedScript::Decoded(Err(AddressError::UnrecognizedScript))
+            &scanned[3],
+            ScannedPlatformNodeRow::Keyless(row)
+                if matches!(
+                    row.script,
+                    ScannedScript::Oversize { len_bytes }
+                        if len_bytes == blob::BLOB_SIZE_LIMIT_BYTES + 1
+                )
         ));
+
+        // Row 4: 256 KiB unreadable typed script reduces to unit error variant
+        // and carries the 32-byte EdDSA key inline.
+        assert!(matches!(
+            &scanned[4],
+            ScannedPlatformNodeRow::Typed(row)
+                if matches!(
+                    row.script,
+                    ScannedScript::Decoded(Err(AddressError::UnrecognizedScript))
+                ) && matches!(row.public_key, ScannedTypedPublicKey::EdDSA([0x44; 32]))
+        ));
+
+        // Row 5: oversize public_key is recorded as Oversize without reading column 4.
+        assert!(matches!(
+            &scanned[5],
+            ScannedPlatformNodeRow::Typed(row)
+                if matches!(
+                    row.public_key,
+                    ScannedTypedPublicKey::Oversize { len_bytes }
+                        if len_bytes == blob::BLOB_SIZE_LIMIT_BYTES + 1
+                )
+        ));
+
+        // Row 6: width-matched TEXT public_key preserves InvalidColumnType naming `public_key`.
+        assert!(matches!(
+            &scanned[6],
+            ScannedPlatformNodeRow::Typed(row)
+                if matches!(
+                    &row.public_key,
+                    ScannedTypedPublicKey::Sqlite(rusqlite::Error::InvalidColumnType(
+                        4,
+                        col,
+                        rusqlite::types::Type::Text,
+                    )) if col == "public_key"
+                )
+        ));
+
+        // SQL NULL length(script) surfaces directly as a SQLite InvalidColumnType error.
+        let mut null_stmt = conn
+            .prepare(
+                "SELECT 0, NULL AS \"length(script)\", NULL AS script, NULL, NULL, NULL, 0, NULL",
+            )
+            .unwrap();
+        let mut null_rows = null_stmt.query([]).unwrap();
+        let null_row = scan_platform_node_row(null_rows.next().unwrap().unwrap(), Network::Testnet);
+        assert!(matches!(
+            null_row,
+            ScannedPlatformNodeRow::Keyless(row)
+                if matches!(
+                    row.script,
+                    ScannedScript::Sqlite(rusqlite::Error::InvalidColumnType(
+                        1,
+                        _,
+                        rusqlite::types::Type::Null,
+                    ))
+                )
+        ));
+    }
+
+    #[test]
+    fn should_preserve_existing_key_and_usage_when_restoring_keyless_platform_node_rows() {
+        let conn = migrated_conn();
+        let wallet =
+            Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
+        let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![wallet.wallet_id.as_slice()],
+        )
+        .unwrap();
+
+        let addr0 = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x11; 20])),
+        );
+        let addr1 = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x22; 20])),
+        );
+        let key0 = [0xAAu8; 32];
+
+        // Pre-populate slot 0 with a typed EdDSA entry before restoring keyless rows.
+        let platform_pool = info
+            .accounts
+            .provider_platform_keys
+            .as_mut()
+            .expect("managed platform-node account")
+            .managed_account_type_mut()
+            .address_pools_mut()
+            .into_iter()
+            .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
+            .expect("AbsentHardened pool");
+        restore_platform_node_entry(
+            platform_pool,
+            Network::Testnet,
+            0,
+            addr0.clone(),
+            Some(key0),
+            AddressState::Available,
+        )
+        .expect("seed typed slot 0");
+
+        let label = accounts::account_type_db_label(&AccountType::ProviderPlatformKeys);
+        for (index, address, reserved_at) in [(0i64, &addr0, 777i64), (1i64, &addr1, 888i64)] {
+            conn.execute(
+                "INSERT INTO core_address_pool \
+                    (wallet_id, account_type, account_index, key_class, pool_type, \
+                     address_index, script, public_key, key_type, used, reserved_at) \
+                 VALUES (?1, ?2, 0, 0, 3, ?3, ?4, NULL, NULL, 0, ?5)",
+                params![
+                    wallet.wallet_id.as_slice(),
+                    label,
+                    index,
+                    address.script_pubkey().as_bytes(),
+                    reserved_at,
+                ],
+            )
+            .unwrap();
+        }
+
+        let ctx = LoadCtx::strict();
+        restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &ctx).unwrap();
+
+        let mut expected_path0 =
+            AccountType::ProviderPlatformKeys.derivation_path(Network::Testnet);
+        expected_path0.push(ChildNumber::Hardened(ChildIndex::ZERO));
+        let mut expected_path1 =
+            AccountType::ProviderPlatformKeys.derivation_path(Network::Testnet);
+        expected_path1.push(ChildNumber::Hardened(ChildIndex::new(1).unwrap()));
+
+        {
+            let pool = info
+                .accounts
+                .provider_platform_keys
+                .as_ref()
+                .unwrap()
+                .managed_account_type()
+                .address_pools()
+                .into_iter()
+                .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
+                .unwrap();
+            let entry0 = &pool.addresses()[&0];
+            assert_eq!(entry0.address, addr0);
+            assert_eq!(entry0.public_key, Some(PublicKeyType::EdDSA(key0.to_vec())));
+            assert_eq!(entry0.path, expected_path0);
+            assert_eq!(entry0.state, AddressState::Reserved { at: 777 });
+
+            let entry1 = &pool.addresses()[&1];
+            assert_eq!(entry1.address, addr1);
+            assert_eq!(entry1.public_key, None);
+            assert_eq!(entry1.path, expected_path1);
+            assert_eq!(entry1.state, AddressState::Reserved { at: 888 });
+        }
+
+        // Chain-derived usage on slot 0 must survive a repeated keyless restore.
+        {
+            let pool = info
+                .accounts
+                .provider_platform_keys
+                .as_mut()
+                .unwrap()
+                .managed_account_type_mut()
+                .address_pools_mut()
+                .into_iter()
+                .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
+                .unwrap();
+            assert!(pool.mark_used(&addr0));
+        }
+        restore_pools(&conn, &wallet.wallet_id, &wallet, &mut info, &ctx).unwrap();
+
+        let pool = info
+            .accounts
+            .provider_platform_keys
+            .as_ref()
+            .unwrap()
+            .managed_account_type()
+            .address_pools()
+            .into_iter()
+            .find(|pool| pool.pool_type() == AddressPoolType::AbsentHardened)
+            .unwrap();
+        assert_eq!(pool.addresses()[&0].state, AddressState::Used);
+        assert_eq!(
+            pool.addresses()[&0].public_key,
+            Some(PublicKeyType::EdDSA(key0.to_vec()))
+        );
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn should_reject_invalid_hardened_child_index_on_keyless_platform_node_row() {
+        const INVALID_INDEX: u32 = 1 << 31;
+        let conn = migrated_conn();
+        let wallet =
+            Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
+        let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![wallet.wallet_id.as_slice()],
+        )
+        .unwrap();
+
+        let addr = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x33; 20])),
+        );
+        let label = accounts::account_type_db_label(&AccountType::ProviderPlatformKeys);
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                (wallet_id, account_type, account_index, key_class, pool_type, \
+                 address_index, script, public_key, key_type, used) \
+             VALUES (?1, ?2, 0, 0, 3, ?3, ?4, NULL, NULL, 0)",
+            params![
+                wallet.wallet_id.as_slice(),
+                label,
+                i64::from(INVALID_INDEX),
+                addr.script_pubkey().as_bytes(),
+            ],
+        )
+        .unwrap();
+
+        let err = restore_pools(
+            &conn,
+            &wallet.wallet_id,
+            &wallet,
+            &mut info,
+            &LoadCtx::strict(),
+        )
+        .expect_err("invalid hardened index on keyless platform-node row must fail");
+        assert!(
+            matches!(
+                err,
+                WalletStorageError::AccountRecordInvalid {
+                    e: KeyWalletError::Bip32(_)
+                }
+            ),
+            "unexpected error: {err:?}"
+        );
+        for coordinate in [
+            hex::encode(wallet.wallet_id),
+            "account_type=ProviderPlatformKeys".to_string(),
+            "pool_type=AbsentHardened".to_string(),
+            format!("address_index={INVALID_INDEX}"),
+            "provider platform pool row refused".to_string(),
+        ] {
+            assert!(
+                logs_contain(&coordinate),
+                "missing coordinate in log: {coordinate}"
+            );
+        }
     }
 }
