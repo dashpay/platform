@@ -471,6 +471,12 @@ impl IdentityWallet {
                 &self.persister,
             )?;
         }
+        // The identity and the owed scan are on file: the scan is owed in memory from here,
+        // whatever becomes of the lock's row below.
+        if let Some(verdict) = scan_owed {
+            info.identity_manager
+                .record_identity_scan(wallet_id, verdict);
+        }
         // The identity is on file. Where the row did not go with it, the row is stored
         // now, checked: a refusal leaves the lock as it was, with its identity held, and a
         // later call writes both again.
@@ -489,10 +495,6 @@ impl IdentityWallet {
         }
         // The lock's row is on file. Memory follows.
         self.asset_locks.consume_asset_lock_in(info, &out_point)?;
-        if let Some(verdict) = scan_owed {
-            info.identity_manager
-                .record_identity_scan(wallet_id, verdict);
-        }
         let identity = info
             .identity_manager
             .identity(&identity_id)
@@ -1350,6 +1352,18 @@ mod tests {
             assert_eq!(
                 lock_status(&wallet, &out_point).await,
                 AssetLockStatus::ChainLocked
+            );
+            assert!(
+                wallet
+                    .identity()
+                    .wallet_manager
+                    .read()
+                    .await
+                    .get_wallet_info(&wallet.wallet_id())
+                    .unwrap()
+                    .identity_manager
+                    .identity_scan_is_incomplete(&wallet.wallet_id()),
+                "the scan stays owed"
             );
         }
     }
