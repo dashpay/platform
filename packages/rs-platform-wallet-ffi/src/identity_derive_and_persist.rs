@@ -56,7 +56,6 @@
 //! call without performing a second derivation pass.
 
 use std::ffi::{c_void, CString};
-use std::os::raw::c_char;
 use std::ptr;
 
 use crate::types::{FFINetwork, Network};
@@ -70,10 +69,8 @@ use crate::error::*;
 use crate::identity_key_preview::IdentityKeyPreviewFFI;
 use crate::identity_registration_with_signer::IdentityRegistrationKeyDerivationsFFI;
 use crate::{check_ptr, unwrap_result_or_return};
-use platform_wallet::{classical_new_identity_keys, parse_mnemonic_any_language, NewIdentityKey};
-use rs_sdk_ffi::{
-    mnemonic_resolver_result, MnemonicResolverHandle, MNEMONIC_RESOLVER_BUFFER_CAPACITY,
-};
+use platform_wallet::{classical_new_identity_keys, seed_of_wallet_for_mnemonic, NewIdentityKey};
+use rs_sdk_ffi::{resolve_mnemonic_and_passphrase, MnemonicResolverHandle};
 
 /// Derive `key_count` identity-registration keypairs at DIP-9
 /// paths and persist each one's private key to the Swift-owned
@@ -107,6 +104,13 @@ use rs_sdk_ffi::{
 ///   [`crate::dash_sdk_derive_identity_keys_from_mnemonic_free`]
 ///   — same memory layout as the lower-level FFI's output, so the
 ///   existing free path handles it correctly.
+///
+/// The mnemonic and passphrase the resolver returns must be those of the
+/// wallet `wallet_id_bytes` names on `network`: a seed of another wallet is
+/// refused before anything is derived or persisted.
+/// An id from before ids were scoped to a network is the same on every
+/// network, so for such a wallet the check tells the seed apart but not the
+/// network: the caller passes the wallet's own `network`.
 ///
 /// On error `*out_pubkeys` is left at the empty zero state. Any
 /// keys persisted by partial success before the failing iteration
@@ -150,64 +154,21 @@ pub unsafe extern "C" fn dash_sdk_derive_and_persist_identity_keys(
         return PlatformWalletFFIResult::ok();
     }
 
-    // ---- Resolve mnemonic ----------------------------------------------------
-    // Stack-resident, zeroized-on-drop buffer the resolver writes into.
-    let mut mnemonic_buf: Zeroizing<[u8; MNEMONIC_RESOLVER_BUFFER_CAPACITY]> =
-        Zeroizing::new([0u8; MNEMONIC_RESOLVER_BUFFER_CAPACITY]);
-    let mut mnemonic_len: usize = 0;
-
-    let resolver = &*mnemonic_resolver_handle;
-    let resolver_vtable = &*resolver.vtable;
-    let rc = (resolver_vtable.resolve)(
-        resolver.ctx as *const c_void,
-        wallet_id_bytes,
-        mnemonic_buf.as_mut_ptr() as *mut c_char,
-        MNEMONIC_RESOLVER_BUFFER_CAPACITY,
-        &mut mnemonic_len,
-    );
-    match rc {
-        x if x == mnemonic_resolver_result::SUCCESS => {}
-        x if x == mnemonic_resolver_result::NOT_FOUND => {
-            return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                "mnemonic resolver: no mnemonic stored for the supplied wallet_id",
-            );
-        }
-        x if x == mnemonic_resolver_result::BUFFER_TOO_SMALL => {
-            return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                "mnemonic resolver: mnemonic exceeded the FFI buffer capacity",
-            );
-        }
-        _ => {
-            return PlatformWalletFFIResult::err(
-                PlatformWalletFFIResultCode::ErrorWalletOperation,
-                "mnemonic resolver: failed (other / Keychain access error)",
-            );
-        }
-    }
-    if mnemonic_len == 0 || mnemonic_len > MNEMONIC_RESOLVER_BUFFER_CAPACITY {
-        return PlatformWalletFFIResult::err(
-            PlatformWalletFFIResultCode::ErrorWalletOperation,
-            "mnemonic resolver: returned invalid length",
-        );
-    }
-
-    // Validate UTF-8 once over the prefix the resolver claimed to
-    // write. Done in-place so we never construct a `String`
-    // (Swift's String can't be zeroized; ours can).
-    let mnemonic_str = unwrap_result_or_return!(std::str::from_utf8(&mnemonic_buf[..mnemonic_len]));
-    let mnemonic = unwrap_result_or_return!(parse_mnemonic_any_language(mnemonic_str));
-
-    // ---- Derive the classical key set --------------------------------------------
-    // Empty passphrase to mirror the rest of the SDK (no caller
-    // surface for a BIP-39 passphrase yet).
-    let seed: Zeroizing<[u8; 64]> = mnemonic.to_seed("");
-    // Mnemonic is no longer needed; explicit drop releases its
-    // (non-zeroized) `String` storage early.
-    drop(mnemonic);
-
+    // ---- Resolve mnemonic + passphrase, derive seed --------------------------
+    // The seed is of the wallet's mnemonic and its BIP-39 passphrase; neither
+    // leaves the resolver's zeroizing buffers. A resolver that answers with
+    // another wallet's secrets is refused before anything is persisted.
+    let wallet_id = &*(wallet_id_bytes as *const [u8; 32]);
     let kw_network: Network = network.into();
+    let seed: Zeroizing<[u8; 64]> =
+        unwrap_result_or_return!(unwrap_result_or_return!(resolve_mnemonic_and_passphrase(
+            mnemonic_resolver_handle,
+            wallet_id,
+            |mnemonic, passphrase| {
+                seed_of_wallet_for_mnemonic(mnemonic, passphrase, kw_network, wallet_id)
+            },
+        )));
+
     // The wallet's classical set: its roles, paths and keys. Each private
     // key is wiped as soon as its persister callback returns, and the keys
     // not reached are wiped when the loop ends.
@@ -341,8 +302,13 @@ mod tests {
     };
     use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
     use platform_wallet::wallet::identity::network::identity_auth_derivation_path_for_type;
-    use rs_sdk_ffi::{dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_destroy};
+    use platform_wallet::{seed_for_mnemonic, wallet_id_for_mnemonic};
+    use rs_sdk_ffi::{
+        dash_sdk_mnemonic_resolver_create, dash_sdk_mnemonic_resolver_destroy,
+        mnemonic_resolver_result,
+    };
     use std::ffi::CStr;
+    use std::os::raw::c_char;
     use std::sync::Mutex;
 
     /// DPP `KeyType::ECDSA_SECP256K1` discriminant byte.
@@ -406,6 +372,11 @@ mod tests {
     }
 
     unsafe extern "C" fn noop_destroy(_ctx: *mut c_void) {}
+
+    /// The id of the wallet [`capturing_resolve`] answers for, on testnet.
+    fn test_wallet_id() -> [u8; 32] {
+        wallet_id_for_mnemonic(ENGLISH_PHRASE, "", Network::Testnet).expect("the test phrase")
+    }
 
     /// Persister that writes to the per-test [`CaptureCtx`]. The
     /// `ctx` pointer is the `Box::into_raw` of a `CaptureCtx`
@@ -495,7 +466,7 @@ mod tests {
     #[test]
     fn happy_path_persists_three_keys_and_returns_pubkeys() {
         let (resolver, persister, capture) = make_capturing_handles();
-        let wallet_id = [42u8; 32];
+        let wallet_id = test_wallet_id();
         let mut out = IdentityRegistrationKeyDerivationsFFI {
             items: std::ptr::null_mut(),
             count: 0,
@@ -559,7 +530,7 @@ mod tests {
     #[test]
     fn key_count_four_includes_transfer_critical_key() {
         let (resolver, persister, capture) = make_capturing_handles();
-        let wallet_id = [42u8; 32];
+        let wallet_id = test_wallet_id();
         let mut out = IdentityRegistrationKeyDerivationsFFI {
             items: std::ptr::null_mut(),
             count: 0,
@@ -619,9 +590,45 @@ mod tests {
     }
 
     #[test]
+    fn should_persist_nothing_for_a_wallet_the_resolved_seed_is_not_of() {
+        for (network, wallet_id) in [
+            // Not the id of the resolver's phrase.
+            (FFINetwork::Testnet, [42u8; 32]),
+            // Its id on another network.
+            (FFINetwork::Mainnet, test_wallet_id()),
+        ] {
+            let (resolver, persister, capture) = make_capturing_handles();
+            let mut out = IdentityRegistrationKeyDerivationsFFI {
+                items: std::ptr::null_mut(),
+                count: 0,
+            };
+            let rc = unsafe {
+                dash_sdk_derive_and_persist_identity_keys(
+                    network,
+                    wallet_id.as_ptr(),
+                    7,
+                    3,
+                    resolver,
+                    persister,
+                    &mut out,
+                )
+            };
+            assert_eq!(rc.code, PlatformWalletFFIResultCode::ErrorInvalidParameter);
+            assert!(out.items.is_null());
+            assert_eq!(out.count, 0);
+            let capture = unsafe { Box::from_raw(capture) };
+            assert!(capture.rows.lock().unwrap().is_empty());
+            unsafe {
+                dash_sdk_mnemonic_resolver_destroy(resolver);
+                dash_sdk_identity_key_persister_destroy(persister);
+            }
+        }
+    }
+
+    #[test]
     fn returning_false_from_persister_aborts_with_wallet_op_error() {
         let (resolver, persister) = make_failing_handles();
-        let wallet_id = [1u8; 32];
+        let wallet_id = test_wallet_id();
         let mut out = IdentityRegistrationKeyDerivationsFFI {
             items: std::ptr::null_mut(),
             count: 0,
@@ -695,7 +702,7 @@ mod tests {
     #[test]
     fn should_derive_the_classical_set_byte_for_byte_as_before() {
         let (resolver, persister, capture) = make_capturing_handles();
-        let wallet_id = [42u8; 32];
+        let wallet_id = test_wallet_id();
         let mut out = IdentityRegistrationKeyDerivationsFFI {
             items: std::ptr::null_mut(),
             count: 0,
@@ -715,9 +722,7 @@ mod tests {
         let captured = unsafe { (*capture).rows.lock().unwrap().clone() };
         assert_eq!(captured.len(), 5);
 
-        let seed = parse_mnemonic_any_language(ENGLISH_PHRASE)
-            .expect("the test phrase")
-            .to_seed("");
+        let seed = seed_for_mnemonic(ENGLISH_PHRASE, "").expect("the test phrase");
         let master =
             ExtendedPrivKey::new_master(Network::Testnet, seed.as_ref()).expect("a master key");
         let roles = [

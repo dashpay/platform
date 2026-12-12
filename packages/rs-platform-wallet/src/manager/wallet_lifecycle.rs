@@ -65,13 +65,22 @@ pub(crate) static REMOVE_WALLET_MIDPOINT_HOOK: std::sync::Mutex<Option<RemoveWal
     std::sync::Mutex::new(None);
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
-    /// Create a PlatformWallet from a BIP39 mnemonic phrase.
+    /// Create a PlatformWallet from a BIP39 mnemonic phrase and the wallet's
+    /// optional BIP-39 passphrase (the "25th word"; `""` for none).
     ///
     /// The mnemonic's language is auto-detected by trying each
     /// supported BIP-39 wordlist in turn (see
-    /// [`parse_mnemonic_any_language`]). For passphrase-only flows or
-    /// out-of-band seed material, derive the seed externally and use
+    /// [`parse_mnemonic_any_language`]). The passphrase is part of the seed,
+    /// so the same phrase with another passphrase is another wallet with
+    /// another id, and `""` is the wallet, and the id, this method created
+    /// before it took a passphrase. For out-of-band seed material use
     /// [`Self::create_wallet_from_seed_bytes`].
+    ///
+    /// The passphrase is not kept: the wallet holds no key material once it is
+    /// registered, and everything derived later comes from what the host's
+    /// mnemonic resolver returns. A host that creates a wallet with a
+    /// passphrase must return the same passphrase from its resolver, or the
+    /// wallet derives the keys of another wallet.
     ///
     /// `birth_height_override` controls SPV's compact-filter scan
     /// window for the new wallet. `None` (the default for fresh
@@ -90,18 +99,30 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     pub async fn create_wallet_from_mnemonic(
         &self,
         mnemonic_phrase: &str,
+        passphrase: &str,
         network: Network,
         accounts: WalletAccountCreationOptions,
         birth_height_override: Option<u32>,
     ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
-        let mnemonic = parse_mnemonic_any_language(mnemonic_phrase)
-            .map_err(|e| PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e)))?;
-        let wallet = Wallet::from_mnemonic(mnemonic, network, accounts).map_err(|e| {
-            PlatformWalletError::WalletCreation(format!(
-                "Failed to create wallet from mnemonic: {}",
-                e
-            ))
-        })?;
+        // Built from the seed, not with `Wallet::from_mnemonic`: key-wallet's
+        // mnemonic wallet always derives without a passphrase. Both read the
+        // same root key off the same seed, so `""` keeps its id and accounts.
+        //
+        // The seed is wiped here, before registration: nothing after this
+        // block needs it, and registration awaits.
+        let wallet = {
+            let seed = parse_mnemonic_any_language(mnemonic_phrase)
+                .map_err(|e| {
+                    PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e))
+                })?
+                .to_seed(passphrase);
+            Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
+                PlatformWalletError::WalletCreation(format!(
+                    "Failed to create wallet from mnemonic: {}",
+                    e
+                ))
+            })?
+        };
         self.register_wallet(wallet, birth_height_override).await
     }
 
@@ -1298,6 +1319,7 @@ mod register_wallet_duplicate_tests {
 
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+    use key_wallet::wallet::Wallet;
     use key_wallet::Network;
 
     use crate::changeset::{
@@ -1472,6 +1494,70 @@ mod register_wallet_duplicate_tests {
         assert!(
             matches!(err, PlatformWalletError::WalletAlreadyExists(_)),
             "duplicate create must map to WalletAlreadyExists, got: {err:?}"
+        );
+    }
+
+    /// A mnemonic created with a passphrase is the wallet of that seed, a
+    /// different wallet from the same mnemonic without one, and `""` keeps
+    /// the id the mnemonic had before creation took a passphrase (the id of
+    /// key-wallet's passphrase-less mnemonic wallet).
+    #[tokio::test]
+    async fn should_create_the_wallet_of_the_passphrase_seed_and_keep_the_id_without_one() {
+        let manager = make_manager();
+        let network = Network::Testnet;
+        let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).expect("valid test mnemonic");
+
+        let with_passphrase = manager
+            .create_wallet_from_mnemonic(
+                TEST_MNEMONIC,
+                "TREZOR",
+                network,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect("create with a passphrase");
+        let seed_wallet = Wallet::from_seed_bytes(
+            *mnemonic.to_seed("TREZOR"),
+            network,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("seed wallet");
+        assert_eq!(with_passphrase.wallet_id(), seed_wallet.wallet_id);
+
+        // Not a duplicate of the wallet above: another seed, another id.
+        let without_passphrase = manager
+            .create_wallet_from_mnemonic(
+                TEST_MNEMONIC,
+                "",
+                network,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect("the same mnemonic without a passphrase is a distinct wallet");
+        assert_ne!(without_passphrase.wallet_id(), with_passphrase.wallet_id());
+        assert_eq!(
+            without_passphrase.wallet_id(),
+            Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::Default)
+                .expect("mnemonic wallet")
+                .wallet_id,
+        );
+
+        // The same mnemonic and passphrase again is the wallet already held.
+        let err = manager
+            .create_wallet_from_mnemonic(
+                TEST_MNEMONIC,
+                "TREZOR",
+                network,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect_err("the passphrase wallet is already registered");
+        assert!(
+            matches!(err, PlatformWalletError::WalletAlreadyExists(_)),
+            "got: {err:?}"
         );
     }
 

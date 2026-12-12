@@ -6,6 +6,9 @@ use platform_wallet::changeset::PersistenceErrorKind;
 use platform_wallet::{
     handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
 };
+use rs_sdk_ffi::{
+    check_resolver_passphrase, MnemonicResolveError, PASSPHRASE_RESOLVER_BUFFER_CAPACITY,
+};
 use std::ffi::{CStr, CString};
 use std::fmt::Display;
 use std::os::raw::c_char;
@@ -2182,6 +2185,56 @@ impl From<dashcore::consensus::encode::Error> for PlatformWalletFFIResult {
             PlatformWalletFFIResultCode::ErrorDeserialization,
             error.to_string(),
         )
+    }
+}
+
+/// The BIP-39 passphrase a host passes as a C string, null for none, if it
+/// can be the passphrase of a wallet that derives through a mnemonic
+/// resolver ([`check_resolver_passphrase`]). Wallet creation and the
+/// wallet-id lookup both read theirs through this, so they accept the same
+/// passphrases the resolver does.
+///
+/// # Safety
+/// `passphrase` must be null or point to a valid NUL-terminated C string that
+/// outlives the returned borrow.
+pub(crate) unsafe fn resolver_passphrase_from_c_str<'a>(
+    passphrase: *const c_char,
+) -> Result<&'a str, PlatformWalletFFIResult> {
+    if passphrase.is_null() {
+        return Ok("");
+    }
+    let passphrase = CStr::from_ptr(passphrase).to_str()?;
+    check_resolver_passphrase(passphrase).map_err(|_| {
+        PlatformWalletFFIResult::err(
+            PlatformWalletFFIResultCode::ErrorInvalidParameter,
+            format!(
+                "BIP-39 passphrase must be shorter than \
+                 {PASSPHRASE_RESOLVER_BUFFER_CAPACITY} bytes"
+            ),
+        )
+    })?;
+    Ok(passphrase)
+}
+
+impl From<MnemonicResolveError> for PlatformWalletFFIResult {
+    fn from(error: MnemonicResolveError) -> Self {
+        let code = match error {
+            MnemonicResolveError::InvalidMnemonicUtf8
+            | MnemonicResolveError::InvalidPassphraseUtf8 => {
+                PlatformWalletFFIResultCode::ErrorUtf8Conversion
+            }
+            MnemonicResolveError::MnemonicNotFound
+            | MnemonicResolveError::MnemonicBufferTooSmall
+            | MnemonicResolveError::MnemonicResolverFailed(_)
+            | MnemonicResolveError::InvalidMnemonicLength(_)
+            | MnemonicResolveError::PassphraseBufferTooSmall
+            | MnemonicResolveError::PassphraseResolverFailed(_)
+            | MnemonicResolveError::InvalidPassphraseLength(_)
+            | MnemonicResolveError::PassphraseContainsNul => {
+                PlatformWalletFFIResultCode::ErrorWalletOperation
+            }
+        };
+        Self::err(code, error.to_string())
     }
 }
 

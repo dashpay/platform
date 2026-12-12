@@ -132,7 +132,7 @@ pub use wallet::masternode_withdrawal::{
 };
 pub use wallet::mnemonic::{
     first_receive_address_for_mnemonic, master_key_for_mnemonic, parse_mnemonic_any_language,
-    seed_for_mnemonic, wallet_id_for_mnemonic,
+    seed_for_mnemonic, seed_of_wallet_for_mnemonic, wallet_id_for_mnemonic,
 };
 pub use wallet::outpoint_locks::registered_collaterals;
 pub use wallet::platform_wallet::PlatformWalletInfo;
