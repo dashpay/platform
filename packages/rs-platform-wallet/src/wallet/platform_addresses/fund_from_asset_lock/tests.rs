@@ -1,6 +1,7 @@
 use super::*;
 use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
 use crate::changeset::SHIELDED_RECIPIENT_SIZE;
+use crate::test_support::fixtures;
 use crate::test_support::{
     cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
     platform_address_wallet_in, test_platform_wallet_manager, test_platform_wallet_manager_with,
@@ -12,7 +13,7 @@ use crate::wallet::PlatformWallet;
 use crate::{PaymentDelivery, PlatformWalletManager};
 use dash_sdk::query_types::AddressInfo;
 use dash_sdk::SdkBuilder;
-use dashcore::{Network, Transaction};
+use dashcore::Network;
 use dpp::consensus::basic::BasicError;
 use dpp::consensus::ConsensusError;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
@@ -561,7 +562,7 @@ fn address_funding_floor_does_not_block_existing_asset_lock_resume() {
 #[tokio::test]
 async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     // A P2PKH recipient is creditable on a network shown below protocol version 16.
     wallet.sdk().mock_verified_protocol_version(15).unwrap();
     let address = wallet
@@ -612,7 +613,7 @@ async fn fund_from_asset_lock_rejects_underfloor_fresh_lock_before_broadcast() {
 #[tokio::test]
 async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     // A P2PKH recipient is creditable on a network shown below protocol version 16.
     wallet.sdk().mock_verified_protocol_version(15).unwrap();
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
@@ -658,7 +659,7 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
 #[tokio::test]
 async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_external() {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     wallet.sdk().mock_verified_protocol_version(15).unwrap();
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
     let address = wallet
@@ -723,7 +724,7 @@ async fn fund_own_address_on(
     // A wallet holds `P2pqkh` addresses only on a backend that stores them.
     let (manager, wallet_id) =
         test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
     let address = if post_quantum {
         wallet
@@ -881,9 +882,8 @@ async fn should_refuse_a_p2pqkh_remainder_on_a_backend_that_does_not_store_such_
         let (manager, wallet_id) =
             test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
         manager
-            .get_wallet(&wallet_id)
+            .registered_wallet(&wallet_id)
             .await
-            .unwrap()
             .platform()
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .await
@@ -891,7 +891,7 @@ async fn should_refuse_a_p2pqkh_remainder_on_a_backend_that_does_not_store_such_
     };
 
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     assert!(wallet.platform().p2pqkh_addresses().is_empty());
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 10_000_000).await;
     let platform = platform_address_wallet_in(
@@ -929,7 +929,7 @@ async fn should_refuse_a_p2pqkh_remainder_on_a_backend_that_does_not_store_such_
     let wm = wallet.wallet_manager().read().await;
     assert!(wm
         .get_wallet_info(&wallet_id)
-        .expect("wallet registered")
+        .unwrap()
         .tracked_asset_locks
         .is_empty());
 }
@@ -1009,7 +1009,7 @@ async fn tracked_lock_fixture_on(
     status: AssetLockStatus,
 ) -> TrackedLockFixture {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let address = wallet
         .platform()
         .next_unused_receive_address(PlatformPaymentAccountKey {
@@ -1018,13 +1018,7 @@ async fn tracked_lock_fixture_on(
         })
         .await
         .unwrap();
-    let transaction = Transaction {
-        version: 3,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let transaction = fixtures::transaction(3, vec![], vec![]);
     let out_point = OutPoint::new(transaction.txid(), 0);
     let proof =
         (status != AssetLockStatus::Built).then_some(AssetLockProof::Chain(ChainAssetLockProof {

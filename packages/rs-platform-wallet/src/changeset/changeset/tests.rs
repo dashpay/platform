@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use key_wallet::bip32::ChildIndex;
 
 fn contact_account(friend: u8) -> AccountType {
@@ -279,13 +280,7 @@ fn asset_lock_merge_never_regresses_consumed() {
         operation_id: None,
         shielded_recipient: None,
         out_point: outpoint,
-        transaction: Transaction {
-            version: 3,
-            lock_time: 0,
-            input: vec![],
-            output: vec![],
-            special_transaction_payload: None,
-        },
+        transaction: fixtures::transaction(3, vec![], vec![]),
         account_index: 0,
         funding_type: AssetLockFundingType::IdentityRegistration,
         identity_index: 0,
@@ -966,13 +961,7 @@ fn test_take_non_empty_changeset() {
                         operation_id: None,
                         shielded_recipient: None,
                         out_point: OutPoint::default(),
-                        transaction: Transaction {
-                            version: 3,
-                            lock_time: 0,
-                            input: vec![],
-                            output: vec![],
-                            special_transaction_payload: None,
-                        },
+                        transaction: fixtures::transaction(3, vec![], vec![]),
                         account_index: 0,
                         funding_type: AssetLockFundingType::IdentityRegistration,
                         identity_index: 0,
@@ -1015,7 +1004,7 @@ fn stub_marked_used(
     let address = dashcore::Address::p2pkh(&pubkey, Network::Testnet);
     let path = DerivationPath::from(vec![
         ChildNumber::Normal(ChildIndex::ZERO),
-        ChildNumber::Normal(ChildIndex::new(index).expect("valid child number")),
+        ChildNumber::Normal(ChildIndex::new(index).unwrap()),
     ]);
     key_wallet::transaction_checking::DerivedAddressInfo {
         account_type,

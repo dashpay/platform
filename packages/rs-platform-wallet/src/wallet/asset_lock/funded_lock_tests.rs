@@ -10,6 +10,7 @@
 //! may have reached Platform (the mock's transport error, `MaybeSent`) names
 //! none, as the lock may already be spent.
 
+use crate::test_support::fixtures;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -20,8 +21,7 @@ use dashcore::OutPoint;
 use dpp::address_funds::{AddressWitness, PlatformAddress};
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::identity::{IdentityPublicKey, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::{AssetLockProof, Identifier};
 use dpp::ProtocolError;
@@ -115,7 +115,7 @@ async fn wallet() -> (
     WalletSigner,
 ) {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
     (manager, wallet, signer)
 }
@@ -136,7 +136,7 @@ async fn wallet_building_at_the_latest_version() -> (
         std::sync::Arc::new(NoopTestPersister),
     )
     .await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
     (manager, wallet, signer)
 }
@@ -529,7 +529,7 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
         let wm = wallet.wallet_manager().read().await;
         assert!(wm
             .get_wallet_info(&wallet.wallet_id())
-            .expect("wallet registered")
+            .unwrap()
             .tracked_asset_locks
             .is_empty());
     }
@@ -615,7 +615,7 @@ async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_i
     let wm = wallet.wallet_manager().read().await;
     assert!(wm
         .get_wallet_info(&wallet.wallet_id())
-        .expect("wallet registered")
+        .unwrap()
         .tracked_asset_locks
         .is_empty());
 }
@@ -756,12 +756,10 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
 async fn should_name_no_lock_when_a_resumed_top_up_may_have_reached_platform() {
     const INDEX: u32 = 3;
     let (_manager, wallet, signer) = wallet().await;
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([4; 32]),
-        public_keys: BTreeMap::from([(0, master_key())]),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(
+        Identifier::from([4; 32]),
+        BTreeMap::from([(0, master_key())]),
+    );
     {
         let mut wm = wallet.wallet_manager().write().await;
         wm.get_wallet_info_mut(&wallet.wallet_id())
@@ -961,7 +959,7 @@ async fn should_name_no_voucher_lock_when_its_invitation_row_is_not_saved() {
         std::sync::Arc::new(InvitationRecordRefused),
     )
     .await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let signer = fund_test_platform_wallet(wallet.wallet_manager(), &wallet_id, 50_000_000).await;
     let (out_point, path) = track_chain_locked_lock_at(
         &wallet,
@@ -1031,16 +1029,14 @@ async fn should_name_no_lock_for_a_handed_back_failure() {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its_fee() {
-    use crate::wallet::shielded::{
-        prover::CachedOrchardProver, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    };
+    use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
     use dpp::balances::credits::CREDITS_PER_DUFF;
 
     let (_manager, wallet, signer) = wallet().await;
     let dir = std::env::temp_dir().join(format!("funded_lock_{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shielded.sqlite");
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     let coordinator = std::sync::Arc::new(NetworkShieldedCoordinator::new(
         wallet.sdk_arc(),
         dashcore::Network::Testnet,
@@ -1096,16 +1092,14 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent() {
-    use crate::wallet::shielded::{
-        prover::CachedOrchardProver, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    };
+    use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
     use dpp::balances::credits::CREDITS_PER_DUFF;
 
     let (_manager, wallet, signer) = wallet().await;
     let dir = std::env::temp_dir().join(format!("funded_lock_{}", rand::random::<u64>()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("shielded.sqlite");
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     let coordinator = std::sync::Arc::new(NetworkShieldedCoordinator::new(
         wallet.sdk_arc(),
         dashcore::Network::Testnet,
@@ -1149,7 +1143,7 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
     let wm = wallet.wallet_manager().read().await;
     assert!(wm
         .get_wallet_info(&wallet.wallet_id())
-        .expect("wallet registered")
+        .unwrap()
         .tracked_asset_locks
         .is_empty());
 }

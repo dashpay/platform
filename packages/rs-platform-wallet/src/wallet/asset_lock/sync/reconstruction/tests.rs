@@ -1,3 +1,5 @@
+use crate::test_support::fixtures;
+use crate::test_support::mock_testnet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -32,12 +34,7 @@ async fn wallet_with_built_asset_lock(
 ) {
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -58,15 +55,10 @@ async fn wallet_with_built_asset_lock(
 
 #[test]
 fn funding_account_index_recovers_nonzero_bip32_index() {
-    use std::collections::BTreeMap;
-
     use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
     use key_wallet::managed_account::ManagedCoreFundsAccount;
     use key_wallet::test_utils::TestWalletContext;
     use key_wallet::{DerivationPath, ManagedAccountType};
-
-    use crate::wallet::core::WalletGeneration;
-    use crate::wallet::identity::IdentityManager;
 
     let mut ctx = TestWalletContext::new_random();
     let pool = || {
@@ -107,19 +99,7 @@ fn funding_account_index_recovers_nonzero_bip32_index() {
         .standard_bip32_accounts
         .insert(ChildIndex::new_const(7), account);
 
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: ctx.managed_wallet,
-        generation: std::sync::Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::fixture(ctx.managed_wallet);
     assert_eq!(funding_account_index(&info, &txid), 7);
 }
 
@@ -229,10 +209,10 @@ async fn live_tracked_lock_is_not_overwritten() {
     let wm = wallet_manager.read().await;
     assert_eq!(
         wm.get_wallet_info(&wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&out_point)
-            .expect("live entry")
+            .unwrap()
             .status,
         AssetLockStatus::Built
     );
@@ -289,7 +269,7 @@ async fn finalized_record_enriches_unproven_tracked_entry() {
     );
     let cs = reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&mempool_record]).await;
     assert_eq!(
-        cs.asset_locks.get(&out_point).expect("tracked").status,
+        cs.asset_locks.get(&out_point).unwrap().status,
         AssetLockStatus::Broadcast
     );
 
@@ -336,7 +316,7 @@ async fn chain_lock_promotion_upgrades_pre_finality_reconstruction() {
     );
     let cs = reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&mempool_record]).await;
     assert_eq!(
-        cs.asset_locks.get(&out_point).expect("tracked").status,
+        cs.asset_locks.get(&out_point).unwrap().status,
         AssetLockStatus::Broadcast
     );
 
@@ -416,10 +396,10 @@ async fn enrichment_leaves_built_and_consumed_entries_alone() {
         let wm = wallet_manager.read().await;
         assert_eq!(
             wm.get_wallet_info(&wallet_id)
-                .expect("wallet")
+                .unwrap()
                 .tracked_asset_locks
                 .get(&out_point)
-                .expect("entry")
+                .unwrap()
                 .status,
             protected_status
         );
@@ -444,13 +424,7 @@ async fn candidate_prefilter_rejects_non_funding_and_non_asset_lock() {
     assert!(!is_reconstruction_candidate(&standard));
 
     // Funding account, but a plain payment transaction.
-    let plain_tx = Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let plain_tx = fixtures::transaction(2, vec![], vec![]);
     let plain = record_for(
         &plain_tx,
         AccountType::IdentityRegistration,
@@ -503,12 +477,7 @@ async fn recovered_lock_resumes_from_attached_proof() {
     );
     let _cs = reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&record]).await;
 
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -534,10 +503,10 @@ async fn recovered_lock_resumes_from_attached_proof() {
     let wm = wallet_manager.read().await;
     assert_eq!(
         wm.get_wallet_info(&wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&out_point)
-            .expect("entry")
+            .unwrap()
             .status,
         AssetLockStatus::RecoveredFromChain
     );
@@ -569,19 +538,14 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
     )
     .await;
     assert_eq!(
-        cs.asset_locks.get(&out_point).expect("entry").status,
+        cs.asset_locks.get(&out_point).unwrap().status,
         AssetLockStatus::RecoveredFromChain
     );
 
     // The live flow's proof then arrives and its pipeline advances
     // the entry exactly as `build.rs` does — the recovery
     // classification is overwritten, not merged around.
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -602,10 +566,10 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
         let wm = wallet_manager.read().await;
         assert_eq!(
             wm.get_wallet_info(&wallet_id)
-                .expect("wallet")
+                .unwrap()
                 .tracked_asset_locks
                 .get(&out_point)
-                .expect("entry")
+                .unwrap()
                 .status,
             AssetLockStatus::ChainLocked
         );
@@ -616,10 +580,10 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
     let wm = wallet_manager.read().await;
     assert_eq!(
         wm.get_wallet_info(&wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&out_point)
-            .expect("entry")
+            .unwrap()
             .status,
         AssetLockStatus::Consumed
     );

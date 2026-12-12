@@ -338,7 +338,7 @@ fn assembles_and_signs_through_the_prepare_wiring() {
     runtime.block_on(async move {
         let (wallet_manager, wallet_id, generation, signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
         let broadcaster = Arc::new(RecordingBroadcaster::default());
         let core = CoreWallet::new(
             sdk,
@@ -574,7 +574,7 @@ async fn core_with_outputs(
 ) {
     let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -611,11 +611,7 @@ async fn should_carry_an_output_when_the_only_utxo_leaves_no_change() {
     assert_eq!(tx.output.len(), 1);
     assert!(tx.output[0].script_pubkey.is_op_return());
     assert_eq!(tx.output[0].value, 0);
-    assert!(broadcaster
-        .sent
-        .lock()
-        .expect("broadcaster lock")
-        .is_empty());
+    assert!(broadcaster.sent.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -642,7 +638,7 @@ async fn should_fund_an_update_registrar_fee_without_the_masternode_collateral()
     let (wallet_manager, wallet_id, generation, signer, _collateral, spare) =
         wallet_manager_with_registered_collateral(StandardAccountType::BIP44Account, 5 * DASH)
             .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         wallet_manager,
@@ -696,11 +692,7 @@ async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
         .expect_err("a transaction with no outputs is refused");
     std::assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"),
         "the refusal names the missing outputs, got {err:?}");
-    assert!(broadcaster
-        .sent
-        .lock()
-        .expect("broadcaster lock")
-        .is_empty());
+    assert!(broadcaster.sent.lock().unwrap().is_empty());
 
     let rebuilt = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
         .await
@@ -712,7 +704,7 @@ async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
 async fn builds_signs_and_broadcasts_a_pro_up_reg_tx() {
     let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -735,11 +727,7 @@ async fn builds_signs_and_broadcasts_a_pro_up_reg_tx() {
     let prepared = build_sign_update_registrar(&core, placeholder, owner(), &signer)
         .await
         .expect("registrar update builds and signs");
-    assert!(broadcaster
-        .sent
-        .lock()
-        .expect("broadcaster lock")
-        .is_empty());
+    assert!(broadcaster.sent.lock().unwrap().is_empty());
 
     let txid = core
         .broadcast_finalized_transaction(&prepared)

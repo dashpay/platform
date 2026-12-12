@@ -2,12 +2,10 @@ use super::super::contacts::receiving_scan_checkpoint;
 use super::*;
 use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{ContactChangeSet, PlatformWalletChangeSet, SentContactRequestKey};
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 use crate::wallet::platform_wallet::PlatformWalletInfo;
-use dpp::identity::v0::IdentityV0;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
@@ -45,28 +43,11 @@ fn build_test_wallet() -> Wallet {
 }
 
 fn empty_info(wallet: &Wallet) -> PlatformWalletInfo {
-    PlatformWalletInfo {
-        core_wallet: ManagedWalletInfo::from_wallet(wallet, 0),
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    }
+    PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(wallet, 0))
 }
 
 fn test_identity(id_byte: u8) -> Identity {
-    Identity::V0(IdentityV0 {
-        id: Identifier::from([id_byte; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(Identifier::from([id_byte; 32]), BTreeMap::new())
 }
 
 fn test_request(sender: u8, recipient: u8, account_reference: u32) -> ContactRequest {
@@ -1373,11 +1354,11 @@ fn apply_rotated_incoming_request_is_idempotent() {
     // First apply: real re-key (returns true — caller tears down the account).
     assert!(managed
         .apply_rotated_incoming_request(rotated.clone(), &p)
-        .expect("rotation persists in test"));
+        .unwrap());
     // Second apply of the SAME request: no-op (returns false).
     assert!(!managed
         .apply_rotated_incoming_request(rotated.clone(), &p)
-        .expect("rotation persists in test"));
+        .unwrap());
     let stored = info
         .identity_manager
         .managed_identity(&our_id)

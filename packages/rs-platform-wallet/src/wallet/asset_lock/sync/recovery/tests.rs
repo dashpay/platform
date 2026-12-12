@@ -1,5 +1,6 @@
+use crate::test_support::fixtures;
+use crate::test_support::mock_testnet;
 use crate::test_support::noop_persistence;
-use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -33,8 +34,6 @@ use crate::test_support::{
 };
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::AssetLockFundingType;
@@ -201,12 +200,7 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let persistence = Arc::new(RecordingPersistence::default());
     let broadcaster = Arc::new(RecordingBroadcaster::default());
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -267,7 +261,7 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
         consumed_changeset
             .asset_locks
             .get(&out_point)
-            .expect("consumed snapshot")
+            .unwrap()
             .status,
         AssetLockStatus::Consumed
     );
@@ -275,10 +269,10 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
         let wm = wallet_manager.read().await;
         assert_eq!(
             wm.get_wallet_info(&wallet_id)
-                .expect("wallet")
+                .unwrap()
                 .tracked_asset_locks
                 .get(&out_point)
-                .expect("consumed tombstone")
+                .unwrap()
                 .status,
             AssetLockStatus::Consumed
         );
@@ -299,14 +293,7 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
     std::assert_matches!(
         unknown,
         PlatformWalletError::AssetLockNotTracked(actual) if actual == foreign);
-    assert_eq!(
-        broadcaster
-            .transactions
-            .lock()
-            .expect("recording broadcaster mutex")
-            .len(),
-        1
-    );
+    assert_eq!(broadcaster.transactions.lock().unwrap().len(), 1);
 }
 
 /// Builds a tracked `Built`-status lock on a funded wallet and resumes it
@@ -326,12 +313,7 @@ async fn resume_built_lock_with(
 ) {
     let (wallet_manager, wallet_id, _balance, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -460,12 +442,7 @@ async fn topup_credit_output_path_rederives_after_restart() {
     // The mock SDK network must match the testnet wallet fixture:
     // `rederive_credit_output_path` decodes the credit-output address
     // against `sdk.network`.
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         Arc::clone(&sdk),
         wallet_manager,
@@ -527,19 +504,8 @@ async fn topup_credit_output_path_rederives_after_restart() {
         accounts.insert(account).unwrap();
     }
     let restored_wallet = Wallet::new_external_signable(Network::Testnet, wallet_id, accounts);
-    let mut restored_info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: ManagedWalletInfo::from_wallet(&restored_wallet, 0),
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let mut restored_info =
+        PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(&restored_wallet, 0));
     let out_point = OutPoint::new(tx.txid(), 0);
     let lock = TrackedAssetLock {
         operation_id: None,
@@ -725,12 +691,7 @@ impl ConflictFixture {
         let (wallet_manager, wallet_id, _generation, signer) =
             funded_wallet_manager(StandardAccountType::BIP44Account).await;
         let broadcaster = Arc::new(broadcaster);
-        let sdk = Arc::new(
-            dash_sdk::SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .build()
-                .unwrap(),
-        );
+        let sdk = Arc::new(mock_testnet());
         let lock_notify = Arc::new(Notify::new());
         let manager = AssetLockManager::new(
             sdk,
@@ -914,16 +875,14 @@ fn record_for(transaction: Transaction, context: TransactionContext) -> Transact
 /// A distinct transaction that spends `spends`. Its txid falls out of
 /// the inputs, so it never collides with the asset lock's own.
 fn transaction_spending(spends: OutPoint) -> Transaction {
-    Transaction {
-        version: 1,
-        lock_time: 0,
-        input: vec![TxIn {
+    fixtures::transaction(
+        1,
+        vec![TxIn {
             previous_output: spends,
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    }
+        Vec::new(),
+    )
 }
 
 fn confirmed_at(height: u32) -> TransactionContext {
@@ -1050,10 +1009,10 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_still_takes_an_arrive
             .read()
             .await
             .get_wallet_info(&fixture.wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&fixture.out_point)
-            .expect("lock stays tracked")
+            .unwrap()
             .status,
         AssetLockStatus::ChainLocked
     );
@@ -1108,10 +1067,10 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_reports_the_contested
             .read()
             .await
             .get_wallet_info(&fixture.wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&fixture.out_point)
-            .expect("lock stays tracked")
+            .unwrap()
             .status,
         AssetLockStatus::Built
     );
@@ -1126,10 +1085,10 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_reports_the_contested
             .read()
             .await
             .get_wallet_info(&fixture.wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&fixture.out_point)
-            .expect("lock stays tracked")
+            .unwrap()
             .status,
         AssetLockStatus::Broadcast
     );
@@ -1244,10 +1203,10 @@ async fn finality_landing_between_the_probe_and_the_snapshot_outranks_the_confli
             .read()
             .await
             .get_wallet_info(&fixture.wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&fixture.out_point)
-            .expect("lock stays tracked")
+            .unwrap()
             .status,
         AssetLockStatus::Broadcast
     );
@@ -1342,10 +1301,10 @@ async fn a_chainlock_evicting_the_funding_record_mid_verdict_outranks_the_confli
             .read()
             .await
             .get_wallet_info(&fixture.wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&fixture.out_point)
-            .expect("lock stays tracked")
+            .unwrap()
             .status,
         AssetLockStatus::Broadcast
     );
@@ -1993,10 +1952,7 @@ async fn tracked_lock_at(
     broadcaster: Arc<dyn TransactionBroadcaster>,
     status: AssetLockStatus,
 ) -> TrackedLockFixture {
-    let sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
-        .build()
-        .unwrap();
+    let sdk = mock_testnet();
     tracked_lock_with(
         sdk,
         broadcaster,
@@ -2408,7 +2364,7 @@ async fn a_lock_consumed_while_the_resume_awaits_the_transport_keeps_its_tombsto
         .operations
         .resume_dispatch_claims
         .lock()
-        .expect("claims mutex")
+        .unwrap()
         .is_empty());
     assert!(!fixture.retry_deferred());
 }
@@ -2568,12 +2524,7 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
 
     let (wallet_manager, wallet_id, _balance, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -2650,10 +2601,10 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
             .read()
             .await
             .get_wallet_info(&wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&out_point)
-            .expect("lock stays tracked")
+            .unwrap()
             .status,
         AssetLockStatus::InstantSendLocked
     );
@@ -2670,12 +2621,7 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
 
     let (wallet_manager, wallet_id, _balance, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let broadcaster = Arc::new(CountingRejectedBroadcaster::default());
     let persistence = Arc::new(RecordingPersistence::default());
     let manager = AssetLockManager::new(
@@ -2754,10 +2700,10 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
             .read()
             .await
             .get_wallet_info(&wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&out_point)
-            .expect("lock stays tracked")
+            .unwrap()
             .status,
         AssetLockStatus::InstantSendLocked
     );
@@ -3068,12 +3014,7 @@ async fn offline_broadcast_resume_refreshes_finality_before_reporting_a_conflict
     ));
     let broadcaster = Arc::new(StartingUpBroadcaster::never_comes_up());
     let manager = AssetLockManager::new(
-        Arc::new(
-            dash_sdk::SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .build()
-                .unwrap(),
-        ),
+        Arc::new(mock_testnet()),
         Arc::clone(&wallet_manager),
         wallet_id,
         Arc::new(Notify::new()),
@@ -3162,12 +3103,7 @@ async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
     ));
     let broadcaster = Arc::new(StartingUpBroadcaster::never_comes_up());
     let manager = AssetLockManager::new(
-        Arc::new(
-            dash_sdk::SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .build()
-                .unwrap(),
-        ),
+        Arc::new(mock_testnet()),
         Arc::clone(&wallet_manager),
         wallet_id,
         Arc::new(Notify::new()),
@@ -3372,12 +3308,7 @@ async fn locally_final_resume_over_a_down_transport(
 
     let (wallet_manager, wallet_id, _balance, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let broadcaster = Arc::new(StartingUpBroadcaster::never_comes_up());
     let manager = AssetLockManager::new(
         sdk,
@@ -3525,12 +3456,7 @@ impl TransactionBroadcaster for FinalityArrivesWithTheTransport {
 async fn finality_landing_in_the_transport_wait_completes_the_resume(status: AssetLockStatus) {
     let (wallet_manager, wallet_id, _balance, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let broadcaster = Arc::new(FinalityArrivesWithTheTransport {
         wallet_manager: Arc::clone(&wallet_manager),
         wallet_id,
@@ -3594,10 +3520,10 @@ async fn finality_landing_in_the_transport_wait_completes_the_resume(status: Ass
             .read()
             .await
             .get_wallet_info(&wallet_id)
-            .expect("wallet")
+            .unwrap()
             .tracked_asset_locks
             .get(&out_point)
-            .expect("lock stays tracked")
+            .unwrap()
             .status,
         AssetLockStatus::InstantSendLocked
     );
@@ -3690,12 +3616,7 @@ impl SmallCoinRow {
             .await;
         let broadcaster = Arc::new(RecordingBroadcaster::default());
         let persistence = Arc::new(RecordingPersistence::default());
-        let sdk = Arc::new(
-            dash_sdk::SdkBuilder::new_mock()
-                .with_network(Network::Testnet)
-                .build()
-                .unwrap(),
-        );
+        let sdk = Arc::new(mock_testnet());
         let manager = AssetLockManager::new(
             sdk,
             Arc::clone(&wallet_manager),

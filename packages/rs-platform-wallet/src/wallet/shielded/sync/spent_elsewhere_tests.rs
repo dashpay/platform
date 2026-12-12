@@ -10,6 +10,7 @@
 //!
 //! Feeds `sync_notes_from_stream` synthetic batches, so no network is used.
 
+use crate::test_support::fixtures;
 use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
@@ -27,10 +28,10 @@ use tokio_util::sync::CancellationToken;
 
 use super::{sync_notes_from_stream, MultiSyncNotesResult, StoreEpoch};
 use crate::wallet::shielded::activity::{
-    ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
+    ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus,
 };
 use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::{AccountViewingKeys, OrchardKeySet};
+use crate::wallet::shielded::keys::AccountViewingKeys;
 use crate::wallet::shielded::store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId};
 
 type BatchItem = Result<ShieldedChunkBatch, dash_sdk::Error>;
@@ -52,15 +53,11 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
 }
 
 fn open(path: &std::path::Path) -> Store {
-    Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
-    ))
+    Arc::new(RwLock::new(fixtures::open_store(path)))
 }
 
 fn subwallet() -> (SubwalletId, AccountViewingKeys) {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     (SubwalletId::new([0x11; 32], 0), views)
 }
 
@@ -168,19 +165,11 @@ fn unspent_note(nullifier: [u8; 32], position: u64) -> ShieldedNote {
 
 fn pending_row(activity_id: [u8; 32], inputs: &[[u8; 32]]) -> ShieldedActivityEntry {
     ShieldedActivityEntry {
-        id: activity_id,
-        kind: ShieldedActivityKind::Sent,
-        direction: ShieldedDirection::Out,
-        amount: 500,
         fee: Some(10),
         counterparty: Some(vec![1u8; 43]),
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0x7C; 32]],
         spent_nullifiers: inputs.to_vec(),
+        ..fixtures::outgoing(activity_id, ShieldedActivityKind::Sent, 500)
     }
 }
 
@@ -223,15 +212,13 @@ fn save_unconfirmed_spend(
         .arm_redrive(
             id,
             PendingRedrive {
-                spend_context: None,
-                activity_id,
-                anchor: ANCHOR,
-                nullifiers: inputs.to_vec(),
-                st_bytes: transition.serialize_to_bytes().unwrap(),
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
                 anchor_height: Some(5),
+                ..fixtures::redrive(
+                    activity_id,
+                    ANCHOR,
+                    inputs.to_vec(),
+                    transition.serialize_to_bytes().unwrap(),
+                )
             },
         )
         .unwrap();
@@ -337,7 +324,7 @@ async fn should_fail_a_pending_spend_whose_single_input_another_transition_spent
         Some(&vec![input])
     );
     assert!(unspent(&store, id).is_empty());
-    assert!(store.pending_redrives(id).expect("records").is_empty());
+    assert!(store.pending_redrives(id).unwrap().is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -383,7 +370,7 @@ async fn should_fail_a_pending_spend_saved_while_the_pass_was_downloading() {
         vec![ShieldedActivityStatus::Failed]
     );
     assert!(unspent(&store, id).is_empty());
-    assert!(store.pending_redrives(id).expect("records").is_empty());
+    assert!(store.pending_redrives(id).unwrap().is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -407,7 +394,7 @@ async fn should_fail_a_restored_pending_spend_whose_single_input_another_transit
     let store = open(&path);
     {
         let mut store = store.write().await;
-        assert_eq!(store.pending_redrives(id).expect("records").len(), 1);
+        assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
         restore_notes_and_row(&mut store, id, SPEND, &[input]);
         assert!(unspent(&store, id).is_empty());
     }
@@ -421,7 +408,7 @@ async fn should_fail_a_restored_pending_spend_whose_single_input_another_transit
             reported(&result, id, SPEND),
             vec![ShieldedActivityStatus::Failed]
         );
-        assert!(store.pending_redrives(id).expect("records").is_empty());
+        assert!(store.pending_redrives(id).unwrap().is_empty());
     }
     drop(store);
     let reopened = open(&path);
@@ -429,7 +416,7 @@ async fn should_fail_a_restored_pending_spend_whose_single_input_another_transit
         .read()
         .await
         .pending_redrives(id)
-        .expect("records")
+        .unwrap()
         .is_empty());
     drop(reopened);
     let _ = std::fs::remove_file(&path);
@@ -457,8 +444,8 @@ async fn should_drop_the_transition_of_a_failed_spend_whose_note_the_store_does_
         store
             .save_activity(id, &pending_row(SPEND, &[input]))
             .unwrap();
-        assert!(store.get_all_notes(id).expect("notes").is_empty());
-        assert_eq!(store.pending_redrives(id).expect("records").len(), 1);
+        assert!(store.get_all_notes(id).unwrap().is_empty());
+        assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
     }
 
     // The competing action is in a range proved at 1000. The empty tail is
@@ -492,19 +479,14 @@ async fn should_drop_the_transition_of_a_failed_spend_whose_note_the_store_does_
         reported(&result, id, SPEND),
         vec![ShieldedActivityStatus::Failed]
     );
-    assert!(store
-        .read()
-        .await
-        .pending_redrives(id)
-        .expect("records")
-        .is_empty());
+    assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
     drop(store);
     let reopened = open(&path);
     assert!(reopened
         .read()
         .await
         .pending_redrives(id)
-        .expect("records")
+        .unwrap()
         .is_empty());
     drop(reopened);
     let _ = std::fs::remove_file(&path);
@@ -553,8 +535,8 @@ async fn should_hold_the_other_notes_until_the_scan_covers_the_competing_spend()
         let store = store.read().await;
         assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
         assert!(unspent(&store, id).is_empty());
-        assert!(store.pending_redrives(id).expect("records").is_empty());
-        assert_eq!(store.spendable_balance(id).expect("balance"), 0);
+        assert!(store.pending_redrives(id).unwrap().is_empty());
+        assert_eq!(store.spendable_balance(id).unwrap(), 0);
     }
 
     let result = scan_pool(
@@ -605,7 +587,7 @@ async fn should_free_the_untouched_notes_of_a_spend_another_transition_took_an_i
     let store = store.read().await;
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
     assert_eq!(unspent(&store, id), vec![untouched]);
-    assert_eq!(store.spendable_balance(id).expect("balance"), NOTE_VALUE);
+    assert_eq!(store.spendable_balance(id).unwrap(), NOTE_VALUE);
     assert_eq!(
         status(&store, id, OTHER_SPEND),
         ShieldedActivityStatus::Pending
@@ -667,7 +649,7 @@ async fn should_hold_the_other_notes_when_the_scan_covers_only_a_lower_height() 
     let store = store.read().await;
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
     assert!(unspent(&store, id).is_empty());
-    assert_eq!(store.spendable_balance(id).expect("balance"), 0);
+    assert_eq!(store.spendable_balance(id).unwrap(), 0);
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -695,7 +677,7 @@ async fn should_fail_a_pending_spend_whose_every_input_another_transition_spent(
     let store = store.read().await;
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
     assert!(unspent(&store, id).is_empty());
-    assert!(store.pending_redrives(id).expect("records").is_empty());
+    assert!(store.pending_redrives(id).unwrap().is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -792,14 +774,14 @@ async fn should_fail_the_spend_on_the_pass_after_a_cancelled_one() {
     {
         let store = store.read().await;
         assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Pending);
-        assert_eq!(store.pending_redrives(id).expect("records").len(), 1);
+        assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
     }
 
     scan_pool(&store, vec![scanned(input, cmx(9))]).await;
 
     let store = store.read().await;
     assert_eq!(status(&store, id, SPEND), ShieldedActivityStatus::Failed);
-    assert!(store.pending_redrives(id).expect("records").is_empty());
+    assert!(store.pending_redrives(id).unwrap().is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }

@@ -1,11 +1,13 @@
 use super::*;
 use crate::events::{EventHandler, PlatformEventHandler};
+#[cfg(feature = "shielded")]
+use crate::test_support::fixtures;
+use crate::test_support::mock_testnet;
 use crate::wallet::persister::NoPlatformPersistence;
 use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
-use crate::wallet::shielded::{FileBackedShieldedStore, ShieldedNote, ShieldedStore, SubwalletId};
+use crate::wallet::shielded::{ShieldedStore, SubwalletId};
 use crate::PlatformWalletManager;
 use grovedb_commitment_tree::ProvingKey;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use std::time::Duration;
 
 const SEED: [u8; 64] = [0x42; 64];
@@ -34,7 +36,7 @@ fn coordinator_on(
     network: dashcore::Network,
 ) -> Arc<NetworkShieldedCoordinator> {
     let db_path = dir.join("tree.sqlite");
-    let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
+    let store = fixtures::open_store(&db_path);
     Arc::new(NetworkShieldedCoordinator::new(
         Arc::new(dash_sdk::Sdk::new_mock()),
         network,
@@ -58,14 +60,8 @@ async fn manager_with_wallet() -> (
 
 async fn add_wallet(manager: &PlatformWalletManager<NoPlatformPersistence>) -> Arc<PlatformWallet> {
     manager
-        .create_wallet_from_seed_bytes(
-            dashcore::Network::Testnet,
-            &SEED,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
+        .seeded_wallet(dashcore::Network::Testnet, &SEED)
         .await
-        .unwrap()
 }
 
 /// A manager whose persister a bind accepts, with its shielded store
@@ -80,10 +76,7 @@ async fn manager_with_bound_wallet(
     Arc<PlatformWallet>,
     Arc<NetworkShieldedCoordinator>,
 ) {
-    let sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(dashcore::Network::Testnet)
-        .build()
-        .unwrap();
+    let sdk = mock_testnet();
     let manager = Arc::new(PlatformWalletManager::new(
         Arc::new(sdk),
         Arc::new(CapturingPersistence::default()),
@@ -95,14 +88,8 @@ async fn manager_with_bound_wallet(
         .unwrap();
     let coordinator = manager.shielded_coordinator().await.unwrap();
     let wallet = manager
-        .create_wallet_from_seed_bytes(
-            dashcore::Network::Testnet,
-            &SEED,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+        .seeded_wallet(dashcore::Network::Testnet, &SEED)
+        .await;
     wallet
         .bind_shielded(&SEED, &[0], &coordinator)
         .await
@@ -158,7 +145,7 @@ async fn pay(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
 ) -> Result<ResponseMetadata, PlatformWalletError> {
-    let keyset = OrchardKeySet::from_seed(&SEED, dashcore::Network::Testnet, 0).unwrap();
+    let keyset = fixtures::orchard_keys(&SEED, 0);
     wallet
         .pay_private_contact_request(
             coordinator,
@@ -536,15 +523,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_r
     let dir = tempfile::tempdir().unwrap();
     let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
     let id = SubwalletId::new(wallet.wallet_id(), 0);
-    let note = ShieldedNote {
-        position: 0,
-        cmx: [1; 32],
-        nullifier: [0x5E; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1_000_000_000_000,
-        note_data: vec![],
-    };
+    let note = fixtures::note([1; 32], [0x5E; 32], 1_000_000_000_000, vec![]);
     coordinator
         .store()
         .write()
@@ -581,7 +560,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_r
         Err(PlatformWalletError::ShieldedOperationInProgress)
     );
     assert!(removal_waits(&wallet).await);
-    assert!(held.get_unspent_notes(id).expect("notes").is_empty());
+    assert!(held.get_unspent_notes(id).unwrap().is_empty());
 
     drop(held);
     let paid = tokio::time::timeout(REACHED, payment).await.unwrap();
@@ -592,7 +571,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_r
             .read()
             .await
             .get_unspent_notes(id)
-            .expect("notes")
+            .unwrap()
             .iter()
             .map(|note| note.nullifier)
             .collect::<Vec<_>>(),

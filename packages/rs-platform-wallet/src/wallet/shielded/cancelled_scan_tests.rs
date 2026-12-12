@@ -14,6 +14,7 @@
 //! what the host recorded carries no scan coverage until a pass
 //! completes.
 
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -34,9 +35,7 @@ use tokio_util::sync::CancellationToken;
 use super::activity::ShieldedActivityEntry;
 use super::balance::{ShieldedBalanceSource, ShieldedLocalBalanceState};
 use super::keys::AccountViewingKeys;
-use super::{
-    FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore, SubwalletId,
-};
+use super::{NetworkShieldedCoordinator, ShieldedStore, SubwalletId};
 use crate::changeset::{
     PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence, ShieldedChangeSet,
     ShieldedSubwalletStartState, ShieldedSyncStartState,
@@ -126,9 +125,7 @@ fn tree_path() -> PathBuf {
 }
 
 fn viewing_keys() -> AccountViewingKeys {
-    OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys()
+    fixtures::orchard_keys(&[42; 64], 0).viewing_keys()
 }
 
 /// A note of `value` sent to the test account by someone else, as the
@@ -291,7 +288,7 @@ async fn coordinator_at(
         sdk,
         dashcore::Network::Testnet,
         path.to_path_buf(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     coordinator
         .register_wallet(
@@ -390,7 +387,7 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
             .read()
             .await
             .get_all_notes(sub)
-            .expect("notes")
+            .unwrap()
             .len(),
         2,
         "the uninterrupted scan finds both receipts: {summary:?}"
@@ -410,9 +407,9 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
     );
     {
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().expect("tree"), count);
-        assert!(store.get_all_notes(sub).expect("notes").is_empty());
-        assert_eq!(store.last_synced_note_index(sub).expect("watermark"), 0);
+        assert_eq!(store.tree_size().unwrap(), count);
+        assert!(store.get_all_notes(sub).unwrap().is_empty());
+        assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
         let balance = store.local_account_balance(sub).unwrap();
         assert_eq!(balance.source, ShieldedBalanceSource::NoHistory);
         assert_eq!(balance.last_scanned_index, None);
@@ -420,10 +417,7 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
     assert!(activity(&coordinator).await.is_empty());
     assert!(host.recorded().is_empty());
     assert_eq!(
-        coordinator
-            .local_balance_snapshot(WALLET)
-            .await
-            .expect("snapshot"),
+        coordinator.local_balance_snapshot(WALLET).await.unwrap(),
         ShieldedLocalBalanceState::RestoreIncomplete
     );
 
@@ -433,8 +427,8 @@ async fn should_publish_nothing_when_cancelled_and_match_an_uninterrupted_scan_a
     assert_eq!(summary.success_count(), 1);
     {
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().expect("tree"), count + 1);
-        assert_eq!(store.get_all_notes(sub).expect("notes").len(), 2);
+        assert_eq!(store.tree_size().unwrap(), count + 1);
+        assert_eq!(store.get_all_notes(sub).unwrap().len(), 2);
         let balance = store.local_account_balance(sub).unwrap();
         assert_eq!(balance.source, ShieldedBalanceSource::ScannedThisSession);
         assert_eq!(balance.last_scanned_index, Some(count + 1));
@@ -463,9 +457,7 @@ async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
     let sub = SubwalletId::new(WALLET, 0);
     // No receipt in the first chunk: make the "first" note someone else's
     // by encrypting it to a different account.
-    let foreign = OrchardKeySet::from_seed(&[43; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let foreign = fixtures::orchard_keys(&[43; 64], 0).viewing_keys();
     let first = owned_note(&foreign, FIRST_VALUE);
     let second = owned_note(&keys, SECOND_VALUE);
     let path = tree_path();
@@ -477,9 +469,9 @@ async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
         let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
         cancelled_pass(&coordinator, 1).await;
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().expect("tree"), count);
-        assert_eq!(store.last_synced_note_index(sub).expect("cursor"), 0);
-        assert!(store.get_all_notes(sub).expect("notes").is_empty());
+        assert_eq!(store.tree_size().unwrap(), count);
+        assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
+        assert!(store.get_all_notes(sub).unwrap().is_empty());
     }
     assert!(host.recorded().is_empty());
 
@@ -503,8 +495,8 @@ async fn should_not_restore_scan_coverage_from_a_cancelled_prefix() {
     }
     {
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().expect("tree"), count);
-        assert_eq!(store.last_synced_note_index(sub).expect("cursor"), 0);
+        assert_eq!(store.tree_size().unwrap(), count);
+        assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
     }
 
     // The first pass after the restart re-walks the prefix (gate-skipped
@@ -540,9 +532,9 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
         let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
         cancelled_pass(&coordinator, 2).await;
         let store = coordinator.store().read().await;
-        assert_eq!(store.tree_size().expect("tree"), 2 * count);
-        assert!(store.get_all_notes(sub).expect("notes").is_empty());
-        assert_eq!(store.spendable_balance(sub).expect("balance"), 0);
+        assert_eq!(store.tree_size().unwrap(), 2 * count);
+        assert!(store.get_all_notes(sub).unwrap().is_empty());
+        assert_eq!(store.spendable_balance(sub).unwrap(), 0);
     }
     assert!(host.recorded().is_empty());
 
@@ -557,10 +549,10 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
     cancelled_pass(&coordinator, 1).await;
     {
         let store = coordinator.store().read().await;
-        assert!(store.get_all_notes(sub).expect("notes").is_empty());
-        assert_eq!(store.spendable_balance(sub).expect("balance"), 0);
-        assert_eq!(store.last_synced_note_index(sub).expect("cursor"), 0);
-        assert_eq!(store.tree_size().expect("tree"), 2 * count);
+        assert!(store.get_all_notes(sub).unwrap().is_empty());
+        assert_eq!(store.spendable_balance(sub).unwrap(), 0);
+        assert_eq!(store.last_synced_note_index(sub).unwrap(), 0);
+        assert_eq!(store.tree_size().unwrap(), 2 * count);
     }
     assert!(host.recorded().is_empty());
     match coordinator.local_balance_snapshot(WALLET).await.unwrap() {
@@ -582,7 +574,7 @@ async fn should_never_show_a_spent_receipt_as_spendable_across_cancelled_restart
         .collect();
     values.sort_unstable();
     assert_eq!(values, vec![(FIRST_VALUE, true), (SECOND_VALUE, false)]);
-    assert_eq!(store.spendable_balance(sub).expect("balance"), SECOND_VALUE);
+    assert_eq!(store.spendable_balance(sub).unwrap(), SECOND_VALUE);
     drop(store);
     assert_eq!(
         host_note_values(&host, sub),

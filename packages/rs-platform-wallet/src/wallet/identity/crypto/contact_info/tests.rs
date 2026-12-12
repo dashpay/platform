@@ -62,7 +62,7 @@ fn private_data_wire_format_byte_vector() {
             0x00, 0x00, 0x00, // padding to the 17-byte plaintext floor
         ]
     );
-    assert_eq!(decode_private_data(&encoded).expect("decode"), data);
+    assert_eq!(decode_private_data(&encoded).unwrap(), data);
 }
 
 #[test]
@@ -74,7 +74,7 @@ fn private_data_pads_to_plaintext_floor() {
         "tiny payloads must be padded to ≥{MIN_PLAINTEXT_LEN} plaintext bytes (got {})",
         encoded.len()
     );
-    assert_eq!(decode_private_data(&encoded).expect("decode padded"), empty);
+    assert_eq!(decode_private_data(&encoded).unwrap(), empty);
 }
 
 #[test]
@@ -113,7 +113,7 @@ fn private_data_over_cap_is_rejected_at_cap_is_accepted() {
     at_cap.note = Some("y".repeat(MAX_PLAINTEXT_LEN - overhead));
     let encoded = encode_private_data_bounded(&at_cap).unwrap();
     assert_eq!(encoded.len(), MAX_PLAINTEXT_LEN);
-    assert_eq!(decode_private_data(&encoded).expect("decode"), at_cap);
+    assert_eq!(decode_private_data(&encoded).unwrap(), at_cap);
 }
 
 /// the rest — DIP-15's minor-version rule.
@@ -128,7 +128,7 @@ fn decode_ignores_trailing_higher_minor_fields() {
     let mut wire = encode_private_data(&data);
     // Append junk standing in for a future minor field after the v0 fields.
     wire.extend_from_slice(&[0xAB, 0xCD, 0xEF, 0x99, 0x01]);
-    assert_eq!(decode_private_data(&wire).expect("decode"), data);
+    assert_eq!(decode_private_data(&wire).unwrap(), data);
 }
 
 #[test]
@@ -176,5 +176,5 @@ fn full_contact_info_encryption_round_trip() {
         blob.len()
     );
     let plain = platform_encryption::decrypt_private_data(&keys.private_data_key, &blob).unwrap();
-    assert_eq!(decode_private_data(&plain).expect("decode"), data);
+    assert_eq!(decode_private_data(&plain).unwrap(), data);
 }

@@ -1,3 +1,4 @@
+use crate::test_support::fixtures;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Mutex;
 
@@ -130,16 +131,14 @@ fn genesis() -> Block {
 
 /// A transaction with a txid unique to `seed`.
 fn tx(seed: u8) -> Transaction {
-    Transaction {
-        version: 1,
-        lock_time: 0,
-        input: vec![TxIn {
+    fixtures::transaction(
+        1,
+        vec![TxIn {
             previous_output: OutPoint::new(Txid::from([seed; 32]), 0),
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    }
+        Vec::new(),
+    )
 }
 
 #[test]

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use key_wallet::bip32::ChildIndex;
 
 fn outpoint(byte: u8) -> OutPoint {
@@ -61,13 +62,7 @@ fn slice_for(
     )],
 ) -> TransactionRecord {
     use key_wallet::managed_account::transaction_record::OutputDetail;
-    let tx = Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let tx = fixtures::transaction(2, vec![], vec![]);
     let mut record = TransactionRecord::new(
         tx,
         account_type,

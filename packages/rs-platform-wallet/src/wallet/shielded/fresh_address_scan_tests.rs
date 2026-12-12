@@ -7,12 +7,13 @@
 //! holds one note to each of N fresh addresses plus one to a foreign
 //! address.
 
+use crate::test_support::fixtures;
 use tokio_util::sync::CancellationToken;
 
 use super::cancelled_scan_tests::{
     chunked_pool, coordinator_over, host_note_values, note_to, WALLET,
 };
-use super::{OrchardKeySet, SubwalletId};
+use super::SubwalletId;
 
 const SEED: [u8; 64] = [42; 64];
 const FOREIGN_SEED: [u8; 64] = [24; 64];
@@ -20,9 +21,7 @@ const FRESH_VALUES: [u64; 5] = [101, 102, 103, 104, 105];
 const FOREIGN_VALUE: u64 = 999;
 
 fn views(seed: &[u8; 64]) -> super::AccountViewingKeys {
-    OrchardKeySet::from_seed(seed, dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys()
+    fixtures::orchard_keys(seed, 0).viewing_keys()
 }
 
 /// One note to each of `FRESH_VALUES.len()` fresh addresses of `SEED`'s

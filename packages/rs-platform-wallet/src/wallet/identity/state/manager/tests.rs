@@ -200,10 +200,7 @@ fn an_incomplete_scan_verdict_survives_a_restore() {
 
     assert!(manager.identity_scan_is_incomplete(&wallet));
     assert_eq!(
-        manager
-            .identity_scan_state(&wallet)
-            .expect("verdict restored")
-            .failed_indices,
+        manager.identity_scan_state(&wallet).unwrap().failed_indices,
         vec![1]
     );
 }
@@ -262,12 +259,7 @@ fn a_clean_suffix_scan_cannot_erase_an_unresolved_index() {
 
     assert!(manager.identity_scan_is_incomplete(&wallet));
     assert_eq!(recorded.failed_indices, vec![1]);
-    assert_eq!(
-        manager
-            .identity_scan_state(&wallet)
-            .expect("verdict on record"),
-        &recorded
-    );
+    assert_eq!(manager.identity_scan_state(&wallet).unwrap(), &recorded);
 
     // And a scan that DOES cover it hands the shortcut back — without
     // this the assertion above would pass against a verdict stuck on

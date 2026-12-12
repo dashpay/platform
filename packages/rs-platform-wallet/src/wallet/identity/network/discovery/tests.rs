@@ -7,10 +7,10 @@ use super::super::master_key_lookup::test_support::{
 };
 use super::{breadcrumb_decisions, IdentityDiscoveryOptions, PlatformWalletError, ScanTally};
 use crate::changeset::{IdentityKeyDerivationIndices, KeyWithBreadcrumb};
+use crate::test_support::fixtures;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
 use key_wallet::mnemonic::Mnemonic;
@@ -57,12 +57,7 @@ fn identity_with_keys(keys: Vec<IdentityPublicKey>) -> Identity {
     for k in keys {
         map.insert(k.id(), k);
     }
-    Identity::V0(IdentityV0 {
-        id: Identifier::from([0x42; 32]),
-        public_keys: map,
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(Identifier::from([0x42; 32]), map)
 }
 
 /// The candidates `derive_key_breadcrumbs` builds from a seed: for each
@@ -591,7 +586,7 @@ fn an_abort_at_an_already_unanswered_index_is_not_duplicated() {
 async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
     use crate::changeset::IdentityScanStateEntry;
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
 
     assert!(!wallet.state().await.wallet().has_seed());
 
@@ -607,7 +602,7 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
         let wm = manager.wallet_manager.read().await;
         assert!(!wm
             .get_wallet_info(&wallet_id)
-            .expect("wallet info")
+            .unwrap()
             .identity_manager
             .identity_scan_is_incomplete(&wallet_id));
     }
@@ -641,7 +636,7 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
 #[tokio::test]
 async fn a_spent_enrichment_deadline_does_not_cut_the_scan() {
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
 
     // Already in the past, so every enrichment iteration would stop on its
     // first check. The scan must be untouched by it.
@@ -678,7 +673,7 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
     let network = Network::Testnet;
     let post_quantum = post_quantum_identity(&SEED, network, 0, 0x65);
     let bip32 = bip32_identity(&SEED, network, 1, 0x01);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
         &SEED,
@@ -766,7 +761,7 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
 async fn should_not_count_an_index_as_empty_while_a_lookup_went_unanswered() {
     const SEED: [u8; 64] = [7; 64];
     let network = Network::Testnet;
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_one_index_lookup(&mut sdk, &SEED, network, 0, KeyType::ECDSA_SECP256K1, None).await;
     let (wallet, _) = restored_wallet(sdk, &SEED, network).await;
     let wallet_id = wallet.wallet_id();
@@ -806,7 +801,7 @@ async fn should_keep_the_identity_held_at_an_index_on_a_rescan() {
     let network = Network::Testnet;
     let post_quantum = post_quantum_identity(&SEED, network, 0, 0x65);
     let bip32 = bip32_identity(&SEED, network, 0, 0x01);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
         &SEED,
@@ -849,12 +844,7 @@ async fn should_keep_the_identity_held_at_an_index_on_a_rescan() {
         Some(bip32.id())
     );
     assert!(manager.identity(&post_quantum.id()).is_none());
-    assert!(
-        manager
-            .identity_scan_state(&wallet_id)
-            .expect("a verdict")
-            .complete
-    );
+    assert!(manager.identity_scan_state(&wallet_id).unwrap().complete);
 }
 
 #[tokio::test]
@@ -862,7 +852,7 @@ async fn should_take_an_identity_found_though_other_lookups_went_unanswered() {
     const SEED: [u8; 64] = [7; 64];
     let network = Network::Testnet;
     let bip32 = bip32_identity(&SEED, network, 0, 0x01);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_one_index_lookup(
         &mut sdk,
         &SEED,
@@ -901,12 +891,7 @@ async fn should_take_an_identity_found_though_other_lookups_went_unanswered() {
         manager.identity_id_at_index(&wallet_id, 0),
         Some(bip32.id())
     );
-    assert!(
-        manager
-            .identity_scan_state(&wallet_id)
-            .expect("a verdict")
-            .complete
-    );
+    assert!(manager.identity_scan_state(&wallet_id).unwrap().complete);
 }
 
 #[tokio::test]
@@ -924,7 +909,7 @@ async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
     const SEED: [u8; 64] = [7; 64];
     let network = Network::Testnet;
     let on_chain = post_quantum_identity(&SEED, network, 0, 0x65);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
         &SEED,

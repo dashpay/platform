@@ -9,8 +9,7 @@
 //! event adapter does.
 
 use super::*;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
+use crate::test_support::fixtures;
 use dashcore::blockdata::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
 use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
@@ -61,19 +60,17 @@ async fn no_change_lock() -> NoChangeLock {
         receive_address,
         ..
     } = TestWalletContext::new_random();
-    let fund_tx = Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![spend_of(OutPoint {
-            txid: Txid::from_slice(&[2u8; 32]).expect("valid txid"),
+    let fund_tx = fixtures::transaction(
+        2,
+        vec![spend_of(OutPoint {
+            txid: Txid::from_slice(&[2u8; 32]).unwrap(),
             vout: 0,
         })],
-        output: vec![TxOut {
+        vec![TxOut {
             value: FUNDING,
             script_pubkey: receive_address.script_pubkey(),
         }],
-        special_transaction_payload: None,
-    };
+    );
     assert!(
         managed_wallet
             .check_core_transaction(&fund_tx, in_block(100_000), &mut wallet, true, true)
@@ -197,19 +194,7 @@ async fn project_block(
     txid: &Txid,
     updated: Vec<TransactionRecord>,
 ) -> TransactionRecord {
-    let info = PlatformWalletInfo {
-        core_wallet: managed_wallet,
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::fixture(managed_wallet);
     let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
     let wallet_id = wm.insert_wallet(wallet, info).unwrap();
     let manager = Arc::new(RwLock::new(wm));

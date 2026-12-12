@@ -190,7 +190,7 @@ async fn registered_wallet() -> (Arc<PlatformWallet>, Arc<RecordingPersister>) {
 async fn registered_wallet_on(
     persister: RecordingPersister,
 ) -> (Arc<PlatformWallet>, Arc<RecordingPersister>) {
-    let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let sdk = dash_sdk::Sdk::new_mock();
     registered_wallet_with(sdk, persister).await
 }
 
@@ -215,15 +215,7 @@ async fn registered_wallet_on_backend<P: PlatformWalletPersistence + 'static>(
         Arc::clone(&persister),
         event_handler,
     ));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed()).await;
     (wallet, persister)
 }
 
@@ -275,7 +267,7 @@ async fn should_hold_and_store_the_first_addresses_of_a_registered_wallet() {
         platform
             .p2pqkh_addresses_to_derive(DEFAULT_P2PQKH_KEY_TYPE)
             .await
-            .expect("the wallet is registered"),
+            .unwrap(),
         0
     );
 
@@ -413,7 +405,7 @@ async fn should_record_what_a_transition_proves_and_derive_past_a_used_address()
         platform
             .p2pqkh_addresses_to_derive(DEFAULT_P2PQKH_KEY_TYPE)
             .await
-            .expect("the wallet is registered"),
+            .unwrap(),
         4
     );
     let derived = platform
@@ -444,7 +436,7 @@ async fn should_record_what_a_transition_proves_and_derive_past_a_used_address()
         platform
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .await
-            .expect("a receive address"),
+            .unwrap(),
         addresses[0].address()
     );
 }
@@ -471,20 +463,17 @@ async fn should_derive_a_branch_of_another_key_type_on_request() {
     assert_eq!(platform.p2pqkh_addresses().len(), before + derived.len());
     // The same index under another key type is another address.
     assert_ne!(
-        platform
-            .p2pqkh_receive_address(0, slh_dsa)
-            .await
-            .expect("a receive address"),
+        platform.p2pqkh_receive_address(0, slh_dsa).await.unwrap(),
         platform
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .await
-            .expect("a receive address")
+            .unwrap()
     );
 }
 
 #[tokio::test]
 async fn should_take_no_seed_for_a_wallet_without_a_platform_payment_account() {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -788,7 +777,7 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
         platform
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .await
-            .expect("a receive address"),
+            .unwrap(),
         addresses[0].address()
     );
 
@@ -803,7 +792,7 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
 async fn funded_wallet_on<P: PlatformWalletPersistence + 'static>(
     persister: P,
 ) -> (Arc<PlatformWallet>, Arc<P>) {
-    let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let sdk = dash_sdk::Sdk::new_mock();
     let (wallet, persister) = registered_wallet_on_backend(sdk, persister).await;
     let platform = wallet.platform();
     let address = platform.p2pqkh_addresses()[0].address();
@@ -961,7 +950,7 @@ async fn should_not_hold_derived_addresses_that_did_not_reach_the_disk() {
     assert!(!platform
         .derive_p2pqkh_addresses(&seed(), slh_dsa)
         .await
-        .expect("stored and flushed")
+        .unwrap()
         .is_empty());
     assert!(platform.p2pqkh_receive_address(0, slh_dsa).await.is_ok());
 }
@@ -972,7 +961,7 @@ async fn sdk_answering(
     answer: AddressInfos,
     height: u64,
 ) -> dash_sdk::Sdk {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     let mut mock = sdk.mock();
     mock.set_response_height(height);
     mock.expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
@@ -1162,7 +1151,7 @@ async fn should_leave_nothing_awaiting_storage_when_a_lookup_fails() {
 
 #[tokio::test]
 async fn should_report_a_looked_up_balance_that_could_not_be_stored() {
-    let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let sdk = dash_sdk::Sdk::new_mock();
     let (wallet, _persister) = registered_wallet_with(sdk, RecordingPersister::default()).await;
     let funded = wallet.platform().p2pqkh_addresses()[0].address();
 

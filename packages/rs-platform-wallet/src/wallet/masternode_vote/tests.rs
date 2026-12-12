@@ -54,7 +54,7 @@ async fn sdk_with_voter_nonce(voting_key_hash: &[u8; 20]) -> Sdk {
     let mut display_order = PRO_TX_HASH;
     display_order.reverse();
     let voter = voter_identity_id(ProTxHash::from_byte_array(display_order), voting_key_hash);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch(voter, Some(IdentityNonceFetcher(0)))
         .await

@@ -44,7 +44,6 @@ use dpp::state_transition::StateTransition;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
 use key_wallet::bip32::ExtendedPrivKey;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
 
 use super::super::identity_handle::{
@@ -139,15 +138,7 @@ async fn wallet_storing_to<P: PlatformWalletPersistence + 'static>(
     impl EventHandler for Events {}
     impl PlatformEventHandler for Events {}
     let manager = PlatformWalletManager::new(Arc::new(sdk), persistence, Arc::new(Events));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &SEED,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &SEED).await;
     let mut wm = manager.wallet_manager.write().await;
     wm.get_wallet_info_mut(&wallet.wallet_id())
         .unwrap()
@@ -246,7 +237,7 @@ enum Fetch {
 
 /// A mock SDK whose one node answers `fetch` with `answer`.
 async fn sdk_answering(fetch: Fetch, answer: Identity) -> dash_sdk::Sdk {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     match fetch {
         Fetch::Load => {
             expect_index_lookups(
@@ -480,7 +471,7 @@ impl Signer<IdentityPublicKey> for RecordingSigner {
 /// expectation at all stands for a node that cannot be reached when `reach`
 /// is false) and a nonce fetch with [`CHAIN_NONCE`].
 async fn sdk_for_update(answer: Option<Identity>, reach: bool) -> dash_sdk::Sdk {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     if reach {
         sdk.mock()
             .expect_fetch(Identifier::default(), answer)

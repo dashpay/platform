@@ -8,6 +8,7 @@
 //! A cut-short pass keeps the tree progress it made and publishes
 //! nothing else; the next pass re-walks from the completed watermark.
 
+use crate::test_support::fixtures;
 use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
@@ -19,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use super::{sync_notes_from_stream, MultiSyncNotesResult, NoteSyncOutcome, StoreEpoch};
 use crate::wallet::shielded::balance::ShieldedBalanceSource;
 use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::{AccountViewingKeys, OrchardKeySet};
+use crate::wallet::shielded::keys::AccountViewingKeys;
 use crate::wallet::shielded::store::{InMemoryShieldedStore, ShieldedStore, SubwalletId};
 
 type BatchItem = Result<ShieldedChunkBatch, dash_sdk::Error>;
@@ -33,9 +34,7 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
 }
 
 fn subwallet(account: u32) -> (SubwalletId, AccountViewingKeys) {
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     (SubwalletId::new([0x11; 32], account), views)
 }
 
@@ -126,9 +125,7 @@ fn expect_completed(outcome: NoteSyncOutcome) -> MultiSyncNotesResult {
 #[tokio::test]
 async fn should_keep_tree_progress_and_publish_nothing_when_cancelled_mid_stream() {
     let path = temp_tree_path("prefix");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     let cancel = CancellationToken::new();
@@ -157,9 +154,7 @@ async fn should_keep_tree_progress_and_publish_nothing_when_cancelled_mid_stream
 #[tokio::test]
 async fn should_return_empty_without_touching_store_when_cancelled_before_scan() {
     let path = temp_tree_path("before");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     let cancel = CancellationToken::new();
@@ -189,9 +184,7 @@ async fn should_return_empty_without_touching_store_when_cancelled_before_scan()
 #[tokio::test]
 async fn should_rewalk_the_appended_prefix_without_reappending_on_next_pass() {
     let path = temp_tree_path("resume");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
 
@@ -243,9 +236,7 @@ async fn should_rewalk_the_appended_prefix_without_reappending_on_next_pass() {
 #[tokio::test]
 async fn should_leave_every_watermark_alone_when_cancelled() {
     let path = temp_tree_path("no_rewind");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = vec![subwallet(0), subwallet(1)];
     let (lagging, advanced) = (subwallets[0].0, subwallets[1].0);
     store
@@ -275,9 +266,7 @@ async fn should_leave_every_watermark_alone_when_cancelled() {
 #[tokio::test]
 async fn should_leave_store_and_changeset_empty_when_cancelled_before_first_batch() {
     let path = temp_tree_path("first_batch");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     store
@@ -306,9 +295,7 @@ async fn should_leave_store_and_changeset_empty_when_cancelled_before_first_batc
 #[tokio::test]
 async fn should_return_while_waiting_for_the_store_lock_when_cancelled() {
     let path = temp_tree_path("lock_wait");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     let cancel = CancellationToken::new();
@@ -377,9 +364,7 @@ async fn should_report_the_height_a_completed_scan_covers() {
     ];
     for (case, batches, covered) in cases {
         let path = temp_tree_path("covered");
-        let store = Arc::new(RwLock::new(
-            FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-        ));
+        let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
         let result = expect_completed(
             run(
                 &store,
@@ -400,9 +385,7 @@ async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() 
     use crate::wallet::shielded::token_pool::{raise_sweep_height, TokenPoolConnection};
 
     let path = temp_tree_path("spend_floor");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     // Every note of the synthetic batches reveals this nullifier.
@@ -413,13 +396,8 @@ async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() 
             .save_note(
                 sub,
                 &ShieldedNote {
-                    position: 0,
-                    cmx: [0x11; 32],
-                    nullifier: fee_nf,
                     block_height: 10,
-                    is_spent: false,
-                    value: 1_000,
-                    note_data: vec![0u8; 115],
+                    ..fixtures::note([0x11; 32], fee_nf, 1_000, vec![0u8; 115])
                 },
             )
             .unwrap();
@@ -427,15 +405,8 @@ async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() 
             .arm_redrive(
                 sub,
                 PendingRedrive {
-                    spend_context: None,
-                    activity_id: [0xA1; 32],
-                    anchor: [0xA2; 32],
-                    nullifiers: vec![fee_nf],
-                    st_bytes: vec![0],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
                     anchor_height: Some(1),
+                    ..fixtures::redrive([0xA1; 32], [0xA2; 32], vec![fee_nf], vec![0])
                 },
             )
             .unwrap();
@@ -464,7 +435,7 @@ async fn should_keep_the_highest_batch_height_before_a_spend_drops_its_record() 
         assert_eq!(floor(&store), 1_011);
     }
     drop(store);
-    let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let reopened = fixtures::open_store(&path);
     assert_eq!(floor(&reopened), 1_011);
     let _ = std::fs::remove_file(&path);
 }
@@ -475,9 +446,7 @@ async fn should_mark_nothing_spent_when_the_spend_scan_height_is_not_kept() {
     use crate::wallet::shielded::token_pool::TokenPoolConnection;
 
     let path = temp_tree_path("spend_floor_fails");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let sub = subwallets[0].0;
     let fee_nf = [0xAA; 32];
@@ -487,13 +456,8 @@ async fn should_mark_nothing_spent_when_the_spend_scan_height_is_not_kept() {
             .save_note(
                 sub,
                 &ShieldedNote {
-                    position: 0,
-                    cmx: [0x11; 32],
-                    nullifier: fee_nf,
                     block_height: 10,
-                    is_spent: false,
-                    value: 1_000,
-                    note_data: vec![0u8; 115],
+                    ..fixtures::note([0x11; 32], fee_nf, 1_000, vec![0u8; 115])
                 },
             )
             .unwrap();
@@ -501,15 +465,8 @@ async fn should_mark_nothing_spent_when_the_spend_scan_height_is_not_kept() {
             .arm_redrive(
                 sub,
                 PendingRedrive {
-                    spend_context: None,
-                    activity_id: [0xA1; 32],
-                    anchor: [0xA2; 32],
-                    nullifiers: vec![fee_nf],
-                    st_bytes: vec![0],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
                     anchor_height: Some(1),
+                    ..fixtures::redrive([0xA1; 32], [0xA2; 32], vec![fee_nf], vec![0])
                 },
             )
             .unwrap();
@@ -557,9 +514,7 @@ async fn should_mark_nothing_spent_when_the_spend_scan_height_is_not_kept() {
 #[tokio::test]
 async fn should_checkpoint_leaves_a_failed_pass_appended_on_the_next_pass() {
     let path = temp_tree_path("failed_then_resume");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
 
     // Pass 1: a fully checkpointed first batch, then a pass that appends a
@@ -598,9 +553,7 @@ async fn should_checkpoint_leaves_a_failed_pass_appended_on_the_next_pass() {
     // Relaunch: reopen the same file, then run a pass that re-delivers only
     // positions the tree already holds.
     drop(store);
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     run(
         &store,
         &subwallets,
@@ -620,9 +573,7 @@ async fn should_checkpoint_leaves_a_failed_pass_appended_on_the_next_pass() {
 #[tokio::test]
 async fn should_keep_the_checkpoints_when_nothing_is_past_the_latest() {
     let path = temp_tree_path("no_new_leaves");
-    let store = Arc::new(RwLock::new(
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-    ));
+    let store = Arc::new(RwLock::new(fixtures::open_store(&path)));
     let subwallets = one_subwallet();
     let cancel = CancellationToken::new();
     for stream in [vec![batch(0, 4, 4)], vec![batch(0, 4, 8), batch(4, 4, 8)]] {

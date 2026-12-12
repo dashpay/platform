@@ -63,7 +63,7 @@ async fn core_with_outputs(
 ) {
     let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -349,7 +349,7 @@ fn should_reassert_a_v3_regular_masternode_entry_verbatim() {
                         Bip155Network::Ipv6,
                         "2001:db8::66"
                             .parse::<std::net::Ipv6Addr>()
-                            .expect("ipv6")
+                            .unwrap()
                             .octets()
                             .to_vec(),
                     ),
@@ -1052,7 +1052,7 @@ fn should_build_a_version_2_evonode_payload_from_values_before_v24() {
     assert_eq!(payload.version, ProTxVersion::BasicBLS as u16);
     assert_eq!(
         payload.service_address,
-        MasternodeNetInfo::Legacy("34.214.48.66:19999".parse().expect("socket address"))
+        MasternodeNetInfo::Legacy("34.214.48.66:19999".parse().unwrap())
     );
     assert_eq!(
         payload.mn_type,
@@ -1218,7 +1218,7 @@ fn should_keep_a_regular_masternode_at_its_entry_version_when_built_from_values(
         assert_eq!(payload.version, ProTxVersion::BasicBLS as u16);
         assert_eq!(
             payload.service_address,
-            MasternodeNetInfo::Legacy("34.214.48.67:19999".parse().expect("socket address"))
+            MasternodeNetInfo::Legacy("34.214.48.67:19999".parse().unwrap())
         );
         assert_eq!(
             payload.mn_type,
@@ -1493,7 +1493,7 @@ fn values_validation_enforces_network_wide_uniqueness() {
 async fn removed_wallet_transaction_is_refused_not_broadcast() {
     let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -1528,18 +1528,14 @@ async fn removed_wallet_transaction_is_refused_not_broadcast() {
         .await
         .expect_err("a dead generation's transaction must be refused");
     std::assert_matches!(err, PlatformWalletError::WalletNotFound(_));
-    assert!(broadcaster
-        .sent
-        .lock()
-        .expect("broadcaster lock")
-        .is_empty());
+    assert!(broadcaster.sent.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn builds_signs_and_broadcasts_a_pro_up_serv_tx() {
     let (wallet_manager, wallet_id, generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let broadcaster = Arc::new(RecordingBroadcaster::default());
     let core = CoreWallet::new(
         sdk,
@@ -1566,11 +1562,7 @@ async fn builds_signs_and_broadcasts_a_pro_up_serv_tx() {
 
     // Building signs but must not send: the preview flow shows this exact
     // transaction before the user decides.
-    assert!(broadcaster
-        .sent
-        .lock()
-        .expect("broadcaster lock")
-        .is_empty());
+    assert!(broadcaster.sent.lock().unwrap().is_empty());
 
     let txid = core
         .broadcast_finalized_transaction(&prepared)
@@ -1714,7 +1706,7 @@ async fn should_fund_an_update_service_fee_without_the_masternode_collateral() {
             5 * DASH,
         )
         .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         wallet_manager,

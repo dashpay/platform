@@ -1,5 +1,6 @@
 use super::*;
 use crate::changeset::PlatformWalletPersistence;
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 
 use crate::test_support::NoopTestEventHandler as NoopEventHandler;
@@ -18,7 +19,6 @@ use dpp::data_contract::document_type::encode_private_document_payload;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::TokenConfiguration;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
 use dpp::identity::{KeyType, SecurityLevel};
 use dpp::platform_value::string_encoding::Encoding;
 use dpp::platform_value::{to_value, BinaryData};
@@ -295,12 +295,10 @@ pub(crate) fn identity(phrase: &str, id: [u8; 32], scanning_keys: bool) -> Ident
             SecurityLevel::MEDIUM,
         ));
     }
-    Identity::V0(IdentityV0 {
-        id: Identifier::from(id),
-        public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(
+        Identifier::from(id),
+        keys.into_iter().map(|key| (key.id(), key)).collect(),
+    )
 }
 
 /// A wallet of `phrase` holding `own` at identity index 0, on a mock SDK
@@ -386,15 +384,7 @@ async fn wallet_on_backend<P: PlatformWalletPersistence + 'static>(
     }
     let manager =
         PlatformWalletManager::new(Arc::new(sdk), persistence, Arc::new(NoopEventHandler));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(phrase),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed(phrase)).await;
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
@@ -617,7 +607,7 @@ async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
     assert_eq!(
         properties
             .get("count")
-            .map(|count| count.to_integer::<u64>().expect("an integer")),
+            .map(|count| count.to_integer::<u64>().unwrap()),
         Some(3)
     );
     assert_eq!(properties.len(), 2);
@@ -1306,7 +1296,7 @@ fn should_scan_with_an_identity_s_decryption_and_encryption_keys() {
     assert!(
         paths
             .add_identity(Network::Testnet, 0, &alice)
-            .expect("the paths")
+            .unwrap()
             .added
     );
     let path = |key_id| {
@@ -1339,7 +1329,7 @@ fn should_scan_with_an_identity_s_decryption_and_encryption_keys() {
     let mut none = PrivateDocumentKeyPaths::default();
     assert_eq!(
         none.add_identity(Network::Testnet, 0, &identity(ALICE_PHRASE, ALICE, false))
-            .expect("no path"),
+            .unwrap(),
         AddedIdentity::default()
     );
     assert_eq!(none, PrivateDocumentKeyPaths::default());

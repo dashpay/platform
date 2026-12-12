@@ -4,7 +4,9 @@
 //! Used by the broadcast-failure regression tests in `wallet::core::broadcast`
 //! and `wallet::asset_lock::build`.
 
-use std::collections::BTreeMap;
+#[cfg(test)]
+pub(crate) mod fixtures;
+
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -44,9 +46,13 @@ use key_wallet_manager::WalletManager;
 use tokio::sync::RwLock;
 
 #[cfg(test)]
+use crate::wallet::identity::DashPayView;
+#[cfg(test)]
 use dash_sdk::sdk::min_protocol_version;
 #[cfg(test)]
 use dash_sdk::SdkBuilder;
+#[cfg(test)]
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 #[cfg(test)]
 use tokio::sync::Notify;
 
@@ -67,7 +73,6 @@ use crate::spv::SpvRuntime;
 #[cfg(test)]
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
 #[cfg(test)]
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 #[cfg(test)]
@@ -77,6 +82,45 @@ use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use crate::wallet::PlatformAddressWallet;
 #[cfg(test)]
 use crate::PlatformWalletManager;
+
+#[cfg(test)]
+impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
+    pub(crate) async fn seeded_wallet(
+        &self,
+        network: Network,
+        seed: &[u8; 64],
+    ) -> Arc<PlatformWallet> {
+        self.create_wallet_from_seed_bytes(
+            network,
+            seed,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap()
+    }
+
+    pub(crate) async fn registered_wallet(&self, id: &WalletId) -> Arc<PlatformWallet> {
+        self.get_wallet(id)
+            .await
+            .expect("fixture wallet is registered")
+    }
+}
+
+#[cfg(test)]
+impl PlatformWallet {
+    pub(crate) fn test_dashpay(&self) -> DashPayView<'_> {
+        self.identity().dashpay()
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn mock_testnet() -> dash_sdk::Sdk {
+    SdkBuilder::new_mock()
+        .with_network(Network::Testnet)
+        .build()
+        .unwrap()
+}
 
 /// Broadcaster whose first call fails with a definitive pre-send rejection
 /// and which succeeds afterwards, to model a transient broadcast error
@@ -452,19 +496,7 @@ async fn funded_wallet_manager_of(
     };
 
     let generation = Arc::new(WalletGeneration::new());
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::clone(&generation),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::from_core(ctx.managed_wallet, Arc::clone(&generation));
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
@@ -680,19 +712,7 @@ pub(crate) async fn funded_wallet_manager_dual_standard(
         wallet: ctx.wallet.clone(),
     };
     let generation = Arc::new(WalletGeneration::new());
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::clone(&generation),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::from_core(ctx.managed_wallet, Arc::clone(&generation));
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
     (Arc::new(RwLock::new(wm)), wallet_id, generation, signer)
@@ -789,19 +809,7 @@ pub(crate) async fn funded_wallet_manager_with_contact(
         wallet: ctx.wallet.clone(),
     };
     let generation = Arc::new(WalletGeneration::new());
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::clone(&generation),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::from_core(ctx.managed_wallet, Arc::clone(&generation));
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
     (
@@ -862,19 +870,7 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
     };
 
     let generation = Arc::new(WalletGeneration::new());
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::clone(&generation),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::from_core(ctx.managed_wallet, Arc::clone(&generation));
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).expect("insert wallet");
@@ -1470,19 +1466,7 @@ pub(crate) async fn mnemonic_wallet_manager(
     let signer = WalletSigner {
         wallet: wallet.clone(),
     };
-    let info = PlatformWalletInfo {
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        core_wallet: managed_wallet,
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    };
+    let info = PlatformWalletInfo::fixture(managed_wallet);
 
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
     let wallet_id = wm.insert_wallet(wallet, info).expect("insert wallet");
@@ -1735,7 +1719,7 @@ pub(crate) mod tracing_capture {
 /// reads from the manager's persistence channel.
 #[cfg(test)]
 pub(crate) mod block_rescan {
-    use std::collections::{BTreeMap, BTreeSet, HashSet};
+    use std::collections::{BTreeSet, HashSet};
     use std::sync::Arc;
 
     use dashcore::{Address, Block, Network, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid};
@@ -1750,8 +1734,6 @@ pub(crate) mod block_rescan {
     use tokio::sync::mpsc::UnboundedReceiver;
     use tokio::sync::RwLock;
 
-    use crate::wallet::core::WalletGeneration;
-    use crate::wallet::identity::IdentityManager;
     use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
     /// A new testnet wallet with the default accounts.
@@ -1770,19 +1752,7 @@ pub(crate) mod block_rescan {
         WalletId,
         UnboundedReceiver<WalletEvent>,
     ) {
-        let info = PlatformWalletInfo {
-            observed_input_conflicts: Default::default(),
-            finalized_spends: Default::default(),
-            core_wallet: ManagedWalletInfo::from_wallet(&wallet, 0),
-            generation: Arc::new(WalletGeneration::new()),
-            identity_manager: IdentityManager::new(),
-            tracked_asset_locks: BTreeMap::new(),
-            dpns_name_states: BTreeMap::new(),
-            dashpay_backfill: Default::default(),
-            rewind_barrier: Default::default(),
-            tracked_collaterals: Default::default(),
-            funding_issuance_floors: Default::default(),
-        };
+        let info = PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(&wallet, 0));
         let mut manager = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
         let wallet_id = manager.insert_wallet(wallet, info).expect("insert wallet");
         let receiver = manager

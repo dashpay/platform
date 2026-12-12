@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::wallet::shielded::file_store::FileBackedShieldedStore;
 use crate::wallet::shielded::token_pool::{insert_note_for_test, TokenPoolNote};
 use dash_sdk::SdkBuilder;
@@ -18,10 +19,10 @@ const CONTRACT_ID: [u8; 32] = [0x46; 32];
 #[test]
 fn should_record_a_token_spend_as_bound_only_from_protocol_version_15() {
     assert!(!token_bundle_binds_fee_bundle(
-        PlatformVersion::get(14).expect("protocol version 14")
+        PlatformVersion::get(14).unwrap()
     ));
     assert!(token_bundle_binds_fee_bundle(
-        PlatformVersion::get(15).expect("protocol version 15")
+        PlatformVersion::get(15).unwrap()
     ));
     assert!(token_bundle_binds_fee_bundle(PlatformVersion::latest()));
 }
@@ -45,12 +46,12 @@ fn token_id() -> Identifier {
 fn credit_note(value: u64, index: u8) -> ShieldedNote {
     ShieldedNote {
         position: u64::from(index),
-        cmx: [index.wrapping_add(1); 32],
-        nullifier: [0x6B ^ index; 32],
-        block_height: 1,
-        is_spent: false,
-        value,
-        note_data: vec![],
+        ..fixtures::note(
+            [index.wrapping_add(1); 32],
+            [0x6B ^ index; 32],
+            value,
+            vec![],
+        )
     }
 }
 
@@ -150,7 +151,7 @@ async fn transfer(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
 ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x43; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x43; 64], 0);
     let recipient = default_orchard_address(&keys.viewing_keys()).unwrap();
     token_shielded_transfer(
         sdk,
@@ -173,7 +174,7 @@ async fn unshield(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     amount: TokenAmount,
 ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x43; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x43; 64], 0);
     token_unshield(
         sdk,
         store,
@@ -194,22 +195,13 @@ async fn unshield(
 /// activity row exists.
 async fn assert_nothing_held(store: &Arc<RwLock<FileBackedShieldedStore>>, credit: usize) {
     let store = store.read().await;
-    assert_eq!(
-        store.get_unspent_notes(subwallet()).expect("notes").len(),
-        credit
-    );
+    assert_eq!(store.get_unspent_notes(subwallet()).unwrap().len(), credit);
     let held = store
         .with_token_pool_conn(|conn| token_pool::notes(conn, subwallet(), token_id()))
         .unwrap();
     assert!(held.iter().all(|note| note.reserved_by.is_none()));
-    assert!(store
-        .pending_redrives(subwallet())
-        .expect("records")
-        .is_empty());
-    assert!(store
-        .get_activity(subwallet(), 0, 10)
-        .expect("activity")
-        .is_empty());
+    assert!(store.pending_redrives(subwallet()).unwrap().is_empty());
+    assert!(store.get_activity(subwallet(), 0, 10).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -323,19 +315,11 @@ fn pending_transfer_entry(
     fee_note: &ShieldedNote,
 ) -> super::super::activity::ShieldedActivityEntry {
     super::super::activity::ShieldedActivityEntry {
-        id: [0xE2; 32],
-        kind: ShieldedActivityKind::TokenShieldedTransfer,
-        direction: ShieldedDirection::Out,
-        amount: 5,
         fee: Some(1_000),
         counterparty: Some(token_id().to_vec()),
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0xC2; 32]],
         spent_nullifiers: vec![fee_note.nullifier],
+        ..fixtures::outgoing([0xE2; 32], ShieldedActivityKind::TokenShieldedTransfer, 5)
     }
 }
 
@@ -598,7 +582,7 @@ async fn should_refuse_a_token_spend_preview_when_the_sdk_is_not_at_the_network_
     let preview = token_pool_spend_preview_for(&agreeing, &store, subwallet(), token_id(), kind, 5)
         .await
         .unwrap();
-    assert_eq!(preview.fee, kind.fee(2, 2, latest).expect("fee"));
+    assert_eq!(preview.fee, kind.fee(2, 2, latest).unwrap());
     assert_nothing_held(&store, 1).await;
 }
 
@@ -772,7 +756,7 @@ async fn should_preview_a_token_pool_spend_without_reserving() {
                 .await
                 .unwrap();
         assert_eq!((preview.token_notes, preview.fee_notes), (2, 1));
-        assert_eq!(preview.fee, kind.fee(2, 2, platform_version).expect("fee"));
+        assert_eq!(preview.fee, kind.fee(2, 2, platform_version).unwrap());
     }
     let err = token_pool_spend_preview(
         &store,

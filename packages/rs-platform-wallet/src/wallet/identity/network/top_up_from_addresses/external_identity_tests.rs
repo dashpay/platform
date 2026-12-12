@@ -756,7 +756,7 @@ async fn should_hold_a_wallets_removal_until_its_top_up_is_sent() {
         .await
         .expect("the top-up finishes once released")
         .unwrap();
-    assert_eq!(topped_up.expect("sent while current"), BALANCE);
+    assert_eq!(topped_up.unwrap(), BALANCE);
     tokio::time::timeout(Duration::from_secs(5), removal)
         .await
         .expect("the removal finishes once the send is done")

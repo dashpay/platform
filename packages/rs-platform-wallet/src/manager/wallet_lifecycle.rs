@@ -358,19 +358,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(|root| Wallet::compute_wallet_id_from_root_extended_pub_key(&root, None))
             .unwrap_or(wallet.wallet_id);
 
-        let mut platform_info = PlatformWalletInfo {
-            observed_input_conflicts: Default::default(),
-            finalized_spends: Default::default(),
-            core_wallet: wallet_info,
-            generation: Arc::clone(&generation),
-            identity_manager: crate::wallet::identity::IdentityManager::new(),
-            tracked_asset_locks: std::collections::BTreeMap::new(),
-            dpns_name_states: std::collections::BTreeMap::new(),
-            dashpay_backfill: Default::default(),
-            rewind_barrier: Default::default(),
-            tracked_collaterals: Default::default(),
-            funding_issuance_floors: Default::default(),
-        };
+        let mut platform_info = PlatformWalletInfo::from_core(wallet_info, Arc::clone(&generation));
         // A tracked masternode's collateral may reach this wallet as it syncs:
         // track it now so it is locked when it arrives. Any lock made here is
         // stored with the registration below.
@@ -737,23 +725,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return Err(PlatformWalletError::from_store_failure(&*self.persister, e));
         }
 
-        // Build the PlatformWallet handle.
-        let broadcaster = Arc::new(crate::broadcaster::SpvBroadcaster::new(Arc::clone(
-            &self.spv_manager,
-        )));
-
-        let persister_dyn: Arc<dyn PlatformWalletPersistence> = Arc::clone(&self.persister) as _;
-        let platform_wallet = PlatformWallet::new(
-            Arc::clone(&self.sdk),
-            wallet_id,
-            Arc::clone(&self.wallet_manager),
-            generation,
-            Arc::clone(&self.lock_notify),
-            persister_dyn,
-            broadcaster,
-            Arc::clone(&self.sync_fault),
-            Arc::clone(&self.durable_cursors),
-        );
+        let platform_wallet = self.wallet_session(wallet_id, generation);
 
         // Before any restore: what the store holds for these addresses is
         // then added to them.

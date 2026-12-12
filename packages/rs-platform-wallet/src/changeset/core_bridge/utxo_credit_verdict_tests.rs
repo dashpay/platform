@@ -6,6 +6,7 @@
 //! post-mutation state, as the event adapter does at runtime.
 
 use super::*;
+use crate::test_support::fixtures;
 use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
 use key_wallet::test_utils::TestWalletContext;
 use key_wallet::transaction_checking::{BlockInfo, WalletTransactionChecker};
@@ -42,34 +43,30 @@ fn input(previous_output: OutPoint) -> TxIn {
 }
 
 fn spend_to(previous_output: OutPoint, script_pubkey: ScriptBuf, value: u64) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![input(previous_output)],
-        output: vec![TxOut {
+    fixtures::transaction(
+        2,
+        vec![input(previous_output)],
+        vec![TxOut {
             value,
             script_pubkey,
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 /// The rust-dashcore#992 shape: one input (the coin) and a sole
 /// zero-value `OP_RETURN` output — a CoinJoin collateral burn. It pays
 /// nothing back to the wallet, so its only tie to us is the input.
 fn collateral_burn(coin: OutPoint) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![input(coin)],
-        output: vec![TxOut {
+    fixtures::transaction(
+        2,
+        vec![input(coin)],
+        vec![TxOut {
             value: 0,
             script_pubkey: dashcore::blockdata::script::Builder::new()
                 .push_opcode(dashcore::opcodes::all::OP_RETURN)
                 .into_script(),
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 fn funding_of(receive_script: ScriptBuf, seed: u8) -> Transaction {
@@ -201,9 +198,6 @@ async fn doomed_mempool_record_yields_doomed() {
 
 #[tokio::test]
 async fn block_processed_changeset_carries_the_verdict() {
-    use crate::wallet::core::WalletGeneration;
-    use crate::wallet::identity::IdentityManager;
-
     let mut ctx = TestWalletContext::new_random();
     let fund_tx = funding_of(ctx.receive_address.script_pubkey(), 5);
     let coin = OutPoint {
@@ -217,19 +211,7 @@ async fn block_processed_changeset_carries_the_verdict() {
     let fund_result = ctx.check_transaction(&fund_tx, in_block(100_000)).await;
     let funding_record = fund_result.new_records.first().unwrap().clone();
 
-    let info = PlatformWalletInfo {
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-    };
+    let info = PlatformWalletInfo::fixture(ctx.managed_wallet);
     let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
     let manager = Arc::new(RwLock::new(wm));
@@ -261,9 +243,6 @@ async fn block_processed_changeset_carries_the_verdict() {
 
 #[tokio::test]
 async fn should_preserve_held_sibling_verdict_through_buffered_block_projection() {
-    use crate::wallet::core::WalletGeneration;
-    use crate::wallet::identity::IdentityManager;
-
     for credited in [false, true] {
         let mut ctx = TestWalletContext::new_random();
         let funding = funding_of(ctx.receive_address.script_pubkey(), 71);
@@ -280,19 +259,7 @@ async fn should_preserve_held_sibling_verdict_through_buffered_block_projection(
         marker.output_details.clear();
         marker.net_amount = 0;
         marker.context = in_block(100_002);
-        let info = PlatformWalletInfo {
-            core_wallet: ctx.managed_wallet,
-            generation: Arc::new(WalletGeneration::new()),
-            identity_manager: IdentityManager::new(),
-            tracked_asset_locks: BTreeMap::new(),
-            dpns_name_states: BTreeMap::new(),
-            dashpay_backfill: Default::default(),
-            rewind_barrier: Default::default(),
-            observed_input_conflicts: Default::default(),
-            finalized_spends: Default::default(),
-            tracked_collaterals: Default::default(),
-            funding_issuance_floors: Default::default(),
-        };
+        let info = PlatformWalletInfo::fixture(ctx.managed_wallet);
         let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
         let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
         let manager = Arc::new(RwLock::new(wm));
@@ -371,9 +338,6 @@ async fn should_preserve_held_sibling_verdict_through_buffered_block_projection(
 
 #[tokio::test]
 async fn transaction_detected_judges_the_records_it_reads_not_the_stale_event_clone() {
-    use crate::wallet::core::WalletGeneration;
-    use crate::wallet::identity::IdentityManager;
-
     let mut ctx = TestWalletContext::new_random();
     let fund_tx = funding_of(ctx.receive_address.script_pubkey(), 6);
     let coin = OutPoint {
@@ -401,7 +365,7 @@ async fn transaction_detected_judges_the_records_it_reads_not_the_stale_event_cl
     assert!(!ctx
         .managed_wallet
         .first_bip44_managed_account()
-        .expect("bip44 account")
+        .unwrap()
         .utxos
         .contains_key(&coin));
     // The stale clone, judged against the wallet as it is now, WOULD
@@ -411,19 +375,7 @@ async fn transaction_detected_judges_the_records_it_reads_not_the_stale_event_cl
         Some(&UtxoCreditVerdict::Doomed)
     );
 
-    let info = PlatformWalletInfo {
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-    };
+    let info = PlatformWalletInfo::fixture(ctx.managed_wallet);
     let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
     let manager = Arc::new(RwLock::new(wm));

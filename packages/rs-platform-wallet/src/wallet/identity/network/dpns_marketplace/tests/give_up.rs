@@ -336,7 +336,7 @@ async fn should_keep_a_name_whose_give_up_was_not_accepted() {
         wallet
             .local_dpns_name_states(Some(&owner))
             .await
-            .expect("the rows are read")
+            .unwrap()
             .len(),
         1
     );
@@ -403,7 +403,7 @@ async fn should_forget_a_given_up_name_rows_first_and_keep_the_others() {
     // is what lets a later sync find a row whose removal failed
     assert_eq!(mirror.store_order()[order_before..], ["rows", "identity"]);
     assert_eq!(
-        stored.last().expect("the give-up changeset").removed,
+        stored.last().unwrap().removed,
         [document_id, again].into_iter().collect()
     );
     assert_eq!(
@@ -439,7 +439,7 @@ async fn should_keep_the_label_when_the_row_removal_is_not_stored() {
         wallet
             .local_dpns_name_states(Some(&owner))
             .await
-            .expect("the rows are read")
+            .unwrap()
             .len(),
         1
     );
@@ -497,7 +497,7 @@ async fn should_change_nothing_and_hold_nothing_when_a_give_up_stops_before_sign
             wallet
                 .local_dpns_name_states(Some(&owner))
                 .await
-                .expect("the rows are read")
+                .unwrap()
                 .len(),
             1,
             "{method:?}"
@@ -825,7 +825,7 @@ async fn should_keep_the_label_and_row_when_the_row_removal_is_not_committed() {
         wallet
             .local_dpns_name_states(Some(&owner))
             .await
-            .expect("the rows are read")
+            .unwrap()
             .len(),
         1
     );
@@ -854,7 +854,7 @@ async fn should_keep_the_label_when_the_snapshot_without_it_is_not_stored() {
     assert!(wallet
         .local_dpns_name_states(Some(&owner))
         .await
-        .expect("the rows are read")
+        .unwrap()
         .is_empty());
     assert_eq!(
         dpns_labels(&wallet, &owner).await,

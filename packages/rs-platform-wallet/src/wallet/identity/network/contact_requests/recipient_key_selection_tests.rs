@@ -1,6 +1,6 @@
 use super::*;
+use crate::test_support::fixtures;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
 use dpp::identity::SecurityLevel;
 use std::collections::BTreeMap;
 
@@ -22,12 +22,7 @@ fn identity_with_keys(keys: Vec<IdentityPublicKey>) -> Identity {
     for k in keys {
         map.insert(k.id(), k);
     }
-    Identity::V0(IdentityV0 {
-        id: Identifier::from([0xBB; 32]),
-        public_keys: map,
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(Identifier::from([0xBB; 32]), map)
 }
 
 #[test]

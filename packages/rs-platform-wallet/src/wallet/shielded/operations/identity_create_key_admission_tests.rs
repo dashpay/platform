@@ -3,6 +3,7 @@
 //! proved, saved or sent, and a refusal gives the notes back.
 
 use super::*;
+use crate::test_support::fixtures;
 use crate::wallet::shielded::store::InMemoryShieldedStore;
 use crate::PaymentDelivery;
 use dash_sdk::platform::types::epoch::EpochQuery;
@@ -124,7 +125,7 @@ async fn create_with_pairs(
     store: &Store,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
 ) -> Result<(Identifier, Identity), PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], dashcore::Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42; 32], 0);
     identity_create_from_shielded_pool(
         sdk,
         store,
@@ -158,15 +159,7 @@ async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_i
     std::assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
             if message.contains("protocol version"));
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
-    assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1
-    );
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -192,15 +185,7 @@ async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
         ),
         "past the key check: {error:?}"
     );
-    assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1
-    );
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -225,15 +210,7 @@ async fn should_refuse_a_create_when_the_networks_version_cannot_be_proved() {
     .unwrap_err();
 
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
-    assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1
-    );
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -272,13 +249,5 @@ async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is
                 if message.contains(what));
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     }
-    assert_eq!(
-        store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
-        1
-    );
+    assert_eq!(store.read().await.get_unspent_notes(ID).unwrap().len(), 1);
 }

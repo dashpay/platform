@@ -44,7 +44,7 @@ fn bip32_identity(identity_index: u32, id: u8) -> Identity {
 #[tokio::test]
 async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
     let on_chain = post_quantum_identity(0, 0x65);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
         &SEED,
@@ -87,7 +87,7 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
 #[tokio::test]
 async fn should_still_load_an_identity_registered_with_a_secp256k1_master_key() {
     let on_chain = bip32_identity(1, 0x01);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
         &SEED,
@@ -109,7 +109,7 @@ async fn should_still_load_an_identity_registered_with_a_secp256k1_master_key() 
 
 #[tokio::test]
 async fn should_report_an_empty_index_only_when_every_lookup_found_no_identity() {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(&mut sdk, &SEED, NETWORK, 0, &[]).await;
     // Index 1: the mock has an answer for the secp256k1 lookup alone.
     expect_one_index_lookup(&mut sdk, &SEED, NETWORK, 1, KeyType::ECDSA_SECP256K1, None).await;
@@ -139,7 +139,7 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
 
     // The wallet holds the secp256k1 identity at the index, and both are found there:
     // it keeps the one it holds.
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
         &SEED,
@@ -177,7 +177,7 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
     }
 
     // A wallet that holds neither takes the post-quantum one.
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
         &SEED,
@@ -204,7 +204,7 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
 #[tokio::test]
 async fn should_load_an_identity_found_though_other_lookups_went_unanswered() {
     let bip32 = bip32_identity(0, 0x01);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_one_index_lookup(
         &mut sdk,
         &SEED,
@@ -235,7 +235,7 @@ async fn should_load_an_identity_found_though_other_lookups_went_unanswered() {
 async fn should_not_load_another_identity_over_the_one_held_at_an_index() {
     let post_quantum = post_quantum_identity(0, 0x65);
     let bip32 = bip32_identity(0, 0x01);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
         &SEED,
@@ -327,7 +327,7 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
         revision: 1,
     });
 
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(
         &mut sdk,
         &SEED,
@@ -381,7 +381,7 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
 #[tokio::test]
 async fn should_refuse_a_load_through_a_handle_whose_wallet_was_recreated() {
     let network = NETWORK;
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     expect_index_lookups(&mut sdk, &SEED, network, 0, &[]).await;
     let manager = PlatformWalletManager::new(
         Arc::new(sdk),

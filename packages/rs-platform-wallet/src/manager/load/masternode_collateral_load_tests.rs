@@ -120,7 +120,7 @@ async fn should_lock_a_tracked_masternodes_collateral_on_load() {
         },
     };
 
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let persister = Arc::new(TrackedCollateralPersister {
         wallet: ctx.wallet,
         managed: ctx.managed_wallet,
@@ -134,25 +134,19 @@ async fn should_lock_a_tracked_masternodes_collateral_on_load() {
     ));
     manager.load_from_persistor().await.unwrap();
 
-    let wallet = manager
-        .get_wallet(&wallet_id)
-        .await
-        .expect("the loaded wallet must be registered");
-    assert_eq!(
-        wallet.locked_outpoints().await.expect("locks"),
-        vec![collateral]
-    );
+    let wallet = manager.registered_wallet(&wallet_id).await;
+    assert_eq!(wallet.locked_outpoints().await.unwrap(), vec![collateral]);
     assert_eq!(wallet.balance().locked(), MASTERNODE_COLLATERAL_DUFFS);
     assert_eq!(
         wallet
             .core()
             .pooled_spendable_balance(&[AccountTypePreference::BIP44][..], 0)
             .await
-            .expect("pooled balance"),
+            .unwrap(),
         SPARE
     );
     assert_eq!(
-        *persister.stored_locks.lock().expect("stored locks"),
+        *persister.stored_locks.lock().unwrap(),
         vec![(wallet_id, BTreeMap::from([(collateral, true)]))]
     );
 }

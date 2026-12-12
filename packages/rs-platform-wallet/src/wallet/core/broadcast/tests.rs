@@ -24,7 +24,7 @@ async fn funded_core_wallet<B: TransactionBroadcaster>(
 ) -> (CoreWallet<B>, WalletSigner, Vec<(DashAddress, u64)>) {
     let (wallet_manager, wallet_id, balance, signer) = funded_wallet_manager(account_type).await;
 
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, balance);
 
     let recipient = DashAddress::dummy(Network::Testnet, 42);

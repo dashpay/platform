@@ -1,3 +1,5 @@
+use crate::test_support::fixtures;
+use crate::test_support::mock_testnet;
 use key_wallet::bip32::ChildIndex;
 /// `result` with its error read through the payment-class wrappers: a
 /// paid request not read back is `PrivateContactRequestPending` under
@@ -42,8 +44,7 @@ use crate::wallet::shielded::operations::{
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::{
     shielded_identity_account_index, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    OrchardKeySet, PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore,
-    SubwalletId,
+    PrivateContactPayment, PrivatePaymentRecord, ShieldedNote, ShieldedStore, SubwalletId,
 };
 use crate::PlatformWalletManager;
 use dash_sdk::error::ContextProviderError;
@@ -81,6 +82,58 @@ use std::sync::Mutex;
 use std::time::Duration;
 #[cfg(feature = "shielded")]
 use tokio_util::sync::CancellationToken;
+
+fn participants() -> (Identity, Identity) {
+    (identity(ALICE_PHRASE, ALICE), identity(BOB_PHRASE, BOB))
+}
+
+fn crypto_for(phrase: &str) -> SeedCryptoProvider {
+    SeedCryptoProvider::from_seed(seed(phrase), Network::Testnet)
+}
+
+impl DashPayView<'_> {
+    async fn send_public(
+        &self,
+        from: &Identity,
+        to: &Identity,
+        signer: &impl Signer<IdentityPublicKey>,
+        crypto: &(impl ContactCryptoProvider + Sync),
+    ) -> Result<ContactRequest, PlatformWalletError> {
+        self.send_contact_request_with_external_signer(
+            &from.id(),
+            &to.id(),
+            None,
+            AutoAcceptProofSource::None,
+            signer,
+            crypto,
+        )
+        .await
+    }
+
+    async fn send_private<F, Fut>(
+        &self,
+        from: &Identity,
+        to: &Identity,
+        signer: &impl Signer<IdentityPublicKey>,
+        crypto: &(impl ContactCryptoProvider + Sync),
+        pay: F,
+    ) -> Result<ContactRequest, PlatformWalletError>
+    where
+        F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
+        Fut: Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send,
+    {
+        self.send_private_contact_request(
+            &from.id(),
+            &to.id(),
+            None,
+            AutoAcceptProofSource::None,
+            signer,
+            crypto,
+            pay,
+        )
+        .await
+    }
+}
 
 const ALICE_PHRASE: &str = "abandon abandon abandon abandon abandon abandon abandon abandon \
                             abandon abandon abandon about";
@@ -208,12 +261,10 @@ fn identity(phrase: &str, id: [u8; 32]) -> Identity {
             SecurityLevel::MEDIUM,
         ),
     ];
-    Identity::V0(IdentityV0 {
-        id: Identifier::from(id),
-        public_keys: keys.into_iter().map(|key| (key.id(), key)).collect(),
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(
+        Identifier::from(id),
+        keys.into_iter().map(|key| (key.id(), key)).collect(),
+    )
 }
 
 /// The signer holding `identity`'s signing key, as a host's signer holds
@@ -377,15 +428,7 @@ async fn wallet_at<P: PlatformWalletPersistence + 'static>(
     let sdk = dashpay_sdk(known, entries, platform_version, verified_network).await;
     let manager =
         PlatformWalletManager::new(Arc::new(sdk), persistence, Arc::new(NoopEventHandler));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(phrase),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed(phrase)).await;
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
@@ -558,8 +601,7 @@ async fn snapshot(
         identities,
         capabilities: PersistenceCapabilities::SHIELDED_FVK_RESTART,
         viewing_key: Some(
-            OrchardKeySet::from_seed(&seed(phrase), Network::Testnet, 0)
-                .unwrap()
+            fixtures::orchard_keys(&seed(phrase), 0)
                 .viewing_keys()
                 .to_fvk_bytes(),
         ),
@@ -608,7 +650,7 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
     for journal_open_before in [false, true] {
         let alice = identity(ALICE_PHRASE, ALICE);
         let bob = identity(BOB_PHRASE, BOB);
-        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_crypto = crypto_for(ALICE_PHRASE);
         let alice_signer = signer(ALICE_PHRASE, &alice);
         let incoming = public_request(&bob, &alice, 3);
         let (_before_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
@@ -621,28 +663,19 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
             Arc::new(NoopEventHandler),
         );
         manager.load_from_persistor().await.unwrap();
-        let restarted = manager.get_wallet(&before.wallet_id()).await.unwrap();
+        let restarted = manager.registered_wallet(&before.wallet_id()).await;
         assert!(restarted.private_payments_held().await);
 
         let public = restarted
-            .identity()
-            .dashpay()
-            .send_contact_request_with_external_signer(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-            )
+            .test_dashpay()
+            .send_public(&alice, &bob, &alice_signer, &alice_crypto)
             .await;
         std::assert_matches!(
             public,
             Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
         );
         let accepted = restarted
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .accept_contact_request_replying_in_kind(
                 &incoming,
                 &alice_signer,
@@ -657,31 +690,20 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
 
         // No private request is paid for either.
         let private = restarted
-            .identity()
-            .dashpay()
-            .send_private_contact_request(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-                no_payment,
-            )
+            .test_dashpay()
+            .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
             .await;
         std::assert_matches!(
             private,
             Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
         );
         // A private sync reads the store, and restores nothing.
-        let view = restarted.identity().dashpay();
+        let view = restarted.test_dashpay();
         view.sync_private_contact_requests(&alice_crypto, 4)
             .await
             .unwrap();
         assert_eq!(
-            view.private_contact_readiness(&alice.id())
-                .await
-                .expect("the readiness"),
+            view.private_contact_readiness(&alice.id()).await.unwrap(),
             PrivateContactReadiness {
                 private_payments_restored: false,
                 private_store_read: true,
@@ -697,7 +719,7 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
             let path = dir.path().join("tree.sqlite");
             if journal_open_before {
                 // An earlier bind's restoration opened the wallet's journal.
-                let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+                let mut store = fixtures::open_store(&path);
                 store
                     .open_private_payment_journal(before.wallet_id())
                     .unwrap();
@@ -710,9 +732,7 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
                 assert!(!restarted.private_payments_held().await);
                 assert_eq!(kept.last_marker(&alice.id()), Some(false));
                 assert_eq!(
-                    view.private_contact_readiness(&alice.id())
-                        .await
-                        .expect("the readiness"),
+                    view.private_contact_readiness(&alice.id()).await.unwrap(),
                     PrivateContactReadiness {
                         private_payments_restored: true,
                         private_store_read: true,
@@ -726,16 +746,8 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
                 assert!(restarted.private_payments_held().await);
                 assert_ne!(kept.last_marker(&alice.id()), Some(false));
                 let public = restarted
-                    .identity()
-                    .dashpay()
-                    .send_contact_request_with_external_signer(
-                        &alice.id(),
-                        &bob.id(),
-                        None,
-                        AutoAcceptProofSource::None,
-                        &alice_signer,
-                        &alice_crypto,
-                    )
+                    .test_dashpay()
+                    .send_public(&alice, &bob, &alice_signer, &alice_crypto)
                     .await;
                 std::assert_matches!(
                     public,
@@ -753,9 +765,8 @@ async fn should_hold_an_identity_reloaded_marking_an_unresolved_private_payment(
 
 #[tokio::test]
 async fn should_store_a_marker_that_differs_from_the_one_last_stored() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let persistence = RecordingPersistence::attesting(
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
     );
@@ -781,7 +792,7 @@ async fn should_store_a_marker_that_differs_from_the_one_last_stored() {
             })
             .count()
     };
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let before = records();
     persistence.positions_fail.store(true, Ordering::SeqCst);
     view.sync_private_contact_requests(&alice_crypto, 4)
@@ -795,7 +806,7 @@ async fn should_store_a_marker_that_differs_from_the_one_last_stored() {
         .unwrap();
     assert_eq!(records(), before + 1);
     assert_eq!(
-        last_marker(&persistence.stored.lock().expect("stored"), &alice.id()),
+        last_marker(&persistence.stored.lock().unwrap(), &alice.id()),
         Some(false)
     );
     view.sync_private_contact_requests(&alice_crypto, 4)
@@ -807,9 +818,8 @@ async fn should_store_a_marker_that_differs_from_the_one_last_stored() {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_keep_a_read_back_notice_whose_flush_failed_until_a_flush_succeeds() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
     let entry = fixture
         .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
@@ -829,7 +839,7 @@ async fn should_keep_a_read_back_notice_whose_flush_failed_until_a_flush_succeed
         .persistence
         .flush_fails
         .store(true, Ordering::SeqCst);
-    let view = fixture.wallet.identity().dashpay();
+    let view = fixture.wallet.test_dashpay();
     view.sync_private_contact_requests(&alice_crypto, 4)
         .await
         .unwrap();
@@ -847,7 +857,7 @@ async fn should_keep_a_read_back_notice_whose_flush_failed_until_a_flush_succeed
         held,
         Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
-    assert!(retry.lock().expect("retry").is_empty());
+    assert!(retry.lock().unwrap().is_empty());
 
     // The next step's flush succeeds: noted, discharged, freed.
     fixture
@@ -870,15 +880,14 @@ async fn should_keep_a_read_back_notice_whose_flush_failed_until_a_flush_succeed
         Err(PlatformWalletError::PrivateContactRequestPending(_)),
         "paid, not read back: {paid:?}"
     );
-    assert_eq!(retry.lock().expect("retry").len(), 1);
+    assert_eq!(retry.lock().unwrap().len(), 1);
 }
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_drop_a_read_back_notice_whose_records_the_backend_dropped() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
     let entry = fixture
         .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
@@ -894,7 +903,7 @@ async fn should_drop_a_read_back_notice_whose_records_the_backend_dropped() {
         .persistence
         .flush_fails_fatally
         .store(true, Ordering::SeqCst);
-    let view = fixture.wallet.identity().dashpay();
+    let view = fixture.wallet.test_dashpay();
     view.sync_private_contact_requests(&alice_crypto, 4)
         .await
         .unwrap();
@@ -925,9 +934,8 @@ async fn should_drop_a_read_back_notice_whose_records_the_backend_dropped() {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart_reads_it_again() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
     let wallet_id = fixture.wallet.wallet_id();
     // What the disk keeps of Alice: no request to Bob, read past it.
@@ -948,7 +956,7 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
         .await
         .unwrap();
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
-    let view = fixture.wallet.identity().dashpay();
+    let view = fixture.wallet.test_dashpay();
     fixture
         .persistence
         .flush_fails_fatally
@@ -1004,16 +1012,16 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
         .configure_shielded(&db_path)
         .await
         .expect("the shielded store is configured");
-    let restarted = manager.get_wallet(&wallet_id).await.unwrap();
+    let restarted = manager.registered_wallet(&wallet_id).await;
     managed(&restarted, ALICE, |managed| {
         assert_eq!(managed.dashpay().private_contact_requests_position(), 0);
     })
     .await;
-    let restarted_view = restarted.identity().dashpay();
+    let restarted_view = restarted.test_dashpay();
     assert!(restarted_view
         .private_pair_held(&alice.id(), &bob.id())
         .await
-        .expect("the hold"));
+        .unwrap());
     restarted_view
         .sync_private_contact_requests(&alice_crypto, 4)
         .await
@@ -1032,12 +1040,12 @@ async fn should_hold_a_record_whose_request_a_lost_flush_dropped_until_a_restart
         .read()
         .await
         .private_payment_journal(wallet_id)
-        .expect("the journal")
+        .unwrap()
         .is_empty());
     assert!(!restarted_view
         .private_pair_held(&alice.id(), &bob.id())
         .await
-        .expect("the hold"));
+        .unwrap());
 }
 
 #[cfg(feature = "shielded")]
@@ -1061,8 +1069,7 @@ async fn should_not_take_an_entry_starting_with_a_commitment_as_its_payment() {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_read_the_store_for_an_expiry_from_the_position_the_record_kept() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let fixture = ExpiryFixture::new().await;
     let height = ExpiryFixture::ANCHOR_SET_HEIGHT;
     fixture.prove_at(height);
@@ -1113,9 +1120,8 @@ async fn should_read_the_store_for_an_expiry_from_the_position_the_record_kept()
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_report_a_journaled_payment_unresolved_until_its_record_is_discharged() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
     let entry = fixture
         .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
@@ -1126,7 +1132,7 @@ async fn should_report_a_journaled_payment_unresolved_until_its_record_is_discha
         .await
         .unwrap();
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
-    let view = fixture.wallet.identity().dashpay();
+    let view = fixture.wallet.test_dashpay();
     view.sync_private_contact_requests(&alice_crypto, 4)
         .await
         .unwrap();
@@ -1135,7 +1141,7 @@ async fn should_report_a_journaled_payment_unresolved_until_its_record_is_discha
     assert!(view
         .private_pair_held(&alice.id(), &bob.id())
         .await
-        .expect("the hold"));
+        .unwrap());
     fixture
         .coordinator
         .discharge_read_back_private_payments()
@@ -1145,7 +1151,7 @@ async fn should_report_a_journaled_payment_unresolved_until_its_record_is_discha
     assert!(!view
         .private_pair_held(&alice.id(), &bob.id())
         .await
-        .expect("the hold"));
+        .unwrap());
 }
 
 #[cfg(feature = "shielded")]
@@ -1153,8 +1159,7 @@ async fn should_report_a_journaled_payment_unresolved_until_its_record_is_discha
 async fn should_keep_a_settled_record_when_a_flush_fails_for_good_during_the_restoration() {
     use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let fixture = ExpiryFixture::new().await;
     fixture
         .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
@@ -1193,12 +1198,7 @@ async fn should_keep_a_settled_record_when_a_flush_fails_for_good_during_the_res
         .restore_private_contact_payments(&fixture.coordinator)
         .await
         .unwrap();
-    assert!(fixture
-        .persistence
-        .overtaken_by
-        .lock()
-        .expect("overtaken")
-        .is_none());
+    assert!(fixture.persistence.overtaken_by.lock().unwrap().is_none());
     assert!(fixture.wallet.persister().buffered_writes_lost());
     assert_eq!(fixture.journaled().await, 1);
 }
@@ -1208,9 +1208,8 @@ async fn should_keep_a_settled_record_when_a_flush_fails_for_good_during_the_res
 async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
     use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
 
     // A newer request to the pair, buffered.
     let fixture = ExpiryFixture::new().await;
@@ -1281,8 +1280,7 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
         .store(true, Ordering::SeqCst);
     fixture
         .wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&alice_crypto, 4)
         .await
         .unwrap();
@@ -1320,8 +1318,7 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
         .store(true, Ordering::SeqCst);
     fixture
         .wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&alice_crypto, 4)
         .await
         .unwrap();
@@ -1352,9 +1349,9 @@ async fn should_discharge_a_settled_record_only_once_its_request_is_durable() {
     let wallet_id = fixture.wallet.wallet_id();
     assert_eq!(
         FileBackedShieldedStore::open_file_view(&fixture.db_path, 100)
-            .expect("reopened")
+            .unwrap()
             .private_payment_journal(wallet_id)
-            .expect("the journal")
+            .unwrap()
             .len(),
         1
     );
@@ -1369,7 +1366,7 @@ async fn journal_commitment(fixture: &ExpiryFixture) -> [u8; 32] {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_discharge_a_journal_record_a_restoration_finds_settled() {
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
     let entry = fixture
         .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
@@ -1377,8 +1374,7 @@ async fn should_discharge_a_journal_record_a_restoration_finds_settled() {
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
     fixture
         .wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&alice_crypto, 4)
         .await
         .unwrap();
@@ -1395,10 +1391,9 @@ async fn should_discharge_a_journal_record_a_restoration_finds_settled() {
 
 #[tokio::test]
 async fn should_refuse_claiming_a_public_pair_once_the_read_before_it_is_rewound() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-    let view = wallet.identity().dashpay();
+    let view = wallet.test_dashpay();
     let refused = view
         .claim_public_pair(&alice.id(), &bob.id(), false, true)
         .await;
@@ -1429,9 +1424,8 @@ async fn should_refuse_claiming_a_public_pair_once_the_read_before_it_is_rewound
 #[tokio::test]
 async fn should_read_past_a_full_page_from_a_node_behind_before_a_public_request() {
     const H: u64 = 20;
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
@@ -1446,16 +1440,8 @@ async fn should_read_past_a_full_page_from_a_node_behind_before_a_public_request
     )
     .await;
     let public = bob_wallet
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .test_dashpay()
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -1470,9 +1456,8 @@ async fn should_read_past_a_full_page_from_a_node_behind_before_a_public_request
 #[tokio::test]
 async fn should_not_end_a_rewound_read_at_an_older_walk_target_before_a_public_request() {
     const H: u64 = 20;
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
@@ -1490,7 +1475,7 @@ async fn should_not_end_a_rewound_read_at_an_older_walk_target_before_a_public_r
         ],
     )
     .await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 16)
         .await
         .expect("Bob reads the store at H with his older keys");
@@ -1510,14 +1495,7 @@ async fn should_not_end_a_rewound_read_at_an_older_walk_target_before_a_public_r
     )
     .await;
     let public = view
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -1532,9 +1510,8 @@ async fn should_not_end_a_rewound_read_at_an_older_walk_target_before_a_public_r
 #[tokio::test]
 async fn should_carry_the_largest_proved_store_size_across_bounded_passes() {
     const H: u64 = 20;
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
     serve_pages(
@@ -1547,7 +1524,7 @@ async fn should_carry_the_largest_proved_store_size_across_bounded_passes() {
         ],
     )
     .await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     let first = view
         .sync_private_contact_requests(&bob_crypto, 1)
         .await
@@ -1573,9 +1550,8 @@ async fn should_carry_the_largest_proved_store_size_across_bounded_passes() {
 #[tokio::test]
 async fn should_not_end_a_public_request_s_read_below_a_size_an_earlier_call_proved() {
     const H: u64 = 20;
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
@@ -1589,19 +1565,12 @@ async fn should_not_end_a_public_request_s_read_below_a_size_an_earlier_call_pro
         ],
     )
     .await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 1)
         .await
         .unwrap();
     let public = view
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -1639,9 +1608,8 @@ async fn serve_pages(
 
 #[tokio::test]
 async fn should_not_hold_an_identity_reloaded_with_its_marker_cleared() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_before_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(scan_state_snapshot(&before, &alice.id(), false).await);
@@ -1656,9 +1624,8 @@ async fn should_not_hold_an_identity_reloaded_with_its_marker_cleared() {
     #[cfg(feature = "shielded")]
     assert!(
         manager
-            .get_wallet(&before.wallet_id())
+            .registered_wallet(&before.wallet_id())
             .await
-            .expect("the relaunched wallet")
             .private_payments_held()
             .await
     );
@@ -1671,30 +1638,21 @@ async fn should_not_hold_an_identity_reloaded_with_its_marker_cleared() {
             .expect("the shielded store is configured");
         dir
     };
-    let restarted = manager.get_wallet(&before.wallet_id()).await.unwrap();
+    let restarted = manager.registered_wallet(&before.wallet_id()).await;
     assert!(!restarted.private_payments_held().await);
     assert!(
         restarted
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .private_contact_readiness(&alice.id())
             .await
-            .expect("the readiness")
+            .unwrap()
             .private_payments_restored
     );
     // Past the hold, the store read and the claim, the request is built
     // (the mock answers no nonce, which ends it there).
     let public = restarted
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .test_dashpay()
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     assert!(
         !matches!(
@@ -1708,9 +1666,8 @@ async fn should_not_hold_an_identity_reloaded_with_its_marker_cleared() {
 
 #[tokio::test]
 async fn should_mark_a_private_payment_unresolved_until_it_resolves() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let attesting = || {
         RecordingPersistence::attesting(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART)
@@ -1744,17 +1701,8 @@ async fn should_mark_a_private_payment_unresolved_until_it_resolves() {
         }
     };
     alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            pay,
-        )
+        .test_dashpay()
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, pay)
         .await
         .unwrap();
     assert!(marked_when_paid.load(Ordering::SeqCst));
@@ -1785,17 +1733,8 @@ async fn should_mark_a_private_payment_unresolved_until_it_resolves() {
         }
     };
     let refused = alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            failing,
-        )
+        .test_dashpay()
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, failing)
         .await;
     assert!(refused.is_err(), "{refused:?}");
     assert!(marked_when_paid.load(Ordering::SeqCst));
@@ -1840,8 +1779,7 @@ impl PlatformWalletPersistence for BufferedPersistence {
 
 #[tokio::test]
 async fn should_keep_a_restored_hold_for_a_backend_that_no_longer_attests_the_scan_state() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let (_before_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let mut kept = scan_state_snapshot(&before, &alice.id(), true).await;
     kept.capabilities = PersistenceCapabilities::NONE;
@@ -1851,7 +1789,7 @@ async fn should_keep_a_restored_hold_for_a_backend_that_no_longer_attests_the_sc
         Arc::new(NoopEventHandler),
     );
     manager.load_from_persistor().await.unwrap();
-    let restarted = manager.get_wallet(&before.wallet_id()).await.unwrap();
+    let restarted = manager.registered_wallet(&before.wallet_id()).await;
     assert!(restarted.private_payments_held().await);
     managed(&restarted, ALICE, |managed| {
         assert_eq!(managed.dashpay().private_contact_requests_position(), 0);
@@ -1861,9 +1799,8 @@ async fn should_keep_a_restored_hold_for_a_backend_that_no_longer_attests_the_sc
 
 #[tokio::test]
 async fn should_refuse_a_private_payment_over_a_backend_that_keeps_no_marker() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet_on(
         RecordingPersistence::attesting(PersistenceCapabilities::NONE),
@@ -1874,17 +1811,8 @@ async fn should_refuse_a_private_payment_over_a_backend_that_keeps_no_marker() {
     )
     .await;
     let refused = alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            no_payment,
-        )
+        .test_dashpay()
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
         .await;
     std::assert_matches!(
         refused,
@@ -1895,9 +1823,8 @@ async fn should_refuse_a_private_payment_over_a_backend_that_keeps_no_marker() {
 
 #[tokio::test]
 async fn should_not_pay_for_a_private_request_whose_marker_another_flush_dropped() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let persistence = RecordingPersistence::attesting(
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
@@ -1912,33 +1839,19 @@ async fn should_not_pay_for_a_private_request_whose_marker_another_flush_dropped
     .await;
     *persistence.overtaken_by.lock().unwrap() = Some(alice_wallet.persister().clone());
     let refused = alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            no_payment,
-        )
+        .test_dashpay()
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
         .await;
     std::assert_matches!(&refused, Err(PlatformWalletError::Persistence(message))
             if message.contains("not stored durably"));
-    assert!(persistence
-        .overtaken_by
-        .lock()
-        .expect("overtaken")
-        .is_none());
+    assert!(persistence.overtaken_by.lock().unwrap().is_none());
     assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
 }
 
 #[tokio::test]
 async fn should_make_a_private_payment_s_marker_durable_before_paying() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
 
     let failing = Arc::new(BufferedPersistence::default());
@@ -1952,17 +1865,8 @@ async fn should_make_a_private_payment_s_marker_durable_before_paying() {
     .await;
     failing.flush_fails.store(true, Ordering::SeqCst);
     let refused = alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            no_payment,
-        )
+        .test_dashpay()
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
         .await;
     std::assert_matches!(&refused, Err(PlatformWalletError::Persistence(message))
             if message.contains("not stored durably"));
@@ -1997,17 +1901,8 @@ async fn should_make_a_private_payment_s_marker_durable_before_paying() {
         }
     };
     let sent = alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            unconfirmed,
-        )
+        .test_dashpay()
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, unconfirmed)
         .await;
     std::assert_matches!(
         sent,
@@ -2024,19 +1919,11 @@ async fn should_make_a_private_payment_s_marker_durable_before_paying() {
         Arc::new(NoopEventHandler),
     );
     manager.load_from_persistor().await.unwrap();
-    let reopened = manager.get_wallet(&alice_wallet.wallet_id()).await.unwrap();
+    let reopened = manager.registered_wallet(&alice_wallet.wallet_id()).await;
     assert!(reopened.private_payments_held().await);
     let public = reopened
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .test_dashpay()
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
         public,
@@ -2046,9 +1933,8 @@ async fn should_make_a_private_payment_s_marker_durable_before_paying() {
 
 #[tokio::test]
 async fn should_keep_the_pair_held_when_a_payment_may_have_been_delivered() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let persistence = RecordingPersistence::attesting(
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
@@ -2061,7 +1947,7 @@ async fn should_keep_the_pair_held_when_a_payment_may_have_been_delivered() {
         vec![],
     )
     .await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let delivered = |_: BinaryData, started: PaymentStarted| {
         started.mark();
         std::future::ready(Err::<ResponseMetadata, _>(
@@ -2069,15 +1955,7 @@ async fn should_keep_the_pair_held_when_a_payment_may_have_been_delivered() {
         ))
     };
     let sent = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            delivered,
-        )
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, delivered)
         .await;
     std::assert_matches!(
         sent,
@@ -2085,18 +1963,11 @@ async fn should_keep_the_pair_held_when_a_payment_may_have_been_delivered() {
     );
     assert!(pending_to(&alice_wallet, ALICE, &bob).await);
     assert_eq!(
-        last_marker(&persistence.stored.lock().expect("stored"), &alice.id()),
+        last_marker(&persistence.stored.lock().unwrap(), &alice.id()),
         Some(true)
     );
     let public = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -2130,18 +2001,15 @@ fn with_uncompressed_keys(identity: &Identity) -> Identity {
 async fn should_recover_a_request_sealed_to_an_uncompressed_recipient_key() {
     let alice = identity(ALICE_PHRASE, ALICE);
     let bob = with_uncompressed_keys(&identity(BOB_PHRASE, BOB));
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             keep_entry(&kept),
@@ -2156,7 +2024,7 @@ async fn should_recover_a_request_sealed_to_an_uncompressed_recipient_key() {
 
     let (_restored_manager, restored) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![entry.to_vec()]).await;
-    let view = restored.identity().dashpay();
+    let view = restored.test_dashpay();
     view.sync_private_contact_requests(&alice_crypto, 4)
         .await
         .unwrap();
@@ -2165,14 +2033,7 @@ async fn should_recover_a_request_sealed_to_an_uncompressed_recipient_key() {
     })
     .await;
     let public = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -2191,13 +2052,13 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
     ] {
         let alice = identity(ALICE_PHRASE, ALICE);
         let bob = identity(BOB_PHRASE, BOB);
-        let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+        let bob_crypto = crypto_for(BOB_PHRASE);
         let bob_signer = signer(BOB_PHRASE, &bob);
         let incoming = public_request(&alice, &bob, 3);
         let dir = tempfile::tempdir().unwrap();
         let db_path = dir.path().join("tree.sqlite");
 
-        let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
+        let store = fixtures::open_store(&db_path);
         let before_coordinator = Arc::new(NetworkShieldedCoordinator::new(
             Arc::new(dash_sdk::Sdk::new_mock()),
             Network::Testnet,
@@ -2244,8 +2105,7 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
             }
         };
         let paid = before
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .accept_private_contact_request(&incoming, &bob_signer, &bob_crypto, pay)
             .await;
         std::assert_matches!(
@@ -2272,9 +2132,8 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
                 .await
                 .unwrap();
             let restarted = restarted_manager
-                .get_wallet(&before.wallet_id())
-                .await
-                .unwrap();
+                .registered_wallet(&before.wallet_id())
+                .await;
             let coordinator = restarted_manager.shielded_coordinator().await.unwrap();
             for pass in 0..2 {
                 if pass == 1 {
@@ -2288,16 +2147,9 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
                 }
                 let context = format!("{damage}, relaunch {relaunch}, pass {pass}");
                 assert!(!restarted.private_payments_held().await, "{context}");
-                let view = restarted.identity().dashpay();
+                let view = restarted.test_dashpay();
                 let public = view
-                    .send_contact_request_with_external_signer(
-                        &bob.id(),
-                        &alice.id(),
-                        None,
-                        AutoAcceptProofSource::None,
-                        &bob_signer,
-                        &bob_crypto,
-                    )
+                    .send_public(&bob, &alice, &bob_signer, &bob_crypto)
                     .await;
                 std::assert_matches!(
                     public,
@@ -2305,15 +2157,7 @@ async fn should_hold_a_pair_from_its_journal_when_its_saved_payment_does_not_rea
                     "{context}: {public:?}"
                 );
                 let private = view
-                    .send_private_contact_request(
-                        &bob.id(),
-                        &alice.id(),
-                        None,
-                        AutoAcceptProofSource::None,
-                        &bob_signer,
-                        &bob_crypto,
-                        no_payment,
-                    )
+                    .send_private(&bob, &alice, &bob_signer, &bob_crypto, no_payment)
                     .await;
                 std::assert_matches!(
                     private,
@@ -2474,10 +2318,9 @@ async fn managed<R>(
 
 #[tokio::test]
 async fn should_send_read_and_accept_a_private_contact_request() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let shielded_address = [0x55; 43];
@@ -2487,8 +2330,7 @@ async fn should_send_read_and_accept_a_private_contact_request() {
     let kept = Arc::new(Mutex::new(Vec::new()));
     let given = give_every_contact(shielded_address);
     let sent = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_private_contact_request(
             &alice.id(),
             &bob.id(),
@@ -2516,7 +2358,7 @@ async fn should_send_read_and_accept_a_private_contact_request() {
             managed
                 .dashpay()
                 .private_contact(&bob.id())
-                .expect("the request went privately")
+                .unwrap()
                 .sent_privately
         );
     })
@@ -2524,23 +2366,15 @@ async fn should_send_read_and_accept_a_private_contact_request() {
     // Alice's public request to Bob would publish what she sent privately.
     std::assert_matches!(
         alice_wallet
-            .identity()
-            .dashpay()
-            .send_contact_request_with_external_signer(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-            )
+            .test_dashpay()
+            .send_public(&alice, &bob, &alice_signer, &alice_crypto)
             .await,
         Err(PlatformWalletError::PrivateContactRequestNeedsPrivateReply(recipient))
             if recipient == bob.id());
 
     let (_bob_manager, bob_wallet) =
         wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry.to_vec()]).await;
-    let bob_view = bob_wallet.identity().dashpay();
+    let bob_view = bob_wallet.test_dashpay();
     let report = bob_view
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
@@ -2585,8 +2419,7 @@ async fn should_send_read_and_accept_a_private_contact_request() {
         .await
         .unwrap();
     assert_eq!(
-        decrypt_extended_public_key(&shared_key, &received.encrypted_public_key)
-            .expect("the xpub opens"),
+        decrypt_extended_public_key(&shared_key, &received.encrypted_public_key).unwrap(),
         decrypt_extended_public_key(&shared_key, &sent.encrypted_public_key)
             .expect("Alice's record opens with the same key"),
     );
@@ -2594,12 +2427,9 @@ async fn should_send_read_and_accept_a_private_contact_request() {
     assert_eq!(
         decrypt_account_label(
             &shared_key,
-            received
-                .encrypted_account_label
-                .as_deref()
-                .expect("a label")
+            received.encrypted_account_label.as_deref().unwrap()
         )
-        .expect("the label opens"),
+        .unwrap(),
         "Alice"
     );
 
@@ -2624,7 +2454,7 @@ async fn should_send_read_and_accept_a_private_contact_request() {
         .unwrap();
     assert_eq!(established.contact_identity_id, alice.id());
     assert_eq!(established.incoming_request, received);
-    assert_eq!(reply.lock().expect("reply").len(), 1);
+    assert_eq!(reply.lock().unwrap().len(), 1);
     managed(&bob_wallet, BOB, |managed| {
         let private = managed.dashpay().private_contact(&alice.id()).unwrap();
         assert!(private.received_privately && private.sent_privately);
@@ -2686,9 +2516,8 @@ fn public_request(
 
 #[tokio::test]
 async fn should_accept_a_public_request_replying_in_kind() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let incoming = public_request(&alice, &bob, 3);
     let add = |wallet: Arc<PlatformWallet>, requests: Vec<(bool, ContactRequest)>| async move {
@@ -2725,8 +2554,7 @@ async fn should_accept_a_public_request_replying_in_kind() {
     .await;
     let paid = Arc::new(Mutex::new(Vec::new()));
     let established = reciprocated
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_contact_request_replying_in_kind(
             &incoming,
             &bob_signer,
@@ -2736,15 +2564,14 @@ async fn should_accept_a_public_request_replying_in_kind() {
         .await
         .expect("the reply already sent is adopted");
     assert_eq!(established.contact_identity_id, alice.id());
-    assert!(paid.lock().expect("paid").is_empty());
+    assert!(paid.lock().unwrap().is_empty());
 
     // Not reciprocated: a public reply, whose broadcast this mock refuses.
     let (_manager, fresh) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
     add(Arc::clone(&fresh), vec![(true, incoming.clone())]).await;
     let paid = Arc::new(Mutex::new(Vec::new()));
     let result = fresh
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_contact_request_replying_in_kind(
             &incoming,
             &bob_signer,
@@ -2755,7 +2582,7 @@ async fn should_accept_a_public_request_replying_in_kind() {
     std::assert_matches!(&result, Err(error)
             if !matches!(error, PlatformWalletError::PrivateContactRequestNeedsPrivateReply(_)),
         "the public reply's error comes back: {result:?}");
-    assert!(paid.lock().expect("paid").is_empty());
+    assert!(paid.lock().unwrap().is_empty());
 
     // A private request from a sender the wallet holds no request from.
     let carol = identity(ALICE_PHRASE, [0xC1; 32]);
@@ -2764,8 +2591,7 @@ async fn should_accept_a_public_request_replying_in_kind() {
     let paid = Arc::new(Mutex::new(Vec::new()));
     std::assert_matches!(
         fresh
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .accept_contact_request_replying_in_kind(
                 &unknown,
                 &bob_signer,
@@ -2774,26 +2600,22 @@ async fn should_accept_a_public_request_replying_in_kind() {
             )
             .await,
         Err(PlatformWalletError::ContactRequestNotFound(sender)) if sender == carol.id());
-    assert!(paid.lock().expect("paid").is_empty());
+    assert!(paid.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn should_recover_a_sent_private_contact_request_from_the_store() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
 
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             append_entry(&alice_wallet, 0, vec![], &kept),
@@ -2806,8 +2628,7 @@ async fn should_recover_a_sent_private_contact_request_from_the_store() {
     let (_restored_manager, restored) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![entry.to_vec()]).await;
     let report = restored
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&alice_crypto, 4)
         .await
         .expect("the restored wallet reads the store");
@@ -2823,21 +2644,17 @@ async fn should_recover_a_sent_private_contact_request_from_the_store() {
 
 #[tokio::test]
 async fn should_report_only_the_requests_a_sync_recorded() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             append_entry(&alice_wallet, 0, vec![], &kept),
@@ -2871,8 +2688,7 @@ async fn should_report_only_the_requests_a_sync_recorded() {
 
     set_ignored(true).await;
     let report = bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -2881,8 +2697,7 @@ async fn should_report_only_the_requests_a_sync_recorded() {
 
     set_ignored(false).await;
     let report = bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -2899,24 +2714,15 @@ async fn should_report_only_the_requests_a_sync_recorded() {
 
 #[tokio::test]
 async fn should_send_one_private_request_to_a_recipient_at_a_time() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     macro_rules! send {
         ($pay:expr) => {
-            view.send_private_contact_request(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-                $pay,
-            )
-            .await
+            view.send_private(&alice, &bob, &alice_signer, &alice_crypto, $pay)
+                .await
         };
     }
     let pending = |result: &Result<ContactRequest, PlatformWalletError>| matches!(source_of(result), Err(PlatformWalletError::PrivateContactRequestPending(id)) if *id == bob.id());
@@ -2939,7 +2745,7 @@ async fn should_send_one_private_request_to_a_recipient_at_a_time() {
     let paid_again = Arc::new(Mutex::new(Vec::new()));
     let second = send!(keep_entry(&paid_again));
     assert!(pending(&second), "{second:?}");
-    assert!(paid_again.lock().expect("paid").is_empty());
+    assert!(paid_again.lock().unwrap().is_empty());
 
     // The store reads the entry back: settled and recorded.
     publish(&alice_wallet, 0, vec![entry.to_vec()]).await;
@@ -2955,19 +2761,15 @@ async fn should_send_one_private_request_to_a_recipient_at_a_time() {
 
 #[tokio::test]
 async fn should_keep_an_unconfirmed_private_request_pending() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let result = alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             |_, started: PaymentStarted| {
@@ -2991,16 +2793,8 @@ async fn should_keep_an_unconfirmed_private_request_pending() {
     // already be on chain.
     std::assert_matches!(
         alice_wallet
-            .identity()
-            .dashpay()
-            .send_contact_request_with_external_signer(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-            )
+            .test_dashpay()
+            .send_public(&alice, &bob, &alice_signer, &alice_crypto)
             .await,
         Err(PlatformWalletError::PrivateContactRequestPending(recipient))
             if recipient == bob.id());
@@ -3207,9 +3001,8 @@ async fn track_incoming(wallet: &PlatformWallet, request: &ContactRequest) {
 
 #[tokio::test]
 async fn should_hold_an_unconfirmed_public_accept_until_proof_settles_it() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let signed = Arc::new(AtomicUsize::new(0));
     let alice_signer = CountingSigner {
         inner: signer(ALICE_PHRASE, &alice),
@@ -3221,7 +3014,7 @@ async fn should_hold_an_unconfirmed_public_accept_until_proof_settles_it() {
         let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         track_incoming(&alice_wallet, &request).await;
         expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
-        let view = alice_wallet.identity().dashpay();
+        let view = alice_wallet.test_dashpay();
 
         let accepted = view
             .accept_contact_request_with_external_signer(&request, &alice_signer, &alice_crypto)
@@ -3231,11 +3024,11 @@ async fn should_hold_an_unconfirmed_public_accept_until_proof_settles_it() {
         assert!(view
             .public_contact_request_unconfirmed(&alice.id(), &bob.id())
             .await
-            .expect("the read"));
+            .unwrap());
         assert!(!view
             .private_pair_held(&alice.id(), &bob.id())
             .await
-            .expect("the read"));
+            .unwrap());
         let (_, reference) = unconfirmed_to(&alice_wallet, ALICE, &bob).await.unwrap();
 
         // The sync cannot read the request: still held.
@@ -3243,7 +3036,7 @@ async fn should_hold_an_unconfirmed_public_accept_until_proof_settles_it() {
         assert!(view
             .public_contact_request_unconfirmed(&alice.id(), &bob.id())
             .await
-            .expect("the read"));
+            .unwrap());
         let signatures = signed.load(Ordering::SeqCst);
         let again = view
             .accept_contact_request_with_external_signer(&request, &alice_signer, &alice_crypto)
@@ -3265,7 +3058,7 @@ async fn should_hold_an_unconfirmed_public_accept_until_proof_settles_it() {
             assert!(!view
                 .public_contact_request_unconfirmed(&alice.id(), &bob.id())
                 .await
-                .expect("the read"));
+                .unwrap());
             managed(&alice_wallet, ALICE, |managed| {
                 assert_eq!(
                     managed
@@ -3284,7 +3077,7 @@ async fn should_hold_an_unconfirmed_public_accept_until_proof_settles_it() {
             assert!(!view
                 .public_contact_request_unconfirmed(&alice.id(), &bob.id())
                 .await
-                .expect("the read"));
+                .unwrap());
             managed(&alice_wallet, ALICE, |managed| {
                 assert!(managed.dashpay().outgoing_request(&bob.id()).is_none());
             })
@@ -3307,9 +3100,8 @@ async fn should_hold_an_unconfirmed_public_accept_until_proof_settles_it() {
 async fn should_broadcast_an_unconfirmed_public_request_again_as_its_own_bytes() {
     use dash_sdk::query_types::{Documents, IdentityContractNonceFetcher};
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let signed = Arc::new(AtomicUsize::new(0));
     let alice_signer = CountingSigner {
         inner: signer(ALICE_PHRASE, &alice),
@@ -3317,16 +3109,9 @@ async fn should_broadcast_an_unconfirmed_public_request_again_as_its_own_bytes()
     };
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let sent = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(&sent, Err(PlatformWalletError::Sdk(error))
             if error.is_state_transition_result_unconfirmed());
@@ -3358,7 +3143,7 @@ async fn should_broadcast_an_unconfirmed_public_request_again_as_its_own_bytes()
     assert!(view
         .public_contact_request_unconfirmed(&alice.id(), &bob.id())
         .await
-        .expect("the read"));
+        .unwrap());
     assert_eq!(broadcasts_of(&alice_wallet, &transition).await, after);
 
     sdk.mock().set_response_height_of::<Documents>(10);
@@ -3366,7 +3151,7 @@ async fn should_broadcast_an_unconfirmed_public_request_again_as_its_own_bytes()
     assert!(!view
         .public_contact_request_unconfirmed(&alice.id(), &bob.id())
         .await
-        .expect("the read"));
+        .unwrap());
 }
 
 /// An unconfirmed public request from Alice to Bob on a fresh wallet of
@@ -3403,8 +3188,7 @@ async fn unconfirmed_public_request_on<P: PlatformWalletPersistence + 'static>(
         wallet_on(persistence, ALICE_PHRASE, alice, &[alice, bob], vec![]).await;
     expect_dashpay_nonce(&alice_wallet, alice, 3).await;
     let sent = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_contact_request_with_external_signer(
             &alice.id(),
             &bob.id(),
@@ -3422,9 +3206,8 @@ async fn unconfirmed_public_request_on<P: PlatformWalletPersistence + 'static>(
 
 #[tokio::test]
 async fn should_broadcast_an_unconfirmed_public_request_again_only_while_its_pair_is_clear() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
 
     for came_privately in [true, false] {
@@ -3432,7 +3215,7 @@ async fn should_broadcast_an_unconfirmed_public_request_again_only_while_its_pai
             unconfirmed_public_request(&alice, &bob, &alice_signer, &alice_crypto).await;
         // Not on Platform, and its nonce not used: it may still execute.
         expect_sent_request(&alice_wallet, &alice, &bob, reference, None).await;
-        let view = alice_wallet.identity().dashpay();
+        let view = alice_wallet.test_dashpay();
         let sent_once = broadcasts_of(&alice_wallet, &transition).await;
         assert!(sent_once > 0);
 
@@ -3497,9 +3280,8 @@ async fn should_broadcast_an_unconfirmed_public_request_again_only_while_its_pai
 
 #[tokio::test]
 async fn should_refuse_a_second_public_send_while_one_is_being_sent() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let signed = Arc::new(AtomicUsize::new(0));
     let alice_signer = CountingSigner {
         inner: signer(ALICE_PHRASE, &alice),
@@ -3507,7 +3289,7 @@ async fn should_refuse_a_second_public_send_while_one_is_being_sent() {
     };
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
 
     let first = view
         .claim_public_pair(&alice.id(), &bob.id(), false, false)
@@ -3531,14 +3313,7 @@ async fn should_refuse_a_second_public_send_while_one_is_being_sent() {
     assert_eq!(blocked.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert!(!blocked.is_retryable());
     let sent = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
             source_of(&sent),
@@ -3607,9 +3382,8 @@ async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
         }
     }
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let signed = Arc::new(AtomicUsize::new(0));
     let alice_signer = CountingSigner {
         inner: signer(ALICE_PHRASE, &alice),
@@ -3627,16 +3401,8 @@ async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
         .unwrap();
 
     let error = alice_wallet
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .test_dashpay()
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await
         .unwrap_err();
     std::assert_matches!(
@@ -3655,9 +3421,8 @@ async fn should_class_a_failed_dashpay_contract_read_as_not_sent() {
 
 #[tokio::test]
 async fn should_return_the_unconfirmed_request_a_retry_finds_on_platform() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let signed = Arc::new(AtomicUsize::new(0));
     let alice_signer = CountingSigner {
         inner: signer(ALICE_PHRASE, &alice),
@@ -3665,7 +3430,7 @@ async fn should_return_the_unconfirmed_request_a_retry_finds_on_platform() {
     };
     let (_manager, alice_wallet, transition, reference) =
         unconfirmed_public_request(&alice, &bob, &alice_signer, &alice_crypto).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let signatures = signed.load(Ordering::SeqCst);
     let broadcasts = broadcasts_of(&alice_wallet, &transition).await;
 
@@ -3678,14 +3443,7 @@ async fn should_return_the_unconfirmed_request_a_retry_finds_on_platform() {
     )
     .await;
     let retried = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await
         .unwrap();
     assert_eq!(retried.account_reference, reference);
@@ -3706,9 +3464,8 @@ async fn should_return_the_unconfirmed_request_a_retry_finds_on_platform() {
 
 #[tokio::test]
 async fn should_record_nothing_from_a_settle_whose_hold_was_settled_meanwhile() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
 
     for sent_since in [true, false] {
@@ -3722,7 +3479,7 @@ async fn should_record_nothing_from_a_settle_whose_hold_was_settled_meanwhile() 
             Some(sent_request_document(&alice, &bob, reference)),
         )
         .await;
-        let view = alice_wallet.identity().dashpay();
+        let view = alice_wallet.test_dashpay();
 
         // Its reads done, the settle waits at the lifecycle gate, here
         // held as a removal holds it: what follows happens between its
@@ -3792,9 +3549,8 @@ async fn should_record_nothing_from_a_settle_whose_hold_was_settled_meanwhile() 
 async fn should_keep_a_newer_tracked_request_when_a_settle_finds_the_held_one() {
     use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet, _transition, reference) =
         unconfirmed_public_request(&alice, &bob, &alice_signer, &alice_crypto).await;
@@ -3822,8 +3578,7 @@ async fn should_keep_a_newer_tracked_request_when_a_settle_finds_the_held_one() 
     assert!(unconfirmed_to(&alice_wallet, ALICE, &bob).await.is_some());
 
     let settled = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .settle_unconfirmed_public_request(&alice.id(), &bob.id(), true)
         .await
         .unwrap();
@@ -3846,9 +3601,8 @@ async fn should_keep_a_newer_tracked_request_when_a_settle_finds_the_held_one() 
 async fn should_keep_a_newer_tracked_request_when_an_older_one_is_recorded_as_sent() {
     use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let manager = manager_on(Arc::new(NoPersistence)).await;
     let wallet = create_holding(&manager, ALICE_PHRASE, &alice).await;
     let xpub = alice_crypto
@@ -3879,7 +3633,7 @@ async fn should_keep_a_newer_tracked_request_when_an_older_one_is_recorded_as_se
         })
         .await
     };
-    let view = wallet.identity().dashpay();
+    let view = wallet.test_dashpay();
 
     let answered = view
         .record_sent_contact_request(
@@ -3942,13 +3696,12 @@ async fn should_count_a_removed_wallets_flush_against_its_successor() {
 
 #[tokio::test]
 async fn should_register_no_contact_account_on_a_replacement_from_a_stale_handle() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let manager = manager_on(Arc::new(NoPersistence)).await;
     let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
     let wallet_id = first.wallet_id();
-    let stale = first.identity().dashpay();
+    let stale = first.test_dashpay();
     manager.remove_wallet(&wallet_id).await.unwrap();
     let again = create_holding(&manager, ALICE_PHRASE, &alice).await;
     assert_eq!(again.wallet_id(), wallet_id);
@@ -3978,8 +3731,7 @@ async fn should_register_no_contact_account_on_a_replacement_from_a_stale_handle
     assert!(!registered(Arc::clone(&again)).await);
 
     again
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .register_contact_account(&alice.id(), &bob.id(), 0, xpub)
         .await
         .unwrap();
@@ -3988,10 +3740,9 @@ async fn should_register_no_contact_account_on_a_replacement_from_a_stale_handle
 
 #[tokio::test]
 async fn should_report_a_paid_private_request_pending_once_its_wallet_is_replaced() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let alice_signer = signer(ALICE_PHRASE, &alice);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let persistence = RecordingPersistence::attesting(
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
     );
@@ -4022,17 +3773,8 @@ async fn should_report_a_paid_private_request_pending_once_its_wallet_is_replace
         }
     };
     let sent = first
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            replacing,
-        )
+        .test_dashpay()
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, replacing)
         .await;
     std::assert_matches!(
             source_of(&sent),
@@ -4049,9 +3791,8 @@ async fn should_report_a_paid_private_request_pending_once_its_wallet_is_replace
 
 #[tokio::test]
 async fn should_return_the_recorded_request_when_its_receiving_account_is_not_registered() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let signed = Arc::new(AtomicUsize::new(0));
     let alice_signer = CountingSigner {
         inner: signer(ALICE_PHRASE, &alice),
@@ -4068,7 +3809,7 @@ async fn should_return_the_recorded_request_when_its_receiving_account_is_not_re
         &alice_crypto,
     )
     .await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let signatures = signed.load(Ordering::SeqCst);
     let broadcasts = broadcasts_of(&alice_wallet, &transition).await;
 
@@ -4082,14 +3823,7 @@ async fn should_return_the_recorded_request_when_its_receiving_account_is_not_re
     .await;
     persistence.accounts_fail.store(true, Ordering::SeqCst);
     let retried = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await
         .unwrap();
     assert_eq!(retried.account_reference, reference);
@@ -4100,7 +3834,7 @@ async fn should_return_the_recorded_request_when_its_receiving_account_is_not_re
     let wm = iw.core.wallet_manager.read().await;
     assert!(!wm
         .get_wallet_info(&alice_wallet.wallet_id())
-        .expect("wallet info")
+        .unwrap()
         .core_wallet
         .accounts
         .dashpay_receival_accounts
@@ -4113,14 +3847,13 @@ async fn should_return_the_recorded_request_when_its_receiving_account_is_not_re
 
 #[tokio::test]
 async fn should_not_broadcast_a_held_request_again_while_its_wallet_is_being_removed() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet, transition, reference) =
         unconfirmed_public_request(&alice, &bob, &alice_signer, &alice_crypto).await;
     expect_sent_request(&alice_wallet, &alice, &bob, reference, None).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let sent_once = broadcasts_of(&alice_wallet, &transition).await;
 
     // As a removal holds it.
@@ -4142,14 +3875,13 @@ async fn should_not_broadcast_a_held_request_again_while_its_wallet_is_being_rem
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_not_broadcast_a_held_request_again_once_a_hold_being_raised_stands() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet, transition, reference) =
         unconfirmed_public_request(&alice, &bob, &alice_signer, &alice_crypto).await;
     expect_sent_request(&alice_wallet, &alice, &bob, reference, None).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let persister = alice_wallet.persister().clone();
     persister.private_payments_restored();
     let sent_once = broadcasts_of(&alice_wallet, &transition).await;
@@ -4183,8 +3915,7 @@ async fn should_not_broadcast_a_held_request_again_once_a_hold_being_raised_stan
 
 #[tokio::test]
 async fn should_not_answer_an_accept_with_a_replacement_wallets_contact() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let bob_signer = signer(BOB_PHRASE, &bob);
     let incoming = public_request(&alice, &bob, 3);
     let reciprocated = |wallet: Arc<PlatformWallet>| {
@@ -4219,7 +3950,7 @@ async fn should_not_answer_an_accept_with_a_replacement_wallets_contact() {
     pausing.before_receiving_xpub =
         Some(pause_on_call(2, Arc::clone(&reached), Arc::clone(&release)));
 
-    let view = first.identity().dashpay();
+    let view = first.test_dashpay();
     let accept = view.accept_contact_request_with_external_signer(&incoming, &bob_signer, &pausing);
     let replace = async {
         reached.notified().await;
@@ -4249,15 +3980,14 @@ async fn should_not_answer_an_accept_with_a_replacement_wallets_contact() {
 
 #[tokio::test]
 async fn should_complete_no_external_account_on_a_replacement_from_a_stale_handle() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let manager = manager_on(RecordingPersistence::attesting(
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
     ))
     .await;
     let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
     let wallet_id = first.wallet_id();
-    let stale = first.identity().dashpay();
+    let stale = first.test_dashpay();
     manager.remove_wallet(&wallet_id).await.unwrap();
     let again = create_holding(&manager, ALICE_PHRASE, &alice).await;
     assert_eq!(again.wallet_id(), wallet_id);
@@ -4324,7 +4054,7 @@ async fn should_complete_no_external_account_on_a_replacement_from_a_stale_handl
         ))
     );
 
-    let live = again.identity().dashpay();
+    let live = again.test_dashpay();
     live.note_external_account_registered(&alice.id(), &bob.id(), &payload)
         .await;
     live.store_contact_account_label(&alice.id(), &bob.id(), &shared)
@@ -4337,15 +4067,14 @@ async fn should_complete_no_external_account_on_a_replacement_from_a_stale_handl
 
 #[tokio::test]
 async fn should_break_no_channel_on_a_replacement_from_a_stale_handle() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let manager = manager_on(RecordingPersistence::attesting(
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
     ))
     .await;
     let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
     let wallet_id = first.wallet_id();
-    let stale = first.identity().dashpay();
+    let stale = first.test_dashpay();
     manager.remove_wallet(&wallet_id).await.unwrap();
     let again = create_holding(&manager, ALICE_PHRASE, &alice).await;
     assert_eq!(again.wallet_id(), wallet_id);
@@ -4385,8 +4114,7 @@ async fn should_break_no_channel_on_a_replacement_from_a_stale_handle() {
     assert!(!broken(Arc::clone(&again)).await);
 
     again
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .mark_contact_channel_broken(&alice.id(), &bob.id())
         .await;
     assert!(broken(again).await);
@@ -4394,9 +4122,8 @@ async fn should_break_no_channel_on_a_replacement_from_a_stale_handle() {
 
 #[tokio::test]
 async fn should_leave_a_replacement_s_unconfirmed_public_request_to_it() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let manager = manager_on(Arc::new(NoPersistence)).await;
     #[cfg(feature = "shielded")]
@@ -4410,22 +4137,14 @@ async fn should_leave_a_replacement_s_unconfirmed_public_request_to_it() {
     };
     let first = create_holding(&manager, ALICE_PHRASE, &alice).await;
     let wallet_id = first.wallet_id();
-    let stale = first.identity().dashpay();
+    let stale = first.test_dashpay();
     manager.remove_wallet(&wallet_id).await.unwrap();
     let again = create_holding(&manager, ALICE_PHRASE, &alice).await;
     assert_eq!(again.wallet_id(), wallet_id);
     expect_dashpay_nonce(&again, &alice, 3).await;
     let sent = again
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .test_dashpay()
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(&sent, Err(PlatformWalletError::Sdk(error))
             if error.is_state_transition_result_unconfirmed());
@@ -4467,8 +4186,7 @@ async fn should_leave_a_replacement_s_unconfirmed_public_request_to_it() {
 
     // The replacement's own handle settles it.
     again
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .settle_unconfirmed_public_request(&alice.id(), &bob.id(), true)
         .await
         .unwrap();
@@ -4477,9 +4195,8 @@ async fn should_leave_a_replacement_s_unconfirmed_public_request_to_it() {
 
 #[tokio::test]
 async fn should_adopt_a_request_already_on_platform_instead_of_sending_another() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let signed = Arc::new(AtomicUsize::new(0));
     let alice_signer = CountingSigner {
         inner: signer(ALICE_PHRASE, &alice),
@@ -4490,16 +4207,8 @@ async fn should_adopt_a_request_already_on_platform_instead_of_sending_another()
         let (_manager, earlier) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         expect_dashpay_nonce(&earlier, &alice, 3).await;
         let _ = earlier
-            .identity()
-            .dashpay()
-            .send_contact_request_with_external_signer(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-            )
+            .test_dashpay()
+            .send_public(&alice, &bob, &alice_signer, &alice_crypto)
             .await;
         unconfirmed_to(&earlier, ALICE, &bob).await.unwrap().1
     };
@@ -4517,16 +4226,8 @@ async fn should_adopt_a_request_already_on_platform_instead_of_sending_another()
     .await;
     let signatures = signed.load(Ordering::SeqCst);
     let adopted = restarted
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .test_dashpay()
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await
         .unwrap();
     assert_eq!(adopted.account_reference, reference);
@@ -4546,10 +4247,9 @@ async fn should_adopt_a_request_already_on_platform_instead_of_sending_another()
 
 #[tokio::test]
 async fn should_refuse_a_private_request_and_a_removal_while_a_public_one_is_unconfirmed() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let alice_signer = signer(ALICE_PHRASE, &alice);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let persistence = RecordingPersistence::attesting(
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
     );
@@ -4586,13 +4286,10 @@ async fn should_refuse_a_private_request_and_a_removal_while_a_public_one_is_unc
     }
     let paid = Arc::new(Mutex::new(Vec::new()));
     let sent = alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             keep_entry(&paid),
@@ -4600,7 +4297,7 @@ async fn should_refuse_a_private_request_and_a_removal_while_a_public_one_is_unc
         .await;
     std::assert_matches!(source_of(&sent), Err(PlatformWalletError::PublicContactRequestUnconfirmed(recipient))
             if *recipient == bob.id());
-    assert!(paid.lock().expect("paid").is_empty());
+    assert!(paid.lock().unwrap().is_empty());
     // The public request blocks this private one, which paid nothing:
     // `NotSent`, not retryable until the public one settles.
     let blocked = sent.as_ref().unwrap_err();
@@ -4641,8 +4338,7 @@ fn positions_stored(persistence: &RecordingPersistence, owner: &Identifier) -> u
 
 #[tokio::test]
 async fn should_leave_a_wallet_created_again_alone_from_a_stale_private_send() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let persistence = RecordingPersistence::attesting(
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
@@ -4692,7 +4388,7 @@ async fn should_leave_a_wallet_created_again_alone_from_a_stale_private_send() {
         pausing.before_receiving_xpub =
             Some(pause_on_call(2, Arc::clone(&reached), Arc::clone(&release)));
         let paid = Arc::new(Mutex::new(Vec::new()));
-        let view = first.identity().dashpay();
+        let view = first.test_dashpay();
         let (alice_id, bob_id) = (alice.id(), bob.id());
         let mut send = Box::pin(view.send_private_contact_request(
             &alice_id,
@@ -4718,7 +4414,7 @@ async fn should_leave_a_wallet_created_again_alone_from_a_stale_private_send() {
             std::assert_matches!(sent, Err(PlatformWalletError::WalletRemovedBeforeSend(_)));
         }
         tokio::task::yield_now().await;
-        assert!(paid.lock().expect("paid").is_empty());
+        assert!(paid.lock().unwrap().is_empty());
         assert!(
             pending_to(&again, ALICE, &bob).await,
             "the replacement's reservation stays ({dropped})"
@@ -4756,9 +4452,8 @@ async fn should_not_let_a_public_request_outlive_its_wallet() {
     use std::future::Future;
     use std::task::{Context, Waker};
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (manager, old) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let wallet_id = old.wallet_id();
@@ -4768,7 +4463,7 @@ async fn should_not_let_a_public_request_outlive_its_wallet() {
         // runs without the lifecycle gate, a removal free to take it; then
         // the send takes the gate and waits under it, at its check that the
         // wallet is still live, for the wallet lock this test holds.
-        let view = old.identity().dashpay();
+        let view = old.test_dashpay();
         let mut send = Box::pin(view.send_contact_request_with_external_signer(
             &alice_id,
             &bob_id,
@@ -4809,14 +4504,8 @@ async fn should_not_let_a_public_request_outlive_its_wallet() {
 
     manager.remove_wallet(&wallet_id).await.unwrap();
     let replacement = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(ALICE_PHRASE),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+        .seeded_wallet(Network::Testnet, &seed(ALICE_PHRASE))
+        .await;
     assert_eq!(replacement.wallet_id(), wallet_id);
     {
         let iw = replacement.identity();
@@ -4828,8 +4517,7 @@ async fn should_not_let_a_public_request_outlive_its_wallet() {
             .unwrap();
     }
     let resumed = old
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_contact_request_with_external_signer(
             &alice.id(),
             &bob.id(),
@@ -4855,8 +4543,7 @@ async fn should_not_hold_a_removal_while_a_public_request_reads_the_private_stor
     use std::sync::Arc as StdArc;
     use tokio::sync::Notify;
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let (manager, old) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let wallet_id = old.wallet_id();
     let called = StdArc::new(Notify::new());
@@ -4876,8 +4563,7 @@ async fn should_not_hold_a_removal_while_a_public_request_reads_the_private_stor
         let (alice_id, bob_id) = (alice.id(), bob.id());
         tokio::spawn(async move {
             wallet
-                .identity()
-                .dashpay()
+                .test_dashpay()
                 .send_contact_request_with_external_signer(
                     &alice_id,
                     &bob_id,
@@ -4897,14 +4583,8 @@ async fn should_not_hold_a_removal_while_a_public_request_reads_the_private_stor
         .expect("a removal is not held behind the read")
         .unwrap();
     let replacement = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(ALICE_PHRASE),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+        .seeded_wallet(Network::Testnet, &seed(ALICE_PHRASE))
+        .await;
     {
         let iw = replacement.identity();
         let mut wm = iw.core.wallet_manager.write().await;
@@ -4960,8 +4640,7 @@ async fn should_not_hold_a_removal_while_a_public_request_is_signed() {
         }
     }
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let (manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let wallet_id = alice_wallet.wallet_id();
     let mut sdk = (*alice_wallet.identity().core.sdk).clone();
@@ -4983,10 +4662,9 @@ async fn should_not_hold_a_removal_while_a_public_request_is_signed() {
         };
         let (alice_id, bob_id) = (alice.id(), bob.id());
         tokio::spawn(async move {
-            let crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+            let crypto = crypto_for(ALICE_PHRASE);
             wallet
-                .identity()
-                .dashpay()
+                .test_dashpay()
                 .send_contact_request_with_external_signer(
                     &alice_id,
                     &bob_id,
@@ -5012,11 +4690,10 @@ async fn should_not_hold_a_removal_while_a_public_request_is_signed() {
 
 #[tokio::test]
 async fn should_release_the_reservation_of_a_send_dropped_before_it_pays() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let asked = Arc::new(AtomicBool::new(false));
     let stalled = StalledSigner {
         inner: signer(ALICE_PHRASE, &alice),
@@ -5039,7 +4716,7 @@ async fn should_release_the_reservation_of_a_send_dropped_before_it_pays() {
     .await;
     assert!(cancelled.is_err());
     assert!(asked.load(Ordering::SeqCst));
-    assert!(paid.lock().expect("paid").is_empty());
+    assert!(paid.lock().unwrap().is_empty());
     assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
 
     let kept = Arc::new(Mutex::new(Vec::new()));
@@ -5058,24 +4735,21 @@ async fn should_release_the_reservation_of_a_send_dropped_before_it_pays() {
         source_of(&next),
         Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
-    assert_eq!(kept.lock().expect("kept").len(), 1);
+    assert_eq!(kept.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
 async fn should_settle_a_pending_request_only_once_its_entry_is_recorded() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             keep_entry(&kept),
@@ -5119,19 +4793,16 @@ async fn should_settle_a_pending_request_only_once_its_entry_is_recorded() {
 
 #[tokio::test]
 async fn should_settle_a_pending_request_read_back_after_a_newer_one() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             keep_entry(&kept),
@@ -5169,20 +4840,16 @@ async fn should_settle_a_pending_request_read_back_after_a_newer_one() {
 
 #[tokio::test]
 async fn should_restore_a_pending_request_paid_for_before_a_restart() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     before
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             keep_entry(&kept),
@@ -5193,7 +4860,7 @@ async fn should_restore_a_pending_request_paid_for_before_a_restart() {
 
     let (_restarted_manager, restarted) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-    let view = restarted.identity().dashpay();
+    let view = restarted.test_dashpay();
     assert!(!pending_to(&restarted, ALICE, &bob).await);
     let restored = view
         .restore_pending_private_contact_requests(std::slice::from_ref(&entry), &alice_crypto)
@@ -5204,11 +4871,9 @@ async fn should_restore_a_pending_request_paid_for_before_a_restart() {
 
     let paid = Arc::new(Mutex::new(Vec::new()));
     let second = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             keep_entry(&paid),
@@ -5216,16 +4881,9 @@ async fn should_restore_a_pending_request_paid_for_before_a_restart() {
         .await;
     std::assert_matches!(second, Err(PlatformWalletError::PrivateContactRequestPending(recipient))
             if recipient == bob.id());
-    assert!(paid.lock().expect("paid").is_empty());
+    assert!(paid.lock().unwrap().is_empty());
     let public = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(public, Err(PlatformWalletError::PrivateContactRequestPending(recipient))
             if recipient == bob.id());
@@ -5242,23 +4900,21 @@ async fn should_restore_a_pending_request_paid_for_before_a_restart() {
     assert_eq!(
         view.restore_pending_private_contact_requests(&[entry], &alice_crypto)
             .await
-            .expect("restored"),
+            .unwrap(),
         vec![]
     );
 }
 
 #[tokio::test]
 async fn should_hold_a_send_for_a_request_paid_for_before_a_restart() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let (alice_id, bob_id) = (alice.id(), bob.id());
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     before
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_private_contact_request(
             &alice_id,
             &bob_id,
@@ -5270,12 +4926,12 @@ async fn should_hold_a_send_for_a_request_paid_for_before_a_restart() {
         )
         .await
         .unwrap_err();
-    let unconfirmed = vec![kept.lock().expect("kept").remove(0)];
+    let unconfirmed = vec![kept.lock().unwrap().remove(0)];
 
     // The host restores nothing at startup; the payment checks.
     let (_restarted_manager, restarted) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-    let view = restarted.identity().dashpay();
+    let view = restarted.test_dashpay();
     let paid = Arc::new(Mutex::new(Vec::new()));
     let held = view
         .send_private_contact_request(
@@ -5310,7 +4966,7 @@ async fn should_hold_a_send_for_a_request_paid_for_before_a_restart() {
         .await;
     std::assert_matches!(held, Err(PlatformWalletError::PrivateContactRequestPending(recipient))
             if recipient == bob_id);
-    assert!(paid.lock().expect("paid").is_empty());
+    assert!(paid.lock().unwrap().is_empty());
     assert!(pending_to(&restarted, ALICE, &bob).await);
 
     // The restored entry, not the unpaid one, settles it.
@@ -5323,16 +4979,14 @@ async fn should_hold_a_send_for_a_request_paid_for_before_a_restart() {
 
 #[tokio::test]
 async fn should_restore_a_rotation_paid_for_before_a_restart() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let (alice_id, bob_id) = (alice.id(), bob.id());
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let v0 = before
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_private_contact_request(
             &alice_id,
             &bob_id,
@@ -5360,8 +5014,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
         }
     };
     let rotation = before
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_private_contact_request(
             &alice_id,
             &bob_id,
@@ -5387,7 +5040,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
         vec![v0_entry.to_vec()],
     )
     .await;
-    let view = restarted.identity().dashpay();
+    let view = restarted.test_dashpay();
     view.sync_private_contact_requests(&alice_crypto, 4)
         .await
         .expect("the restarted wallet reads the store");
@@ -5401,7 +5054,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
             &alice_crypto
         )
         .await
-        .expect("restored"),
+        .unwrap(),
         vec![(alice_id, bob_id)]
     );
     let retried = view
@@ -5427,7 +5080,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
         vec![v0_entry.to_vec()],
     )
     .await;
-    let held_view = held_wallet.identity().dashpay();
+    let held_view = held_wallet.test_dashpay();
     let paid = Arc::new(Mutex::new(Vec::new()));
     let unconfirmed_entries = vec![v1_entry.clone()];
     let held = held_view
@@ -5463,15 +5116,14 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
         .await;
     std::assert_matches!(held, Err(PlatformWalletError::PrivateContactRequestPending(recipient))
             if recipient == bob_id);
-    assert!(paid.lock().expect("paid").is_empty());
+    assert!(paid.lock().unwrap().is_empty());
 
     // v1 lands and is read back, after v0 where each wallet's cursor is:
     // settled, and discharged.
     for wallet in [&restarted, &held_wallet] {
         publish(wallet, 1, vec![v1_entry.to_vec()]).await;
         wallet
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .sync_private_contact_requests(&alice_crypto, 4)
             .await
             .unwrap();
@@ -5485,7 +5137,7 @@ async fn should_restore_a_rotation_paid_for_before_a_restart() {
     assert_eq!(
         view.restore_pending_private_contact_requests(&[v1_entry, v0_entry], &alice_crypto)
             .await
-            .expect("restored"),
+            .unwrap(),
         vec![]
     );
 }
@@ -5536,11 +5188,10 @@ async fn tracked(
 
 #[tokio::test]
 async fn should_sync_a_store_of_many_pages_in_one_pass() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let carol = identity(CAROL_PHRASE, CAROL);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let everyone = [&alice, &bob, &carol];
@@ -5550,8 +5201,7 @@ async fn should_sync_a_store_of_many_pages_in_one_pass() {
     let kept = Arc::new(Mutex::new(Vec::new()));
     for (start, recipient) in [(0, bob.id()), (1, carol.id())] {
         alice_wallet
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .send_private_contact_request(
                 &alice.id(),
                 &recipient,
@@ -5567,13 +5217,10 @@ async fn should_sync_a_store_of_many_pages_in_one_pass() {
     let to_bob = kept.lock().unwrap()[0].to_vec();
     let (_bob_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &everyone, vec![to_bob]).await;
     bob_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &bob,
+            &alice,
             &bob_signer,
             &bob_crypto,
             append_entry(&bob_wallet, 1, vec![], &kept),
@@ -5592,10 +5239,9 @@ async fn should_sync_a_store_of_many_pages_in_one_pass() {
     // Restored from seed, once with the store in one page and once in
     // pages of one entry.
     let (_one_manager, one_page) = wallet(ALICE_PHRASE, &alice, &everyone, entries.clone()).await;
-    let one_page_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let one_page_crypto = crypto_for(ALICE_PHRASE);
     let one = one_page
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&one_page_crypto, 64)
         .await
         .unwrap();
@@ -5603,10 +5249,9 @@ async fn should_sync_a_store_of_many_pages_in_one_pass() {
 
     let (_many_manager, many_pages) = wallet(ALICE_PHRASE, &alice, &everyone, vec![]).await;
     publish_chunked(&many_pages, &entries, 1).await;
-    let many_pages_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let many_pages_crypto = crypto_for(ALICE_PHRASE);
     let many = many_pages
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&many_pages_crypto, 64)
         .await
         .unwrap();
@@ -5639,17 +5284,15 @@ async fn should_sync_a_store_of_many_pages_in_one_pass() {
 /// Alice's private request to Bob, carrying `shielded_address`, read back
 /// from the store: its entry and Bob's record of it.
 async fn alice_to_bob(shielded_address: [u8; 43]) -> (Vec<u8>, ContactRequest) {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let (_alice_manager, alice_wallet) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let given = give_every_contact(shielded_address);
     alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_private_contact_request(
             &alice.id(),
             &bob.id(),
@@ -5666,8 +5309,7 @@ async fn alice_to_bob(shielded_address: [u8; 43]) -> (Vec<u8>, ContactRequest) {
     let (_bob_manager, bob_wallet) =
         wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry.clone()]).await;
     bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -5730,7 +5372,7 @@ async fn alice_bound_at_her_slot() -> (
         Arc::clone(&alice_wallet.identity().core.sdk),
         Network::Testnet,
         db_path.clone(),
-        FileBackedShieldedStore::open_path(&db_path, 100).unwrap(),
+        fixtures::open_store(&db_path),
     ));
     alice_wallet
         .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
@@ -5767,9 +5409,7 @@ impl Signer<IdentityPublicKey> for RekeyingSigner {
     ) -> Result<BinaryData, ProtocolError> {
         if !self.rekeyed.swap(true, Ordering::SeqCst) {
             let account = shielded_identity_account_index(0).unwrap();
-            let other = OrchardKeySet::from_seed(&seed(BOB_PHRASE), Network::Testnet, account)
-                .unwrap()
-                .viewing_keys();
+            let other = fixtures::orchard_keys(&seed(BOB_PHRASE), account).viewing_keys();
             self.wallet
                 .shielded()
                 .keys
@@ -5815,7 +5455,7 @@ async fn should_refuse_a_public_request_whose_address_keys_were_replaced_while_s
         )
         .await
         .unwrap();
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let rekeying = RekeyingSigner {
         inner: signer(ALICE_PHRASE, &alice),
         wallet: Arc::clone(&alice_wallet),
@@ -5823,8 +5463,7 @@ async fn should_refuse_a_public_request_whose_address_keys_were_replaced_while_s
     };
 
     let sent = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_contact_request_with_external_signer(
             &alice.id(),
             &bob.id(),
@@ -5850,8 +5489,7 @@ async fn should_refuse_a_public_request_whose_address_keys_were_replaced_while_s
     .await;
 
     let again = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_contact_request_with_external_signer(
             &alice.id(),
             &bob.id(),
@@ -5870,13 +5508,13 @@ async fn should_refuse_a_public_request_whose_address_keys_were_replaced_while_s
 #[tokio::test]
 async fn should_refuse_a_private_request_whose_address_keys_were_replaced_before_paying() {
     let (_manager, alice_wallet, alice, bob, _dir, _coordinator) = alice_bound_at_her_slot().await;
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let rekeying = RekeyingSigner {
         inner: signer(ALICE_PHRASE, &alice),
         wallet: Arc::clone(&alice_wallet),
         rekeyed: AtomicBool::new(false),
     };
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
 
     let paid = Arc::new(Mutex::new(Vec::new()));
     let sent = view
@@ -5895,7 +5533,7 @@ async fn should_refuse_a_private_request_whose_address_keys_were_replaced_before
         sent.as_ref().is_err_and(refused_for_rekeyed_address),
         "{sent:?}"
     );
-    assert!(paid.lock().expect("paid").is_empty());
+    assert!(paid.lock().unwrap().is_empty());
     assert!(!pending_to(&alice_wallet, ALICE, &bob).await);
 
     let kept = Arc::new(Mutex::new(Vec::new()));
@@ -5915,7 +5553,7 @@ async fn should_refuse_a_private_request_whose_address_keys_were_replaced_before
         source_of(&next),
         Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
-    assert_eq!(kept.lock().expect("kept").len(), 1);
+    assert_eq!(kept.lock().unwrap().len(), 1);
 }
 
 #[cfg(feature = "shielded")]
@@ -5933,8 +5571,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
     /// How long a step gets to reach the point the test holds it at.
     const REACHED: Duration = Duration::from_secs(5);
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     // A backend that keeps the viewing key, so the wallet binds.
     let persistence = RecordingPersistence::attesting(
         PersistenceCapabilities::SHIELDED_FVK_RESTART
@@ -5955,7 +5592,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
         .await
         .unwrap();
     assert!(coordinator.registered_wallets().await.contains(&wallet_id));
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (alice_id, bob_id) = (alice.id(), bob.id());
 
@@ -6049,13 +5686,12 @@ async fn should_refuse_a_clear_while_a_private_contact_request_is_paid_for_from_
 async fn should_carry_the_derived_shielded_address_in_a_private_contact_request() {
     let (_alice_manager, alice_wallet, alice, bob, _dir, _coordinator) =
         alice_bound_at_her_slot().await;
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let bob_crypto = crypto_for(BOB_PHRASE);
 
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_private_contact_request(
             &alice.id(),
             &bob.id(),
@@ -6071,8 +5707,7 @@ async fn should_carry_the_derived_shielded_address_in_a_private_contact_request(
 
     let (_bob_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
     bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -6086,8 +5721,7 @@ async fn should_carry_the_derived_shielded_address_in_a_private_contact_request(
     .await;
 
     let account = shielded_identity_account_index(0).unwrap();
-    let derived = OrchardKeySet::from_seed(&seed(ALICE_PHRASE), Network::Testnet, account)
-        .unwrap()
+    let derived = fixtures::orchard_keys(&seed(ALICE_PHRASE), account)
         .viewing_keys()
         .contact_address(
             alice.id().as_bytes(),
@@ -6100,9 +5734,8 @@ async fn should_carry_the_derived_shielded_address_in_a_private_contact_request(
 
 #[tokio::test]
 async fn should_store_the_read_position_after_what_the_entries_held() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let address = [0x55; 43];
     let (entry, _) = alice_to_bob(address).await;
     let persistence = RecordingPersistence::attesting(
@@ -6117,8 +5750,7 @@ async fn should_store_the_read_position_after_what_the_entries_held() {
     )
     .await;
     bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -6148,9 +5780,8 @@ async fn should_store_the_read_position_after_what_the_entries_held() {
 
 #[tokio::test]
 async fn should_resume_a_private_sync_from_a_restored_position() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let address = [0x55; 43];
     let (entry, received) = alice_to_bob(address).await;
     let persistence = RecordingPersistence::attesting(
@@ -6192,8 +5823,7 @@ async fn should_resume_a_private_sync_from_a_restored_position() {
     publish(&restored, 1, vec![]).await;
 
     let report = restored
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .expect("the store reads on from position 1");
@@ -6205,7 +5835,7 @@ async fn should_resume_a_private_sync_from_a_restored_position() {
             managed
                 .dashpay()
                 .private_contact(&alice.id())
-                .expect("a private contact")
+                .unwrap()
                 .shielded_address,
             Some(address)
         );
@@ -6219,8 +5849,7 @@ async fn should_resume_a_private_sync_from_a_restored_position() {
 
 #[tokio::test]
 async fn should_store_a_rewound_position_when_a_sender_is_unignored() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let persistence = RecordingPersistence::attesting(
         PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART,
     );
@@ -6232,7 +5861,7 @@ async fn should_store_a_rewound_position_when_a_sender_is_unignored() {
         vec![],
     )
     .await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     {
         let iw = bob_wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
@@ -6270,9 +5899,8 @@ async fn should_store_a_rewound_position_when_a_sender_is_unignored() {
 
 #[tokio::test]
 async fn should_read_the_store_from_its_start_for_a_backend_without_the_capability() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let persistence = RecordingPersistence::attesting(PersistenceCapabilities::NONE);
     let (_manager, bob_wallet) = wallet_on(
@@ -6283,7 +5911,7 @@ async fn should_read_the_store_from_its_start_for_a_backend_without_the_capabili
         vec![entry],
     )
     .await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -6324,9 +5952,8 @@ async fn should_read_the_store_from_its_start_for_a_backend_without_the_capabili
 
 #[tokio::test]
 async fn should_keep_no_scan_state_for_a_backend_without_atomic_changesets() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let persistence = RecordingPersistence::attesting(
@@ -6340,7 +5967,7 @@ async fn should_keep_no_scan_state_for_a_backend_without_atomic_changesets() {
         vec![entry],
     )
     .await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -6355,15 +5982,7 @@ async fn should_keep_no_scan_state_for_a_backend_without_atomic_changesets() {
             && changeset.private_shielded_addresses.is_empty()
     }));
     let refused = view
-        .send_private_contact_request(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-            no_payment,
-        )
+        .send_private(&bob, &alice, &bob_signer, &bob_crypto, no_payment)
         .await;
     std::assert_matches!(
         refused,
@@ -6392,7 +6011,7 @@ async fn should_keep_no_scan_state_for_a_backend_without_atomic_changesets() {
         Arc::new(NoopEventHandler),
     );
     manager.load_from_persistor().await.unwrap();
-    let reloaded = manager.get_wallet(&bob_wallet.wallet_id()).await.unwrap();
+    let reloaded = manager.registered_wallet(&bob_wallet.wallet_id()).await;
     managed(&reloaded, BOB, |managed| {
         assert_eq!(managed.dashpay().private_contact_requests_position(), 0);
     })
@@ -6605,12 +6224,11 @@ fn pause_on_call(
 
 #[tokio::test]
 async fn should_let_only_one_channel_send_to_a_pair_at_a_time() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let reached = Arc::new(tokio::sync::Notify::new());
     let release = Arc::new(tokio::sync::Notify::new());
     // The second derivation: the first checks the provider's seed before
@@ -6636,11 +6254,9 @@ async fn should_let_only_one_channel_send_to_a_pair_at_a_time() {
         })
         .await;
         let sent = view
-            .send_private_contact_request(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
+            .send_private(
+                &alice,
+                &bob,
                 &alice_signer,
                 &alice_crypto,
                 keep_entry(&paid),
@@ -6653,7 +6269,7 @@ async fn should_let_only_one_channel_send_to_a_pair_at_a_time() {
     assert!(claimed);
     std::assert_matches!(&private, Err(PlatformWalletError::PrivateContactRequestPending(recipient))
             if *recipient == bob.id());
-    assert!(paid.lock().expect("paid").is_empty());
+    assert!(paid.lock().unwrap().is_empty());
     assert!(
         !matches!(
             &public,
@@ -6670,11 +6286,9 @@ async fn should_let_only_one_channel_send_to_a_pair_at_a_time() {
     .await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     let after = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             keep_entry(&kept),
@@ -6684,7 +6298,7 @@ async fn should_let_only_one_channel_send_to_a_pair_at_a_time() {
         source_of(&after),
         Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
-    assert_eq!(kept.lock().expect("kept").len(), 1);
+    assert_eq!(kept.lock().unwrap().len(), 1);
 }
 
 /// `identity` without its key `key_id`, as a device that has not yet
@@ -6705,13 +6319,12 @@ fn without_key(identity: &Identity, key_id: KeyID) -> Identity {
 
 #[tokio::test]
 async fn should_read_the_store_again_once_an_identity_gains_a_scanning_key() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![entry]).await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
 
     let report = view
         .sync_private_contact_requests(&bob_crypto, 4)
@@ -6749,14 +6362,13 @@ async fn should_read_the_store_again_once_an_identity_gains_a_scanning_key() {
 
 #[tokio::test]
 async fn should_read_the_store_with_a_key_another_device_added_before_a_public_request() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![entry]).await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     let report = view
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
@@ -6765,14 +6377,7 @@ async fn should_read_the_store_with_a_key_another_device_added_before_a_public_r
     assert!(store_read(&bob_wallet, BOB).await);
 
     let public = view
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -6791,9 +6396,8 @@ async fn should_read_the_store_with_a_key_another_device_added_before_a_public_r
 #[tokio::test]
 async fn should_decide_a_public_request_only_with_keys_proved_at_or_above_the_store_read() {
     const H: u64 = 20;
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
@@ -6802,7 +6406,7 @@ async fn should_decide_a_public_request_only_with_keys_proved_at_or_above_the_st
     sdk.mock()
         .set_response_height(H)
         .set_response_height_of::<Identity>(H - 1);
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     let (bob_id, alice_id) = (bob.id(), alice.id());
     let send = || {
         view.send_contact_request_with_external_signer(
@@ -6853,9 +6457,8 @@ async fn should_decide_a_public_request_only_with_keys_proved_at_or_above_the_st
 #[tokio::test]
 async fn should_cover_the_highest_read_of_a_completed_store_page_before_a_public_request() {
     const H: u64 = 20;
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
@@ -6894,7 +6497,7 @@ async fn should_cover_the_highest_read_of_a_completed_store_page_before_a_public
             .set_response_height_for::<PrivateDocumentEntries, _>(query(3), H)
             .set_response_height_for::<PrivateDocumentEntries, _>(query(4), H);
     }
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     let (bob_id, alice_id) = (bob.id(), alice.id());
     let send = || {
         view.send_contact_request_with_external_signer(
@@ -6941,9 +6544,8 @@ async fn should_cover_the_highest_read_of_a_completed_store_page_before_a_public
 #[tokio::test]
 async fn should_not_count_a_rewound_read_from_behind_the_store_already_seen() {
     const H: u64 = 20;
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
@@ -6981,7 +6583,7 @@ async fn should_not_count_a_rewound_read_from_behind_the_store_already_seen() {
         (2, page(2, vec![], 2), H),
     ])
     .await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
         .expect("Bob reads the store at H with his older keys");
@@ -7034,28 +6636,20 @@ async fn should_not_count_a_rewound_read_from_behind_the_store_already_seen() {
 
 #[tokio::test]
 async fn should_refuse_a_public_request_when_its_sender_identity_does_not_fetch() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![entry]).await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
         .expect("Bob reads the store with his older keys");
     set_identity_known(&bob_wallet, &bob, false).await;
 
     let public = view
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     // Refused by the identity fetch itself, not a step further on: the
     // mock names the request it has no answer for.
@@ -7083,13 +6677,12 @@ async fn should_refuse_a_public_request_when_its_sender_identity_does_not_fetch(
 
 #[tokio::test]
 async fn should_read_an_entry_landed_since_the_last_read_before_a_public_request() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -7097,14 +6690,7 @@ async fn should_read_an_entry_landed_since_the_last_read_before_a_public_request
 
     publish(&bob_wallet, 0, vec![entry]).await;
     let public = view
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -7143,9 +6729,8 @@ async fn serve_chunks(wallet: &PlatformWallet, total: u64, chunks: &[(u64, u64)]
 #[tokio::test]
 async fn should_count_a_rewound_read_by_the_height_of_the_page_reaching_the_end() {
     const H: u64 = 20;
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![]).await;
     (*bob_wallet.identity().core.sdk)
@@ -7153,7 +6738,7 @@ async fn should_count_a_rewound_read_by_the_height_of_the_page_reaching_the_end(
         .mock()
         .set_response_height(H);
     serve_chunks(&bob_wallet, 6, &[(0, H), (2, H), (4, H)]).await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 16)
         .await
         .expect("Bob reads the store at H with his older keys");
@@ -7184,15 +6769,13 @@ async fn should_count_a_rewound_read_by_the_height_of_the_page_reaching_the_end(
 
 #[tokio::test]
 async fn should_not_end_a_pass_at_a_later_page_from_a_node_behind() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
     serve_chunks(&bob_wallet, 6, &[(0, 0)]).await;
     serve_chunks(&bob_wallet, 4, &[(2, 0)]).await;
     let report = bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 2)
         .await
         .unwrap();
@@ -7203,9 +6786,8 @@ async fn should_not_end_a_pass_at_a_later_page_from_a_node_behind() {
 
 #[tokio::test]
 async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (request, received) = alice_to_bob([0x55; 43]).await;
 
@@ -7213,15 +6795,13 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
     let (_other_manager, other) =
         wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![request.clone()]).await;
     other
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .expect("the other device reads Alice's request");
     let reply = Arc::new(Mutex::new(Vec::new()));
     let replied = other
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_private_contact_request(&received, &bob_signer, &bob_crypto, keep_entry(&reply))
         .await;
     std::assert_matches!(
@@ -7235,7 +6815,7 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
     let stale = without_key(&bob, ENCRYPTION_KEY_ID);
     let (_manager, bob_wallet) =
         wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![request, reply]).await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
         .expect("this device reads the store with its older keys");
@@ -7262,13 +6842,12 @@ async fn should_adopt_a_reply_sealed_under_a_key_another_device_added() {
 
 #[tokio::test]
 async fn should_refuse_a_pass_with_another_seed_and_leave_its_position_unmoved() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
 
-    let another_seed = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let another_seed = crypto_for(ALICE_PHRASE);
     let refused = view.sync_private_contact_requests(&another_seed, 4).await;
     std::assert_matches!(refused, Err(PlatformWalletError::SeedMismatch { .. }));
     managed(&bob_wallet, BOB, |managed| {
@@ -7278,7 +6857,7 @@ async fn should_refuse_a_pass_with_another_seed_and_leave_its_position_unmoved()
     })
     .await;
 
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let bob_crypto = crypto_for(BOB_PHRASE);
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -7291,9 +6870,8 @@ async fn should_refuse_a_pass_with_another_seed_and_leave_its_position_unmoved()
 
 #[tokio::test]
 async fn should_not_advance_over_a_key_update_during_a_pass() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![entry]).await;
@@ -7320,8 +6898,7 @@ async fn should_not_advance_over_a_key_update_during_a_pass() {
         })
     });
     bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&updating, 4)
         .await
         .unwrap();
@@ -7333,8 +6910,7 @@ async fn should_not_advance_over_a_key_update_during_a_pass() {
     .await;
 
     bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -7348,9 +6924,8 @@ async fn should_not_advance_over_a_key_update_during_a_pass() {
 #[tokio::test]
 async fn should_not_let_a_pass_with_replaced_keys_raise_the_read_height() {
     const H: u64 = 20;
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let stale = without_key(&bob, DECRYPTION_KEY_ID);
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &stale, &[&alice, &bob], vec![]).await;
@@ -7387,7 +6962,7 @@ async fn should_not_let_a_pass_with_replaced_keys_raise_the_read_height() {
         (2, page(2, vec![], 2), H),
     ])
     .await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
         .expect("Bob reads the store at H with his older keys");
@@ -7452,15 +7027,13 @@ async fn should_release_a_reply_dropped_while_its_payment_is_resolved() {
         }
     }
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, received) = alice_to_bob([0x55; 43]).await;
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
     bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -7484,8 +7057,7 @@ async fn should_release_a_reply_dropped_while_its_payment_is_resolved() {
 
     let reply = Arc::new(Mutex::new(Vec::new()));
     let retried = bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_private_contact_request(&received, &bob_signer, &bob_crypto, keep_entry(&reply))
         .await;
     std::assert_matches!(
@@ -7493,15 +7065,14 @@ async fn should_release_a_reply_dropped_while_its_payment_is_resolved() {
         Err(PlatformWalletError::PrivateContactRequestPending(_)),
         "paid, not read back: {retried:?}"
     );
-    assert_eq!(reply.lock().expect("reply").len(), 1);
+    assert_eq!(reply.lock().unwrap().len(), 1);
 }
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let dir = tempfile::tempdir().unwrap();
@@ -7539,17 +7110,9 @@ async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
             })
         }
     };
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let sent = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            pay,
-        )
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, pay)
         .await;
     std::assert_matches!(
         sent,
@@ -7560,19 +7123,12 @@ async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
             .read()
             .await
             .private_payment_journal(alice_wallet.wallet_id())
-            .expect("the journal")
+            .unwrap()
             .len(),
         1
     );
     let public = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
         public,
@@ -7580,15 +7136,7 @@ async fn should_keep_a_pair_held_when_an_endpoint_refuses_its_payment() {
         "no disclosure: {public:?}"
     );
     let replacement = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            no_payment,
-        )
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, no_payment)
         .await;
     std::assert_matches!(
         replacement,
@@ -7603,9 +7151,8 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
     use std::future::Future;
     use std::task::{Context, Waker};
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let dir = tempfile::tempdir().unwrap();
@@ -7614,7 +7161,7 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
         Arc::new(dash_sdk::Sdk::new_mock()),
         Network::Testnet,
         db_path.clone(),
-        FileBackedShieldedStore::open_path(&db_path, 100).unwrap(),
+        fixtures::open_store(&db_path),
     ));
     let subwallet = SubwalletId::new(alice_wallet.wallet_id(), 0);
     let paid = Arc::new(Mutex::new(Vec::new()));
@@ -7648,17 +7195,9 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
             })
         }
     };
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let sent = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-            pay,
-        )
+        .send_private(&alice, &bob, &alice_signer, &alice_crypto, pay)
         .await;
     std::assert_matches!(
         sent,
@@ -7699,11 +7238,9 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
 
     let retry = Arc::new(Mutex::new(Vec::new()));
     let retried = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             keep_entry(&retry),
@@ -7714,7 +7251,7 @@ async fn should_not_restore_a_payment_discharged_while_the_restore_waited() {
         Err(PlatformWalletError::PrivateContactRequestPending(_)),
         "paid, not read back: {retried:?}"
     );
-    assert_eq!(retry.lock().expect("retry").len(), 1);
+    assert_eq!(retry.lock().unwrap().len(), 1);
 }
 
 #[cfg(feature = "shielded")]
@@ -7723,9 +7260,8 @@ async fn should_not_restore_from_a_redrive_a_payment_discharged_while_the_restor
     use std::future::Future;
     use std::task::{Context, Waker};
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let fixture = ExpiryFixture::new().await;
     let entry = fixture
         .pay_unconfirmed(ExpiryFixture::ANCHOR, ExpiryFixture::ANCHOR_SET_HEIGHT)
@@ -7781,14 +7317,13 @@ async fn should_not_restore_from_a_redrive_a_payment_discharged_while_the_restor
         Err(PlatformWalletError::PrivateContactRequestPending(_)),
         "paid, not read back: {retried:?}"
     );
-    assert_eq!(retry.lock().expect("retry").len(), 1);
+    assert_eq!(retry.lock().unwrap().len(), 1);
 }
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_not_hold_a_pair_for_a_journaled_payment_discharged_since_the_read() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     for discharged in [true, false] {
         let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         let commitment = [0x5D; 32];
@@ -7798,8 +7333,7 @@ async fn should_not_hold_a_pair_for_a_journaled_payment_discharged_since_the_rea
                 .note_discharged_private_entries([commitment]);
         }
         let held = alice_wallet
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .hold_for_journaled_private_payment(&alice.id(), &bob.id(), &[(0, commitment)])
             .await
             .unwrap();
@@ -7814,21 +7348,17 @@ async fn should_not_hold_a_pair_for_a_journaled_payment_discharged_since_the_rea
 
 #[tokio::test]
 async fn should_not_restore_through_a_handle_whose_wallet_was_replaced() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (manager, old) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let wallet_id = old.wallet_id();
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = old
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             keep_entry(&kept),
@@ -7843,14 +7373,8 @@ async fn should_not_restore_through_a_handle_whose_wallet_was_replaced() {
 
     manager.remove_wallet(&wallet_id).await.unwrap();
     let replacement = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(ALICE_PHRASE),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+        .seeded_wallet(Network::Testnet, &seed(ALICE_PHRASE))
+        .await;
     assert_eq!(replacement.wallet_id(), wallet_id);
     {
         let iw = replacement.identity();
@@ -7862,8 +7386,7 @@ async fn should_not_restore_through_a_handle_whose_wallet_was_replaced() {
             .unwrap();
     }
     let stale = old
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .restore_pending_private_contact_requests(std::slice::from_ref(&entry), &alice_crypto)
         .await;
     std::assert_matches!(stale, Err(PlatformWalletError::WalletNotFound(_)));
@@ -7872,8 +7395,7 @@ async fn should_not_restore_through_a_handle_whose_wallet_was_replaced() {
     })
     .await;
     let restored = replacement
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .restore_pending_private_contact_requests(&[entry], &alice_crypto)
         .await
         .unwrap();
@@ -7929,7 +7451,7 @@ impl ExpiryFixture {
             Arc::clone(&wallet.identity().core.sdk),
             Network::Testnet,
             db_path.clone(),
-            FileBackedShieldedStore::open_path(&db_path, 100).unwrap(),
+            fixtures::open_store(&db_path),
         ));
         // Bound, the coordinator holds the wallet's persister, on which it
         // notes the discharge.
@@ -7938,15 +7460,7 @@ impl ExpiryFixture {
             .await
             .unwrap();
         let subwallet = SubwalletId::new(wallet.wallet_id(), 0);
-        let input = ShieldedNote {
-            position: 0,
-            cmx: [0x11; 32],
-            nullifier: [0x12; 32],
-            block_height: 1,
-            is_spent: false,
-            value: 1_000_000_000_000,
-            note_data: vec![],
-        };
+        let input = fixtures::note([0x11; 32], [0x12; 32], 1_000_000_000_000, vec![]);
         coordinator
             .store()
             .write()
@@ -7978,7 +7492,7 @@ impl ExpiryFixture {
     async fn pay_unconfirmed(&self, anchor: [u8; 32], anchor_height: u64) -> BinaryData {
         let alice = identity(ALICE_PHRASE, ALICE);
         let bob = identity(BOB_PHRASE, BOB);
-        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_crypto = crypto_for(ALICE_PHRASE);
         let alice_signer = signer(ALICE_PHRASE, &alice);
         let paid = Arc::new(Mutex::new(Vec::new()));
         let pay = {
@@ -8015,17 +7529,8 @@ impl ExpiryFixture {
         };
         let sent = self
             .wallet
-            .identity()
-            .dashpay()
-            .send_private_contact_request(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-                pay,
-            )
+            .test_dashpay()
+            .send_private(&alice, &bob, &alice_signer, &alice_crypto, pay)
             .await;
         std::assert_matches!(
             sent,
@@ -8086,20 +7591,11 @@ impl ExpiryFixture {
     {
         let alice = identity(ALICE_PHRASE, ALICE);
         let bob = identity(BOB_PHRASE, BOB);
-        let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+        let alice_crypto = crypto_for(ALICE_PHRASE);
         let alice_signer = signer(ALICE_PHRASE, &alice);
         self.wallet
-            .identity()
-            .dashpay()
-            .send_private_contact_request(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-                pay,
-            )
+            .test_dashpay()
+            .send_private(&alice, &bob, &alice_signer, &alice_crypto, pay)
             .await
     }
 
@@ -8124,16 +7620,12 @@ impl ExpiryFixture {
             Err(PlatformWalletError::PrivateContactRequestPending(_)),
             "{case}: paid, not read back: {retried:?}"
         );
-        assert_eq!(
-            retry.lock().expect("retry").len(),
-            1,
-            "{case}: the retry pays"
-        );
+        assert_eq!(retry.lock().unwrap().len(), 1, "{case}: the retry pays");
         let reopened = FileBackedShieldedStore::open_file_view(&self.db_path, 100).unwrap();
         assert!(
             reopened
                 .private_payment_journal(self.wallet.wallet_id())
-                .expect("the journal")
+                .unwrap()
                 .is_empty(),
             "{case}: the reopened store keeps the discharge"
         );
@@ -8144,7 +7636,7 @@ impl ExpiryFixture {
 #[tokio::test]
 async fn should_free_a_pair_whose_undelivered_settlement_was_cancelled_after_retirement() {
     use crate::wallet::shielded::{
-        ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
+        ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus,
     };
     use std::future::Future;
     use std::task::{Context, Waker};
@@ -8167,19 +7659,8 @@ async fn should_free_a_pair_whose_undelivered_settlement_was_cancelled_after_ret
                 subwallet,
                 &[input],
                 ShieldedActivityEntry {
-                    id: [0x7D; 32],
-                    kind: ShieldedActivityKind::ShieldedSpend,
-                    direction: ShieldedDirection::Out,
-                    amount: 0,
                     fee: Some(0),
-                    counterparty: None,
-                    memo: None,
-                    block_height: None,
-                    status: ShieldedActivityStatus::Pending,
-                    created_at_ms: 1,
-                    min_note_position: None,
-                    note_cmxs: vec![],
-                    spent_nullifiers: vec![],
+                    ..fixtures::outgoing([0x7D; 32], ShieldedActivityKind::ShieldedSpend, 0)
                 },
                 private_contact_request_payment(entry),
                 PrivateContactPayment {
@@ -8225,7 +7706,7 @@ async fn should_free_a_pair_whose_undelivered_settlement_was_cancelled_after_ret
     assert!(retired);
     assert_eq!(
         held.get_activity_by_entry_id(fixture.subwallet, &[0x7D; 32])
-            .expect("activity")
+            .unwrap()
             .map(|entry| entry.status),
         Some(ShieldedActivityStatus::Pending)
     );
@@ -8240,21 +7721,18 @@ async fn should_free_a_pair_whose_undelivered_settlement_was_cancelled_after_ret
         Err(PlatformWalletError::PrivateContactRequestPending(_)),
         "paid, not read back: {retried:?}"
     );
-    assert_eq!(retry.lock().expect("retry").len(), 1);
+    assert_eq!(retry.lock().unwrap().len(), 1);
 }
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() {
     use crate::wallet::identity::network::master_key_lookup::test_support::expect_index_lookups;
-    use crate::wallet::shielded::{
-        ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
-    };
+    use crate::wallet::shielded::{ShieldedActivityEntry, ShieldedActivityKind};
     use dash_sdk::platform::identity_keys::{derive_identity_key, MASTER_KEY_ID};
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let fixture = ExpiryFixture::new().await;
     let wallet_id = fixture.wallet.wallet_id();
@@ -8276,19 +7754,8 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
                 subwallet,
                 &[input],
                 ShieldedActivityEntry {
-                    id: [0x7E; 32],
-                    kind: ShieldedActivityKind::ShieldedSpend,
-                    direction: ShieldedDirection::Out,
-                    amount: 0,
                     fee: Some(0),
-                    counterparty: None,
-                    memo: None,
-                    block_height: None,
-                    status: ShieldedActivityStatus::Pending,
-                    created_at_ms: 1,
-                    min_note_position: None,
-                    note_cmxs: vec![],
-                    spent_nullifiers: vec![],
+                    ..fixtures::outgoing([0x7E; 32], ShieldedActivityKind::ShieldedSpend, 0)
                 },
                 private_contact_request_payment(entry),
                 PrivateContactPayment {
@@ -8329,16 +7796,8 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
 
     let public = fixture
         .wallet
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .test_dashpay()
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
         public,
@@ -8352,15 +7811,14 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
         Err(PlatformWalletError::PrivateContactRequestPending(_)),
         "private: {private:?}"
     );
-    assert!(retry.lock().expect("retry").is_empty());
+    assert!(retry.lock().unwrap().is_empty());
 
     // Its entry lands and a private sync reads it back: the identity's
     // reservation settles, the journal record waits for its discharge.
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
     fixture
         .wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&alice_crypto, 4)
         .await
         .unwrap();
@@ -8372,10 +7830,7 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
     let persister = fixture.wallet.persister();
     assert!(persister.private_pair_journaled(&alice.id(), &bob.id()));
     assert_eq!(
-        last_marker(
-            &fixture.persistence.stored.lock().expect("stored"),
-            &alice.id()
-        ),
+        last_marker(&fixture.persistence.stored.lock().unwrap(), &alice.id()),
         Some(true)
     );
     let removed = remove().await;
@@ -8393,7 +7848,7 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
         .read()
         .await
         .private_payment_journal(wallet_id)
-        .expect("journal")
+        .unwrap()
         .iter()
         .all(|record| record.commitment != commitment));
     assert!(!persister.private_pair_journaled(&alice.id(), &bob.id()));
@@ -8443,7 +7898,7 @@ async fn should_hold_a_pair_and_its_sender_until_the_private_payment_resolves() 
         Err(PlatformWalletError::PrivateContactRequestPending(_)),
         "paid, not read back: {private:?}"
     );
-    assert_eq!(retry.lock().expect("retry").len(), 1);
+    assert_eq!(retry.lock().unwrap().len(), 1);
 }
 
 #[tokio::test]
@@ -8481,8 +7936,7 @@ async fn should_refuse_removing_a_sender_while_a_contact_request_is_in_flight() 
         }
     }
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     for public in [true, false] {
         let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
         let wallet_id = alice_wallet.wallet_id();
@@ -8507,11 +7961,10 @@ async fn should_refuse_removing_a_sender_while_a_contact_request_is_in_flight() 
                     called,
                     release,
                 };
-                let crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+                let crypto = crypto_for(ALICE_PHRASE);
                 if public {
                     wallet
-                        .identity()
-                        .dashpay()
+                        .test_dashpay()
                         .send_contact_request_with_external_signer(
                             &alice_id,
                             &bob_id,
@@ -8524,8 +7977,7 @@ async fn should_refuse_removing_a_sender_while_a_contact_request_is_in_flight() 
                         .map(|_| ())
                 } else {
                     wallet
-                        .identity()
-                        .dashpay()
+                        .test_dashpay()
                         .send_private_contact_request(
                             &alice_id,
                             &bob_id,
@@ -8570,12 +8022,9 @@ async fn should_refuse_removing_a_sender_while_a_contact_request_is_in_flight() 
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_not_hold_a_pair_for_a_payment_whose_journal_records_were_not_saved() {
-    use crate::wallet::shielded::{
-        ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
-    };
+    use crate::wallet::shielded::{ShieldedActivityEntry, ShieldedActivityKind};
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let fixture = ExpiryFixture::new().await;
     let persister = fixture.wallet.persister().clone();
     let paid = pay_private_document_with_outcome(
@@ -8585,19 +8034,8 @@ async fn should_not_hold_a_pair_for_a_payment_whose_journal_records_were_not_sav
         fixture.subwallet,
         &[],
         ShieldedActivityEntry {
-            id: [0x7F; 32],
-            kind: ShieldedActivityKind::ShieldedSpend,
-            direction: ShieldedDirection::Out,
-            amount: 0,
             fee: Some(0),
-            counterparty: None,
-            memo: None,
-            block_height: None,
-            status: ShieldedActivityStatus::Pending,
-            created_at_ms: 1,
-            min_note_position: None,
-            note_cmxs: vec![],
-            spent_nullifiers: vec![],
+            ..fixtures::outgoing([0x7F; 32], ShieldedActivityKind::ShieldedSpend, 0)
         },
         private_contact_request_payment(BinaryData::new(vec![0x5F; 589])),
         PrivateContactPayment {
@@ -8616,7 +8054,7 @@ async fn should_not_hold_a_pair_for_a_payment_whose_journal_records_were_not_sav
         .read()
         .await
         .private_payment_journal(fixture.wallet.wallet_id())
-        .expect("journal")
+        .unwrap()
         .is_empty());
     assert!(!persister.private_pair_journaled(&alice.id(), &bob.id()));
 }
@@ -8624,9 +8062,8 @@ async fn should_not_hold_a_pair_for_a_payment_whose_journal_records_were_not_sav
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_release_an_absent_sender_s_pair_once_its_payment_is_discharged() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let wallet_id = alice_wallet.wallet_id();
@@ -8640,7 +8077,7 @@ async fn should_release_an_absent_sender_s_pair_once_its_payment_is_discharged()
             .remove_identity(&alice.id(), &iw.persister)
             .unwrap();
     }
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let restored = view
         .restore_private_payments(&[(alice.id(), bob.id(), 1, commitment, None)], true)
         .await
@@ -8656,7 +8093,7 @@ async fn should_release_an_absent_sender_s_pair_once_its_payment_is_discharged()
             .unwrap();
     }
     let send = |kept: Arc<Mutex<Vec<BinaryData>>>| {
-        let view = alice_wallet.identity().dashpay();
+        let view = alice_wallet.test_dashpay();
         let (alice_id, bob_id) = (alice.id(), bob.id());
         let (signer, crypto) = (&alice_signer, &alice_crypto);
         async move {
@@ -8678,7 +8115,7 @@ async fn should_release_an_absent_sender_s_pair_once_its_payment_is_discharged()
         held,
         Err(PlatformWalletError::PrivateContactRequestPending(_))
     );
-    assert!(kept.lock().expect("kept").is_empty());
+    assert!(kept.lock().unwrap().is_empty());
 
     alice_wallet
         .persister()
@@ -8689,18 +8126,17 @@ async fn should_release_an_absent_sender_s_pair_once_its_payment_is_discharged()
         Err(PlatformWalletError::PrivateContactRequestPending(_)),
         "paid, not read back: {retried:?}"
     );
-    assert_eq!(kept.lock().expect("kept").len(), 1);
+    assert_eq!(kept.lock().unwrap().len(), 1);
 }
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_refuse_removing_a_sender_holding_a_restored_payment() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let restored = view
         .restore_private_payments(&[(alice.id(), bob.id(), 1, [0x5E; 32], None)], true)
         .await
@@ -8718,14 +8154,7 @@ async fn should_refuse_removing_a_sender_holding_a_restored_payment() {
                 if *recipient == bob.id());
     }
     let public = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
         public,
@@ -8739,8 +8168,7 @@ async fn should_discharge_a_reopened_heightless_journal_record_only_once_the_poo
 {
     const TREE: u64 = 4;
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let fixture = ExpiryFixture::new().await;
     let height = ExpiryFixture::ANCHOR_SET_HEIGHT;
     fixture.prove_at(height);
@@ -8861,9 +8289,9 @@ async fn should_discharge_a_reopened_heightless_journal_record_only_once_the_poo
     }
     assert!(
         FileBackedShieldedStore::open_file_view(&fixture.db_path, 100)
-            .expect("reopened again")
+            .unwrap()
             .private_payment_journal(wallet_id)
-            .expect("journal")
+            .unwrap()
             .is_empty()
     );
 }
@@ -8904,9 +8332,8 @@ async fn should_not_read_the_store_again_for_an_entry_an_expiry_read_found() {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_store_the_marker_cleared_once_a_read_back_payment_is_discharged() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let fixture = ExpiryFixture::new().await;
     let marker = || last_marker(&fixture.persistence.stored.lock().unwrap(), &alice.id());
@@ -8927,7 +8354,7 @@ async fn should_store_the_marker_cleared_once_a_read_back_payment_is_discharged(
     // Read back: the identity's own reservation settles, and the journal
     // still keeps the payment, so the marker stays set.
     publish(&fixture.wallet, 0, vec![entry.to_vec()]).await;
-    let view = fixture.wallet.identity().dashpay();
+    let view = fixture.wallet.test_dashpay();
     view.sync_private_contact_requests(&alice_crypto, 4)
         .await
         .unwrap();
@@ -8946,14 +8373,7 @@ async fn should_store_the_marker_cleared_once_a_read_back_payment_is_discharged(
     // The next public request releases what the discharge freed and
     // stores the marker cleared, before it is decided on the pair.
     let public = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
         public,
@@ -8998,26 +8418,17 @@ async fn should_store_the_marker_cleared_once_a_read_back_payment_is_discharged(
     assert!(!restarted.private_payments_held().await);
     assert!(
         restarted
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .private_contact_readiness(&alice.id())
             .await
-            .expect("the readiness")
+            .unwrap()
             .private_payments_restored
     );
     // Past the hold, the send is decided on the pair itself: its channel
     // is private, as the request read back shows.
     let public = restarted
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .test_dashpay()
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -9094,9 +8505,8 @@ async fn should_not_take_a_store_page_completed_from_below_the_floor_as_absence(
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_hold_the_journaled_pairs_of_a_wallet_re_created_under_its_id() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let alice_seed = seed(ALICE_PHRASE);
     let (alice_id, bob_id) = (alice.id(), bob.id());
@@ -9119,8 +8529,7 @@ async fn should_hold_the_journaled_pairs_of_a_wallet_re_created_under_its_id() {
         let first = create().await.unwrap();
         let wallet_id = first.wallet_id();
         // A private payment from Alice to Bob that may still execute.
-        FileBackedShieldedStore::open_path(&path, 100)
-            .unwrap()
+        fixtures::open_store(&path)
             .journal_private_payments(
                 wallet_id,
                 &[PrivatePaymentRecord {
@@ -9162,7 +8571,7 @@ async fn should_hold_the_journaled_pairs_of_a_wallet_re_created_under_its_id() {
                 .add_identity(alice.clone(), 0, wallet_id, &iw.persister)
                 .unwrap();
         }
-        let view = recreated.identity().dashpay();
+        let view = recreated.test_dashpay();
         let public = || {
             view.send_contact_request_with_external_signer(
                 &alice_id,
@@ -9204,8 +8613,7 @@ async fn should_hold_the_journaled_pairs_of_a_wallet_re_created_under_its_id() {
 #[cfg(feature = "shielded")]
 fn journal_alice_to_bob(path: &std::path::Path, wallet_id: WalletId) {
     let (alice, bob) = (identity(ALICE_PHRASE, ALICE), identity(BOB_PHRASE, BOB));
-    FileBackedShieldedStore::open_path(path, 100)
-        .unwrap()
+    fixtures::open_store(path)
         .journal_private_payments(
             wallet_id,
             &[PrivatePaymentRecord {
@@ -9246,15 +8654,7 @@ async fn create_holding<P: PlatformWalletPersistence + 'static>(
     phrase: &str,
     own: &Identity,
 ) -> Arc<PlatformWallet> {
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(phrase),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed(phrase)).await;
     let iw = wallet.identity();
     let mut wm = iw.core.wallet_manager.write().await;
     wm.get_wallet_info_mut(&wallet.wallet_id())
@@ -9301,9 +8701,8 @@ impl PlatformWalletPersistence for RetainingPersistence {
 
 #[tokio::test]
 async fn should_hold_an_identity_whose_marked_record_outlived_its_wallet() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let wallet_id = {
         let manager = manager_on(RecordingPersistence::attesting(
@@ -9333,16 +8732,8 @@ async fn should_hold_an_identity_whose_marked_record_outlived_its_wallet() {
         })
         .await;
         let public = again
-            .identity()
-            .dashpay()
-            .send_contact_request_with_external_signer(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-            )
+            .test_dashpay()
+            .send_public(&alice, &bob, &alice_signer, &alice_crypto)
             .await;
         std::assert_matches!(
             public,
@@ -9354,8 +8745,7 @@ async fn should_hold_an_identity_whose_marked_record_outlived_its_wallet() {
 
 #[tokio::test]
 async fn should_hold_a_loaded_identity_whose_record_a_persister_kept_marked() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let (_before_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let mut kept = scan_state_snapshot(&before, &alice.id(), false).await;
     kept.retained = BTreeMap::from([(
@@ -9375,7 +8765,7 @@ async fn should_hold_a_loaded_identity_whose_record_a_persister_kept_marked() {
         Arc::new(NoopEventHandler),
     );
     manager.load_from_persistor().await.unwrap();
-    let restarted = manager.get_wallet(&before.wallet_id()).await.unwrap();
+    let restarted = manager.registered_wallet(&before.wallet_id()).await;
     managed(&restarted, ALICE, |managed| {
         assert!(managed.dashpay().private_payments_unrestored());
     })
@@ -9385,9 +8775,8 @@ async fn should_hold_a_loaded_identity_whose_record_a_persister_kept_marked() {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_hold_a_wallet_published_with_no_shielded_store_until_its_journal_is_read() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let attesting = || {
         RecordingPersistence::attesting(PersistenceCapabilities::PRIVATE_CONTACT_SCAN_STATE_RESTART)
@@ -9396,8 +8785,7 @@ async fn should_hold_a_wallet_published_with_no_shielded_store_until_its_journal
     let (alice_crypto, alice_signer) = (&alice_crypto, &alice_signer);
     let public = |wallet: Arc<PlatformWallet>| async move {
         wallet
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .send_contact_request_with_external_signer(
                 &alice_id,
                 &bob_id,
@@ -9549,8 +8937,7 @@ async fn should_restore_a_wallet_still_held_once_published_under_a_store_configu
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_read_the_journal_of_a_wallet_not_held_at_the_first_configure() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tree.sqlite");
     let manager = manager_on(RecordingPersistence::attesting(
@@ -9572,8 +8959,7 @@ async fn should_read_the_journal_of_a_wallet_not_held_at_the_first_configure() {
 #[cfg(feature = "shielded")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_configure_again_without_waiting_on_a_busy_store() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tree.sqlite");
     let manager = manager_on(RecordingPersistence::attesting(
@@ -9607,9 +8993,8 @@ async fn should_configure_again_without_waiting_on_a_busy_store() {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_retry_an_unfinished_restoration_before_a_contact_request() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, wallet) = wallet_on(
         RecordingPersistence::attesting(
@@ -9628,7 +9013,7 @@ async fn should_retry_an_unfinished_restoration_before_a_contact_request() {
         Arc::clone(&wallet.identity().core.sdk),
         Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+        fixtures::open_store(&path),
     ));
     let scan = coordinator.store().write().await;
     let deferred = wallet
@@ -9639,19 +9024,12 @@ async fn should_retry_an_unfinished_restoration_before_a_contact_request() {
     let _ = deferred.await;
     drop(scan);
     assert!(wallet.private_payments_held().await);
-    let view = wallet.identity().dashpay();
+    let view = wallet.test_dashpay();
     let readiness = view.private_contact_readiness(&alice.id()).await.unwrap();
     assert!(!readiness.private_payments_restored);
     assert_eq!(readiness.private_payments_restore_failure, None);
     let public = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -9663,9 +9041,8 @@ async fn should_retry_an_unfinished_restoration_before_a_contact_request() {
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_report_why_a_restoration_failed_while_the_wallet_is_held() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, wallet) = wallet_on(
         RecordingPersistence::attesting(
@@ -9691,11 +9068,11 @@ async fn should_report_why_a_restoration_failed_while_the_wallet_is_held() {
         Arc::clone(&wallet.identity().core.sdk),
         Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+        fixtures::open_store(&path),
     ));
     let failed = wallet.restore_private_contact_payments(&coordinator).await;
     assert!(failed.is_err(), "{failed:?}");
-    let view = wallet.identity().dashpay();
+    let view = wallet.test_dashpay();
     let readiness = view.private_contact_readiness(&alice.id()).await.unwrap();
     assert!(!readiness.private_payments_restored);
     assert!(
@@ -9706,14 +9083,7 @@ async fn should_report_why_a_restoration_failed_while_the_wallet_is_held() {
         "{readiness:?}"
     );
     let public = view
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
         public,
@@ -9774,7 +9144,7 @@ async fn should_free_a_pair_once_its_private_payment_provably_expired() {
                     Err(PlatformWalletError::PrivateContactRequestPending(_)),
                     "read back, then rotated: {rotated:?}"
                 );
-                assert_eq!(rotation.lock().expect("rotation").len(), 1);
+                assert_eq!(rotation.lock().unwrap().len(), 1);
                 assert!(fixture.wallet.persister().has_read_back_private_entries());
             }
         }
@@ -9897,9 +9267,8 @@ async fn should_keep_only_candidate_commitments_from_the_store_read_for_expiry()
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_keep_a_pair_pending_once_its_payment_may_have_reached_the_network() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     for never_left in [false, true] {
         let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
@@ -9913,17 +9282,8 @@ async fn should_keep_a_pair_pending_once_its_payment_may_have_reached_the_networ
             ))
         };
         let sent = alice_wallet
-            .identity()
-            .dashpay()
-            .send_private_contact_request(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-                failing,
-            )
+            .test_dashpay()
+            .send_private(&alice, &bob, &alice_signer, &alice_crypto, failing)
             .await;
         std::assert_matches!(sent, Err(PlatformWalletError::ShieldedBroadcastFailed(_)));
         assert_eq!(
@@ -9967,14 +9327,13 @@ fn private_contact_request_payment(entry: BinaryData) -> dpp::state_transition::
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_restore_a_request_whose_process_exited_during_its_result_wait() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("tree.sqlite");
     let coordinator_at = |db_path: std::path::PathBuf| {
-        let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
+        let store = fixtures::open_store(&db_path);
         Arc::new(NetworkShieldedCoordinator::new(
             Arc::new(dash_sdk::Sdk::new_mock()),
             Network::Testnet,
@@ -10012,17 +9371,8 @@ async fn should_restore_a_request_whose_process_exited_during_its_result_wait() 
     let exited = tokio::time::timeout(
         Duration::from_millis(200),
         alice_wallet
-            .identity()
-            .dashpay()
-            .send_private_contact_request(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-                pay,
-            ),
+            .test_dashpay()
+            .send_private(&alice, &bob, &alice_signer, &alice_crypto, pay),
     )
     .await;
     assert!(exited.is_err());
@@ -10040,16 +9390,8 @@ async fn should_restore_a_request_whose_process_exited_during_its_result_wait() 
     assert_eq!(restored, vec![(alice.id(), bob.id())]);
     assert!(pending_to(&restarted, ALICE, &bob).await);
     let public = restarted
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .test_dashpay()
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
     std::assert_matches!(
         public,
@@ -10059,13 +9401,12 @@ async fn should_restore_a_request_whose_process_exited_during_its_result_wait() 
 
 #[tokio::test]
 async fn should_adopt_a_reply_another_accept_recorded_in_between() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, received) = alice_to_bob([0x55; 43]).await;
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -10097,7 +9438,7 @@ async fn should_adopt_a_reply_another_accept_recorded_in_between() {
     let first = first.expect("the first reply is paid and recorded");
     let second = second.unwrap();
     assert_eq!(second.outgoing_request, first.outgoing_request);
-    assert_eq!(reply.lock().expect("reply").len(), 1);
+    assert_eq!(reply.lock().unwrap().len(), 1);
     assert!(!pending_to(&bob_wallet, BOB, &alice).await);
 }
 
@@ -10120,23 +9461,19 @@ async fn store_read(wallet: &PlatformWallet, identity_id: [u8; 32]) -> bool {
 
 #[tokio::test]
 async fn should_adopt_a_private_reply_paid_for_before_a_restart() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (_alice_manager, alice_wallet) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             append_entry(&alice_wallet, 0, vec![], &kept),
@@ -10153,8 +9490,7 @@ async fn should_adopt_a_private_reply_paid_for_before_a_restart() {
     )
     .await;
     before
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -10165,8 +9501,7 @@ async fn should_adopt_a_private_reply_paid_for_before_a_restart() {
     .unwrap();
     let reply = Arc::new(Mutex::new(Vec::new()));
     let paid = before
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_contact_request_replying_in_kind(
             &received,
             &bob_signer,
@@ -10202,8 +9537,7 @@ async fn should_adopt_a_private_reply_paid_for_before_a_restart() {
     }
     assert!(!store_read(&restarted, BOB).await);
     let established = restarted
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_contact_request_replying_in_kind(&received, &bob_signer, &bob_crypto, no_payment)
         .await
         .unwrap();
@@ -10230,17 +9564,15 @@ async fn add_incoming(wallet: &PlatformWallet, identity_id: [u8; 32], request: &
 
 #[tokio::test]
 async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unread() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let incoming = public_request(&alice, &bob, 3);
     let (_before_manager, before) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
     add_incoming(&before, BOB, &incoming).await;
     let reply = Arc::new(Mutex::new(Vec::new()));
     let paid = before
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_private_contact_request(&incoming, &bob_signer, &bob_crypto, keep_entry(&reply))
         .await;
     std::assert_matches!(
@@ -10255,16 +9587,8 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unread()
         wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![reply_entry.clone()]).await;
     add_incoming(&sending, BOB, &incoming).await;
     let public = sending
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .test_dashpay()
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -10276,8 +9600,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unread()
         wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![reply_entry]).await;
     add_incoming(&accepting, BOB, &incoming).await;
     let established = accepting
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_contact_request_replying_in_kind(&incoming, &bob_signer, &bob_crypto, no_payment)
         .await
         .expect("the private reply read back is adopted");
@@ -10288,10 +9611,9 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unread()
 
 #[tokio::test]
 async fn should_reply_privately_in_kind_once_a_restart_reads_a_private_request() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let public = public_request(&alice, &bob, 3);
@@ -10312,13 +9634,10 @@ async fn should_reply_privately_in_kind_once_a_restart_reads_a_private_request()
     }
     let kept = Arc::new(Mutex::new(Vec::new()));
     alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             append_entry(&alice_wallet, 0, vec![], &kept),
@@ -10334,8 +9653,7 @@ async fn should_reply_privately_in_kind_once_a_restart_reads_a_private_request()
     add_incoming(&bob_wallet, BOB, &public).await;
     let reply = Arc::new(Mutex::new(Vec::new()));
     let accepted = bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_contact_request_replying_in_kind(
             &public,
             &bob_signer,
@@ -10348,25 +9666,21 @@ async fn should_reply_privately_in_kind_once_a_restart_reads_a_private_request()
         Err(PlatformWalletError::PrivateContactRequestPending(_)),
         "a private reply, paid and not read back: {accepted:?}"
     );
-    assert_eq!(reply.lock().expect("reply").len(), 1);
+    assert_eq!(reply.lock().unwrap().len(), 1);
 }
 
 #[cfg(feature = "shielded")]
 #[tokio::test]
 async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfirmed() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let incoming = public_request(&alice, &bob, 3);
     let dir = tempfile::tempdir().unwrap();
     let db_path = dir.path().join("tree.sqlite");
     let coordinator_at = |db_path: std::path::PathBuf| {
-        let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
-        let sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap();
+        let store = fixtures::open_store(&db_path);
+        let sdk = mock_testnet();
         Arc::new(NetworkShieldedCoordinator::new(
             Arc::new(sdk),
             Network::Testnet,
@@ -10416,8 +9730,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
         }
     };
     let paid = before
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_private_contact_request(&incoming, &bob_signer, &bob_crypto, pay)
         .await;
     std::assert_matches!(
@@ -10436,15 +9749,13 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
     );
     restarted_manager.load_from_persistor().await.unwrap();
     let restarted = restarted_manager
-        .get_wallet(&before.wallet_id())
-        .await
-        .unwrap();
+        .registered_wallet(&before.wallet_id())
+        .await;
     assert!(!pending_to(&restarted, BOB, &alice).await);
 
     // Before the bind: refused, with nothing read or sent.
     let accepted = restarted
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_contact_request_replying_in_kind(&incoming, &bob_signer, &bob_crypto, no_payment)
         .await;
     std::assert_matches!(
@@ -10452,16 +9763,8 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
         Err(PlatformWalletError::PrivateContactPaymentsNotRestored)
     );
     let public = restarted
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .test_dashpay()
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     std::assert_matches!(
         public,
@@ -10494,8 +9797,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
     assert!(pending_to(&restarted, BOB, &alice).await);
 
     let accepted = restarted
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .accept_contact_request_replying_in_kind(&incoming, &bob_signer, &bob_crypto, no_payment)
         .await;
     std::assert_matches!(
@@ -10503,16 +9805,8 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
             Err(PlatformWalletError::PrivateContactRequestPending(contact))
                 if contact == alice.id());
     let public = restarted
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .test_dashpay()
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -10524,8 +9818,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
     let entry = paid_entries.lock().unwrap().remove(0);
     publish(&restarted, 0, vec![entry.to_vec()]).await;
     restarted
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -10541,7 +9834,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
         .read()
         .await
         .private_payment_journal(restarted.wallet_id())
-        .expect("the journal")
+        .unwrap()
         .is_empty());
     assert!(!pending_to(&restarted, BOB, &alice).await);
 }
@@ -10551,8 +9844,7 @@ async fn should_not_reply_publicly_after_a_restart_with_a_private_reply_unconfir
 async fn should_restore_a_saved_payment_only_while_its_request_is_unrecorded() {
     use platform_encryption::ACCOUNT_REFERENCE_VERSION_SHIFT;
 
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
     let reference = 5;
     let rotated = reference | (1 << ACCOUNT_REFERENCE_VERSION_SHIFT);
@@ -10567,7 +9859,7 @@ async fn should_restore_a_saved_payment_only_while_its_request_is_unrecorded() {
             .add_sent_contact_request(public_request(&bob, &alice, reference), &iw.persister)
             .unwrap();
     }
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
 
     let recorded = view
         .restore_private_payments(
@@ -10592,9 +9884,8 @@ async fn should_restore_a_saved_payment_only_while_its_request_is_unrecorded() {
 
 #[tokio::test]
 async fn should_send_publicly_on_a_network_below_protocol_version_15() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (_manager, bob_wallet) = wallet_at(
         Arc::new(NoPersistence),
@@ -10607,16 +9898,8 @@ async fn should_send_publicly_on_a_network_below_protocol_version_15() {
     )
     .await;
     let sent = bob_wallet
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .test_dashpay()
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     // Past the read and the claim: the transition is being built, and
     // this mock does not answer its nonce fetch.
@@ -10628,9 +9911,8 @@ async fn should_send_publicly_on_a_network_below_protocol_version_15() {
 
 #[tokio::test]
 async fn should_refuse_a_public_send_from_an_sdk_pinned_below_a_network_at_15() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     for verified_network in [Some(15), None] {
         let (_manager, bob_wallet) = wallet_at(
@@ -10644,16 +9926,8 @@ async fn should_refuse_a_public_send_from_an_sdk_pinned_below_a_network_at_15() 
         )
         .await;
         let sent = bob_wallet
-            .identity()
-            .dashpay()
-            .send_contact_request_with_external_signer(
-                &bob.id(),
-                &alice.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &bob_signer,
-                &bob_crypto,
-            )
+            .test_dashpay()
+            .send_public(&bob, &alice, &bob_signer, &bob_crypto)
             .await;
         std::assert_matches!(
             &sent,
@@ -10667,12 +9941,10 @@ async fn should_refuse_a_public_send_from_an_sdk_pinned_below_a_network_at_15() 
 
 #[tokio::test]
 async fn should_release_only_its_own_claim_across_a_wallet_re_creation() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let (manager, old_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let old_claim = old_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .claim_public_pair(&alice.id(), &bob.id(), false, false)
         .await
         .unwrap()
@@ -10683,14 +9955,8 @@ async fn should_release_only_its_own_claim_across_a_wallet_re_creation() {
         .await
         .unwrap();
     let new_wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(ALICE_PHRASE),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+        .seeded_wallet(Network::Testnet, &seed(ALICE_PHRASE))
+        .await;
     assert_eq!(new_wallet.wallet_id(), old_wallet.wallet_id());
     {
         let iw = new_wallet.identity();
@@ -10702,8 +9968,7 @@ async fn should_release_only_its_own_claim_across_a_wallet_re_creation() {
             .unwrap();
     }
     let new_claim = new_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .claim_public_pair(&alice.id(), &bob.id(), false, false)
         .await
         .unwrap()
@@ -10723,13 +9988,12 @@ async fn should_release_only_its_own_claim_across_a_wallet_re_creation() {
 
 #[tokio::test]
 async fn should_read_the_store_again_before_a_public_send_once_a_sender_is_unignored() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entry]).await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.ignore_contact_sender(&bob.id(), &alice.id())
         .await
         .unwrap();
@@ -10749,14 +10013,7 @@ async fn should_read_the_store_again_before_a_public_send_once_a_sender_is_unign
         .unwrap();
     assert!(!store_read(&bob_wallet, BOB).await);
     let public = view
-        .send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        )
+        .send_public(&bob, &alice, &bob_signer, &bob_crypto)
         .await;
     std::assert_matches!(
             public,
@@ -10766,9 +10023,8 @@ async fn should_read_the_store_again_before_a_public_send_once_a_sender_is_unign
 
 #[tokio::test]
 async fn should_not_take_the_store_as_read_by_a_pass_a_sender_was_unignored_under() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let bob_signer = signer(BOB_PHRASE, &bob);
     let (entry, _) = alice_to_bob([0x55; 43]).await;
     // Alice's request first, then pages enough for a second scan batch.
@@ -10776,7 +10032,7 @@ async fn should_not_take_the_store_as_read_by_a_pass_a_sender_was_unignored_unde
     entries.extend((1..=PRIVATE_SCAN_BATCH_PAGES as u8).map(|byte| vec![byte; 589]));
     let (_manager, bob_wallet) = wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![]).await;
     publish_chunked(&bob_wallet, &entries, 1).await;
-    let view = bob_wallet.identity().dashpay();
+    let view = bob_wallet.test_dashpay();
     view.ignore_contact_sender(&bob.id(), &alice.id())
         .await
         .unwrap();
@@ -10793,8 +10049,7 @@ async fn should_not_take_the_store_as_read_by_a_pass_a_sender_was_unignored_unde
             Box::pin(async move {
                 if scans.fetch_add(1, Ordering::SeqCst) == 1 {
                     bob_wallet
-                        .identity()
-                        .dashpay()
+                        .test_dashpay()
                         .unignore_contact_sender(&bob_id, &alice_id)
                         .await
                         .unwrap();
@@ -10813,14 +10068,7 @@ async fn should_not_take_the_store_as_read_by_a_pass_a_sender_was_unignored_unde
 
     let public = tokio::time::timeout(
         Duration::from_secs(10),
-        view.send_contact_request_with_external_signer(
-            &bob.id(),
-            &alice.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &bob_signer,
-            &bob_crypto,
-        ),
+        view.send_public(&bob, &alice, &bob_signer, &bob_crypto),
     )
     .await
     .expect("the send's read does not deadlock");
@@ -10832,20 +10080,16 @@ async fn should_not_take_the_store_as_read_by_a_pass_a_sender_was_unignored_unde
 
 #[tokio::test]
 async fn should_refuse_a_private_send_until_the_store_reads_to_its_end() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, before) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
     before
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             keep_entry(&kept),
@@ -10856,19 +10100,11 @@ async fn should_refuse_a_private_send_until_the_store_reads_to_its_end() {
 
     let (_restarted_manager, restarted) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![entry.to_vec()]).await;
-    let view = restarted.identity().dashpay();
+    let view = restarted.test_dashpay();
     macro_rules! send {
         ($pay:expr) => {
-            view.send_private_contact_request(
-                &alice.id(),
-                &bob.id(),
-                None,
-                AutoAcceptProofSource::None,
-                &alice_signer,
-                &alice_crypto,
-                $pay,
-            )
-            .await
+            view.send_private(&alice, &bob, &alice_signer, &alice_crypto, $pay)
+                .await
         };
     }
 
@@ -10903,7 +10139,7 @@ async fn should_refuse_a_private_send_until_the_store_reads_to_its_end() {
         Err(PlatformWalletError::PrivateContactRequestPending(_)),
         "paid, not read back: {sent:?}"
     );
-    assert_eq!(paid.lock().expect("paid").len(), 1);
+    assert_eq!(paid.lock().unwrap().len(), 1);
     assert!(store_read(&restarted, ALICE).await);
     managed(&restarted, ALICE, |managed| {
         assert!(managed.dashpay().outgoing_request(&bob.id()).is_some());
@@ -10913,14 +10149,13 @@ async fn should_refuse_a_private_send_until_the_store_reads_to_its_end() {
 
 #[tokio::test]
 async fn should_read_the_private_store_before_every_private_send() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
+    let (alice, bob) = participants();
     let carol = identity(BOB_PHRASE, [0xC1; 32]);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob, &carol], vec![]).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     macro_rules! send {
         ($recipient:expr, $kept:expr) => {
             view.send_private_contact_request(
@@ -10937,11 +10172,9 @@ async fn should_read_the_private_store_before_every_private_send() {
     }
     assert!(!store_read(&alice_wallet, ALICE).await);
     let read_when_paid = Arc::new(AtomicBool::new(false));
-    view.send_private_contact_request(
-        &alice.id(),
-        &bob.id(),
-        None,
-        AutoAcceptProofSource::None,
+    view.send_private(
+        &alice,
+        &bob,
         &alice_signer,
         &alice_crypto,
         |_: BinaryData, started: PaymentStarted| {
@@ -10981,25 +10214,22 @@ async fn should_read_the_private_store_before_every_private_send() {
         Err(PlatformWalletError::Sdk(_)),
         "the read before paying fails: {sent:?}"
     );
-    assert!(second.lock().expect("second").is_empty());
+    assert!(second.lock().unwrap().is_empty());
     assert!(!pending_to(&alice_wallet, ALICE, &carol).await);
 }
 
 #[tokio::test]
 async fn should_refuse_a_request_once_every_rotation_version_is_used() {
-    let alice = identity(ALICE_PHRASE, ALICE);
-    let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let (alice, bob) = participants();
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = signer(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
-    let view = alice_wallet.identity().dashpay();
+    let view = alice_wallet.test_dashpay();
     let kept = Arc::new(Mutex::new(Vec::new()));
     let sent = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             append_entry(&alice_wallet, 0, vec![], &kept),
@@ -11024,11 +10254,9 @@ async fn should_refuse_a_request_once_every_rotation_version_is_used() {
     }
 
     let result = view
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             |_: BinaryData,
@@ -11104,8 +10332,7 @@ fn should_record_a_private_request_the_same_way_every_time() {
         record([2; 32]).encrypted_public_key
     );
     assert_eq!(
-        decrypt_extended_public_key(&[9; 32], &record([1; 32]).encrypted_public_key)
-            .expect("the xpub opens"),
+        decrypt_extended_public_key(&[9; 32], &record([1; 32]).encrypted_public_key).unwrap(),
         vec![0x33; COMPACT_XPUB_LEN]
     );
 }
@@ -11132,11 +10359,10 @@ async fn should_refuse_to_sync_an_identity_holding_a_key_with_no_slot() {
         }),
     );
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice, &[&alice], vec![]).await;
-    let crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let crypto = crypto_for(ALICE_PHRASE);
 
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&crypto, usize::MAX)
         .await
         .unwrap_err();
@@ -11297,22 +10523,14 @@ impl Signer<IdentityPublicKey> for FirstSigningKeyUnavailable {
 async fn should_sign_a_public_request_with_the_next_key_the_signer_holds() {
     let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
     let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
 
     let sent = alice_wallet
-        .identity()
-        .dashpay()
-        .send_contact_request_with_external_signer(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
-            &alice_signer,
-            &alice_crypto,
-        )
+        .test_dashpay()
+        .send_public(&alice, &bob, &alice_signer, &alice_crypto)
         .await;
 
     std::assert_matches!(&sent, Err(PlatformWalletError::Sdk(error))
@@ -11334,21 +10552,18 @@ async fn should_sign_a_public_request_with_the_next_key_the_signer_holds() {
 async fn should_sign_a_private_request_with_the_next_key_the_signer_holds() {
     let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
     let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
-    let bob_crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
+    let bob_crypto = crypto_for(BOB_PHRASE);
     let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
     let (_alice_manager, alice_wallet) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     let kept = Arc::new(Mutex::new(Vec::new()));
 
     alice_wallet
-        .identity()
-        .dashpay()
-        .send_private_contact_request(
-            &alice.id(),
-            &bob.id(),
-            None,
-            AutoAcceptProofSource::None,
+        .test_dashpay()
+        .send_private(
+            &alice,
+            &bob,
             &alice_signer,
             &alice_crypto,
             append_entry(&alice_wallet, 0, vec![], &kept),
@@ -11365,8 +10580,7 @@ async fn should_sign_a_private_request_with_the_next_key_the_signer_holds() {
     let (_bob_manager, bob_wallet) =
         wallet(BOB_PHRASE, &bob, &[&alice, &bob], vec![entries[0].to_vec()]).await;
     bob_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_private_contact_requests(&bob_crypto, 4)
         .await
         .unwrap();
@@ -11384,7 +10598,7 @@ async fn should_publish_contact_info_with_the_next_key_the_signer_holds() {
     let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
     let bob = identity(BOB_PHRASE, BOB);
     let carol = identity(CAROL_PHRASE, CAROL);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let alice_signer = FirstSigningKeyUnavailable::new(ALICE_PHRASE, &alice);
     let (_manager, alice_wallet) =
         wallet(ALICE_PHRASE, &alice, &[&alice, &bob, &carol], vec![]).await;
@@ -11430,8 +10644,7 @@ async fn should_publish_contact_info_with_the_next_key_the_signer_holds() {
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
 
     let published = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .set_contact_info_with_external_signer(
             &alice.id(),
             &bob.id(),
@@ -11458,7 +10671,7 @@ async fn should_publish_contact_info_with_the_next_key_the_signer_holds() {
 async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
     let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
     let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
     let refused = |result: &Result<ContactRequest, PlatformWalletError>| {
         format!("{result:?}").contains(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
     };
@@ -11472,8 +10685,7 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
         SECOND_SIGNING_KEY_ID,
     );
     let public = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_contact_request_with_external_signer(
             &alice.id(),
             &bob.id(),
@@ -11496,8 +10708,7 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
     );
     let kept = Arc::new(Mutex::new(Vec::new()));
     let private = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_private_contact_request(
             &alice.id(),
             &bob.id(),
@@ -11510,21 +10721,20 @@ async fn should_not_choose_a_key_disabled_while_the_first_was_refused() {
         .await;
     assert!(refused(&private), "{private:?}");
     assert_eq!(signer.asked(), vec![SIGNING_KEY_ID]);
-    assert!(kept.lock().expect("kept").is_empty());
+    assert!(kept.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
 async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_refused() {
     let alice = with_a_second_signing_key(ALICE_PHRASE, &identity(ALICE_PHRASE, ALICE));
     let bob = identity(BOB_PHRASE, BOB);
-    let alice_crypto = SeedCryptoProvider::from_seed(seed(ALICE_PHRASE), Network::Testnet);
+    let alice_crypto = crypto_for(ALICE_PHRASE);
 
     let (_manager, alice_wallet) = wallet(ALICE_PHRASE, &alice, &[&alice, &bob], vec![]).await;
     expect_dashpay_nonce(&alice_wallet, &alice, 3).await;
     let signer = FirstSigningKeyUnavailable::replacing(ALICE_PHRASE, &alice, &alice_wallet);
     let public = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_contact_request_with_external_signer(
             &alice.id(),
             &bob.id(),
@@ -11542,8 +10752,7 @@ async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_
     let signer = FirstSigningKeyUnavailable::replacing(ALICE_PHRASE, &alice, &alice_wallet);
     let kept = Arc::new(Mutex::new(Vec::new()));
     let private = alice_wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_private_contact_request(
             &alice.id(),
             &bob.id(),
@@ -11556,5 +10765,5 @@ async fn should_not_choose_a_key_of_a_wallet_imported_again_while_the_first_was_
         .await;
     assert!(private.is_err(), "{private:?}");
     assert_eq!(signer.asked(), vec![SIGNING_KEY_ID], "{private:?}");
-    assert!(kept.lock().expect("kept").is_empty());
+    assert!(kept.lock().unwrap().is_empty());
 }

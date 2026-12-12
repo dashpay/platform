@@ -1,3 +1,4 @@
+use crate::test_support::fixtures;
 use dash_sdk::query_types::{ShieldedAnchors, TokenShieldedPoolQuery};
 use dash_sdk::SdkBuilder;
 use dashcore::Network;
@@ -552,8 +553,7 @@ async fn should_keep_the_record_and_the_notes_of_a_spend_whose_outcome_is_unknow
         (marker, NONCE, ANCHOR, ANCHOR_HEIGHT, 1)
     );
     assert_eq!(
-        StateTransition::deserialize_from_bytes_trusted(&kept[0].transition)
-            .expect("the kept bytes"),
+        StateTransition::deserialize_from_bytes_trusted(&kept[0].transition).unwrap(),
         transfer_batch()
     );
     assert_eq!(held_notes(&store).await, 1);
@@ -817,9 +817,7 @@ fn should_size_a_spend_at_the_version_the_network_runs() {
 
     let sized = spend_sizing_version(latest, Some(activation));
     assert_eq!(sized.protocol_version, activation);
-    assert!(
-        max_transfer_notes(sized).expect("a limit") < max_transfer_notes(latest).expect("a limit")
-    );
+    assert!(max_transfer_notes(sized).unwrap() < max_transfer_notes(latest).unwrap());
     // Nothing verified yet, or a network ahead of this build: the SDK's own version.
     assert_eq!(
         spend_sizing_version(latest, None).protocol_version,
@@ -969,7 +967,7 @@ async fn should_refuse_a_transfer_the_notes_do_not_cover_before_anything_is_prov
     let store = TestTables::new();
     insert_notes(&store, &[note(0, 10)]).await;
     let sdk = sdk_with(PlatformVersion::latest(), serving(u64::MAX)).await;
-    let keys = OrchardKeySet::from_seed(&[7u8; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[7u8; 64], 0);
     let recipient = default_orchard_address(&keys.viewing_keys()).unwrap();
     let signing_key = crate::wallet::shielded::token_pool_identity::tests::authentication_key();
     let signer = simple_signer::signer::SimpleSigner::default();
@@ -1004,16 +1002,16 @@ fn should_fit_no_more_notes_in_an_unshield_than_in_a_transfer() {
         at_activation >= 2,
         "an unshield of two notes fits: {at_activation}"
     );
-    assert!(at_activation <= max_transfer_notes(v14).expect("a limit"));
+    assert!(at_activation <= max_transfer_notes(v14).unwrap());
     assert_eq!(
-        max_unshield_notes(latest).expect("a limit"),
+        max_unshield_notes(latest).unwrap(),
         max_bundle_actions(latest)
     );
     let size =
         |notes: usize| unshield_batch_wire_size(token_pool_spend_token_actions(notes)).unwrap();
     assert!(validate_state_transition_size(size(at_activation), v14).is_ok());
     assert!(validate_state_transition_size(size(at_activation + 1), v14).is_err());
-    assert!(size(2) > transfer_batch_wire_size(token_pool_spend_token_actions(2)).expect("a size"));
+    assert!(size(2) > transfer_batch_wire_size(token_pool_spend_token_actions(2)).unwrap());
 }
 
 #[test]
@@ -1038,7 +1036,7 @@ async fn refused_unshield(
     store: &RwLock<TestTables>,
     amount: TokenAmount,
 ) -> PlatformWalletError {
-    let keys = OrchardKeySet::from_seed(&[7u8; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[7u8; 64], 0);
     let signing_key = crate::wallet::shielded::token_pool_identity::tests::authentication_key();
     let signer = simple_signer::signer::SimpleSigner::default();
 
@@ -1100,23 +1098,21 @@ fn should_take_no_more_notes_than_the_sdk_itself_sends() {
     let latest = PlatformVersion::latest();
     let activation = PlatformVersion::get(TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION).unwrap();
     let fewer = max_unshield_notes(activation).unwrap();
-    assert!(fewer < max_unshield_notes(latest).expect("a limit"));
+    assert!(fewer < max_unshield_notes(latest).unwrap());
 
     for max_notes in [max_unshield_notes, max_transfer_notes] {
         let fewer = max_notes(activation).unwrap();
         assert_eq!(
-            max_sendable_notes(max_notes, activation, Some(latest.protocol_version))
-                .expect("a limit"),
+            max_sendable_notes(max_notes, activation, Some(latest.protocol_version)).unwrap(),
             fewer
         );
         assert_eq!(
-            max_sendable_notes(max_notes, latest, Some(activation.protocol_version))
-                .expect("a limit"),
+            max_sendable_notes(max_notes, latest, Some(activation.protocol_version)).unwrap(),
             fewer
         );
         assert_eq!(
-            max_sendable_notes(max_notes, latest, None).expect("a limit"),
-            max_notes(latest).expect("a limit")
+            max_sendable_notes(max_notes, latest, None).unwrap(),
+            max_notes(latest).unwrap()
         );
     }
 }

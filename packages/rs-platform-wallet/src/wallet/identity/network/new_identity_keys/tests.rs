@@ -143,7 +143,7 @@ fn should_give_classical_keys_past_the_set_the_high_authentication_role() {
     }
     assert!(
         classical_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, 0)
-            .expect("no keys")
+            .unwrap()
             .is_empty()
     );
 }
@@ -159,7 +159,7 @@ fn should_refuse_a_key_count_past_the_hardened_range_before_deriving_any_key() {
     assert!(ChildIndex::new((1 << 31) - 1).is_ok());
     assert_eq!(
         classical_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, 3)
-            .expect("keys")
+            .unwrap()
             .len(),
         3
     );
@@ -206,7 +206,7 @@ async fn should_return_the_keys_of_the_version_the_network_proves() {
 
 #[tokio::test]
 async fn should_refuse_when_the_networks_version_cannot_be_proved() {
-    let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let sdk = dash_sdk::Sdk::new_mock();
     let error = new_identity_keys_now(&sdk, &SEED, NETWORK, IDENTITY_INDEX)
         .await
         .unwrap_err();
@@ -269,11 +269,9 @@ async fn should_ask_for_the_seed_only_when_a_key_needs_the_check() {
 
     // The seed of the wallet `wallet_with_signing_keys_on` creates.
     const WALLET_SEED: [u8; 64] = [7; 64];
-    let wallet = wallet_with_signing_keys_on(
-        dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-        Arc::new(NoPlatformPersistence),
-    )
-    .await;
+    let wallet =
+        wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), Arc::new(NoPlatformPersistence))
+            .await;
     let wallet = wallet.identity();
     let network = wallet.core.sdk.network;
 
@@ -367,7 +365,7 @@ fn should_give_the_keys_the_funding_minimum_the_estimate_gives_them() {
         assert_eq!(
             keys.funding_minimum_credits,
             IdentityCreateTransition::estimated_funding_for_keys(&public_keys, 0, platform_version)
-                .expect("an estimate")
+                .unwrap()
         );
         assert!(
             keys.funding_minimum_credits
@@ -376,7 +374,7 @@ fn should_give_the_keys_the_funding_minimum_the_estimate_gives_them() {
                     0,
                     platform_version
                 )
-                .expect("an estimate")
+                .unwrap()
         );
     }
 }
@@ -387,7 +385,7 @@ fn should_give_the_funding_minimum_without_a_seed_with_and_without_the_dashpay_p
         let platform_version = PlatformVersion::get(version).unwrap();
         let keys = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, version).unwrap();
         assert_eq!(
-            new_identity_funding_minimum(NETWORK, false, version).expect("a minimum"),
+            new_identity_funding_minimum(NETWORK, false, version).unwrap(),
             keys.funding_minimum_credits
         );
 
@@ -419,7 +417,7 @@ fn should_give_the_funding_minimum_without_a_seed_with_and_without_the_dashpay_p
         assert_eq!(
             with_dashpay,
             IdentityCreateTransition::estimated_funding_for_keys(&with_pair, 0, platform_version)
-                .expect("an estimate")
+                .unwrap()
         );
         assert!(with_dashpay > keys.funding_minimum_credits);
     }
@@ -462,7 +460,7 @@ async fn wallet_at_the_latest_version() -> (
         std::sync::Arc::new(crate::test_support::NoopTestPersister),
     )
     .await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     (manager, wallet)
 }
 

@@ -31,7 +31,7 @@ fn book_of(count: u8) -> P2pqkhAddressBook {
     for index in 0..count {
         assert!(book
             .insert_derived(branch().slot(index.into()), hash(index))
-            .expect("a new slot"));
+            .unwrap());
     }
     book
 }
@@ -65,7 +65,7 @@ fn should_derive_the_first_addresses_of_a_wallet_that_holds_its_seed() {
     let mut seedless = wallet.clone();
     seedless.downgrade_to_external_signable();
     assert!(P2pqkhAddressBook::derive_for_wallet(&seedless)
-        .expect("derives nothing")
+        .unwrap()
         .is_empty());
 }
 
@@ -151,7 +151,7 @@ fn should_remember_that_an_emptied_address_was_used() {
 fn should_mark_an_address_used_from_a_proof_that_is_already_stale() {
     let mut book = book_of(1);
     book.apply_proven(&hash(0), funds(0, 0, 20));
-    assert!(!book.records().next().expect("the address").is_used());
+    assert!(!book.records().next().unwrap().is_used());
     assert_eq!(
         book.apply_proven(&hash(0), funds(700, 0, 15)),
         ProvenStateOutcome::StaleButMarkedUsed(branch().slot(0))
@@ -226,9 +226,7 @@ fn should_tell_an_unproven_balance_from_an_empty_one() {
 #[test]
 fn should_refuse_an_address_that_disagrees_with_the_book() {
     let mut book = book_of(2);
-    assert!(!book
-        .insert_derived(branch().slot(0), hash(0))
-        .expect("the same address"));
+    assert!(!book.insert_derived(branch().slot(0), hash(0)).unwrap());
     std::assert_matches!(
         book.insert_derived(branch().slot(0), hash(9)),
         Err(PlatformWalletError::AddressOperation(_))
@@ -241,7 +239,7 @@ fn should_refuse_an_address_that_disagrees_with_the_book() {
     assert!(!book.restore(branch().slot(0), hash(9), Some(funds(1, 0, 1)), true));
     assert_eq!(book.hash_at(branch().slot(0)), Some(hash(0)));
     assert_eq!(book.funds_of(&hash(9)), None);
-    assert!(!book.records().next().expect("the address").is_used());
+    assert!(!book.records().next().unwrap().is_used());
     assert_eq!(book.len(), 2);
 }
 
@@ -296,7 +294,7 @@ fn should_forget_proven_states_and_keep_the_addresses() {
     assert_eq!(book.balance().proven, 0);
     assert_eq!(book.balance().unproven_addresses, 2);
     // The address that was paid is still known to have been used.
-    assert!(book.records().next().expect("an address").is_used());
+    assert!(book.records().next().unwrap().is_used());
     assert_eq!(
         book.apply_proven(&hash(0), funds(7, 0, 20)),
         ProvenStateOutcome::Applied(branch().slot(0))
@@ -337,5 +335,5 @@ fn should_not_roll_a_proven_state_back_when_an_older_snapshot_is_restored() {
     // And a stored used marker is, whatever the stored funds say.
     let mut book = book_of(1);
     assert!(book.restore(branch().slot(0), hash(0), None, true));
-    assert!(book.records().next().expect("the address").is_used());
+    assert!(book.records().next().unwrap().is_used());
 }

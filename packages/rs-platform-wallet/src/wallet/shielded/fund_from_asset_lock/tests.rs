@@ -1,3 +1,4 @@
+use crate::test_support::mock_testnet;
 use crate::test_support::noop_persistence;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -11,7 +12,7 @@ fn should_keep_the_higher_of_the_caller_minimum_and_the_pool_floor() {
     assert_eq!(super::drain_lock_floor(Some(250_000), 5_000_000), 250_000);
 }
 
-use dashcore::{Network, OutPoint};
+use dashcore::OutPoint;
 use dpp::consensus::basic::identity::IdentityAssetLockTransactionOutPointAlreadyConsumedError;
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use key_wallet::account::account_type::StandardAccountType;
@@ -334,12 +335,7 @@ async fn consumption_report_context_for(
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let persistence = Arc::new(RecordingPersistence::default());
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -606,10 +602,7 @@ async fn settle_keeps_drain_pending_when_completion_persistence_fails() {
         .store_commits_inline
         .store(true, Ordering::SeqCst);
     *ctx.persistence.fail_next_flush.lock().unwrap() = Some(PersistenceErrorKind::Transient);
-    assert!(settle(&ctx)
-        .await
-        .expect("inline commit completes")
-        .is_none());
+    assert!(settle(&ctx).await.unwrap().is_none());
     assert_eq!(
         live_lock(&ctx).await.status,
         AssetLockStatus::DrainCompleted
@@ -847,14 +840,7 @@ async fn successful_submit_result_passes_through_without_mutation() {
         .unwrap();
     assert_eq!(lock.status, AssetLockStatus::ChainLocked);
     assert_eq!(lock.proof, Some(ctx.proof));
-    assert_eq!(
-        ctx.persistence
-            .stored
-            .lock()
-            .expect("recording persistence mutex")
-            .len(),
-        stored_before
-    );
+    assert_eq!(ctx.persistence.stored.lock().unwrap().len(), stored_before);
 }
 
 #[tokio::test]
@@ -999,12 +985,7 @@ async fn consumed_report_without_persistence_contract_keeps_pending_state() {
         .unwrap();
     assert_eq!(lock.status, AssetLockStatus::ChainLocked);
     assert_eq!(lock.proof, Some(ctx.proof));
-    assert!(ctx
-        .persistence
-        .stored
-        .lock()
-        .expect("recording persistence mutex")
-        .is_empty());
+    assert!(ctx.persistence.stored.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -1033,14 +1014,7 @@ async fn unrelated_or_mismatched_errors_do_not_mutate_asset_lock() {
         .unwrap();
     assert_eq!(lock.status, AssetLockStatus::ChainLocked);
     assert_eq!(lock.proof, Some(ctx.proof));
-    assert_eq!(
-        ctx.persistence
-            .stored
-            .lock()
-            .expect("recording persistence mutex")
-            .len(),
-        stored_before
-    );
+    assert_eq!(ctx.persistence.stored.lock().unwrap().len(), stored_before);
 }
 
 #[tokio::test]

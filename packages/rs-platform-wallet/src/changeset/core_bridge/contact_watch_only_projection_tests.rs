@@ -10,8 +10,7 @@
 //! for the coin that landed on the contact's chain.
 
 use super::*;
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
+use crate::test_support::fixtures;
 use dashcore::bls_sig_utils::BLSSignature;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::{Address as DashAddress, BlockHash, Txid};
@@ -100,24 +99,22 @@ fn funding_outpoint() -> OutPoint {
 
 /// One input (our funding coin) and the given outputs, in order.
 fn tx_with(outputs: &[(&DashAddress, u64)]) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![TxIn {
+    fixtures::transaction(
+        2,
+        vec![TxIn {
             previous_output: funding_outpoint(),
             script_sig: ScriptBuf::new(),
             sequence: 0xffffffff,
             witness: Witness::new(),
         }],
-        output: outputs
+        outputs
             .iter()
             .map(|(addr, value)| TxOut {
                 value: *value,
                 script_pubkey: addr.script_pubkey(),
             })
             .collect(),
-        special_transaction_payload: None,
-    }
+    )
 }
 
 /// The input detail upstream builds when the spent outpoint was one
@@ -1233,10 +1230,9 @@ async fn dual_account_mempool_spend_with_change(change: u64) -> (TestWalletConte
 
     // One transaction spending BOTH accounts' coins — the manager
     // records one slice per account for it.
-    let spend = Transaction {
-        version: 2,
-        lock_time: 0,
-        input: [&bip44_funding, &bip32_funding]
+    let spend = fixtures::transaction(
+        2,
+        [&bip44_funding, &bip32_funding]
             .iter()
             .map(|funding| TxIn {
                 previous_output: OutPoint {
@@ -1248,7 +1244,7 @@ async fn dual_account_mempool_spend_with_change(change: u64) -> (TestWalletConte
                 witness: Witness::new(),
             })
             .collect(),
-        output: [
+        [
             (
                 149_999_000 - change,
                 DashAddress::dummy(Network::Testnet, 7),
@@ -1262,8 +1258,7 @@ async fn dual_account_mempool_spend_with_change(change: u64) -> (TestWalletConte
             script_pubkey: address.script_pubkey(),
         })
         .collect(),
-        special_transaction_payload: None,
-    };
+    );
     let result = ctx
         .check_transaction(&spend, TransactionContext::Mempool)
         .await;
@@ -1292,10 +1287,9 @@ async fn single_coin_wallet() -> (TestWalletContext, Transaction) {
 
 /// A transaction spending `funding`'s coin into `output`.
 fn spend_of(funding: &Transaction, output: Vec<TxOut>) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![TxIn {
+    fixtures::transaction(
+        2,
+        vec![TxIn {
             previous_output: OutPoint {
                 txid: funding.txid(),
                 vout: 0,
@@ -1305,8 +1299,7 @@ fn spend_of(funding: &Transaction, output: Vec<TxOut>) -> Transaction {
             witness: Witness::new(),
         }],
         output,
-        special_transaction_payload: None,
-    }
+    )
 }
 
 /// One output of `value` to an address that is not the wallet's.
@@ -1319,19 +1312,7 @@ fn paid_away(value: u64) -> TxOut {
 
 /// The wallet's `PlatformWalletInfo`, as a manager holds it.
 fn platform_info(core_wallet: ManagedWalletInfo) -> PlatformWalletInfo {
-    PlatformWalletInfo {
-        core_wallet,
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-    }
+    PlatformWalletInfo::fixture(core_wallet)
 }
 
 /// The changeset of `lock` arriving for `txid`, projected against a

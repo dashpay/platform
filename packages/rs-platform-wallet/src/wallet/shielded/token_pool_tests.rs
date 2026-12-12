@@ -1,6 +1,6 @@
+use crate::test_support::fixtures;
 use std::sync::Mutex;
 
-use dashcore::Network;
 use grovedb_commitment_tree::{
     DashMemo, Domain, ExtractedNoteCommitment, Note, NoteValue, Nullifier, OrchardDomain,
     RandomSeed, Rho, ValueCommitTrapdoor, ValueCommitment,
@@ -8,8 +8,6 @@ use grovedb_commitment_tree::{
 use rand::{rngs::OsRng, RngCore};
 
 use super::*;
-use crate::wallet::shielded::file_store::FileBackedShieldedStore;
-use crate::wallet::shielded::keys::OrchardKeySet;
 use crate::wallet::shielded::store::ShieldedStore;
 
 const WALLET: WalletId = [0x11; 32];
@@ -134,9 +132,7 @@ fn token() -> ShieldedTokenPoolWatch {
 }
 
 fn views(seed: u8, account: u32) -> AccountViewingKeys {
-    OrchardKeySet::from_seed(&[seed; 64], Network::Testnet, account)
-        .unwrap()
-        .viewing_keys()
+    fixtures::orchard_keys(&[seed; 64], account).viewing_keys()
 }
 
 fn random_rho() -> ([u8; 32], Rho) {
@@ -453,13 +449,13 @@ async fn should_forget_a_wallet_s_notes_and_an_unwatched_pool_s_leaves_on_unwatc
         .unwrap();
     assert!(store
         .with_token_pool_conn(|conn| notes(conn, SubwalletId::new(WALLET, 0), token().token_id))
-        .expect("notes")
+        .unwrap()
         .is_empty());
-    assert_eq!(store.with_token_pool_conn(leaf_count).expect("count"), 1);
+    assert_eq!(store.with_token_pool_conn(leaf_count).unwrap(), 1);
     store
         .with_token_pool_conn(|conn| remove_watch(conn, OTHER_WALLET, token().token_id))
         .unwrap();
-    assert_eq!(store.with_token_pool_conn(leaf_count).expect("count"), 0);
+    assert_eq!(store.with_token_pool_conn(leaf_count).unwrap(), 0);
 }
 
 #[tokio::test]
@@ -471,7 +467,7 @@ async fn should_keep_token_pools_in_the_store_file_until_purged() {
     let pool = TestPool::new(vec![note]);
     let accounts = vec![(SubwalletId::new(WALLET, 0), mine)];
     {
-        let store = RwLock::new(FileBackedShieldedStore::open_path(&path, 100).unwrap());
+        let store = RwLock::new(fixtures::open_store(&path));
         store
             .read()
             .await
@@ -479,7 +475,7 @@ async fn should_keep_token_pools_in_the_store_file_until_purged() {
             .unwrap();
         sync_token_pools(&pool, &store, &accounts, &CancellationToken::new()).await;
     }
-    let store = RwLock::new(FileBackedShieldedStore::open_path(&path, 100).unwrap());
+    let store = RwLock::new(fixtures::open_store(&path));
     let rows = store
         .read()
         .await

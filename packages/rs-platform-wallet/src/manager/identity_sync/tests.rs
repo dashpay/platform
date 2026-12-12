@@ -73,7 +73,7 @@ fn make_manager_with_registry() -> (
     Arc<IdentitySyncManager<NoopPersister>>,
     Arc<ThreadRegistry<WalletWorker>>,
 ) {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let persister = Arc::new(NoopPersister);
     let registry = ThreadRegistry::<WalletWorker>::new();
     (
@@ -98,7 +98,7 @@ async fn make_answering_manager(
     Arc<IdentitySyncManager<RecordingPersister>>,
     Arc<RecordingPersister>,
 ) {
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     let mut mock = sdk.mock();
     mock.set_response_height(PROVED_HEIGHT)
         .set_response_time_ms(PROVED_TIME_MS);
@@ -126,7 +126,7 @@ fn make_recording_manager() -> (
     Arc<IdentitySyncManager<RecordingPersister>>,
     Arc<RecordingPersister>,
 ) {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let persister = Arc::new(RecordingPersister::new());
     (
         Arc::new(IdentitySyncManager::new(

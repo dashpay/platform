@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use dashcore::sml::masternode_list_entry::net_info::{Bip155Network, NetInfoEntry};
 
 /// ProRegTx provider payload is lifted from the DIP-3 special-tx
@@ -13,11 +14,11 @@ fn provider_registration_payload_fields_extracted() {
     assert_eq!(fields.service_address.as_deref(), Some("1.2.5.6:19999"));
     assert!(fields.collateral.is_some());
     assert_eq!(
-        hex::encode(fields.owner_key_hash.expect("owner key hash")),
+        hex::encode(fields.owner_key_hash.unwrap()),
         "3dd03f9ec192b5f275a433bfc90f468ee1a3eb4c"
     );
     assert_eq!(
-        hex::encode(fields.voting_key_hash.expect("voting key hash")),
+        hex::encode(fields.voting_key_hash.unwrap()),
         "d38a30fafe61575db40f05ab0a08d55119b0aad3"
     );
     assert!(fields.pro_tx_hash.is_none());
@@ -46,13 +47,7 @@ fn provider_update_service_payload_fields_extracted() {
 
 #[test]
 fn non_provider_tx_has_no_provider_fields() {
-    let tx = dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let tx = fixtures::transaction(2, vec![], vec![]);
     let fields = provider_payload_fields(&tx);
     assert!(fields.service_address.is_none());
     assert!(fields.pro_tx_hash.is_none());

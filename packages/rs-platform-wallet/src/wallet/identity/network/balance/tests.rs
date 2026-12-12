@@ -128,7 +128,7 @@ impl PlatformWalletPersistence for BalancePersister {
 
 async fn fixture(balance: Option<u64>) -> (IdentityWallet, Identifier, Arc<BalancePersister>) {
     let id = Identifier::from([0xAA; 32]);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch::<IdentityBalance, Identifier>(id, balance)
         .await

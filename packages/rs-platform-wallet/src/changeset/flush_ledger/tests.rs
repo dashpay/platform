@@ -258,10 +258,7 @@ fn should_count_a_flush_as_returned_once_it_has_whatever_its_outcome() {
 
     assert!(ledger.flush(&backend, [0; 32]).is_ok());
 
-    assert_eq!(
-        *backend.seen_inside.lock().expect("seen inside"),
-        Some((1, 0))
-    );
+    assert_eq!(*backend.seen_inside.lock().unwrap(), Some((1, 0)));
     assert_eq!((ledger.in_flight(), ledger.returned()), (0, 1));
     assert_eq!(ledger.failed(), 0);
 

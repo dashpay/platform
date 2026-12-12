@@ -644,18 +644,11 @@ pub fn derive_activity_from_scan_data(
         }
 
         // Partition outgoing notes into external payments vs self-change.
-        let (external, _self_change): (Vec<&ShieldedOutgoingNote>, Vec<&ShieldedOutgoingNote>) =
-            cluster
-                .outgoing
-                .iter()
-                .partition(|o| !is_own_recipient(&o.recipient, &input.own_addresses));
+        let mut external = cluster
+            .outgoing
+            .iter()
+            .filter(|note| !is_own_recipient(&note.recipient, &input.own_addresses));
 
-        // Rho linkage: a cluster note whose rho is one of OUR nullifiers
-        // is provably change from our own spend, and tells us exactly
-        // which note (value) was consumed. Exclude self-matches (a note's
-        // rho can't be its own nullifier, but a merged cluster could pair
-        // a note with a sibling created in the same block — require the
-        // matched spent note to be a different cmx).
         let mut linked_spent_total: u64 = 0;
         let mut linked_nullifiers: Vec<[u8; 32]> = Vec::new();
         for n in &cluster.received {
@@ -670,121 +663,40 @@ pub fn derive_activity_from_scan_data(
         }
         let change_total: u64 = cluster.received.iter().map(|n| n.value).sum();
 
-        let entry = if let Some(send) = external.first() {
-            // SENT: at least one outgoing note to an address we don't own.
-            // Amount = sum of external sends; own receipts in the cluster
-            // are the change and are excluded. When the rho linkage
-            // identified the consumed note(s), the exact fee falls out:
-            // spent − sent − change.
-            let amount: u64 = external.iter().map(|o| o.value).sum();
-            let fee = (!linked_nullifiers.is_empty())
-                .then(|| {
-                    linked_spent_total
-                        .checked_sub(amount)
-                        .and_then(|r| r.checked_sub(change_total))
-                })
-                .flatten();
-            ShieldedActivityEntry {
-                id,
-                kind: ShieldedActivityKind::Sent,
-                direction: ShieldedDirection::Out,
-                amount,
-                fee,
-                counterparty: Some(send.recipient.clone()),
-                memo: non_zero_memo(&send.memo),
-                block_height: None,
-                status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
-                min_note_position,
-                note_cmxs: visible_cmxs,
-                spent_nullifiers: linked_nullifiers,
-            }
-        } else if !linked_nullifiers.is_empty() {
-            // LINKED SPEND: no external recipient, but the rho linkage
-            // proves our own note(s) were consumed and this cluster's
-            // notes are the change. Amount = value that left the pool
-            // (spent − change; includes the fee, which can't be split out
-            // without knowing the transition type). An unshield /
-            // withdrawal / identity-create on a restored wallet surfaces
-            // here; a later correlation or live entry can refine the kind.
-            ShieldedActivityEntry {
-                id,
-                kind: ShieldedActivityKind::ShieldedSpend,
-                direction: ShieldedDirection::Out,
-                amount: linked_spent_total.saturating_sub(change_total),
-                fee: None,
-                counterparty: None,
-                memo: None,
-                block_height: None,
-                status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
-                min_note_position,
-                note_cmxs: visible_cmxs,
-                spent_nullifiers: linked_nullifiers,
-            }
-        } else if cluster.outgoing.is_empty() {
-            // RECEIVED: own new notes with no OVK pairing at all. A true
-            // third-party receive has exactly this shape (we never hold
-            // the sender's OVK), so `Received` is reliable here.
-            ShieldedActivityEntry {
-                id,
-                kind: ShieldedActivityKind::Received,
-                direction: ShieldedDirection::In,
-                amount: change_total,
-                fee: None,
-                counterparty: None,
-                memo: None,
-                block_height: None,
-                status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
-                min_note_position,
-                note_cmxs: visible_cmxs,
-                spent_nullifiers: Vec::new(),
-            }
-        } else if !wallet_has_any_spend {
-            // SELF-PAY in a subwallet that has NEVER spent a note: change
-            // from a spend is impossible, so this is necessarily a shield
-            // to self — surface it as the inbound value it is.
-            ShieldedActivityEntry {
-                id,
-                kind: ShieldedActivityKind::Received,
-                direction: ShieldedDirection::In,
-                amount: change_total,
-                fee: None,
-                counterparty: None,
-                memo: None,
-                block_height: None,
-                status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
-                min_note_position,
-                note_cmxs: visible_cmxs,
-                spent_nullifiers: Vec::new(),
-            }
-        } else {
-            // SELF-PAY, UNLINKED, in a wallet that HAS spends: two
-            // indistinguishable possibilities — a shield to self (Type
-            // 15/18) or change from our own spend whose output landed in a
-            // different action than the real spend (the ~50% shuffle miss;
-            // see `note_rho`). Calling it `Received` would show a spend as
-            // money arriving, so this is surfaced as a self-transfer
-            // instead — honest for both readings and upgradeable in place
-            // by a live entry.
-            ShieldedActivityEntry {
-                id,
-                kind: ShieldedActivityKind::ShieldedSpend,
-                direction: ShieldedDirection::SelfTransfer,
-                amount: change_total,
-                fee: None,
-                counterparty: None,
-                memo: None,
-                block_height: None,
-                status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
-                min_note_position,
-                note_cmxs: visible_cmxs,
-                spent_nullifiers: Vec::new(),
-            }
+        let mut entry = ShieldedActivityEntry {
+            id,
+            kind: ShieldedActivityKind::Received,
+            direction: ShieldedDirection::In,
+            amount: change_total,
+            fee: None,
+            counterparty: None,
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position,
+            note_cmxs: visible_cmxs,
+            spent_nullifiers: linked_nullifiers,
         };
+        if let Some(send) = external.next() {
+            entry.kind = ShieldedActivityKind::Sent;
+            entry.direction = ShieldedDirection::Out;
+            entry.amount = external.fold(send.value, |total, note| total + note.value);
+            entry.counterparty = Some(send.recipient.clone());
+            entry.memo = non_zero_memo(&send.memo);
+            if !entry.spent_nullifiers.is_empty() {
+                entry.fee = linked_spent_total
+                    .checked_sub(entry.amount)
+                    .and_then(|remaining| remaining.checked_sub(change_total));
+            }
+        } else if !entry.spent_nullifiers.is_empty() {
+            entry.kind = ShieldedActivityKind::ShieldedSpend;
+            entry.direction = ShieldedDirection::Out;
+            entry.amount = linked_spent_total.saturating_sub(change_total);
+        } else if wallet_has_any_spend && !cluster.outgoing.is_empty() {
+            entry.kind = ShieldedActivityKind::ShieldedSpend;
+            entry.direction = ShieldedDirection::SelfTransfer;
+        }
         out.new_entries.push(entry);
     }
 

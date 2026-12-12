@@ -7,9 +7,9 @@
 //! same `store()` round rather than a separate write.
 
 use super::*;
+use crate::test_support::fixtures;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::{BlockHash, Transaction, TxIn, Txid};
-use dpp::identity::{Identity, IdentityV0};
 use dpp::prelude::Identifier;
 use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::managed_account::transaction_record::TransactionDirection;
@@ -32,16 +32,14 @@ pub(super) fn owner() -> Identifier {
 /// `Transaction` rather than a bare txid, so the record used as finality
 /// evidence and the entry agree on the same key.
 pub(super) fn sent_transaction() -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![TxIn {
+    fixtures::transaction(
+        2,
+        vec![TxIn {
             previous_output: OutPoint::new(Txid::from_byte_array([0x5f; 32]), 0),
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    }
+        Vec::new(),
+    )
 }
 
 /// A wallet holding one identity with a single `Sent` payment at
@@ -66,12 +64,7 @@ pub(super) async fn wallet_with_payment(
         let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         info.identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id: owner(),
-                    public_keys: BTreeMap::new(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(owner(), BTreeMap::new()),
                 0,
                 wallet_id,
                 &persister,

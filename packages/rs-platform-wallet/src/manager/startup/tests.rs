@@ -375,11 +375,7 @@ async fn drainable(
     wallet_id: &WalletId,
 ) -> usize {
     let wallet = manager.get_wallet(wallet_id).await.unwrap();
-    wallet
-        .identity()
-        .dashpay()
-        .drainable_contact_crypto_count()
-        .await
+    wallet.test_dashpay().drainable_contact_crypto_count().await
 }
 
 #[tokio::test]
@@ -466,7 +462,7 @@ async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
         assert!(info
             .identity_manager
             .managed_identity(&owner)
-            .expect("managed identity")
+            .unwrap()
             .dashpay()
             .rescan_triggered
             .contains(&contact));
@@ -479,20 +475,19 @@ async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
         let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         info.core_wallet.update_synced_height(200);
     }
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     assert_eq!(
         wallet
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .reconcile_dashpay_rescan()
             .await
-            .expect("sweep"),
+            .unwrap(),
         None
     );
     let wm = manager.wallet_manager.read().await;
     assert_eq!(
         wm.get_wallet_info(&wallet_id)
-            .expect("wallet info")
+            .unwrap()
             .core_wallet
             .synced_height(),
         200
@@ -662,15 +657,15 @@ async fn the_post_drain_sweep_starts_no_store_once_the_budget_is_spent() {
         .load(std::sync::atomic::Ordering::SeqCst));
     assert_eq!(outcome.contact_accounts_drained, 1);
     assert_eq!(rounds_covering(&backend, contact), 0);
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     {
         let wm = manager.wallet_manager.read().await;
         assert!(!wm
             .get_wallet_info(&wallet_id)
-            .expect("wallet info")
+            .unwrap()
             .identity_manager
             .managed_identity(&owner)
-            .expect("managed identity")
+            .unwrap()
             .dashpay()
             .rescan_triggered
             .contains(&contact));
@@ -678,8 +673,7 @@ async fn the_post_drain_sweep_starts_no_store_once_the_budget_is_spent() {
 
     // The next sweep picks it up.
     wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .reconcile_dashpay_rescan()
         .await
         .unwrap();
@@ -733,12 +727,11 @@ async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
     use crate::wallet::identity::network::SeedCryptoProvider;
 
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
 
     // The pass itself: one identity attempted, none reached.
     let report = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_contact_requests_reporting()
         .await
         .unwrap();
@@ -749,8 +742,7 @@ async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
 
     // The back-compat return shape must not render this as success.
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .sync_contact_requests()
         .await
         .expect_err("reaching nobody must not look like an empty result");
@@ -948,7 +940,7 @@ async fn manager_whose_scan_faults_locally() -> (
     let wallet_id = wallet.compute_wallet_id();
 
     let manager = std::sync::Arc::new(crate::PlatformWalletManager::new(
-        std::sync::Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        std::sync::Arc::new(dash_sdk::Sdk::new_mock()),
         std::sync::Arc::new(RestoredWalletPersister {
             wallet,
             managed: ctx.managed_wallet,
@@ -980,7 +972,7 @@ async fn a_local_scan_fault_still_reports_an_identity_the_scan_had_already_folde
             .expect("fold the identity in the way discovery does");
     }
 
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let mut tally = StartupTally::default();
     manager
         .discover_identity_with_backoff(
@@ -1003,7 +995,7 @@ async fn a_local_scan_fault_still_reports_an_identity_the_scan_had_already_folde
 async fn a_local_scan_fault_with_nothing_folded_in_is_still_a_failed_discovery() {
     let (manager, wallet_id) = manager_whose_scan_faults_locally().await;
 
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let mut tally = StartupTally::default();
     manager
         .discover_identity_with_backoff(

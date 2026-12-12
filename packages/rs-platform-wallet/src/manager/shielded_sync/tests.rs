@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "shielded")]
+use crate::test_support::fixtures;
 
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 use std::sync::{OnceLock, Weak};
@@ -10,7 +12,6 @@ use drive_proof_verifier::types::{
 
 use crate::events::PlatformEventHandler;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-use crate::wallet::shielded::{FileBackedShieldedStore, OrchardKeySet};
 
 /// Counts `on_shielded_sync_completed` dispatches, standing in for the
 /// host's FFI handler, and records how many of them arrived while the
@@ -85,7 +86,7 @@ fn make_manager_parts() -> ManagerParts {
 /// wallets.
 fn empty_coordinator(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
     let db_path = dir.join("tree.sqlite");
-    let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
+    let store = fixtures::open_store(&db_path);
     Arc::new(NetworkShieldedCoordinator::new(
         Arc::new(dash_sdk::Sdk::new_mock()),
         dashcore::Network::Testnet,
@@ -145,12 +146,10 @@ async fn make_manager_over_pool(
         Arc::new(sdk),
         dashcore::Network::Testnet,
         db_path.clone(),
-        FileBackedShieldedStore::open_path(&db_path, 100).unwrap(),
+        fixtures::open_store(&db_path),
     );
     let wallet_id: WalletId = [0x11; 32];
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
             wallet_id,
@@ -191,11 +190,7 @@ async fn should_report_no_completion_for_a_pass_whose_scan_stops_at_a_gap() {
     assert_eq!(mgr.last_sync_unix_seconds(), None);
     assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 0);
     assert!(!mgr.is_syncing());
-    assert!(mgr
-        .sync_wallet(&[0x11; 32], true)
-        .await
-        .expect("the pass does not fail")
-        .is_none());
+    assert!(mgr.sync_wallet(&[0x11; 32], true).await.unwrap().is_none());
 
     let dir = tempfile::tempdir().unwrap();
     let (mgr, counter) = make_manager_over_pool(dir.path(), false).await;

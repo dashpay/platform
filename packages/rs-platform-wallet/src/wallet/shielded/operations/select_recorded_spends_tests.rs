@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::wallet::shielded::anchor_cache::FetchStamp;
 use crate::wallet::shielded::file_store::FileBackedShieldedStore;
 use crate::wallet::shielded::CachedOrchardProver;
@@ -80,19 +81,14 @@ pub(super) fn real_note_worth(position: u64, value: u64) -> ShieldedNote {
 
     ShieldedNote {
         position,
-        cmx,
-        nullifier: [0x07; 32],
-        block_height: 1,
-        is_spent: false,
-        value: note.value().inner(),
-        note_data,
+        ..fixtures::note(cmx, [0x07; 32], note.value().inner(), note_data)
     }
 }
 
 #[test]
 fn mid_block_selects_prior_recorded_checkpoint_not_depth0() {
     let path = temp_tree_path("midblock");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     // The owned note lives at position 0, present since block 1.
     let note = real_note(0);
@@ -137,7 +133,7 @@ fn mid_block_selects_prior_recorded_checkpoint_not_depth0() {
 #[test]
 fn fully_synced_returns_depth0_anchor() {
     let path = temp_tree_path("fastpath");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     let note = real_note(0);
 
@@ -163,7 +159,7 @@ fn fully_synced_returns_depth0_anchor() {
 #[test]
 fn no_recorded_checkpoint_returns_retryable_error() {
     let path = temp_tree_path("none");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     let note = real_note(0);
 
@@ -192,7 +188,7 @@ fn no_recorded_checkpoint_returns_retryable_error() {
 #[test]
 fn note_newer_than_recorded_checkpoint_breaks_and_returns_retryable_error() {
     let path = temp_tree_path("toonew");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     // Block 1 = positions 0,1,2 (fillers), checkpointed on its boundary —
     // the only root Platform recorded.
@@ -224,7 +220,7 @@ fn note_newer_than_recorded_checkpoint_breaks_and_returns_retryable_error() {
 #[test]
 fn should_refuse_a_note_past_the_latest_checkpoint_as_witness_unavailable() {
     let path = temp_tree_path("past_checkpoint");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     store.append_commitment(&filler_cmx(0xA0), true).unwrap();
     store.checkpoint_tree(1).unwrap();
@@ -253,7 +249,7 @@ fn should_refuse_a_note_past_the_latest_checkpoint_as_witness_unavailable() {
 #[test]
 fn should_refuse_a_store_failure_at_depth_0_as_a_store_error() {
     let path = temp_tree_path("store_failure");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     let note = real_note(0);
     store.append_commitment(&note.cmx, true).unwrap();
@@ -279,7 +275,7 @@ fn should_refuse_a_store_failure_at_depth_0_as_a_store_error() {
 #[test]
 fn should_refuse_a_note_missing_from_the_tree_as_a_store_error() {
     let path = temp_tree_path("missing_leaf");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     store.append_commitment(&filler_cmx(0xA0), true).unwrap();
     store.checkpoint_tree(1).unwrap();
@@ -315,7 +311,7 @@ fn mid_block_store(
     [u8; 32],
 ) {
     let path = temp_tree_path(tag);
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     let note = real_note(0);
     store.append_commitment(&note.cmx, true).unwrap();
     store.append_commitment(&filler_cmx(0xA1), true).unwrap();
@@ -491,7 +487,7 @@ async fn should_refetch_once_the_cached_set_is_past_its_ttl() {
 #[tokio::test]
 async fn should_refetch_when_a_sync_grew_the_tree_after_the_fetch() {
     let path = temp_tree_path("cache_grown");
-    let mut inner = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut inner = fixtures::open_store(&path);
     let note = real_note(0);
     inner.append_commitment(&note.cmx, true).unwrap();
     inner.append_commitment(&filler_cmx(0xA1), true).unwrap();
@@ -571,7 +567,7 @@ async fn should_fetch_without_waiting_while_the_store_is_write_locked() {
     let _ = std::fs::remove_file(&path);
     assert_eq!(anchor, recorded_root);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
-    assert!(cache.get(size).expect("entry kept").0.contains(&marker));
+    assert!(cache.get(size).unwrap().0.contains(&marker));
 }
 
 #[tokio::test]

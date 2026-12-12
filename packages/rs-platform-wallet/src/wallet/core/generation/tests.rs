@@ -1,3 +1,4 @@
+use crate::test_support::fixtures;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc};
 
@@ -8,19 +9,17 @@ use super::{InBroadcastFences, InBroadcastProbe, WalletGeneration};
 /// A minimal transaction spending exactly the given outpoints — the only
 /// part of a transaction the pin machinery reads.
 fn spending(outpoints: &[OutPoint]) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: outpoints
+    fixtures::transaction(
+        2,
+        outpoints
             .iter()
             .map(|outpoint| TxIn {
                 previous_output: *outpoint,
                 ..Default::default()
             })
             .collect(),
-        output: Vec::new(),
-        special_transaction_payload: None,
-    }
+        Vec::new(),
+    )
 }
 
 fn outpoint(byte: u8, vout: u32) -> OutPoint {

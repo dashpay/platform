@@ -34,11 +34,7 @@ async fn wallet_at_revision_on<P: PlatformWalletPersistence + 'static>(
     revision: u64,
     persistence: Arc<P>,
 ) -> Arc<PlatformWallet> {
-    let wallet = wallet_with_signing_keys_on(
-        dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-        persistence,
-    )
-    .await;
+    let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), persistence).await;
     {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.core.wallet_manager.write().await;
@@ -219,7 +215,7 @@ async fn should_store_an_slh_dsa_sha2_128s_key_without_a_derivation_breadcrumb()
         assert!(
             store
                 .stored_key(identity_id, 4)
-                .expect("key 4 stored")
+                .unwrap()
                 .derivation_indices
                 .is_some(),
             "cached at {cached}"
@@ -285,7 +281,7 @@ async fn should_store_an_ml_dsa_65_hash256_key_without_a_derivation_breadcrumb()
         assert!(
             store
                 .stored_key(identity_id, 4)
-                .expect("key 4 stored")
+                .unwrap()
                 .derivation_indices
                 .is_some(),
             "cached at {cached}"

@@ -213,15 +213,15 @@ async fn should_hand_every_other_address_to_the_other_signer() {
     assert!(signer
         .sign_create_witness(&owned, b"data")
         .await
-        .expect("signs")
+        .unwrap()
         .is_p2pqkh());
     assert!(signer
         .sign_create_witness(&p2pkh, b"data")
         .await
-        .expect("signs")
+        .unwrap()
         .is_p2pkh());
     assert_eq!(
-        signer.sign(&p2pkh, b"data").await.expect("signs"),
+        signer.sign(&p2pkh, b"data").await.unwrap(),
         BinaryData::new(vec![1])
     );
 }

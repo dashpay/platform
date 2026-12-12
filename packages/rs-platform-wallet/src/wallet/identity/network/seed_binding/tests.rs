@@ -33,15 +33,7 @@ async fn verify_seed_binds_accepts_matching_signer() {
 
     // Created external-signable (no resident key material), exactly the
     // persisted-restore posture the unlock check runs against.
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(network, &seed).await;
     assert!(!wallet.state().await.wallet().has_seed());
 
     let crypto = SeedCryptoProvider::from_seed(*seed, network);
@@ -54,15 +46,7 @@ async fn verify_seed_binds_rejects_wrong_signer() {
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(network, &seed).await;
 
     // A different mnemonic → a signer for the wrong wallet.
     let wrong_seed =
@@ -86,15 +70,7 @@ async fn verify_with_no_marker_runs_full_check_and_returns_marker() {
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(network, &seed).await;
 
     let crypto = SeedCryptoProvider::from_seed(*seed, network);
     let (outcome, marker) = wallet
@@ -123,15 +99,7 @@ async fn verify_with_matching_marker_skips_signer() {
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(network, &seed).await;
     let xpub = wallet
         .state()
         .await
@@ -160,15 +128,7 @@ async fn verify_with_changed_keychain_stamp_reruns_full_check() {
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(network, &seed).await;
     let xpub = wallet
         .state()
         .await
@@ -212,15 +172,7 @@ async fn verify_without_stamp_never_matches_and_returns_no_marker() {
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(network, &seed).await;
     let xpub = wallet
         .state()
         .await
@@ -245,15 +197,7 @@ async fn verify_with_stale_marker_falls_through_to_full_check() {
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(network, &seed).await;
     let current_xpub = wallet
         .state()
         .await
@@ -393,14 +337,8 @@ async fn wallet_with_queued_contact_crypto_from(
 
     let manager = make_manager();
     let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed_for(phrase),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+        .seeded_wallet(Network::Testnet, &seed_for(phrase))
+        .await;
     let wallet_id = wallet.wallet_id();
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
 
@@ -452,11 +390,7 @@ async fn receiving_account_count(
 }
 
 async fn drainable(wallet: &crate::PlatformWallet) -> usize {
-    wallet
-        .identity()
-        .dashpay()
-        .drainable_contact_crypto_count()
-        .await
+    wallet.test_dashpay().drainable_contact_crypto_count().await
 }
 
 #[tokio::test]
@@ -498,14 +432,8 @@ async fn the_owning_seed_passes_the_gate_and_the_drain_runs() {
 async fn an_empty_queue_never_consults_the_provider() {
     let manager = make_manager();
     let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed_for(TEST_MNEMONIC),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+        .seeded_wallet(Network::Testnet, &seed_for(TEST_MNEMONIC))
+        .await;
     assert_eq!(drainable(&wallet).await, 0);
 
     let foreign = SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), Network::Testnet);
@@ -572,8 +500,7 @@ async fn send_payment_refuses_a_wrong_seed_provider_before_the_drain() {
 
     let foreign = SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), Network::Testnet);
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_payment(
             &Identifier::from([1u8; 32]),
             &Identifier::from([2u8; 32]),
@@ -602,8 +529,7 @@ async fn send_payment_lets_the_owning_seed_through_to_the_drain() {
 
     let owning = SeedCryptoProvider::from_seed(*seed_for(TEST_MNEMONIC), Network::Testnet);
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .send_payment(
             &Identifier::from([1u8; 32]),
             &Identifier::from([2u8; 32]),
@@ -720,8 +646,7 @@ async fn the_gated_drain_reports_whether_it_verified_the_provider() {
 
     // Work queued → the check runs and the binding is reported.
     let (drained, binding) = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&owning, None)
         .await
         .unwrap();
@@ -731,8 +656,7 @@ async fn the_gated_drain_reports_whether_it_verified_the_provider() {
     // Queue now empty → the early-out returns without checking, and must
     // report exactly that rather than an unqualified success.
     let (drained, binding) = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&owning, None)
         .await
         .unwrap();
@@ -749,8 +673,7 @@ async fn the_auto_accept_pass_refuses_an_unestablished_binding() {
 
     let foreign = SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), Network::Testnet);
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_auto_accepts_verified(
             &UnreachableIdentitySigner,
             None,
@@ -787,8 +710,7 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
 
     // 3. The gated drain re-probes, finds nothing, and returns UNVERIFIED.
     let (drained, binding) = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&foreign, None)
         .await
         .expect("an empty queue is not an error, even for a foreign provider");
@@ -801,8 +723,7 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
 
     // 5. The auto-accept pass must refuse the unverified provider.
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
         .expect_err(
@@ -828,16 +749,14 @@ async fn a_binding_earned_elsewhere_cannot_authorize_this_wallets_auto_accepts()
     let queued_before = drainable(&wallet_b).await;
 
     let (_, binding) = wallet_a
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&provider_a, None)
         .await
         .unwrap();
     assert!(binding.is_verified());
 
     let err = wallet_b
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
         .expect_err("a binding earned on another wallet proves nothing here");
@@ -855,8 +774,7 @@ async fn a_verified_binding_carries_into_the_auto_accept_pass() {
     let owning = SeedCryptoProvider::from_seed(*seed_for(TEST_MNEMONIC), Network::Testnet);
 
     let (_, binding) = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&owning, None)
         .await
         .unwrap();
@@ -865,8 +783,7 @@ async fn a_verified_binding_carries_into_the_auto_accept_pass() {
     // Nothing is queued for the auto-accept pass to do, so it completes at
     // zero — the point is that it is reached at all.
     let accepted = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
         .await
         .expect("a verified binding must carry into the auto-accept pass");
@@ -1048,8 +965,7 @@ async fn an_expired_deadline_refuses_the_auto_accept_pass_without_consulting_the
     let (provider, consulted) = CountingCryptoProvider::foreign();
 
     let err = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .drain_auto_accepts_verified(
             &UnreachableIdentitySigner,
             Some(Instant::now()),
@@ -1109,7 +1025,7 @@ async fn a_stalled_provider_cannot_hold_the_auto_accept_pass_past_its_deadline()
 
     let refused = tokio::time::timeout(
         STALL_TEST_CAP,
-        wallet.identity().dashpay().drain_auto_accepts_verified(
+        wallet.test_dashpay().drain_auto_accepts_verified(
             &UnreachableIdentitySigner,
             Some(deadline),
             super::ProviderBinding::not_established(&provider, wallet_id),

@@ -32,7 +32,6 @@ use dash_sdk::platform::address_sync::{
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
 use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
 
 use super::lock_order_tests::{stored_state, MNEMONIC};
@@ -180,7 +179,7 @@ async fn registered_wallet_and_manager() -> (
     Arc<PlatformWallet>,
     Arc<ModelStore>,
 ) {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let store = Arc::new(ModelStore::default());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
@@ -188,15 +187,7 @@ async fn registered_wallet_and_manager() -> (
         Arc::clone(&store),
         event_handler,
     ));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed(),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed()).await;
     (manager, wallet, store)
 }
 

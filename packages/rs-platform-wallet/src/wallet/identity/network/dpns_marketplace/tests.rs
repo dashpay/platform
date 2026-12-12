@@ -1,3 +1,4 @@
+use crate::test_support::fixtures;
 mod give_up;
 use crate::test_support::noop_persistence;
 use crate::wallet::asset_lock::manager::AssetLockManager;
@@ -54,7 +55,7 @@ fn fee_reserve_is_one_millidash() {
 #[test]
 fn purchase_credit_requirement_rejects_overflow() {
     assert_eq!(
-        required_purchase_credits(1).expect("small price should fit"),
+        required_purchase_credits(1).unwrap(),
         DOCUMENT_TRANSITION_FEE_RESERVE_CREDITS + 1
     );
 
@@ -1003,7 +1004,7 @@ async fn resolve_departed_name_fails_terminally_when_a_classified_departure_need
     );
     assert_eq!(healed.remove_document_id, Some(prior_document_id));
     assert_eq!(
-        healed.entry.as_ref().expect("classified entry").document_id,
+        healed.entry.as_ref().unwrap().document_id,
         replacement_document_id
     );
 }
@@ -1024,9 +1025,6 @@ async fn dpns_labels(wallet: &IdentityWallet, identity_id: &Identifier) -> Vec<S
 
 #[tokio::test]
 async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_healed() {
-    use dpp::identity::v0::IdentityV0;
-    use dpp::identity::Identity;
-
     let document_id = Identifier::from([0xB1; 32]);
     let identity_id = Identifier::from([0xB2; 32]);
     let mirror = Arc::new(MirrorPersister::hydrated_but_failing(
@@ -1045,12 +1043,7 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
         let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
         info.identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id: identity_id,
-                    public_keys: BTreeMap::new(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(identity_id, BTreeMap::new()),
                 0,
                 wallet.core.wallet_id,
                 &wallet.persister,
@@ -1114,7 +1107,7 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
         .operations
         .dpns_sync_progress
         .lock()
-        .expect("progress lock")
+        .unwrap()
         .get(&identity_id)
         .is_none());
 
@@ -1146,9 +1139,6 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
 
 #[tokio::test]
 async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
-    use dpp::identity::v0::IdentityV0;
-    use dpp::identity::Identity;
-
     let document_id = Identifier::from([0xC1; 32]);
     let identity_id = Identifier::from([0xC2; 32]);
     let row = mirrored_row(document_id, identity_id);
@@ -1165,12 +1155,7 @@ async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
         let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
         info.identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id: identity_id,
-                    public_keys: BTreeMap::new(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(identity_id, BTreeMap::new()),
                 0,
                 wallet.core.wallet_id,
                 &wallet.persister,
@@ -1197,10 +1182,7 @@ async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
 /// A live `IdentityWallet` over a bare mock SDK (no expectations, so
 /// every network read fails) whose persister is `mirror`.
 fn mirror_backed_identity_wallet(mirror: Arc<MirrorPersister>) -> IdentityWallet {
-    mirror_backed_identity_wallet_with_sdk(
-        mirror,
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
-    )
+    mirror_backed_identity_wallet_with_sdk(mirror, Arc::new(dash_sdk::Sdk::new_mock()))
 }
 
 /// A mock SDK primed so the departed-name domain lookup for `label`
@@ -2001,9 +1983,6 @@ async fn wallet_watching_identity_with(
     sdk: Arc<dash_sdk::Sdk>,
     known: &[&str],
 ) -> (IdentityWallet, Arc<MirrorPersister>, Identifier) {
-    use dpp::identity::v0::IdentityV0;
-    use dpp::identity::Identity;
-
     let identity_id = Identifier::from(WATCHED_IDENTITY);
     let mirror = Arc::new(MirrorPersister::hydrated(Vec::new()));
     let wallet = mirror_backed_identity_wallet_with_sdk(Arc::clone(&mirror), sdk);
@@ -2012,12 +1991,7 @@ async fn wallet_watching_identity_with(
         let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
         info.identity_manager
             .add_out_of_wallet_identity(
-                Identity::V0(IdentityV0 {
-                    id: identity_id,
-                    public_keys: BTreeMap::new(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(identity_id, BTreeMap::new()),
                 &wallet.persister,
             )
             .unwrap();

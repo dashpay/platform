@@ -6,6 +6,7 @@
 //! and a sweep that never reaches it leaves the dead rows on disk.
 
 use super::*;
+use crate::test_support::fixtures;
 use dashcore::{BlockHash, Txid};
 use key_wallet::bip32::ChildIndex;
 use key_wallet::transaction_checking::BlockInfo;
@@ -34,13 +35,7 @@ fn outpoint(byte: u8, vout: u32) -> OutPoint {
 /// A minimal record for `txid` — only its identity matters here, since
 /// the merge keys reinstatement on the txid alone.
 fn record_for(txid: Txid) -> TransactionRecord {
-    let tx = dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let tx = fixtures::transaction(2, vec![], vec![]);
     let mut record = TransactionRecord::new(
         tx,
         AccountType::Standard {

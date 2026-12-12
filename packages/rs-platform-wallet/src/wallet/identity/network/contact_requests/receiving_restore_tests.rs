@@ -3,6 +3,7 @@ use crate::broadcaster::SpvBroadcaster;
 use crate::changeset::{
     PendingContactCryptoOp, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 
 use crate::test_support::NoopTestEventHandler as NoopEventHandler;
@@ -15,14 +16,12 @@ use dash_sdk::query_types::Documents;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::{DataContract, TokenConfiguration};
 use dpp::document::{Document, DocumentV0};
-use dpp::identity::v0::IdentityV0;
 use dpp::version::PlatformVersion;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::account::AccountType;
 use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey};
 use key_wallet::managed_account::ManagedCoreFundsAccount;
 use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::Network;
 use std::sync::{Arc, Mutex};
@@ -180,15 +179,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
     )
     .unwrap()
     .to_seed("");
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed).await;
     let wallet_id = wallet.wallet_id();
     let iw = wallet.identity();
     let has_external = matches!(
@@ -210,12 +201,7 @@ async fn assert_receiving_recovery(state: RestoreState) {
         let (core_wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
         info.identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id: owner,
-                    public_keys: BTreeMap::new(),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(owner, BTreeMap::new()),
                 0,
                 wallet_id,
                 &iw.persister,
@@ -302,14 +288,11 @@ async fn assert_receiving_recovery(state: RestoreState) {
         iw.dashpay()
             .drain_pending_contact_crypto_verified(&provider, None)
             .await
-            .expect("verified drain"),
+            .unwrap(),
         1
     );
     assert_eq!(
-        iw.dashpay()
-            .reconcile_dashpay_rescan()
-            .await
-            .expect("rescan"),
+        iw.dashpay().reconcile_dashpay_rescan().await.unwrap(),
         Some(200)
     );
     let wm = iw.core.wallet_manager.read().await;

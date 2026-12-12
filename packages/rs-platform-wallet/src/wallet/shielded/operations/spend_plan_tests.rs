@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::wallet::shielded::store::InMemoryShieldedStore;
 use dashcore::Network;
 use dpp::shielded::compute_minimum_shielded_fee;
@@ -23,12 +24,7 @@ impl OrchardProver for UnreachableProver {
 fn note(position: u8, value: u64) -> ShieldedNote {
     ShieldedNote {
         position: position.into(),
-        cmx: [position; 32],
-        nullifier: [position; 32],
-        block_height: 1,
-        is_spent: false,
-        value,
-        note_data: vec![],
+        ..fixtures::note([position; 32], [position; 32], value, vec![])
     }
 }
 
@@ -50,7 +46,7 @@ async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_s
             .unwrap(),
     );
     let store = store_with(&[]).await;
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42; 32], 0);
     let error = unshield_with_plan(
         &sdk,
         &store,
@@ -105,7 +101,7 @@ async fn should_plan_five_notes_at_their_fee_without_reserving_them() {
     assert_eq!(plan.note_count(), 5);
     assert_eq!(
         plan.fee,
-        compute_minimum_shielded_fee(5, PlatformVersion::latest()).expect("fee")
+        compute_minimum_shielded_fee(5, PlatformVersion::latest()).unwrap()
     );
     assert_eq!(unspent(&store).await, 6);
 }
@@ -217,7 +213,7 @@ async fn should_refuse_a_plan_whose_notes_moved_and_reserve_nothing() {
 
 #[tokio::test]
 async fn should_run_a_transfer_against_its_plan_or_refuse_it_unbuilt() {
-    let keys = OrchardKeySet::from_seed(&[0x42; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42; 64], 0);
     let store = store_with(&(0..3).map(|i| note(i, NOTE)).collect::<Vec<_>>()).await;
     let amount = NOTE;
     let plan = plan(&store, amount).await;
@@ -269,8 +265,8 @@ async fn should_check_the_plan_at_the_spends_captured_protocol_version() {
     let notes: Vec<ShieldedNote> = (0..6).map(|i| note(i, NOTE)).collect();
     let amount = 4 * NOTE + 1;
     assert_ne!(
-        compute_minimum_shielded_fee(5, captured).expect("fee"),
-        compute_minimum_shielded_fee(5, sdk().version()).expect("fee")
+        compute_minimum_shielded_fee(5, captured).unwrap(),
+        compute_minimum_shielded_fee(5, sdk().version()).unwrap()
     );
     let store = store_with(&notes).await;
     let plan = super::super::note_selection::plan_spend(
@@ -409,12 +405,7 @@ async fn should_quote_no_fresh_selection_when_notes_and_network_version_both_mov
         refused.map(|(selected, ..)| selected.len())
     );
     assert_eq!(
-        case.store
-            .read()
-            .await
-            .get_unspent_notes(ID)
-            .expect("notes")
-            .len(),
+        case.store.read().await.get_unspent_notes(ID).unwrap().len(),
         1
     );
     let _ = std::fs::remove_file(&case.path);
@@ -540,7 +531,7 @@ async fn should_report_a_selection_that_no_longer_fits_one_transition_as_a_chang
 
 #[tokio::test]
 async fn should_run_a_public_identity_top_up_against_its_plan() {
-    let keys = OrchardKeySet::from_seed(&[0x42; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42; 64], 0);
     let store = store_with(&(0..3).map(|i| note(i, NOTE)).collect::<Vec<_>>()).await;
     let amount = NOTE;
     let plan = plan_spend(
@@ -655,11 +646,10 @@ impl VersionMovesDuringAnchorFetch {
     }
 
     async fn serving_with(kind: ShieldedSpendKind, served: u32, pinned: bool) -> Self {
-        use crate::wallet::shielded::file_store::FileBackedShieldedStore;
         use dash_sdk::query_types::{NoParamQuery, ShieldedAnchors};
 
         let path = select_recorded_spends_tests::temp_tree_path("version_moves");
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         let owned = select_recorded_spends_tests::real_note_worth(0, 10 * NOTE);
         store.append_commitment(&owned.cmx, true).unwrap();
         store.checkpoint_tree(1).unwrap();
@@ -760,7 +750,7 @@ impl VersionMovesDuringAnchorFetch {
         expected_plan: Option<&[u8; 32]>,
         prover: &P,
     ) -> Result<(), PlatformWalletError> {
-        let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).unwrap();
+        let keys = fixtures::orchard_keys(&[0x42; 32], 0);
         let (sdk, store) = (&self.sdk, &self.store);
         match kind {
             ShieldedSpendKind::Transfer => {
@@ -881,12 +871,12 @@ async fn should_refuse_a_spend_when_the_protocol_version_moved_during_the_anchor
             }
             let guard = case.store.read().await;
             assert_eq!(
-                guard.get_unspent_notes(ID).expect("notes").len(),
+                guard.get_unspent_notes(ID).unwrap().len(),
                 1,
                 "the note is released ({kind:?})"
             );
             assert!(
-                guard.get_activity_ids(ID).expect("activity").is_empty(),
+                guard.get_activity_ids(ID).unwrap().is_empty(),
                 "no activity row ({kind:?})"
             );
             drop(guard);
@@ -947,12 +937,12 @@ async fn should_fetch_the_anchor_set_for_a_plan_checked_spend_despite_a_warm_cac
         );
         let guard = case.store.read().await;
         assert_eq!(
-            guard.get_unspent_notes(ID).expect("notes").len(),
+            guard.get_unspent_notes(ID).unwrap().len(),
             1,
             "the note is released ({kind:?})"
         );
         assert!(
-            guard.get_activity_ids(ID).expect("activity").is_empty(),
+            guard.get_activity_ids(ID).unwrap().is_empty(),
             "no activity row ({kind:?})"
         );
         drop(guard);
@@ -1095,20 +1085,20 @@ async fn should_refuse_a_spend_when_the_protocol_version_moved_after_the_anchor_
             }
             let guard = case.store.read().await;
             assert_eq!(
-                guard.get_unspent_notes(ID).expect("notes").len(),
+                guard.get_unspent_notes(ID).unwrap().len(),
                 1,
                 "the note is released ({when:?} {kind:?})"
             );
             assert!(
                 guard
                     .get_activity(ID, 0, 10)
-                    .expect("activity")
+                    .unwrap()
                     .iter()
                     .all(|row| row.status != ShieldedActivityStatus::Pending),
                 "no activity row reads in flight ({when:?} {kind:?})"
             );
             assert!(
-                guard.pending_redrives(ID).expect("records").is_empty(),
+                guard.pending_redrives(ID).unwrap().is_empty(),
                 "no recovery record stays ({when:?} {kind:?})"
             );
             drop(guard);
@@ -1146,20 +1136,20 @@ async fn assert_pinned_spend_refused(
     }
     let guard = case.store.read().await;
     assert_eq!(
-        guard.get_unspent_notes(ID).expect("notes").len(),
+        guard.get_unspent_notes(ID).unwrap().len(),
         1,
         "the note is released ({kind:?})"
     );
     assert!(
         guard
             .get_activity(ID, 0, 10)
-            .expect("activity")
+            .unwrap()
             .iter()
             .all(|row| row.status != ShieldedActivityStatus::Pending),
         "no activity row reads in flight ({kind:?})"
     );
     assert!(
-        guard.pending_redrives(ID).expect("records").is_empty(),
+        guard.pending_redrives(ID).unwrap().is_empty(),
         "no recovery record ({kind:?})"
     );
 }
@@ -1318,12 +1308,7 @@ async fn should_refuse_a_spend_when_the_verified_network_version_is_unsupported(
                     && *latest_supported == PlatformVersion::latest().protocol_version,
             "planned={planned}: got {refused:?}");
         assert_eq!(
-            case.store
-                .read()
-                .await
-                .get_unspent_notes(ID)
-                .expect("notes")
-                .len(),
+            case.store.read().await.get_unspent_notes(ID).unwrap().len(),
             1
         );
         let _ = std::fs::remove_file(&case.path);
@@ -1361,7 +1346,7 @@ async fn should_refuse_every_spend_before_reserving_when_the_verified_network_ve
                         && *latest_supported == PlatformVersion::latest().protocol_version,
                 "{kind:?} planned={planned}: got {refused:?}");
             assert_eq!(
-                held.get_unspent_notes(ID).expect("notes").len(),
+                held.get_unspent_notes(ID).unwrap().len(),
                 1,
                 "nothing reserved ({kind:?} planned={planned})"
             );
@@ -1405,12 +1390,7 @@ async fn should_refuse_every_spend_when_the_network_version_turns_unsupported_wh
                 "{kind:?} planned={planned}: got {refused:?}");
             drop(spend);
             assert_eq!(
-                case.store
-                    .read()
-                    .await
-                    .get_unspent_notes(ID)
-                    .expect("notes")
-                    .len(),
+                case.store.read().await.get_unspent_notes(ID).unwrap().len(),
                 1,
                 "nothing reserved ({kind:?} planned={planned})"
             );
@@ -1433,7 +1413,7 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
         case: &VersionMovesDuringAnchorFetch,
         plan: Option<&[u8; 32]>,
     ) -> Result<(), PlatformWalletError> {
-        let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).unwrap();
+        let keys = fixtures::orchard_keys(&[0x42; 32], 0);
         withdraw_with_plan(
             &case.sdk,
             &case.store,
@@ -1499,12 +1479,7 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
             "planned={planned}: got {inactive:?}"
         );
         assert_eq!(
-            case.store
-                .read()
-                .await
-                .get_unspent_notes(ID)
-                .expect("notes")
-                .len(),
+            case.store.read().await.get_unspent_notes(ID).unwrap().len(),
             1,
             "nothing reserved (planned={planned})"
         );
@@ -1519,12 +1494,7 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
             "planned={planned}: got {refused:?}"
         );
         assert_eq!(
-            case.store
-                .read()
-                .await
-                .get_unspent_notes(ID)
-                .expect("notes")
-                .len(),
+            case.store.read().await.get_unspent_notes(ID).unwrap().len(),
             1,
             "nothing reserved (planned={planned})"
         );

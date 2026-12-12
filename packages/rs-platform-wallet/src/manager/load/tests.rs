@@ -65,7 +65,7 @@ impl PlatformWalletPersistence for FatalOnceLoadPersister {
 fn make_manager<P: PlatformWalletPersistence + 'static>(
     persister: Arc<P>,
 ) -> PlatformWalletManager<P> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     PlatformWalletManager::new(sdk, persister, handler)
 }

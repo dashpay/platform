@@ -46,9 +46,7 @@ fn platform_account_path(account: u32) -> DerivationPath {
         ChildNumber::Hardened(ChildIndex::new_const(1)),
         ChildNumber::Hardened(ChildIndex::new_const(17)),
         ChildNumber::Hardened(ChildIndex::ZERO),
-        ChildIndex::new(account)
-            .map(ChildNumber::Hardened)
-            .expect("account"),
+        ChildIndex::new(account).map(ChildNumber::Hardened).unwrap(),
     ])
 }
 
@@ -1229,7 +1227,7 @@ async fn should_return_empty_history_without_fetching_when_the_wallet_has_no_pla
     let (wm, wallet_id) = wallet_manager_with_empty_wallet();
     assert_eq!(
         wm.get_wallet_info(&wallet_id)
-            .expect("wallet info")
+            .unwrap()
             .core_wallet
             .platform_payment_account_count(),
         0

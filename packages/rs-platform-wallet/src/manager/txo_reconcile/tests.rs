@@ -1251,9 +1251,6 @@ async fn a_classification_outliving_its_claim_holds_nothing() {
     reconciler.finish(&A, TxoReconcileFinish::Ran);
     assert!(reconciler.claim_without_gate(&A, TIP).is_some());
     drop(writer);
-    assert!(timeout(PROCEEDS, waiting)
-        .await
-        .expect("classified")
-        .is_none());
+    assert!(timeout(PROCEEDS, waiting).await.unwrap().is_none());
     assert!(!holds_engine(&reconciler, &A));
 }

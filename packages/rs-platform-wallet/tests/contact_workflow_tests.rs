@@ -537,7 +537,7 @@ fn test_rotation_request_rekeys_established_contact_and_clears_broken_flag() {
             .dashpay()
             .incoming_contact_requests()
             .get(&id_c)
-            .expect("pending request still tracked")
+            .unwrap()
             .account_reference,
         4
     );
@@ -548,7 +548,7 @@ fn test_rotation_request_rekeys_established_contact_and_clears_broken_flag() {
     let stranger = create_contact_request(identity_d.id(), id_a, 0, 4000);
     assert!(!managed_a
         .apply_rotated_incoming_request(stranger, &noop_persister())
-        .expect("rotation persists in test"));
+        .unwrap());
     assert!(!managed_a
         .dashpay()
         .incoming_contact_requests()

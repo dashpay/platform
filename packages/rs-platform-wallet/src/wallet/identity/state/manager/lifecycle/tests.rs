@@ -2,8 +2,8 @@ use super::*;
 use crate::changeset::{
     ClientStartState, IdentityKeyDerivationIndices, PersistenceError, PlatformWalletPersistence,
 };
+use crate::test_support::fixtures;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-use dpp::identity::v0::IdentityV0;
 use dpp::identity::{IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::platform_value::BinaryData;
 use std::collections::BTreeMap;
@@ -88,12 +88,7 @@ fn identity_with_keys(id: [u8; 32], key_ids: &[KeyID]) -> Identity {
             (*key_id, key)
         })
         .collect();
-    Identity::V0(IdentityV0 {
-        id: Identifier::from(id),
-        public_keys,
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(Identifier::from(id), public_keys)
 }
 
 #[test]
@@ -410,11 +405,7 @@ fn should_refuse_a_second_identity_at_an_index_a_wallet_holds() {
         Some(holder.id())
     );
     assert_eq!(
-        manager
-            .identity(&holder.id())
-            .expect("still held")
-            .identity
-            .id(),
+        manager.identity(&holder.id()).unwrap().identity.id(),
         holder.id()
     );
     assert!(manager.identity(&other.id()).is_none());

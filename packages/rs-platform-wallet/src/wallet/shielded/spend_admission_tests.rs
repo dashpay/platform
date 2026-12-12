@@ -4,6 +4,7 @@
 //! entry point, with the binding checked, before anything is read, signed
 //! or sent.
 
+use crate::test_support::mock_testnet;
 use crate::test_support::{NoopTestEventHandler as NoopEventHandler, UnreachableProver};
 use std::sync::Arc;
 use std::time::Duration;
@@ -12,7 +13,6 @@ use dashcore::Network;
 use dpp::address_funds::PlatformAddress;
 use dpp::prelude::Identifier;
 
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use simple_signer::signer::SimpleSigner;
 
 use super::viewing_key_bind_tests::{coordinator_at, CapturingPersistence};
@@ -53,10 +53,7 @@ type Manager = PlatformWalletManager<CapturingPersistence>;
 
 /// A manager on the coordinators' network, with a persister a bind accepts.
 fn manager() -> Arc<Manager> {
-    let sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
-        .build()
-        .unwrap();
+    let sdk = mock_testnet();
     Arc::new(PlatformWalletManager::new(
         Arc::new(sdk),
         Arc::new(CapturingPersistence::default()),
@@ -65,15 +62,7 @@ fn manager() -> Arc<Manager> {
 }
 
 async fn add_wallet(manager: &Manager) -> Arc<PlatformWallet> {
-    manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &SEED,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap()
+    manager.seeded_wallet(Network::Testnet, &SEED).await
 }
 
 /// A wallet of `manager` with shielded account 0 bound on `coordinator`.

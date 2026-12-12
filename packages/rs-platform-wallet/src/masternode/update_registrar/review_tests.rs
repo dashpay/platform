@@ -1,6 +1,7 @@
 use super::super::locator::bls_public_keys;
 use super::super::update_service::require_standard_payout_script;
 use super::*;
+use crate::test_support::fixtures;
 use dashcore::Address as DashAddress;
 use secp256k1::{PublicKey as SecpPublicKey, SecretKey};
 
@@ -154,21 +155,16 @@ fn p2pk_collateral_reuse_is_refused() {
 #[test]
 fn collateral_output_script_is_bounds_checked() {
     let script = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x66; 20]));
-    let transaction = dashcore::Transaction {
-        version: 3,
-        lock_time: 0,
-        input: vec![],
-        output: vec![dashcore::TxOut {
+    let transaction = fixtures::transaction(
+        3,
+        vec![],
+        vec![dashcore::TxOut {
             value: 1_000_000_000_000,
             script_pubkey: script.clone(),
         }],
-        special_transaction_payload: None,
-    };
-
-    assert_eq!(
-        collateral_output_script(&transaction, 0).expect("in-range output"),
-        script
     );
+
+    assert_eq!(collateral_output_script(&transaction, 0).unwrap(), script);
     let err = collateral_output_script(&transaction, 1)
         .expect_err("an out-of-range outpoint index is refused");
     std::assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
@@ -179,11 +175,11 @@ fn kept_operator_keys_are_normalized_to_basic() {
     let (basic, legacy) = bls_public_keys(&[7u8; 32]).unwrap();
 
     assert_eq!(
-        normalize_operator_key_to_basic(&basic, false).expect("basic passes through"),
+        normalize_operator_key_to_basic(&basic, false).unwrap(),
         basic
     );
     assert_eq!(
-        normalize_operator_key_to_basic(&legacy, true).expect("legacy is reserialized"),
+        normalize_operator_key_to_basic(&legacy, true).unwrap(),
         basic
     );
     let err = normalize_operator_key_to_basic(&[0xFF; 48], false).unwrap_err();

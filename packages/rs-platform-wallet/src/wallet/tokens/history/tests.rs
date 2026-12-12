@@ -192,7 +192,7 @@ fn should_read_every_event_back_from_the_document_drive_writes_for_it() {
         );
         let document = history_document(event.clone(), nonce);
         assert_eq!(
-            entry_from_document(kind, &document).expect("decodes"),
+            entry_from_document(kind, &document).unwrap(),
             TokenHistoryEntry {
                 document_id: document.id(),
                 actor_id: actor(),

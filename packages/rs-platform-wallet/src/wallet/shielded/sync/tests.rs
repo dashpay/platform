@@ -1,7 +1,7 @@
 use super::{apply_scanned_nullifier_spends, balances_across, ShieldedSyncSummary};
 use crate::changeset::ShieldedChangeSet;
 use crate::error::PlatformWalletError;
-use crate::wallet::shielded::keys::OrchardKeySet;
+use crate::test_support::fixtures;
 use crate::wallet::shielded::shielded_identity_account_index;
 use crate::wallet::shielded::store::{
     InMemoryShieldedStore, ShieldedNote, ShieldedStore, SubwalletId,
@@ -65,9 +65,7 @@ async fn should_propagate_account_balance_overflow_from_sync_read() {
     note.value = 1;
     store.save_note(sub(0), &note).unwrap();
     let store = Arc::new(RwLock::new(store));
-    let keys = OrchardKeySet::from_seed(&[0x42; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let keys = fixtures::orchard_keys(&[0x42; 64], 0).viewing_keys();
     std::assert_matches!(balances_across(&store, &[(sub(0), keys)]).await,
         Err(PlatformWalletError::ShieldedStoreError(message))
             if message.contains("exceeds u64"));

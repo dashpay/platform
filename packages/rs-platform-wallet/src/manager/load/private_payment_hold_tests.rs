@@ -1,3 +1,5 @@
+#[cfg(feature = "shielded")]
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -15,9 +17,7 @@ use crate::test_support::NoopTestEventHandler;
 use crate::wallet::identity::ManagedIdentity;
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::shielded::store::{PendingRedrive, PrivatePaymentEntry};
-use crate::wallet::shielded::{
-    FileBackedShieldedStore, PrivateContactPayment, ShieldedStore, SubwalletId,
-};
+use crate::wallet::shielded::{PrivateContactPayment, ShieldedStore, SubwalletId};
 use crate::PlatformWalletManager;
 use dpp::identity::v0::IdentityV0;
 use dpp::prelude::Identifier;
@@ -104,7 +104,7 @@ fn manager() -> (
         ],
         bound: bound_id,
     };
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,
@@ -121,9 +121,8 @@ async fn held(
     wallet_id: WalletId,
 ) -> bool {
     manager
-        .get_wallet(&wallet_id)
+        .registered_wallet(&wallet_id)
         .await
-        .unwrap()
         .persister()
         .private_payments_unrestored()
 }
@@ -133,21 +132,11 @@ async fn held(
 /// still execute, as an earlier process left it: its redrive record and
 /// its journal record.
 fn save_payment(path: &std::path::Path, bound: WalletId) {
-    let mut store = FileBackedShieldedStore::open_path(path, 100).unwrap();
+    let mut store = fixtures::open_store(path);
     store
         .arm_private_contact_payment(
             SubwalletId::new(bound, 0),
-            PendingRedrive {
-                activity_id: [0x21; 32],
-                anchor: [0x22; 32],
-                nullifiers: vec![[0x23; 32]],
-                st_bytes: vec![0xAB; 96],
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                spend_context: None,
-                anchor_height: None,
-            },
+            fixtures::redrive([0x21; 32], [0x22; 32], vec![[0x23; 32]], vec![0xAB; 96]),
             PrivateContactPayment {
                 sender: SENDER,
                 recipient: RECIPIENT,
@@ -166,7 +155,7 @@ async fn pair_held(
     manager: &PlatformWalletManager<ShieldedTracePersister>,
     wallet_id: WalletId,
 ) -> bool {
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let wm = wallet.wallet_manager().read().await;
     wm.get_wallet_info(&wallet_id)
         .and_then(|info| {

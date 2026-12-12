@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::test_support::{
     cold_mock_sdk_on_network_at, platform_address_wallet_in, test_platform_wallet_manager_with,
     P2pqkhStoringTestPersister,
@@ -12,8 +13,6 @@ use dash_sdk::platform::address_sync::AddressFunds;
 use dash_sdk::SdkBuilder;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::Identity;
 use dpp::state_transition::address_funds_transfer_transition::methods::AddressFundsTransferTransitionMethodsV0;
 use dpp::state_transition::identity_create_from_addresses_transition::methods::IdentityCreateFromAddressesTransitionMethodsV0;
 use dpp::state_transition::identity_create_from_addresses_transition::IdentityCreateFromAddressesTransition;
@@ -106,15 +105,12 @@ async fn should_work_out_the_size_of_the_identity_registration_its_signers_will_
             <[u8; 32]>::try_from(key.private_key.as_slice()).unwrap(),
         );
     }
-    let identity = Identity::V0(IdentityV0 {
-        id: Default::default(),
-        public_keys: keys
-            .iter()
+    let identity = fixtures::identity(
+        Default::default(),
+        keys.iter()
             .map(|key| (key.key.id(), key.key.clone()))
             .collect(),
-        balance: 0,
-        revision: 0,
-    });
+    );
     let output = Some((p2pqkh(0xEE), DASH / 10));
 
     let estimated = identity_create_size_for_inputs(identity.public_keys().values(), output, 7)(
@@ -308,7 +304,7 @@ fn should_know_no_size_for_an_input_without_a_witness_of_a_known_size() {
                 &BTreeMap::new(),
                 platform_version
             )
-            .expect("no error"),
+            .unwrap(),
             None,
             "{input}"
         );
@@ -735,7 +731,7 @@ pub(in crate::wallet::platform_addresses) async fn wallet_on(
 ) -> (PlatformAddressWallet, Vec<PlatformAddress>) {
     let (manager, wallet_id) =
         test_platform_wallet_manager_with(Arc::new(P2pqkhStoringTestPersister)).await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let held = wallet.platform().p2pqkh_book().clone();
     let addresses: Vec<PlatformAddress> = held.records().map(|record| record.address()).collect();
     assert!(!addresses.is_empty());
@@ -883,6 +879,6 @@ fn should_leave_a_selection_that_fits_as_the_selector_made_it() {
             &fee_strategy,
             platform_version
         )
-        .expect("selects")
+        .unwrap()
     );
 }

@@ -9,6 +9,8 @@
 //! viewing-grade material (FVK / IVK / OVK / default address) or the
 //! restarted wallet would trial-decrypt someone else's notes.
 
+use crate::test_support::fixtures;
+use crate::test_support::mock_testnet;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
@@ -26,8 +28,8 @@ use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
 use crate::wallet::shielded::keys::OrchardKeySet;
 use crate::wallet::shielded::store::{PendingRedrive, ShieldedStore};
 use crate::wallet::shielded::{
-    FileBackedShieldedStore, NetworkShieldedCoordinator, ShieldedBalanceSource,
-    ShieldedLocalBalanceState, ShieldedNote, SubwalletId,
+    NetworkShieldedCoordinator, ShieldedBalanceSource, ShieldedLocalBalanceState, ShieldedNote,
+    SubwalletId,
 };
 
 /// Persister double for both halves of the round trip:
@@ -171,7 +173,7 @@ pub(super) fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordi
 fn coordinator_for(dir: &std::path::Path, network: Network) -> Arc<NetworkShieldedCoordinator> {
     std::fs::create_dir_all(dir).unwrap();
     let db_path = dir.join("tree.sqlite");
-    let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
+    let store = fixtures::open_store(&db_path);
     // The coordinator scans through its SDK, so the SDK is on the network
     // the coordinator is labelled with, as the manager builds it.
     let sdk = dash_sdk::SdkBuilder::new_mock()
@@ -202,12 +204,7 @@ where
     // On the wallet manager's and the coordinators' network: the bare mock
     // SDK is a mainnet one, and a bind refuses a coordinator of another
     // network than the SDK's.
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let spv = Arc::new(crate::spv::SpvRuntime::new(
         Arc::clone(&wallet_manager),
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
@@ -592,17 +589,7 @@ async fn bind_persists_viewing_keys_and_restart_rebinds_seedlessly() {
         .await
         .arm_redrive(
             subwallet,
-            crate::wallet::shielded::store::PendingRedrive {
-                activity_id: [7; 32],
-                anchor: [8; 32],
-                nullifiers: vec![[2; 32]],
-                st_bytes: vec![9; 32],
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                spend_context: None,
-                anchor_height: None,
-            },
+            fixtures::redrive([7; 32], [8; 32], vec![[2; 32]], vec![9; 32]),
         )
         .unwrap();
     // Opening the durable tree recreates reservations from its redrive rows,
@@ -1368,20 +1355,7 @@ async fn should_keep_wallet_and_coordinator_keys_when_guarded_registration_is_re
         .store()
         .write()
         .await
-        .arm_redrive(
-            id,
-            PendingRedrive {
-                activity_id: [1; 32],
-                anchor: [2; 32],
-                nullifiers: vec![],
-                st_bytes: vec![3; 64],
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
-                spend_context: None,
-                anchor_height: None,
-            },
-        )
+        .arm_redrive(id, fixtures::redrive([1; 32], [2; 32], vec![], vec![3; 64]))
         .unwrap();
     wallet
         .bind_shielded(&[0x42; 64], &[1], &coordinator)
@@ -1405,13 +1379,7 @@ async fn should_keep_wallet_and_coordinator_keys_when_guarded_registration_is_re
 async fn fresh_address_and_own_check_follow_the_bound_account() {
     let wallet = platform_wallet_with(Arc::new(CapturingPersistence::default())).await;
 
-    assert_eq!(
-        wallet
-            .shielded_fresh_address(0)
-            .await
-            .expect("no CSPRNG failure"),
-        None
-    );
+    assert_eq!(wallet.shielded_fresh_address(0).await.unwrap(), None);
     assert_eq!(wallet.is_own_shielded_address(0, &[0u8; 43]).await, None);
 
     let coordinator = coordinator_at(&temp_dir("fresh_address"));
@@ -1427,21 +1395,14 @@ async fn fresh_address_and_own_check_follow_the_bound_account() {
         .unwrap()
         .expect("bound account has a fresh address");
     assert_ne!(fresh, default);
-    assert_eq!(
-        wallet
-            .shielded_fresh_address(1)
-            .await
-            .expect("no CSPRNG failure"),
-        None
-    );
+    assert_eq!(wallet.shielded_fresh_address(1).await.unwrap(), None);
 
     assert_eq!(wallet.is_own_shielded_address(0, &fresh).await, Some(true));
     assert_eq!(
         wallet.is_own_shielded_address(0, &default).await,
         Some(true)
     );
-    let foreign = OrchardKeySet::from_seed(&[0x24u8; 64], Network::Testnet, 0)
-        .unwrap()
+    let foreign = fixtures::orchard_keys(&[0x24u8; 64], 0)
         .default_address
         .to_raw_address_bytes();
     assert_eq!(
@@ -1491,7 +1452,7 @@ pub(super) fn seed_master_key(
 #[tokio::test]
 async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified() {
     use crate::shielded_identity_account_index;
-    use dpp::identity::{Identity, IdentityV0};
+
     use dpp::prelude::Identifier;
     let phrase = crate::test_support::MESSAGE_SIGNING_TEST_MNEMONIC;
     let seed = key_wallet::Mnemonic::from_phrase(phrase)
@@ -1510,10 +1471,7 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
         Arc::clone(&wallet_manager),
         Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
     ));
-    let sdk = dash_sdk::SdkBuilder::new_mock()
-        .with_network(Network::Testnet)
-        .build()
-        .unwrap();
+    let sdk = mock_testnet();
     let persister = Arc::new(CapturingPersistence::default());
     let wallet = PlatformWallet::new(
         Arc::new(sdk),
@@ -1534,12 +1492,7 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
             .unwrap()
             .identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id,
-                    public_keys: seed_master_key(&seed[..], 5),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(id, seed_master_key(&seed[..], 5)),
                 0,
                 wallet.wallet_id(),
                 wallet.persister(),
@@ -1596,7 +1549,7 @@ async fn should_refuse_tip_account_for_a_placeholder_index_until_it_is_verified(
 #[tokio::test]
 async fn should_restore_tip_account_from_identity_discovery_and_register_for_sync() {
     use crate::shielded_identity_account_index;
-    use dpp::identity::{Identity, IdentityV0};
+
     use dpp::prelude::Identifier;
     let phrase = crate::test_support::MESSAGE_SIGNING_TEST_MNEMONIC;
     let seed = key_wallet::Mnemonic::from_phrase(phrase)
@@ -1620,10 +1573,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
             Arc::clone(&wallet_manager),
             Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
         ));
-        let sdk = dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap();
+        let sdk = mock_testnet();
         let wallet = PlatformWallet::new(
             Arc::new(sdk),
             wallet_id,
@@ -1641,12 +1591,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
                 .unwrap()
                 .identity_manager
                 .add_identity(
-                    Identity::V0(IdentityV0 {
-                        id,
-                        public_keys: seed_master_key(&seed[..], 3),
-                        balance: 0,
-                        revision: 0,
-                    }),
+                    fixtures::identity(id, seed_master_key(&seed[..], 3)),
                     3,
                     wallet.wallet_id(),
                     wallet.persister(),
@@ -1659,12 +1604,7 @@ async fn should_restore_tip_account_from_identity_discovery_and_register_for_syn
                 .unwrap()
                 .identity_manager
                 .add_identity(
-                    Identity::V0(IdentityV0 {
-                        id: Identifier::from([0x44; 32]),
-                        public_keys: BTreeMap::new(),
-                        balance: 0,
-                        revision: 0,
-                    }),
+                    fixtures::identity(Identifier::from([0x44; 32]), BTreeMap::new()),
                     crate::SHIELDED_IDENTITY_ACCOUNT_BASE,
                     wallet.wallet_id(),
                     wallet.persister(),
@@ -1869,7 +1809,6 @@ pub(super) async fn tip_race_fixture(
     dpp::prelude::Identifier,
     Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
 ) {
-    use dpp::identity::{Identity, IdentityV0};
     use dpp::prelude::Identifier;
     let phrase = crate::test_support::MESSAGE_SIGNING_TEST_MNEMONIC;
     let seed = key_wallet::Mnemonic::from_phrase(phrase)
@@ -1915,12 +1854,7 @@ pub(super) async fn tip_race_fixture(
             .unwrap()
             .identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id,
-                    public_keys: seed_master_key(&seed[..], 2),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(id, seed_master_key(&seed[..], 2)),
                 2,
                 wallet.wallet_id(),
                 wallet.persister(),
@@ -2068,7 +2002,7 @@ async fn should_refuse_a_bind_on_a_coordinator_whose_sdk_is_of_another_network()
     let dir = temp_dir("bind_other_sdk_network");
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("tree.sqlite");
-    let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
+    let store = fixtures::open_store(&db_path);
     let mainnet_sdk = dash_sdk::SdkBuilder::new_mock()
         .with_network(Network::Mainnet)
         .build()
@@ -2143,7 +2077,7 @@ async fn should_refuse_an_identity_account_number_among_ordinary_accounts() {
 #[tokio::test]
 async fn should_refuse_tip_preparation_when_the_derived_key_is_not_the_master_key() {
     use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
-    use dpp::identity::{Identity, IdentityPublicKey, IdentityV0, KeyType, SecurityLevel};
+    use dpp::identity::{IdentityPublicKey, KeyType, SecurityLevel};
     use dpp::platform_value::BinaryData;
     use dpp::prelude::Identifier;
     let (wallet, seed, _, coordinator) = tip_race_fixture("tips_not_master_key").await;
@@ -2174,12 +2108,7 @@ async fn should_refuse_tip_preparation_when_the_derived_key_is_not_the_master_ke
                 .unwrap()
                 .identity_manager
                 .add_identity(
-                    Identity::V0(IdentityV0 {
-                        id,
-                        public_keys,
-                        balance: 0,
-                        revision: 0,
-                    }),
+                    fixtures::identity(id, public_keys),
                     index,
                     wallet.wallet_id(),
                     wallet.persister(),
@@ -2259,19 +2188,13 @@ pub(super) async fn add_identity_at_slot(
     id_byte: u8,
     slot: u32,
 ) -> dpp::prelude::Identifier {
-    use dpp::identity::{Identity, IdentityV0};
     let id = dpp::prelude::Identifier::from([id_byte; 32]);
     let mut wm = wallet.wallet_manager().write().await;
     wm.get_wallet_info_mut(&wallet.wallet_id())
         .unwrap()
         .identity_manager
         .add_identity(
-            Identity::V0(IdentityV0 {
-                id,
-                public_keys: seed_master_key(seed, slot),
-                balance: 0,
-                revision: 0,
-            }),
+            fixtures::identity(id, seed_master_key(seed, slot)),
             slot,
             wallet.wallet_id(),
             wallet.persister(),
@@ -2301,7 +2224,7 @@ async fn should_publish_only_the_prepared_default_address_among_this_wallets_shi
 
     // The wallet's ordinary accounts, at any diversifier and either scope.
     for account in [0, 1] {
-        let keys = OrchardKeySet::from_seed(&seed, Network::Testnet, account).unwrap();
+        let keys = fixtures::orchard_keys(&seed, account);
         for address in [
             keys.default_address,
             keys.address_at(17),
@@ -2360,7 +2283,7 @@ async fn should_publish_only_the_prepared_default_address_among_this_wallets_shi
 
     // The prepared default address, and any address of another wallet,
     // whose owner alone can tell what it is.
-    let external = OrchardKeySet::from_seed(&[9; 64], Network::Testnet, 0).unwrap();
+    let external = fixtures::orchard_keys(&[9; 64], 0);
     for address in [
         prepared,
         external.default_address.to_raw_address_bytes(),
@@ -2554,8 +2477,7 @@ async fn should_refuse_a_profile_write_that_publishes_an_ordinary_account_addres
         .prepare_shielded_identity_address(&seed, &id, &coordinator)
         .await
         .unwrap();
-    let ordinary = OrchardKeySet::from_seed(&seed, Network::Testnet, 0)
-        .unwrap()
+    let ordinary = fixtures::orchard_keys(&seed, 0)
         .default_address
         .to_raw_address_bytes();
     // Refused before the contract is read or anything is signed: the mock
@@ -2719,7 +2641,6 @@ async fn add_identity_back_at_slot_two(
     id: dpp::prelude::Identifier,
     public_keys: BTreeMap<dpp::identity::KeyID, dpp::identity::IdentityPublicKey>,
 ) {
-    use dpp::identity::{Identity, IdentityV0};
     let mut wm = wallet.wallet_manager().write().await;
     let manager = &mut wm
         .get_wallet_info_mut(&wallet.wallet_id())
@@ -2728,12 +2649,7 @@ async fn add_identity_back_at_slot_two(
     manager.remove_identity(&id, wallet.persister()).unwrap();
     manager
         .add_identity(
-            Identity::V0(IdentityV0 {
-                id,
-                public_keys,
-                balance: 0,
-                revision: 0,
-            }),
+            fixtures::identity(id, public_keys),
             2,
             wallet.wallet_id(),
             wallet.persister(),

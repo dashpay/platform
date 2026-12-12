@@ -1,3 +1,5 @@
+use crate::test_support::fixtures;
+use crate::test_support::mock_testnet;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -6,7 +8,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use dashcore::bls_sig_utils::BLSSignature;
 use dashcore::ephemerealdata::chain_lock::ChainLock;
-use dashcore::{BlockHash, InstantLock, Network, OutPoint, Transaction, TxIn, Txid};
+use dashcore::{BlockHash, InstantLock, Network, OutPoint, TxIn, Txid};
 use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
 use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
 use dpp::prelude::AssetLockProof;
@@ -243,16 +245,14 @@ async fn ctx_with_persister(
     );
     let notify = Arc::new(Notify::new());
 
-    let transaction = Transaction {
-        version: 1,
-        lock_time: 0,
-        input: vec![TxIn {
+    let transaction = fixtures::transaction(
+        1,
+        vec![TxIn {
             previous_output: OutPoint::new(Txid::from([0x5a; 32]), 0),
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
+        Vec::new(),
+    );
     let out_point = OutPoint::new(transaction.txid(), 0);
     let instant_proof = AssetLockProof::Instant(InstantAssetLockProof::new(
         InstantLock::default(),
@@ -341,12 +341,7 @@ async fn ok_ctx(
 ) -> OkCtx {
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let mut manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -622,7 +617,7 @@ mod chain_lock_fallback_submit {
         let (ctx, result, calls) = run(vec![Err(oversized()), Ok(7)]).await;
 
         let (submitted, effective) = result.unwrap();
-        assert_eq!(submitted.expect("the resubmit lands"), 7);
+        assert_eq!(submitted.unwrap(), 7);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0], (ctx.instant_proof.clone(), false));
         std::assert_matches!(
@@ -1480,7 +1475,7 @@ async fn rejected_chain_proof_is_replaced_by_the_records_chain_proof() {
 
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 #[tokio::test]
@@ -1503,7 +1498,7 @@ async fn invalidation_ignores_instant_submissions_and_other_errors() {
         .await;
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 100);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 100);
 }
 
 #[tokio::test]
@@ -1530,16 +1525,14 @@ fn rejected_chain_proof_needs_invalidation_only_for_a_chain_height_rejection() {
     });
     let instant = AssetLockProof::Instant(InstantAssetLockProof::new(
         InstantLock::default(),
-        Transaction {
-            version: 1,
-            lock_time: 0,
-            input: vec![TxIn {
+        fixtures::transaction(
+            1,
+            vec![TxIn {
                 previous_output: OutPoint::new(Txid::from([0x5a; 32]), 0),
                 ..Default::default()
             }],
-            output: Vec::new(),
-            special_transaction_payload: None,
-        },
+            Vec::new(),
+        ),
         0,
     ));
 
@@ -1582,7 +1575,7 @@ async fn is_timeout_fallback_persists_the_rebuilt_chain_proof_before_deriving_th
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1616,7 +1609,7 @@ async fn should_complete_a_cleared_row_with_a_heightless_record_through_the_look
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1660,7 +1653,7 @@ async fn should_hand_a_cleared_row_to_the_chain_lock_fallback_while_the_chain_lo
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 /// Remove the funding record from memory; `OkCtx`'s persister keeps none.
@@ -1694,7 +1687,7 @@ async fn should_replace_a_recovered_rows_rejected_proof_with_the_records_and_kee
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 /// Put a Chain proof at `height` on `ctx`'s `RecoveredFromChain` row.
@@ -1770,7 +1763,7 @@ async fn should_rebuild_a_recovered_rows_rejected_proof_through_the_lookup() {
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1801,7 +1794,7 @@ async fn should_resume_a_cleared_recovered_row_with_an_instant_send_record_on_a_
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 /// A row whose rejected ChainLock proof the invalidator cleared, with no
@@ -1870,7 +1863,7 @@ async fn should_rebuild_a_cleared_proof_through_the_lookup_when_no_record_is_kep
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::ChainLocked);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 #[tokio::test(start_paused = true)]
@@ -1890,7 +1883,7 @@ async fn should_complete_a_cleared_row_through_the_lookup_on_the_generic_resume(
 
         let row = ok_tracked_row(&ctx).await;
         assert_eq!(row.status, AssetLockStatus::ChainLocked);
-        assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+        assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
     }
 }
 
@@ -1950,7 +1943,7 @@ async fn should_complete_a_proofless_recovered_row_without_a_record_through_the_
 
     let row = ok_tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::RecoveredFromChain);
-    assert_eq!(chain_proof_height(row.proof.expect("proof")), 140);
+    assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
 #[tokio::test(start_paused = true)]
@@ -2207,7 +2200,7 @@ mod evicted_record {
             ctx.manager
                 .validate_or_upgrade_proof(ctx.instant_proof.clone(), 0, &ctx.out_point)
                 .await
-                .expect("no record is not an error"),
+                .unwrap(),
             ctx.instant_proof
         );
 

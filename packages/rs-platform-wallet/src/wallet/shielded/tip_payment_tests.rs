@@ -2,14 +2,13 @@
 //! read back from its saved transition, the confirmed recipients a wallet
 //! keeps, and the refusals of a tip send.
 
+use crate::test_support::fixtures;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use dashcore::Network;
 use dpp::address_funds::OrchardAddress;
 use dpp::address_funds::PlatformAddress;
-use dpp::identity::{Identity, IdentityV0};
 use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
@@ -32,7 +31,7 @@ use rand::{RngCore, SeedableRng};
 
 use super::activity::compute_activity_id;
 use super::activity_recorder::visible_output_cmxs;
-use super::keys::{AccountViewingKeys, OrchardKeySet};
+use super::keys::AccountViewingKeys;
 use super::operations::shielded_actions;
 use super::prover::CachedOrchardProver;
 use super::store::{PendingRedrive, ShieldedNote, ShieldedStore, SubwalletId};
@@ -55,9 +54,7 @@ type OrchardNoteEncryption = grovedb_commitment_tree::OrchardNoteEncryption<Dash
 const WALLET: [u8; 32] = [7; 32];
 
 fn keys_of(seed_byte: u8, account: u32) -> AccountViewingKeys {
-    OrchardKeySet::from_seed(&[seed_byte; 64], Network::Testnet, account)
-        .unwrap()
-        .viewing_keys()
+    fixtures::orchard_keys(&[seed_byte; 64], account).viewing_keys()
 }
 
 fn random_bytes(rng: &mut StdRng) -> [u8; 32] {
@@ -132,17 +129,12 @@ fn record_of(
     transition: StateTransition,
     actions: &[SerializedAction],
 ) -> PendingRedrive {
-    PendingRedrive {
-        spend_context: None,
-        activity_id: [activity; 32],
-        anchor: [0; 32],
-        nullifiers: actions.iter().map(|action| action.nullifier).collect(),
-        st_bytes: transition.serialize_to_bytes().unwrap(),
-        attempts: 0,
-        anchor_height: None,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-    }
+    fixtures::redrive(
+        [activity; 32],
+        [0; 32],
+        actions.iter().map(|action| action.nullifier).collect(),
+        transition.serialize_to_bytes().unwrap(),
+    )
 }
 
 /// The saved record of a shielded transfer with `actions`.
@@ -189,15 +181,7 @@ fn transfer_paying(payer: &AccountViewingKeys, recipient: PaymentAddress) -> Pen
 
 /// The note `nullifier` spends, as the wallet holds it before the spend.
 fn input_note(nullifier: [u8; 32]) -> ShieldedNote {
-    ShieldedNote {
-        position: 0,
-        cmx: nullifier,
-        nullifier,
-        block_height: 1,
-        is_spent: false,
-        value: 1_000,
-        note_data: vec![0; 115],
-    }
+    fixtures::note(nullifier, nullifier, 1_000, vec![0; 115])
 }
 
 /// Save `record` as a spend does: its input notes are held and reserved
@@ -214,10 +198,7 @@ fn store_at(tag: &str) -> (FileBackedShieldedStore, PathBuf) {
     let dir = temp_dir(tag);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tree.sqlite");
-    (
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
-        path,
-    )
+    (fixtures::open_store(&path), path)
 }
 
 fn recipient(identity: u8, address: [u8; 43]) -> ShieldedTipRecipient {
@@ -341,7 +322,7 @@ fn should_read_whom_an_unresolved_transfer_pays_from_its_saved_transition() {
 
     // A restart restores the record, and the answer with it.
     drop(store);
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     assert_eq!(
         unresolved_transfer_recipients(&store, WALLET, &keys).unwrap(),
         expected
@@ -350,7 +331,7 @@ fn should_read_whom_an_unresolved_transfer_pays_from_its_saved_transition() {
     // Seen executed: the scan marks an input spent, which drops the record.
     // The notes themselves are the host's to restore after a restart.
     store.save_note(id, &input_note(spent)).unwrap();
-    assert!(store.mark_spent(id, &spent).expect("mark spent"));
+    assert!(store.mark_spent(id, &spent).unwrap());
     assert!(unresolved_transfer_recipients(&store, WALLET, &keys)
         .unwrap()
         .is_empty());
@@ -371,7 +352,7 @@ fn should_stop_counting_a_transfer_released_as_unable_to_execute() {
             .len(),
         1
     );
-    assert!(store.clear_pending(id, &released).expect("release"));
+    assert!(store.clear_pending(id, &released).unwrap());
     assert!(unresolved_transfer_recipients(&store, WALLET, &keys)
         .unwrap()
         .is_empty());
@@ -583,18 +564,18 @@ fn should_keep_unloaded_a_transfer_whose_row_lost_its_note_list() {
         .execute("UPDATE shielded_pending_spends SET nullifiers = x''", [])
         .unwrap();
 
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     assert!(store.has_unloaded_note_spends(WALLET));
     assert!(store
         .pending_redrives_for_wallet(WALLET)
-        .expect("records")
+        .unwrap()
         .is_empty());
     assert_eq!(
         connection
             .query_row("SELECT COUNT(*) FROM shielded_pending_spends", [], |row| {
                 row.get::<_, i64>(0)
             })
-            .expect("count"),
+            .unwrap(),
         1
     );
     std::assert_matches!(
@@ -631,7 +612,7 @@ fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_walle
         .confirm_tip_recipient(WALLET, "a11ce", &second)
         .unwrap();
     drop(store);
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     assert_eq!(
         store.confirmed_tip_recipient(WALLET, "a11ce").unwrap(),
         Some(second)
@@ -914,7 +895,7 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
         wallet
             .shielded_identity_balance(&coordinator, &id)
             .await
-            .expect("read"),
+            .unwrap(),
         ShieldedIdentityBalance::Unavailable { account }
     );
     // Asking whether a Clear is admitted takes nothing a Clear needs.
@@ -936,7 +917,7 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
         wallet
             .shielded_identity_balance(&coordinator, &id)
             .await
-            .expect("read"),
+            .unwrap(),
         ShieldedIdentityBalance::Unverified
     );
     // An identity the wallet does not hold is not a busy store.
@@ -1079,7 +1060,7 @@ async fn should_refuse_a_bind_that_drops_the_account_of_an_unresolved_spend() {
         .write()
         .await
         .clear_pending(payer_id, &spent)
-        .expect("release"));
+        .unwrap());
     wallet
         .bind_shielded(&seed[..], &[0], &coordinator)
         .await
@@ -1160,12 +1141,12 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
         }
         let store = coordinator.store().read().await;
         assert_eq!(
-            store.get_unspent_notes(payer).expect("unspent").len(),
+            store.get_unspent_notes(payer).unwrap().len(),
             1,
             "the claimed note is released: {source:?}"
         );
         assert!(
-            store.pending_redrives(payer).expect("records").is_empty(),
+            store.pending_redrives(payer).unwrap().is_empty(),
             "nothing was built or saved: {source:?}"
         );
     }
@@ -1176,9 +1157,7 @@ async fn should_refuse_a_first_bind_without_the_account_of_an_unresolved_spend()
     let wallet = platform_wallet_with(Arc::new(CapturingPersistence::default())).await;
     let dir = temp_dir("tip_first_bind_without_payer");
     std::fs::create_dir_all(&dir).unwrap();
-    let payer = OrchardKeySet::from_seed(&BIND_SEED, Network::Testnet, 1)
-        .unwrap()
-        .viewing_keys();
+    let payer = fixtures::orchard_keys(&BIND_SEED, 1).viewing_keys();
     {
         let mut store = FileBackedShieldedStore::open_path(dir.join("tree.sqlite"), 100).unwrap();
         arm_spend(
@@ -1209,11 +1188,9 @@ async fn should_refuse_a_bind_that_drops_an_account_while_a_damaged_spend_record
     let dir = temp_dir("tip_bind_with_damaged_record");
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("tree.sqlite");
-    let payer = OrchardKeySet::from_seed(&BIND_SEED, Network::Testnet, 1)
-        .unwrap()
-        .viewing_keys();
+    let payer = fixtures::orchard_keys(&BIND_SEED, 1).viewing_keys();
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         arm_spend(
             &mut store,
             SubwalletId::new(wallet.wallet_id(), 1),
@@ -1258,7 +1235,7 @@ async fn should_refuse_a_bind_that_drops_an_account_while_a_damaged_spend_record
 
 #[tokio::test]
 async fn should_read_the_recipient_of_a_transfer_the_builder_proved() {
-    let keyset = OrchardKeySet::from_seed(&[1; 64], Network::Testnet, 0).unwrap();
+    let keyset = fixtures::orchard_keys(&[1; 64], 0);
     let payer = keyset.viewing_keys();
     let keys = BTreeMap::from([(0, payer.clone())]);
     let paid = keys_of(2, 0).default_address;
@@ -1307,7 +1284,7 @@ async fn should_read_the_recipient_of_a_transfer_the_builder_proved() {
     };
     store.arm_redrive(id, record).unwrap();
     drop(store);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     assert_eq!(
         unresolved_transfer_recipients(&store, WALLET, &keys).unwrap(),
         BTreeSet::from([paid.to_raw_address_bytes()])
@@ -1335,12 +1312,7 @@ async fn should_pay_an_identitys_tip_from_the_account_the_seed_proves() {
             .unwrap()
             .identity_manager
             .add_identity(
-                Identity::V0(IdentityV0 {
-                    id: misplaced,
-                    public_keys: seed_master_key(&seed[..], 4),
-                    balance: 0,
-                    revision: 0,
-                }),
+                fixtures::identity(misplaced, seed_master_key(&seed[..], 4)),
                 3,
                 wallet.wallet_id(),
                 wallet.persister(),
@@ -1548,12 +1520,7 @@ async fn should_report_an_identitys_shielded_balance_only_once_it_is_known() {
                 identity_subwallet,
                 &ShieldedNote {
                     position: 1,
-                    cmx: [1; 32],
-                    nullifier: [1; 32],
-                    block_height: 1,
-                    is_spent: false,
-                    value: 4_200,
-                    note_data: vec![1; 115],
+                    ..fixtures::note([1; 32], [1; 32], 4_200, vec![1; 115])
                 },
             )
             .unwrap();

@@ -1,4 +1,6 @@
 use super::*;
+#[cfg(feature = "shielded")]
+use crate::test_support::fixtures;
 use crate::wallet::identity::network::private_documents::tests::{
     contract, identity, identity_secret_key, seed, serve_page, wallet, ALICE, ALICE_PHRASE,
     BOB_PHRASE, CONTRACT_ID, DECRYPTION_KEY_ID, ENCRYPTION_KEY_ID, ENTRY_SIZE, TYPE_NAME,
@@ -260,15 +262,14 @@ fn should_preview_the_fee_a_create_reserves_at_two_actions() {
     let version = PlatformVersion::latest();
     for entry_count in [1, 3, 16] {
         assert_eq!(
-            private_document_create_fee_for(&contract, TYPE_NAME, entry_count, version)
-                .expect("a fee"),
+            private_document_create_fee_for(&contract, TYPE_NAME, entry_count, version).unwrap(),
             compute_private_document_create_from_shielded_pool_fee(
                 2,
                 entry_count,
                 ENTRY_SIZE as u32,
                 version
             )
-            .expect("a fee")
+            .unwrap()
         );
     }
     for entry_count in [0, 17] {
@@ -288,10 +289,7 @@ mod create {
     use crate::test_support::UnreachableProver;
     use crate::wallet::identity::network::private_documents::tests::wallet_keeping;
     use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
-    use crate::wallet::shielded::{
-        FileBackedShieldedStore, NetworkShieldedCoordinator, ShieldedNote, ShieldedStore,
-        SubwalletId,
-    };
+    use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedStore, SubwalletId};
     use crate::PlatformWalletManager;
 
     use std::sync::Arc;
@@ -303,7 +301,7 @@ mod create {
     /// A shielded coordinator on a fresh store under `dir`.
     fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
         let db_path = dir.join("tree.sqlite");
-        let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
+        let store = fixtures::open_store(&db_path);
         Arc::new(NetworkShieldedCoordinator::new(
             Arc::new(dash_sdk::Sdk::new_mock()),
             Network::Testnet,
@@ -520,15 +518,7 @@ mod create {
         let dir = tempfile::tempdir().unwrap();
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
         let id = SubwalletId::new(wallet.wallet_id(), 0);
-        let note = ShieldedNote {
-            position: 0,
-            cmx: [1; 32],
-            nullifier: [0x5E; 32],
-            block_height: 1,
-            is_spent: false,
-            value: 1_000_000_000_000,
-            note_data: vec![],
-        };
+        let note = fixtures::note([1; 32], [0x5E; 32], 1_000_000_000_000, vec![]);
         coordinator
             .store()
             .write()
@@ -570,7 +560,7 @@ mod create {
             refused,
             Err(PlatformWalletError::ShieldedOperationInProgress)
         );
-        assert!(held.get_unspent_notes(id).expect("notes").is_empty());
+        assert!(held.get_unspent_notes(id).unwrap().is_empty());
 
         drop(held);
         let created = tokio::time::timeout(REACHED, creating).await.unwrap();
@@ -584,7 +574,7 @@ mod create {
                 .read()
                 .await
                 .get_unspent_notes(id)
-                .expect("notes")
+                .unwrap()
                 .iter()
                 .map(|note| note.nullifier)
                 .collect::<Vec<_>>(),

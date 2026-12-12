@@ -40,7 +40,7 @@ impl Drop for MidpointHookGuard {
 #[tokio::test]
 async fn removal_leaves_a_generation_registered_during_it_intact() {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let original = manager.get_wallet(&wallet_id).await.unwrap();
+    let original = manager.registered_wallet(&wallet_id).await;
 
     // Give G1 an owned identity + its identity-sync row, so the removal's
     // id-keyed unregister has a real target — the state class a same-seed
@@ -149,10 +149,7 @@ async fn removal_leaves_a_generation_registered_during_it_intact() {
     assert!(Arc::ptr_eq(&torn_down, original.generation()));
 
     // 3. The generation registered during the removal is still published.
-    let still_registered = manager
-        .get_wallet(&wallet_id)
-        .await
-        .expect("a wallet registered during a removal must remain in the public map");
+    let still_registered = manager.registered_wallet(&wallet_id).await;
     assert!(Arc::ptr_eq(
         still_registered.generation(),
         recreated.generation()

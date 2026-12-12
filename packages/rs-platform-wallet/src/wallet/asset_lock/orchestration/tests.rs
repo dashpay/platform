@@ -1,4 +1,6 @@
 use super::*;
+use crate::test_support::fixtures;
+use crate::test_support::mock_testnet;
 use key_wallet::bip32::ChildIndex;
 
 #[test]
@@ -111,7 +113,7 @@ fn consensus_refusal(refusal: &PlatformWalletError) -> &ConsensusError {
 #[tokio::test]
 async fn should_refuse_by_a_fresh_answer_showing_16_while_a_probe_hold_covers_15() {
     let sdk = cold_mock_sdk_on_network_at(15);
-    assert!(sdk.network_proven_below(16).await.expect("a mock answers"));
+    assert!(sdk.network_proven_below(16).await.unwrap());
     let p2pkh = PlatformAddress::P2pkh([1; 20]);
 
     let (refused, asked) = decide_at_14(&[&p2pkh], Ok(16)).await;
@@ -455,13 +457,7 @@ impl TrackedLockContext {
             Arc::new(AlwaysRejectedBroadcaster),
             WalletPersister::new(wallet_id, Arc::new(NoopTestPersister)),
         );
-        let transaction = dashcore::Transaction {
-            version: 3,
-            lock_time: 0,
-            input: vec![],
-            output: vec![],
-            special_transaction_payload: None,
-        };
+        let transaction = fixtures::transaction(3, vec![], vec![]);
         let out_point = OutPoint::new(transaction.txid(), 0);
         wallet_manager
             .write()
@@ -518,11 +514,7 @@ async fn should_give_the_amount_of_a_lock_only_while_a_resume_would_relay_it_unp
         (AssetLockStatus::RecoveredFromChain, None),
         (AssetLockStatus::Consumed, None),
     ] {
-        let ctx = TrackedLockContext::new(
-            dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-            status.clone(),
-        )
-        .await;
+        let ctx = TrackedLockContext::new(dash_sdk::Sdk::new_mock(), status.clone()).await;
         assert_eq!(
             ctx.manager
                 .amount_of_a_lock_a_resume_would_send(&ctx.out_point)
@@ -711,18 +703,13 @@ impl PlatformWalletPersistence for FailingLookupPersister {
 async fn instant_reconciliation_context_with(
     persistence: Arc<dyn PlatformWalletPersistence>,
 ) -> InstantReconciliationContext {
-    use dashcore::{InstantLock, Network};
+    use dashcore::InstantLock;
     use key_wallet::account::account_type::StandardAccountType;
     use tokio::sync::Notify;
 
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
-    let sdk = Arc::new(
-        dash_sdk::SdkBuilder::new_mock()
-            .with_network(Network::Testnet)
-            .build()
-            .unwrap(),
-    );
+    let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),

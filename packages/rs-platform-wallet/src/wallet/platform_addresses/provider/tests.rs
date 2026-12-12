@@ -452,7 +452,7 @@ async fn reconcile_seam_wallet(
     use crate::wallet::platform_addresses::PlatformAddressWallet;
     use tokio::sync::Notify;
 
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let wallet_manager = Arc::new(RwLock::new(WalletManager::new(sdk.network)));
     let persister = WalletPersister::new(WALLET, recorder);
     let event_manager = Arc::new(PlatformEventManager::new(Vec::new()));

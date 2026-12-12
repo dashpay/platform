@@ -1,3 +1,4 @@
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 use crate::test_support::{
     empty_manager as make_manager, NoopTestEventHandler as NoopEventHandler,
@@ -41,7 +42,7 @@ impl PlatformWalletPersistence for RecordingPersister {
 
 #[tokio::test]
 async fn register_wallet_records_no_identity_scan_verdict() {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let persister = Arc::new(RecordingPersister::default());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
@@ -51,15 +52,7 @@ async fn register_wallet_records_no_identity_scan_verdict() {
     ));
 
     let seed_bytes = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed_bytes,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed_bytes).await;
 
     // Read the verdict out before the await below (no std guard across it).
     let persisted_no_scan = persister
@@ -87,15 +80,7 @@ async fn duplicate_register_wallet_returns_wallet_already_exists() {
 
     // First registration succeeds. `Some(0)` skips the SPV-tip
     // birth-height lookup so the test never consults SPV.
-    manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed_bytes,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    manager.seeded_wallet(network, &seed_bytes).await;
 
     // Second registration of the identical (seed, network) wallet
     // collides on the network-scoped wallet id inside
@@ -229,7 +214,7 @@ async fn a_wallet_is_published_and_its_durable_cursor_seeded_in_one_step() {
             .read()
             .await
             .get_wallet_info(&wallet_id)
-            .expect("published")
+            .unwrap()
             .dashpay_backfill
             .unpersisted_cursor,
         Some(created_cursor)
@@ -238,21 +223,13 @@ async fn a_wallet_is_published_and_its_durable_cursor_seeded_in_one_step() {
 
 #[tokio::test]
 async fn a_recreated_wallet_inherits_the_pending_fences_of_the_generation_it_replaces() {
-    use dashcore::{OutPoint, ScriptBuf, Transaction, TxIn, Txid, Witness};
+    use dashcore::{OutPoint, ScriptBuf, TxIn, Txid, Witness};
 
     let manager = make_manager();
     let network = Network::Testnet;
     let seed_bytes = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
 
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed_bytes,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(network, &seed_bytes).await;
     let wallet_id = wallet.wallet_id();
 
     // One dispatch that reached the network and has NOT been observed
@@ -261,18 +238,16 @@ async fn a_recreated_wallet_inherits_the_pending_fences_of_the_generation_it_rep
         txid: Txid::from_slice(&[0x7E; 32]).unwrap(),
         vout: 0,
     };
-    let tx = Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![TxIn {
+    let tx = fixtures::transaction(
+        2,
+        vec![TxIn {
             previous_output: funded,
             script_sig: ScriptBuf::new(),
             sequence: 0xffff_ffff,
             witness: Witness::new(),
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
+        Vec::new(),
+    );
     wallet
         .generation()
         .pin_in_broadcast(&tx)
@@ -282,15 +257,7 @@ async fn a_recreated_wallet_inherits_the_pending_fences_of_the_generation_it_rep
     // Remove and re-create under the same id — the host-visible
     // "delete and restore this wallet" round trip.
     manager.remove_wallet(&wallet_id).await.unwrap();
-    let recreated = manager
-        .create_wallet_from_seed_bytes(
-            network,
-            &seed_bytes,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let recreated = manager.seeded_wallet(network, &seed_bytes).await;
     assert_eq!(recreated.wallet_id(), wallet_id);
 
     assert_eq!(
@@ -301,22 +268,14 @@ async fn a_recreated_wallet_inherits_the_pending_fences_of_the_generation_it_rep
 
 #[tokio::test]
 async fn fences_do_not_leak_between_different_wallets() {
-    use dashcore::{OutPoint, ScriptBuf, Transaction, TxIn, Txid, Witness};
+    use dashcore::{OutPoint, ScriptBuf, TxIn, Txid, Witness};
 
     let manager = make_manager();
     let seed_bytes = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
 
     // Same seed, DIFFERENT networks — key-wallet stamps a network-scoped
     // id, so these are two distinct wallets in one manager.
-    let first = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed_bytes,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let first = manager.seeded_wallet(Network::Testnet, &seed_bytes).await;
     let second = manager
         .create_wallet_from_seed_bytes(
             Network::Devnet,
@@ -332,18 +291,16 @@ async fn fences_do_not_leak_between_different_wallets() {
         txid: Txid::from_slice(&[0x7F; 32]).unwrap(),
         vout: 0,
     };
-    let tx = Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![TxIn {
+    let tx = fixtures::transaction(
+        2,
+        vec![TxIn {
             previous_output: funded,
             script_sig: ScriptBuf::new(),
             sequence: 0xffff_ffff,
             witness: Witness::new(),
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
+        Vec::new(),
+    );
     first
         .generation()
         .pin_in_broadcast(&tx)

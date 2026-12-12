@@ -17,7 +17,7 @@ async fn wallet_with_outputs(outputs: &[u64]) -> PlatformWallet {
         Arc::new(PlatformEventManager::new(Vec::new())),
     ));
     PlatformWallet::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         id,
         manager,
         generation,
@@ -132,7 +132,7 @@ async fn should_wallet_drain_preview_include_dashpay_and_newly_final_funds() {
         Arc::new(PlatformEventManager::new(Vec::new())),
     ));
     let wallet = PlatformWallet::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         id,
         manager.clone(),
         generation,

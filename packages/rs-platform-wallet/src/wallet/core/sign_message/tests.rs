@@ -30,7 +30,7 @@ fn core_wallet(
     >,
     wallet_id: WalletId,
 ) -> CoreWallet<AlwaysRejectedBroadcaster> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     CoreWallet::new(
         sdk,
         wallet_manager,

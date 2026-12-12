@@ -78,10 +78,7 @@ fn assert_plan_is_valid(
         .nth(*index as usize)
         .expect("the fee strategy points at a planned input");
     assert!(balances[fee_source] - planned >= plan.estimated_fee);
-    assert_eq!(
-        balances[fee_source],
-        *balances.values().max().expect("balances are not empty")
-    );
+    assert_eq!(balances[fee_source], *balances.values().max().unwrap());
 }
 
 #[test]
@@ -288,7 +285,7 @@ fn should_report_the_protocol_maximum_as_the_ceiling_on_both_paths() {
     let latest = PlatformVersion::latest();
     let v15 = PlatformVersion::get(15).unwrap();
     assert_eq!(
-        max_withdrawal_amount_for(CORE_FEE_PER_BYTE, v15).expect("expected the maximum"),
+        max_withdrawal_amount_for(CORE_FEE_PER_BYTE, v15).unwrap(),
         v15.system_limits.max_withdrawal_amount
     );
 

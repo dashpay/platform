@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::wallet::shielded::activity::ShieldedActivityEntry;
 use crate::wallet::shielded::note_selection::compute_token_purchase_from_pool_fee;
 use crate::wallet::shielded::InMemoryShieldedStore;
@@ -39,12 +40,12 @@ fn token_id() -> Identifier {
 fn note(value: u64, index: u8) -> ShieldedNote {
     ShieldedNote {
         position: u64::from(index),
-        cmx: [index.wrapping_add(1); 32],
-        nullifier: [0x5B ^ index; 32],
-        block_height: 1,
-        is_spent: false,
-        value,
-        note_data: vec![],
+        ..fixtures::note(
+            [index.wrapping_add(1); 32],
+            [0x5B ^ index; 32],
+            value,
+            vec![],
+        )
     }
 }
 
@@ -138,7 +139,7 @@ async fn purchase_count(
     token_count: TokenAmount,
     price: Credits,
 ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x42; 64], Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42; 64], 0);
     token_purchase_from_pool(
         sdk,
         store,
@@ -187,14 +188,8 @@ fn nullifiers_of(notes: &[ShieldedNote]) -> Vec<[u8; 32]> {
 async fn assert_nothing_held(store: &Arc<RwLock<InMemoryShieldedStore>>, notes: &[ShieldedNote]) {
     assert_eq!(unspent_nullifiers(store).await, nullifiers_of(notes));
     let store = store.read().await;
-    assert!(store
-        .pending_redrives(subwallet())
-        .expect("records")
-        .is_empty());
-    assert!(store
-        .get_activity(subwallet(), 0, 10)
-        .expect("activity")
-        .is_empty());
+    assert!(store.pending_redrives(subwallet()).unwrap().is_empty());
+    assert!(store.get_activity(subwallet(), 0, 10).unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -281,7 +276,7 @@ async fn should_take_the_largest_token_purchase_count_past_the_local_check() {
 #[tokio::test]
 async fn should_refuse_a_token_purchase_needing_more_notes_than_fit() {
     assert_eq!(
-        max_token_purchase_fee_notes(PlatformVersion::latest()).expect("the bound"),
+        max_token_purchase_fee_notes(PlatformVersion::latest()).unwrap(),
         16
     );
     let sdk = sdk_with(
@@ -291,10 +286,7 @@ async fn should_refuse_a_token_purchase_needing_more_notes_than_fit() {
     )
     .await;
     let platform_version = sdk.version();
-    assert_eq!(
-        max_token_purchase_fee_notes(platform_version).expect("the bound"),
-        3
-    );
+    assert_eq!(max_token_purchase_fee_notes(platform_version).unwrap(), 3);
     let value = compute_token_purchase_from_pool_fee(4, platform_version).unwrap() * 10;
 
     // Three notes of `value` pay twice `value` plus the fee, two do not.
@@ -400,7 +392,7 @@ fn should_sign_a_token_pool_transition_at_the_network_version() {
     for verified in [None, Some(15)] {
         assert_eq!(
             token_pool_paid_signing_version(v15, verified)
-                .expect("the versions agree")
+                .unwrap()
                 .protocol_version,
             15
         );
@@ -495,19 +487,11 @@ fn placeholder_purchase() -> StateTransition {
 
 fn pending_purchase_entry(spent: &ShieldedNote) -> ShieldedActivityEntry {
     ShieldedActivityEntry {
-        id: [0xE1; 32],
-        kind: ShieldedActivityKind::TokenPurchase,
-        direction: ShieldedDirection::Out,
-        amount: 1_000,
         fee: Some(1_000),
         counterparty: Some(token_id().to_vec()),
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0xC1; 32]],
         spent_nullifiers: vec![spent.nullifier],
+        ..fixtures::outgoing([0xE1; 32], ShieldedActivityKind::TokenPurchase, 1_000)
     }
 }
 
@@ -539,10 +523,7 @@ async fn should_keep_a_purchase_pending_when_platform_answers_with_the_pool_bala
     assert_eq!(row.status, ShieldedActivityStatus::Pending);
     let notes = store.get_all_notes(subwallet()).unwrap();
     assert!(notes.iter().all(|note| !note.is_spent));
-    assert!(store
-        .get_unspent_notes(subwallet())
-        .expect("notes")
-        .is_empty());
+    assert!(store.get_unspent_notes(subwallet()).unwrap().is_empty());
     let records = store.pending_redrives(subwallet()).unwrap();
     assert_eq!(
         records.iter().map(|r| r.activity_id).collect::<Vec<_>>(),
@@ -582,17 +563,11 @@ async fn should_keep_an_unconfirmed_purchase_pending_and_report_it() {
     assert_eq!(
         store
             .get_activity_by_entry_id(subwallet(), &entry.id)
-            .expect("the row reads")
-            .expect("the row")
+            .unwrap()
+            .unwrap()
             .status,
         ShieldedActivityStatus::Pending
     );
-    assert!(store
-        .get_unspent_notes(subwallet())
-        .expect("notes")
-        .is_empty());
-    assert_eq!(
-        store.pending_redrives(subwallet()).expect("records").len(),
-        1
-    );
+    assert!(store.get_unspent_notes(subwallet()).unwrap().is_empty());
+    assert_eq!(store.pending_redrives(subwallet()).unwrap().len(), 1);
 }

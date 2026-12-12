@@ -426,6 +426,32 @@ pub struct PlatformWalletInfo {
     pub(crate) funding_issuance_floors: BTreeMap<AccountType, u32>,
 }
 
+impl PlatformWalletInfo {
+    pub(crate) fn from_core(
+        core_wallet: ManagedWalletInfo,
+        generation: Arc<WalletGeneration>,
+    ) -> Self {
+        Self {
+            core_wallet,
+            generation,
+            identity_manager: IdentityManager::new(),
+            tracked_asset_locks: BTreeMap::new(),
+            observed_input_conflicts: Default::default(),
+            finalized_spends: Default::default(),
+            dpns_name_states: BTreeMap::new(),
+            dashpay_backfill: Default::default(),
+            rewind_barrier: Default::default(),
+            tracked_collaterals: Default::default(),
+            funding_issuance_floors: Default::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn fixture(core_wallet: ManagedWalletInfo) -> Self {
+        Self::from_core(core_wallet, Arc::new(WalletGeneration::new()))
+    }
+}
+
 /// A platform wallet that combines core UTXO functionality with identity management.
 ///
 /// This is SPV-free. It needs only key material and an `Sdk`.
@@ -1072,11 +1098,7 @@ impl PlatformWallet {
             })
     }
 
-    /// Construct a PlatformWallet from a WalletManager that already contains
-    /// the wallet. The wallet must have been inserted into the WalletManager
-    /// before calling this.
-    // Every argument is a shared handle the manager owns; a builder would
-    // only move the same nine names behind a struct.
+    #[cfg(test)]
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn new(
         sdk: Arc<dash_sdk::Sdk>,
@@ -1089,19 +1111,21 @@ impl PlatformWallet {
         sync_fault: Arc<std::sync::atomic::AtomicBool>,
         durable_cursors: crate::changeset::DurableCursors,
     ) -> Self {
-        // Build the per-wallet persister handle once and share it with
-        // the sub-wallets that need to queue their own changesets
-        // (currently just `AssetLockManager` — see Item 8 sub-step 1a).
-        let persister = WalletPersister::new(wallet_id, persister);
-        let headers: Arc<dyn BlockHeaderSource> = broadcaster.clone();
-        let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&sdk), headers));
-        let core = Arc::new(CoreWallet::new(
-            sdk,
-            wallet_manager,
-            wallet_id,
-            broadcaster,
-            generation,
-        ));
+        let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, generation);
+        Self::from_core(core, lock_notify, persister, sync_fault, durable_cursors)
+    }
+
+    pub(crate) fn from_core(
+        core: CoreWallet<SpvBroadcaster>,
+        lock_notify: Arc<tokio::sync::Notify>,
+        persister: Arc<dyn PlatformWalletPersistence>,
+        sync_fault: Arc<std::sync::atomic::AtomicBool>,
+        durable_cursors: crate::changeset::DurableCursors,
+    ) -> Self {
+        let persister = WalletPersister::new(core.wallet_id(), persister);
+        let headers: Arc<dyn BlockHeaderSource> = core.broadcaster.clone();
+        let locator = Arc::new(DapiSpvLocator::new(Arc::clone(&core.sdk), headers));
+        let core = Arc::new(core);
         let asset_locks = Arc::new(
             AssetLockManager::for_core(core, lock_notify, persister)
                 .with_mined_height_locator(locator),

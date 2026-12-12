@@ -1,3 +1,4 @@
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -54,24 +55,22 @@ impl PlatformWalletPersistence for PendingSendPersister {
 /// A transaction spending `previous_output` to somewhere that is not
 /// this wallet — enough for the mempool check to see the input leave.
 fn spend_to(previous_output: dashcore::OutPoint, value: u64) -> dashcore::Transaction {
-    dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![dashcore::TxIn {
+    fixtures::transaction(
+        2,
+        vec![dashcore::TxIn {
             previous_output,
             script_sig: dashcore::ScriptBuf::new(),
             sequence: 0xffff_ffff,
             witness: Default::default(),
         }],
-        output: vec![dashcore::TxOut {
+        vec![dashcore::TxOut {
             value,
             script_pubkey: dashcore::ScriptBuf::from_hex(
                 "76a914000000000000000000000000000000000000000088ac",
             )
-            .expect("static foreign p2pkh script"),
+            .unwrap(),
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 /// Persister whose `load()` returns a single-wallet snapshot rebuilt
@@ -146,7 +145,7 @@ impl PlatformWalletPersistence for MismatchedSecondWalletPersister {
 fn make_manager(
     persister: SingleWalletPersister,
 ) -> Arc<PlatformWalletManager<SingleWalletPersister>> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     Arc::new(PlatformWalletManager::new(
         sdk,
@@ -202,7 +201,7 @@ async fn resend_dispatches_while_the_wallet_is_still_registered() {
         managed: ctx.managed_wallet,
     });
     manager.load_from_persistor().await.unwrap();
-    let generation = Arc::clone(manager.get_wallet(&wallet_id).await.unwrap().generation());
+    let generation = Arc::clone(manager.registered_wallet(&wallet_id).await.generation());
 
     let broadcaster = CountingBroadcaster::new();
     let sent = Arc::clone(&broadcaster.sent);
@@ -226,7 +225,7 @@ async fn resend_dispatches_while_the_wallet_is_still_registered() {
     .await;
 
     assert_eq!(outcome, super::ResendOutcome::Dispatched);
-    assert_eq!(*sent.lock().expect("sent mutex"), vec![tx.txid()]);
+    assert_eq!(*sent.lock().unwrap(), vec![tx.txid()]);
 }
 
 #[tokio::test]
@@ -238,7 +237,7 @@ async fn resend_reports_not_sent_when_the_broadcaster_refuses() {
         managed: ctx.managed_wallet,
     });
     manager.load_from_persistor().await.unwrap();
-    let generation = Arc::clone(manager.get_wallet(&wallet_id).await.unwrap().generation());
+    let generation = Arc::clone(manager.registered_wallet(&wallet_id).await.generation());
 
     let broadcaster = RejectingBroadcaster;
     let tx = spend_to(
@@ -291,7 +290,7 @@ async fn resend_is_abandoned_once_the_wallet_is_gone() {
         managed: ctx.managed_wallet,
     });
     manager.load_from_persistor().await.unwrap();
-    let generation = Arc::clone(manager.get_wallet(&wallet_id).await.unwrap().generation());
+    let generation = Arc::clone(manager.registered_wallet(&wallet_id).await.generation());
 
     // The registration the resend was created for is gone.
     manager
@@ -323,7 +322,7 @@ async fn resend_is_abandoned_once_the_wallet_is_gone() {
     .await;
 
     assert_eq!(outcome, super::ResendOutcome::Abandoned);
-    assert!(sent.lock().expect("sent mutex").is_empty());
+    assert!(sent.lock().unwrap().is_empty());
 }
 
 #[tokio::test]
@@ -348,10 +347,7 @@ async fn load_replays_an_unconfirmed_outgoing_send() {
 
     manager.load_from_persistor().await.unwrap();
 
-    let wallet = manager
-        .get_wallet(&wallet_id)
-        .await
-        .expect("the loaded wallet must be registered");
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let balance = wallet.balance();
     let total = balance.confirmed() + balance.unconfirmed();
     assert_eq!(
@@ -365,7 +361,7 @@ async fn load_replays_an_unconfirmed_outgoing_send() {
 fn make_pending_manager(
     persister: PendingSendPersister,
 ) -> Arc<PlatformWalletManager<PendingSendPersister>> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     Arc::new(PlatformWalletManager::new(
         sdk,
@@ -434,7 +430,7 @@ async fn rollback_only_reclaims_the_generation_this_load_published() {
 async fn a_failed_load_rolls_back_the_wallet_it_had_already_published() {
     let ctx = TestWalletContext::new_random();
     let expected_id = ctx.wallet.compute_wallet_id();
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,

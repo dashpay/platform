@@ -420,7 +420,7 @@ impl Signer<IdentityPublicKey> for PausingSigner {
 #[tokio::test]
 async fn should_refuse_a_signature_that_returns_after_the_wallet_was_removed() {
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let host = PausingSigner {
         reached: Arc::new(Notify::new()),
         release: Arc::new(Notify::new()),

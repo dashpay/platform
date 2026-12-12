@@ -1,9 +1,9 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use dashcore::blockdata::transaction::Transaction;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
 use dashcore::TxIn;
 use key_wallet::account::account_type::StandardAccountType;
@@ -177,16 +177,14 @@ fn funding_tx_record_finds_dashpay_receival_record_across_indices() {
 
 /// [`record_with_txid`] sibling filed as a BIP32-account record.
 fn bip32_record_with_txid(seed: u8) -> TransactionRecord {
-    let tx = Transaction {
-        version: 1,
-        lock_time: 0,
-        input: vec![TxIn {
+    let tx = fixtures::transaction(
+        1,
+        vec![TxIn {
             previous_output: dashcore::OutPoint::new(Txid::from([seed; 32]), 0),
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
+        Vec::new(),
+    );
     TransactionRecord::new(
         tx,
         AccountType::Standard {
@@ -210,16 +208,14 @@ fn dashpay_record_with_txid(
     user_identity_id: [u8; 32],
     friend_identity_id: [u8; 32],
 ) -> TransactionRecord {
-    let tx = Transaction {
-        version: 1,
-        lock_time: 0,
-        input: vec![TxIn {
+    let tx = fixtures::transaction(
+        1,
+        vec![TxIn {
             previous_output: dashcore::OutPoint::new(Txid::from([seed; 32]), 0),
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
+        Vec::new(),
+    );
     TransactionRecord::new(
         tx,
         AccountType::DashpayReceivingFunds {
@@ -238,16 +234,14 @@ fn dashpay_record_with_txid(
 
 /// [`record_with_txid`] sibling filed as a CoinJoin-account record.
 fn coinjoin_record_with_txid(seed: u8) -> TransactionRecord {
-    let tx = Transaction {
-        version: 1,
-        lock_time: 0,
-        input: vec![TxIn {
+    let tx = fixtures::transaction(
+        1,
+        vec![TxIn {
             previous_output: dashcore::OutPoint::new(Txid::from([seed; 32]), 0),
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
+        Vec::new(),
+    );
     TransactionRecord::new(
         tx,
         AccountType::CoinJoin {
@@ -266,16 +260,14 @@ fn record_with_txid(seed: u8) -> TransactionRecord {
     // A unique txid per `seed` falls out of the (different) input
     // outpoint; the actual transaction body doesn't matter for the
     // helper-under-test's purposes.
-    let tx = Transaction {
-        version: 1,
-        lock_time: 0,
-        input: vec![TxIn {
+    let tx = fixtures::transaction(
+        1,
+        vec![TxIn {
             previous_output: dashcore::OutPoint::new(Txid::from([seed; 32]), 0),
             ..Default::default()
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
+        Vec::new(),
+    );
     TransactionRecord::new(
         tx,
         AccountType::Standard {

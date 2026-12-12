@@ -298,7 +298,7 @@ fn should_commit_a_store_in_one_step_so_a_flush_in_progress_cannot_write_an_olde
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
 
-    assert!(stalled.join().expect("the first flush returns").is_ok());
+    assert!(stalled.join().unwrap().is_ok());
     assert!(stored.is_ok(), "{stored:?}");
     assert_eq!(backend.on_disk(), Some(2));
 }
@@ -311,7 +311,7 @@ fn should_commit_a_withdrawal_in_one_step_so_a_flush_in_progress_cannot_write_th
 
     let withdrawn = persister.withdraw_durably(PlatformWalletChangeSet::default());
 
-    assert!(stalled.join().expect("the first flush returns").is_ok());
+    assert!(stalled.join().unwrap().is_ok());
     assert!(withdrawn.is_ok(), "{withdrawn:?}");
     assert_eq!(backend.on_disk(), Some(2));
 }
@@ -928,7 +928,7 @@ fn should_not_answer_for_a_store_while_another_flush_has_not_returned() {
 
     let meanwhile = persister.store_durably(PlatformWalletChangeSet::default());
     release.send(()).unwrap();
-    assert!(stalled.join().expect("the first flush returns").is_ok());
+    assert!(stalled.join().unwrap().is_ok());
 
     std::assert_matches!(meanwhile, Err(NotDurable::OtherFlushUnsettled));
     let after = persister.store_durably(PlatformWalletChangeSet::default());
@@ -990,7 +990,7 @@ fn should_not_answer_with_its_own_flush_failure_while_another_flush_has_not_retu
     backend.fails_for_good.store(true, Ordering::SeqCst);
     let dropped = persister.store_durably(PlatformWalletChangeSet::default());
     release.send(()).unwrap();
-    assert!(stalled.join().expect("the first flush returns").is_ok());
+    assert!(stalled.join().unwrap().is_ok());
 
     std::assert_matches!(
         kept,
@@ -1126,7 +1126,7 @@ fn should_not_answer_for_a_withdrawal_stored_while_another_flush_has_not_returne
     assert_eq!(backend.flushes.load(Ordering::SeqCst), 1);
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
-    assert!(stalled.join().expect("the first flush returns").is_ok());
+    assert!(stalled.join().unwrap().is_ok());
     std::assert_matches!(stored, Err(NotDurable::OtherFlushUnsettled));
     assert_eq!(backend.flushes.load(Ordering::SeqCst), 2);
 }
@@ -1241,7 +1241,7 @@ fn should_not_answer_for_a_store_when_a_flush_returned_while_it_was_made_durable
 
     let stored = persister.store_durably(PlatformWalletChangeSet::default());
 
-    assert!(stalled.join().expect("the first flush returns").is_ok());
+    assert!(stalled.join().unwrap().is_ok());
     assert_eq!(backend.on_disk(), Some(1));
     std::assert_matches!(stored, Err(NotDurable::OtherFlushUnsettled));
 
@@ -1259,7 +1259,7 @@ fn should_not_answer_for_the_wallets_records_when_a_flush_returned_during_the_ca
 
     let flushed = persister.flush_durably();
 
-    assert!(stalled.join().expect("the first flush returns").is_ok());
+    assert!(stalled.join().unwrap().is_ok());
     assert_eq!(backend.on_disk(), Some(1));
     std::assert_matches!(flushed, Err(NotDurable::OtherFlushUnsettled));
 }
@@ -1473,10 +1473,10 @@ fn should_not_answer_for_a_withdrawal_when_a_flush_returned_while_it_was_stored(
 
     let withdrawn = persister.withdraw_durably(PlatformWalletChangeSet::default());
 
-    assert!(first.join().expect("the first flush returns").is_ok());
-    assert!(second.join().expect("the second flush returns").is_ok());
+    assert!(first.join().unwrap().is_ok());
+    assert!(second.join().unwrap().is_ok());
     assert_eq!(
-        *backend.disk.lock().expect("disk"),
+        *backend.disk.lock().unwrap(),
         [Written::Withdrawal, Written::Record]
     );
     assert!(backend.record_on_disk());

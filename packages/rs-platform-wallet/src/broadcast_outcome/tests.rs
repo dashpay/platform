@@ -186,7 +186,7 @@ async fn should_keep_the_sdk_s_configured_retry_budget() {
     )
     .await;
     std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
-    assert_eq!(*dispatched.lock().expect("count"), 1);
+    assert_eq!(*dispatched.lock().unwrap(), 1);
 }
 
 #[test]
@@ -621,5 +621,5 @@ async fn should_not_send_anything_when_the_check_refuses_the_first_dispatch() {
         panic!("the check stops the broadcast: {delivery:?}");
     };
     assert!(!stopped.may_have_been_delivered);
-    assert_eq!(*dispatched.lock().expect("count"), 0);
+    assert_eq!(*dispatched.lock().unwrap(), 0);
 }

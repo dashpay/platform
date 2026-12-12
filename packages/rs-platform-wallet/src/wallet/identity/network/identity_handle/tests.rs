@@ -173,7 +173,7 @@ fn should_derive_seed_tree_identity_keys_at_the_identity_slot() {
         let key = identity_key(key_index, key_type, derived.public_key_data.clone());
         assert!(
             key.validate_private_key_slice(&derived.private_key, network)
-                .expect("checks the key"),
+                .unwrap(),
             "{key_type}"
         );
         let from_wallet = IdentityWallet::<SpvBroadcaster>::derive_identity_key_bytes(
@@ -367,7 +367,7 @@ fn should_keep_a_derived_ecdsa_key_held_uncompressed() {
         3,
         &uncompressed,
     )
-    .expect("the wallet derives the key")
+    .unwrap()
     .is_none());
 }
 
@@ -412,7 +412,7 @@ fn should_keep_a_derived_key_only_when_it_is_the_identity_key() {
                 3,
                 &derived.public_key_data
             )
-            .expect("the wallet derives the key")
+            .unwrap()
             .is_none(),
             "{key_type} at another slot"
         );
@@ -499,7 +499,7 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
                 &derived.public_key_data,
                 data,
             )
-            .expect("signing runs"),
+            .unwrap(),
             None,
             "{key_type} at another slot's path"
         );
@@ -518,7 +518,7 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
                 &derived.public_key_data,
                 data,
             )
-            .expect("signing runs"),
+            .unwrap(),
             None,
             "{key_type} at the {other_type} path"
         );
@@ -770,7 +770,7 @@ fn connect_keypairs_match_the_pinned_vectors() {
         assert_eq!(hex::encode(derived.public_key), expected, "{key:?}");
         assert_eq!(
             derived.derivation_path,
-            key.derivation_path(network).expect("connect path")
+            key.derivation_path(network).unwrap()
         );
 
         let secret: [u8; 32] = *derived.private_key;
@@ -837,26 +837,23 @@ fn connect_keys_are_distinct_per_kind_purpose_and_rotation() {
 fn connect_key_from_parts_builds_the_valid_combinations() {
     let identity_id = Identifier::from(CONNECT_IDENTITY);
     assert_eq!(
-        ConnectKey::from_parts(6, identity_id, CONNECT_LEAF, 0, 0).expect("session"),
+        ConnectKey::from_parts(6, identity_id, CONNECT_LEAF, 0, 0).unwrap(),
         session_key()
     );
     assert_eq!(
-        ConnectKey::from_parts(7, identity_id, CONNECT_LEAF, 1, 0).expect("encryption"),
+        ConnectKey::from_parts(7, identity_id, CONNECT_LEAF, 1, 0).unwrap(),
         encryption_key(ApplicationKeyPurpose::Encryption, 0)
     );
     assert_eq!(
-        ConnectKey::from_parts(7, identity_id, CONNECT_LEAF, 2, 0x7FFF_FFFF)
-            .expect("decryption at the top rotation"),
+        ConnectKey::from_parts(7, identity_id, CONNECT_LEAF, 2, 0x7FFF_FFFF).unwrap(),
         encryption_key(ApplicationKeyPurpose::Decryption, 0x7FFF_FFFF)
     );
     assert_eq!(
-        ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, 1)
-            .expect("legacy encryption"),
+        ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, 1).unwrap(),
         legacy_encryption_key(ApplicationKeyPurpose::Encryption)
     );
     assert_eq!(
-        ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, 2)
-            .expect("legacy decryption"),
+        ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, 2).unwrap(),
         legacy_encryption_key(ApplicationKeyPurpose::Decryption)
     );
 }

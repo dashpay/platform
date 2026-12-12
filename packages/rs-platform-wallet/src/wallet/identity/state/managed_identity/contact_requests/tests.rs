@@ -746,7 +746,7 @@ fn should_pass_over_a_sent_request_older_than_the_one_tracked() {
         assert_eq!(
             managed
                 .track_sent_contact_request(request(5, 101), &p)
-                .expect("no store fails"),
+                .unwrap(),
             SentContactRequestOutcome::Recorded,
             "established: {established}"
         );
@@ -755,7 +755,7 @@ fn should_pass_over_a_sent_request_older_than_the_one_tracked() {
         assert_eq!(
             managed
                 .track_sent_contact_request(request(4, 100), &p)
-                .expect("no store fails"),
+                .unwrap(),
             SentContactRequestOutcome::Superseded,
             "established: {established}"
         );
@@ -773,14 +773,14 @@ fn should_pass_over_a_sent_request_older_than_the_one_tracked() {
         assert_eq!(
             managed
                 .track_sent_contact_request(request(5, 101), &p)
-                .expect("no store fails"),
+                .unwrap(),
             SentContactRequestOutcome::AlreadyTracked,
             "established: {established}"
         );
         assert_eq!(
             managed
                 .track_sent_contact_request(request(6, 102), &p)
-                .expect("no store fails"),
+                .unwrap(),
             SentContactRequestOutcome::Recorded,
             "established: {established}"
         );

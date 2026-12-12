@@ -2,13 +2,14 @@
 //! from the sending identity's shielded account once the send has proved the
 //! identity's slot through its crypto provider.
 
+use crate::test_support::fixtures;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
 use dashcore::Network;
 use dpp::dashcore::crypto::ecdsa::EcdsaSecretKey;
 use dpp::data_contracts::SystemDataContract;
-use dpp::identity::{Identity, IdentityV0};
+use dpp::identity::Identity;
 use dpp::prelude::Identifier;
 use dpp::system_data_contracts::load_system_data_contract;
 use dpp::version::PlatformVersion;
@@ -27,7 +28,6 @@ use crate::wallet::identity::network::{
 };
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo, WalletId};
-use crate::wallet::shielded::keys::OrchardKeySet;
 use crate::wallet::shielded::{shielded_identity_account_index, AccountViewingKeys};
 
 /// The slot the fixture's identity holds.
@@ -115,12 +115,7 @@ async fn fixture(
 
 /// The identity `id` whose MASTER key is the one `seed` derives at `key_slot`.
 fn identity(id: Identifier, seed: &[u8], key_slot: u32) -> Identity {
-    Identity::V0(IdentityV0 {
-        id,
-        public_keys: seed_master_key(seed, key_slot),
-        balance: 0,
-        revision: 0,
-    })
+    fixtures::identity(id, seed_master_key(seed, key_slot))
 }
 
 /// Remove `id` and add it back at `slot`, carrying the MASTER key `seed` derives at
@@ -351,9 +346,7 @@ async fn should_give_a_contact_the_address_of_the_identity_account_with_no_prepa
 
     // It is the address the identity's own shielded account derives for the request.
     let account = shielded_identity_account_index(IDENTITY_INDEX).unwrap();
-    let keys = OrchardKeySet::from_seed(&seed, Network::Testnet, account)
-        .unwrap()
-        .viewing_keys();
+    let keys = fixtures::orchard_keys(&seed, account).viewing_keys();
     assert_eq!(
         to_bob,
         keys.contact_address(id.as_bytes(), &BOB, u64::from(ACCOUNT_REFERENCE))
@@ -574,9 +567,7 @@ async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
     let before = address_for(&wallet, &id, BOB, ACCOUNT_REFERENCE, &own_provider(&seed))
         .await
         .expect("an address from the keys bound first");
-    let other_keys = OrchardKeySet::from_seed(&[0x42; 64], Network::Testnet, account)
-        .unwrap()
-        .viewing_keys();
+    let other_keys = fixtures::orchard_keys(&[0x42; 64], account).viewing_keys();
     let other_address = other_keys
         .contact_address(id.as_bytes(), &BOB, u64::from(ACCOUNT_REFERENCE))
         .to_raw_address_bytes();

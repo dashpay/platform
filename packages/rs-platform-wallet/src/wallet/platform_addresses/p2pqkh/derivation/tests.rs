@@ -31,13 +31,12 @@ fn should_derive_the_address_dpp_pins_for_a_mnemonic() {
     );
     assert_eq!(key.path, "m/9'/1'/17'/0'/0'/5'/0'");
     assert_eq!(
-        derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, first_slot()).expect("derives"),
+        derive_p2pqkh_address_from_seed(&seed(), Network::Testnet, first_slot()).unwrap(),
         key.public_key.hash()
     );
     // The private key is the one the address is spent with.
     assert_eq!(
-        AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &key.private_key)
-            .expect("a public key"),
+        AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &key.private_key).unwrap(),
         key.public_key
     );
 }
@@ -86,8 +85,7 @@ fn should_derive_a_slot_in_the_key_class_it_was_recorded_in() {
     assert_ne!(other.public_key.hash(), first.public_key.hash());
     assert_eq!(
         other.public_key,
-        AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &other.private_key)
-            .expect("a public key")
+        AddressPublicKey::from_private_key(DEFAULT_P2PQKH_KEY_TYPE, &other.private_key).unwrap()
     );
 }
 
@@ -128,7 +126,7 @@ fn should_tell_the_seed_of_an_account_from_another_seed() {
         key.key_class.get(),
         &account.account_xpub,
     )
-    .expect("derives the account key"));
+    .unwrap());
     assert!(seed_derives_platform_payment_account(
         &seed(),
         network,
@@ -136,7 +134,7 @@ fn should_tell_the_seed_of_an_account_from_another_seed() {
         key.key_class.get(),
         &relabeled,
     )
-    .expect("derives the account key"));
+    .unwrap());
 
     // The same seed on another network derives another account key.
     assert!(!seed_derives_platform_payment_account(
@@ -146,5 +144,5 @@ fn should_tell_the_seed_of_an_account_from_another_seed() {
         key.key_class.get(),
         &account.account_xpub,
     )
-    .expect("derives the account key"));
+    .unwrap());
 }

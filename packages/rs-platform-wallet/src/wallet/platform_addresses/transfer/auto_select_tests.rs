@@ -634,7 +634,7 @@ fn build_short_circuit_wallet() -> crate::wallet::platform_addresses::PlatformAd
     use std::sync::Arc;
     use tokio::sync::{Notify, RwLock};
 
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let wallet_manager = Arc::new(RwLock::new(key_wallet_manager::WalletManager::new(
         sdk.network,
     )));

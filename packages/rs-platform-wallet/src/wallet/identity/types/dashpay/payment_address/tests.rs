@@ -229,7 +229,7 @@ fn should_refuse_a_platform_address_with_a_legacy_bech32_checksum() {
             &current,
             Network::Testnet
         )
-        .expect("the Bech32m spelling"),
+        .unwrap(),
         PlatformAddress::P2pkh(HASH).to_bytes()
     );
 }

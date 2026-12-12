@@ -33,7 +33,7 @@ fn folded_buckets(rows: &[AccountBalanceRow]) -> (u64, u64, u64, u64) {
 async fn manager_over_funded_fixture(
     funded: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
 ) -> Arc<PlatformWalletManager<NoopPersister>> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let manager = Arc::new(PlatformWalletManager::new(
         sdk,

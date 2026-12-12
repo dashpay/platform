@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 
 fn test_id(account: u32) -> SubwalletId {
     SubwalletId::new([0xAA; 32], account)
@@ -130,13 +131,8 @@ fn test_mark_spent() {
     let id = test_id(0);
     let nullifier = [3u8; 32];
     let note = ShieldedNote {
-        position: 0,
-        cmx: [1u8; 32],
-        nullifier,
         block_height: 50,
-        is_spent: false,
-        value: 500,
-        note_data: vec![0u8; 115],
+        ..fixtures::note([1u8; 32], nullifier, 500, vec![0u8; 115])
     };
     store.save_note(id, &note).unwrap();
 
@@ -189,26 +185,11 @@ fn resolving_a_nullifier_drops_the_redrive_record() {
     let n1 = [3u8; 32];
     let n2 = [4u8; 32];
     let note = ShieldedNote {
-        position: 0,
-        cmx: [1u8; 32],
-        nullifier: n1,
         block_height: 50,
-        is_spent: false,
-        value: 500,
-        note_data: vec![0u8; 115],
+        ..fixtures::note([1u8; 32], n1, 500, vec![0u8; 115])
     };
     store.save_note(id, &note).unwrap();
-    let redrive = PendingRedrive {
-        activity_id: [9u8; 32],
-        anchor: [8u8; 32],
-        nullifiers: vec![n1, n2],
-        st_bytes: vec![1, 2, 3],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
-    };
+    let redrive = fixtures::redrive([9u8; 32], [8u8; 32], vec![n1, n2], vec![1, 2, 3]);
 
     // Landing path: mark_spent on one nullifier drops the record.
     store.mark_pending(id, &n1).unwrap();
@@ -249,24 +230,16 @@ fn test_commitment_tree_operations() {
 #[test]
 fn test_save_activity_upserts_and_paginates() {
     use super::super::activity::{
-        ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
+        ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus,
     };
 
     fn entry(id: u8, height: Option<u64>, status: ShieldedActivityStatus) -> ShieldedActivityEntry {
         ShieldedActivityEntry {
-            id: [id; 32],
-            kind: ShieldedActivityKind::Sent,
-            direction: ShieldedDirection::Out,
-            amount: 1,
-            fee: None,
-            counterparty: None,
-            memo: None,
             block_height: height,
             status,
             created_at_ms: 0,
-            min_note_position: None,
             note_cmxs: vec![[id; 32]],
-            spent_nullifiers: vec![],
+            ..fixtures::outgoing([id; 32], ShieldedActivityKind::Sent, 1)
         }
     }
 
@@ -337,15 +310,7 @@ fn test_reset_commitment_tree_empties_and_reappends_from_zero() {
 
 /// Build a minimal unspent note carrying `nullifier`.
 fn note_with_nullifier(nullifier: [u8; 32]) -> ShieldedNote {
-    ShieldedNote {
-        position: 0,
-        cmx: [1u8; 32],
-        nullifier,
-        block_height: 1,
-        is_spent: false,
-        value: 1_000,
-        note_data: vec![0u8; 115],
-    }
+    fixtures::note([1u8; 32], nullifier, 1_000, vec![0u8; 115])
 }
 
 #[test]
@@ -532,26 +497,12 @@ fn account_purge_retains_wallet_wide_identity_guard_only() {
     let id = SubwalletId::new(wallet_id, 4);
     let mut store = InMemoryShieldedStore::new();
     let identity_guard = PendingRedrive {
-        activity_id: [0x11; 32],
-        anchor: [0x22; 32],
-        nullifiers: vec![],
-        st_bytes: vec![0x33; 16],
         attempts: 7,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
+        ..fixtures::redrive([0x11; 32], [0x22; 32], vec![], vec![0x33; 16])
     };
     let note_spend = PendingRedrive {
-        activity_id: [0x44; 32],
-        anchor: [0x55; 32],
-        nullifiers: vec![[0x66; 32]],
-        st_bytes: vec![0x77; 16],
         attempts: 1,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
+        ..fixtures::redrive([0x44; 32], [0x55; 32], vec![[0x66; 32]], vec![0x77; 16])
     };
     store.arm_redrive(id, identity_guard.clone()).unwrap();
     store.arm_redrive(id, note_spend).unwrap();

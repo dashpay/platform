@@ -1,6 +1,7 @@
 use super::super::list::test_support::{evonode, masternode};
 use super::*;
 use crate::changeset::PersistenceError;
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -422,13 +423,7 @@ fn registration_details_lift_from_a_proregtx() {
     assert_eq!(details.platform_node_id, None);
     assert!(p2pkh_script_hash(&details.payout_script).is_some());
     // A non-provider tx lifts nothing.
-    let plain = dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let plain = fixtures::transaction(2, vec![], vec![]);
     assert_eq!(registration_from_transaction(&plain, 1), None);
 }
 
@@ -440,7 +435,7 @@ fn should_refuse_a_fetched_registration_that_is_not_the_requested_transaction() 
     let requested = transaction.txid().to_byte_array();
 
     assert!(fetched_registration(&requested, &transaction, 15_146)
-        .expect("the requested transaction")
+        .unwrap()
         .is_some());
     std::assert_matches!(
         fetched_registration(&[0x99; 32], &transaction, 15_146),

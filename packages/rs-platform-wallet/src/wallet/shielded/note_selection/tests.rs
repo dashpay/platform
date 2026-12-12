@@ -9,9 +9,7 @@ fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
         assert!(max_token_notes >= 1, "{kind:?}");
         let token_actions = token_pool_spend_token_actions(max_token_notes);
         assert!(
-            kind.max_fee_notes(token_actions, platform_version)
-                .expect("fee notes")
-                >= 1,
+            kind.max_fee_notes(token_actions, platform_version).unwrap() >= 1,
             "{kind:?}: the largest token bundle still leaves room for a fee note"
         );
         assert_eq!(
@@ -20,8 +18,8 @@ fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
                 token_actions: 3
             }
             .compute(2, platform_version)
-            .expect("fee"),
-            kind.fee(3, 2, platform_version).expect("consensus fee")
+            .unwrap(),
+            kind.fee(3, 2, platform_version).unwrap()
         );
     }
     assert_eq!(token_pool_spend_token_actions(1), 2);
@@ -29,14 +27,14 @@ fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
     assert_eq!(
         TokenPoolSpendKind::Unshield
             .fee(2, 2, platform_version)
-            .expect("fee"),
-        compute_token_unshield_with_shielded_fee_fee(2, 2, platform_version).expect("fee")
+            .unwrap(),
+        compute_token_unshield_with_shielded_fee_fee(2, 2, platform_version).unwrap()
     );
     assert_eq!(
         TokenPoolSpendKind::ShieldedTransfer
             .fee(2, 2, platform_version)
-            .expect("fee"),
-        compute_token_shielded_transfer_with_shielded_fee_fee(2, 2, platform_version).expect("fee")
+            .unwrap(),
+        compute_token_shielded_transfer_with_shielded_fee_fee(2, 2, platform_version).unwrap()
     );
 }
 use super::*;
@@ -125,7 +123,7 @@ fn test_select_for_a_private_document_create_covers_its_fee_alone() {
     assert_eq!(
         fee,
         compute_private_document_create_from_shielded_pool_fee(2, 1, 589, platform_version)
-            .expect("the consensus fee")
+            .unwrap()
     );
     assert_eq!(fee, 114_140_000 + (589 + 32) * 27_400 + 10_000_000);
 
@@ -145,10 +143,9 @@ fn should_reserve_a_token_purchase_price_plus_the_fee_the_builder_charges() {
     let kind = ShieldedFeeKind::TokenPurchase;
     for fee_actions in [2usize, 3, 7] {
         assert_eq!(
-            kind.compute(fee_actions, platform_version)
-                .expect("the fee"),
+            kind.compute(fee_actions, platform_version).unwrap(),
             compute_token_purchase_from_shielded_pool_fee(2, fee_actions, platform_version)
-                .expect("the consensus fee"),
+                .unwrap(),
             "{fee_actions} fee actions"
         );
     }
@@ -169,12 +166,9 @@ fn should_reserve_a_token_purchase_price_plus_the_fee_the_builder_charges() {
 fn should_bound_a_token_purchase_to_the_notes_that_fit_the_size_limit() {
     let latest = PlatformVersion::latest();
     let action_cap = usize::from(latest.system_limits.max_shielded_transition_actions);
-    assert_eq!(
-        max_token_purchase_fee_notes(latest).expect("the bound"),
-        action_cap
-    );
+    assert_eq!(max_token_purchase_fee_notes(latest).unwrap(), action_cap);
     assert!(
-        token_purchase_wire_size(action_cap).expect("the size")
+        token_purchase_wire_size(action_cap).unwrap()
             <= latest.system_limits.max_state_transition_size
     );
 
@@ -182,12 +176,12 @@ fn should_bound_a_token_purchase_to_the_notes_that_fit_the_size_limit() {
         let platform_version = PlatformVersion::get(protocol_version).unwrap();
         let max = platform_version.system_limits.max_state_transition_size;
         assert_eq!(
-            max_token_purchase_fee_notes(platform_version).expect("the bound"),
+            max_token_purchase_fee_notes(platform_version).unwrap(),
             3,
             "protocol version {protocol_version}"
         );
-        assert!(token_purchase_wire_size(3).expect("the size") <= max);
-        assert!(token_purchase_wire_size(4).expect("the size") > max);
+        assert!(token_purchase_wire_size(3).unwrap() <= max);
+        assert!(token_purchase_wire_size(4).unwrap() > max);
     }
     // The proof share the bound rests on: a two-action and a four-action proof alone.
     assert_eq!(
@@ -224,8 +218,7 @@ fn should_price_a_multi_note_token_purchase_by_its_selected_note_count() {
     assert!(selected.len() > 2);
     assert_eq!(
         exact_fee,
-        compute_token_purchase_from_shielded_pool_fee(2, selected.len(), platform_version)
-            .expect("the consensus fee")
+        compute_token_purchase_from_shielded_pool_fee(2, selected.len(), platform_version).unwrap()
     );
     assert!(total >= price + exact_fee);
 }
@@ -473,7 +466,7 @@ fn should_plan_a_five_note_spend_at_the_five_action_fee() {
 
     let five_action_fee = compute_minimum_shielded_fee(5, platform_version).unwrap();
     assert_eq!(plan.fee, five_action_fee);
-    assert!(plan.fee > compute_minimum_shielded_fee(2, platform_version).expect("fee"));
+    assert!(plan.fee > compute_minimum_shielded_fee(2, platform_version).unwrap());
     assert_eq!(plan.note_count(), 5);
     assert_eq!(plan.amount, amount);
     assert_eq!(plan.total_input, 5 * NOTE);
@@ -524,7 +517,7 @@ fn should_plan_each_kind_against_its_spend_fee() {
             platform_version,
         )
         .unwrap();
-        assert_eq!(plan.fee, fee.expect("fee"), "{kind:?}");
+        assert_eq!(plan.fee, fee.unwrap(), "{kind:?}");
         assert_eq!((plan.kind, plan.note_count()), (kind, 1));
     }
 }
@@ -626,7 +619,7 @@ fn should_hold_a_plan_only_for_its_own_selection() {
     );
     assert_ne!(
         plan_spend(&grown, kind, amount, platform_version)
-            .expect("plans")
+            .unwrap()
             .digest,
         plan.digest
     );
@@ -653,7 +646,7 @@ fn should_sweep_the_large_note_when_dust_costs_more_than_it_adds() {
         test_note(1, 3),
     ];
     let two_action_fee = compute_minimum_shielded_fee(2, platform_version).unwrap();
-    assert!(compute_minimum_shielded_fee(4, platform_version).expect("fee") > 150_000_003);
+    assert!(compute_minimum_shielded_fee(4, platform_version).unwrap() > 150_000_003);
 
     let plan = plan_spend(
         &notes,

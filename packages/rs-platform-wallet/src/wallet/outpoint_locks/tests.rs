@@ -82,21 +82,13 @@ async fn wallet_on(
     Arc<crate::PlatformWalletManager<DurabilityTestPersister>>,
     Arc<PlatformWallet>,
 ) {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = Arc::new(crate::PlatformWalletManager::new(
         sdk,
         persister,
         Arc::new(NoopTestEventHandler) as _,
     ));
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &[0x4D; 64],
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &[0x4D; 64]).await;
     (manager, wallet)
 }
 
@@ -161,7 +153,7 @@ async fn should_not_flush_a_lock_stored_inline() {
     let flushes_before = persister.flush_count();
     persister.answer_flushes_with(FlushAnswer::Fails(PersistenceErrorKind::Fatal));
 
-    assert!(wallet.lock_outpoint(outpoint).await.expect("lock"));
+    assert!(wallet.lock_outpoint(outpoint).await.unwrap());
 
     assert_eq!(persister.flush_count(), flushes_before);
     assert_eq!(stores_of(&persister, &outpoint), 1);
@@ -187,22 +179,14 @@ async fn should_store_the_lock_again_after_a_failed_flush() {
 #[tokio::test]
 async fn should_persist_explicit_unlock_and_lock_and_spend_the_collateral_only_while_unlocked() {
     let persister = Arc::new(LockRecordingPersister::default());
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = Arc::new(crate::PlatformWalletManager::new(
         sdk,
         Arc::clone(&persister),
         Arc::new(NoopTestEventHandler) as _,
     ));
     let seed = [0x3C; 64];
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed).await;
     let signer = WalletSigner::for_wallet(
         Wallet::from_seed_bytes(
             seed,
@@ -231,15 +215,12 @@ async fn should_persist_explicit_unlock_and_lock_and_spend_the_collateral_only_w
         )
         .await;
     }
-    assert_eq!(
-        wallet.locked_outpoints().await.expect("locks"),
-        vec![collateral]
-    );
+    assert_eq!(wallet.locked_outpoints().await.unwrap(), vec![collateral]);
 
-    assert!(wallet.unlock_outpoint(collateral).await.expect("unlock"));
-    assert!(wallet.locked_outpoints().await.expect("locks").is_empty());
+    assert!(wallet.unlock_outpoint(collateral).await.unwrap());
+    assert!(wallet.locked_outpoints().await.unwrap().is_empty());
     assert_eq!(
-        persister.stored.lock().expect("stored locks").last(),
+        persister.stored.lock().unwrap().last(),
         Some(&BTreeMap::from([(collateral, false)]))
     );
     assert_eq!(wallet.balance().locked(), 0);
@@ -265,10 +246,10 @@ async fn should_persist_explicit_unlock_and_lock_and_spend_the_collateral_only_w
     assert_eq!(inputs, vec![collateral]);
     wallet.core().abandon_transaction(&finalized).await;
 
-    assert!(wallet.lock_outpoint(collateral).await.expect("lock"));
-    assert!(!wallet.lock_outpoint(collateral).await.expect("lock again"));
+    assert!(wallet.lock_outpoint(collateral).await.unwrap());
+    assert!(!wallet.lock_outpoint(collateral).await.unwrap());
     assert_eq!(
-        persister.stored.lock().expect("stored locks").last(),
+        persister.stored.lock().unwrap().last(),
         Some(&BTreeMap::from([(collateral, true)]))
     );
     assert_eq!(wallet.balance().locked(), MASTERNODE_COLLATERAL_DUFFS);
@@ -449,7 +430,7 @@ async fn should_lock_a_tracked_collateral_only_once_the_wallet_holds_its_coin() 
     let mut wm = manager.write().await;
     assert!(wm
         .get_wallet_info(&wallet_id)
-        .expect("wallet")
+        .unwrap()
         .core_wallet
         .locked_outpoints()
         .is_empty());
@@ -491,34 +472,18 @@ async fn should_leave_an_arriving_coin_spendable_when_no_tracked_masternode_name
 #[tokio::test]
 async fn should_not_reach_the_locks_of_a_wallet_created_again_under_the_same_id() {
     let persister = Arc::new(LockRecordingPersister::default());
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = Arc::new(crate::PlatformWalletManager::new(
         sdk,
         Arc::clone(&persister),
         Arc::new(NoopTestEventHandler) as _,
     ));
     let seed = [0x3D; 64];
-    let removed = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let removed = manager.seeded_wallet(Network::Testnet, &seed).await;
     manager.remove_wallet(&removed.wallet_id()).await.unwrap();
-    let current = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let current = manager.seeded_wallet(Network::Testnet, &seed).await;
     let outpoint = OutPoint::new(Txid::from_byte_array([0x51; 32]), 0);
-    assert!(current.lock_outpoint(outpoint).await.expect("lock"));
+    assert!(current.lock_outpoint(outpoint).await.unwrap());
 
     std::assert_matches!(
         removed.unlock_outpoint(outpoint).await,
@@ -528,12 +493,9 @@ async fn should_not_reach_the_locks_of_a_wallet_created_again_under_the_same_id(
         removed.locked_outpoints().await,
         Err(PlatformWalletError::WalletNotFound(_))
     );
+    assert_eq!(current.locked_outpoints().await.unwrap(), vec![outpoint]);
     assert_eq!(
-        current.locked_outpoints().await.expect("locks"),
-        vec![outpoint]
-    );
-    assert_eq!(
-        persister.stored.lock().expect("stored locks").last(),
+        persister.stored.lock().unwrap().last(),
         Some(&BTreeMap::from([(outpoint, true)]))
     );
 }

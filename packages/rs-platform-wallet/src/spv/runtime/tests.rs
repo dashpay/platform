@@ -1,3 +1,4 @@
+use crate::test_support::fixtures;
 use std::collections::BTreeMap;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
 use std::sync::{Arc, Mutex};
@@ -60,11 +61,7 @@ async fn should_refuse_a_start_while_a_parked_run_loop_is_live() {
         "a start over a live parked run loop must ask for a stop, got {result:?}"
     );
     assert!(!runtime.is_started());
-    assert!(runtime
-        .task
-        .lock()
-        .expect("spv task mutex poisoned")
-        .is_some());
+    assert!(runtime.task.lock().unwrap().is_some());
     let _ = release_tx.send(());
 }
 
@@ -168,11 +165,7 @@ async fn should_join_a_completed_startup_before_allowing_restart() {
     assert!(runtime.ensure_no_live_run_loop().is_err());
     runtime.stop().await.unwrap();
     assert!(runtime.ensure_no_live_run_loop().is_ok());
-    assert!(runtime
-        .task
-        .lock()
-        .expect("spv task mutex poisoned")
-        .is_none());
+    assert!(runtime.task.lock().unwrap().is_none());
 }
 
 #[tokio::test]
@@ -1053,13 +1046,7 @@ async fn should_keep_lifecycle_usable_after_the_task_mutex_is_poisoned() {
 /// A minimal valid transaction — the unstarted-client arm never
 /// inspects it.
 fn dummy_tx() -> dashcore::Transaction {
-    dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    }
+    fixtures::transaction(2, vec![], vec![])
 }
 
 #[tokio::test]

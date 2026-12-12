@@ -42,13 +42,14 @@ fn funding_index_none_for_empty_path() {
 // --- whose claim it was: only an identity the wallet records ---
 
 mod claimant {
+    use crate::test_support::fixtures;
     use std::collections::BTreeMap;
     use std::sync::Arc;
 
     use dash_sdk::platform::dashpay::{InvitationClaimStatus, InvitationError};
     use dpp::identity::accessors::IdentityGettersV0;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
-    use dpp::identity::v0::IdentityV0;
+
     use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
     use dpp::platform_value::BinaryData;
     use dpp::prelude::Identifier;
@@ -85,7 +86,7 @@ mod claimant {
         Arc<crate::PlatformWalletManager<NoPlatformPersistence>>,
         IdentityWallet,
     ) {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
         let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(crate::PlatformWalletManager::new(
             sdk,
@@ -135,12 +136,7 @@ mod claimant {
             data: BinaryData::new(public_key.to_vec()),
             disabled_at: None,
         });
-        Identity::V0(IdentityV0 {
-            id: Identifier::new([1; 32]),
-            public_keys: BTreeMap::from([(0, master_key)]),
-            balance: 0,
-            revision: 0,
-        })
+        fixtures::identity(Identifier::new([1; 32]), BTreeMap::from([(0, master_key)]))
     }
 
     fn status(identity_id: Identifier, already_claimed: bool) -> InvitationClaimStatus {
@@ -388,7 +384,7 @@ mod durability_gate {
 
     #[tokio::test]
     async fn create_invitation_requires_durable_persistence() {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
         let persister = Arc::new(NoPlatformPersistence);
         let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(crate::PlatformWalletManager::new(
@@ -650,7 +646,7 @@ mod funded_record {
     where
         P: PlatformWalletPersistence + 'static,
     {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
         let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
         let manager = Arc::new(crate::PlatformWalletManager::new(sdk, persistence, handler));
         let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
@@ -691,11 +687,7 @@ mod funded_record {
 
         iw.record_funded_invitation(voucher.clone()).unwrap();
 
-        assert!(persistence
-            .overtaken_by
-            .lock()
-            .expect("overtaken")
-            .is_empty());
+        assert!(persistence.overtaken_by.lock().unwrap().is_empty());
         assert_eq!(persistence.durable_invitations(), vec![voucher.out_point]);
     }
 
@@ -716,11 +708,7 @@ mod funded_record {
 
         iw.record_funded_invitation(voucher.clone()).unwrap();
 
-        assert!(persistence
-            .overtaken_by
-            .lock()
-            .expect("overtaken")
-            .is_empty());
+        assert!(persistence.overtaken_by.lock().unwrap().is_empty());
         let on_disk = persistence.durable_invitations();
         assert!(
             !on_disk.is_empty()
@@ -746,11 +734,7 @@ mod funded_record {
 
         std::assert_matches!(&unrecorded, Err(PlatformWalletError::AssetLockTransaction(message))
                 if message.contains("funded but its record could not be persisted"));
-        assert!(persistence
-            .overtaken_by
-            .lock()
-            .expect("overtaken")
-            .is_empty());
+        assert!(persistence.overtaken_by.lock().unwrap().is_empty());
         assert!(persistence.durable_invitations().is_empty());
     }
 

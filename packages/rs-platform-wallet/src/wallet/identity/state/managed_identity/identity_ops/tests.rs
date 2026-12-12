@@ -1,5 +1,6 @@
 use super::*;
 use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
+use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
 use crate::wallet::identity::PaymentEntry;
 use crate::wallet::platform_wallet::WalletId;
@@ -282,12 +283,7 @@ fn should_store_the_keys_a_refresh_adds_or_changes() {
 
 #[test]
 fn merge_dpns_names_persists_one_complete_snapshot() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(Identifier::from([1u8; 32]), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let persister = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
@@ -326,12 +322,7 @@ fn dpns_test_identity() -> (
     std::sync::Arc<CapturingPersister>,
     WalletPersister,
 ) {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(Identifier::from([1u8; 32]), BTreeMap::new());
     let persister = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
     (ManagedIdentity::new(identity, 0), persister, p)
@@ -449,12 +440,7 @@ fn unchanged_complete_dpns_fetch_stores_nothing() {
 
 #[test]
 fn add_keys_emits_breadcrumbs_per_key() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(Identifier::from([1u8; 32]), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let wallet_id: WalletId = [0xAB; 32];
     let persister = std::sync::Arc::new(CapturingPersister::default());
@@ -505,12 +491,7 @@ fn add_keys_emits_breadcrumbs_per_key() {
 fn replace_key_carries_no_breadcrumb() {
     use dpp::identity::identity_public_key::accessors::v1::IdentityPublicKeyGettersV1;
 
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(Identifier::from([1u8; 32]), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 7);
     let wallet_id: WalletId = [0xAB; 32];
     managed.wallet_id = Some(wallet_id);
@@ -548,12 +529,7 @@ fn replace_key_carries_no_breadcrumb() {
 
 #[test]
 fn add_keys_empty_is_noop() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(Identifier::from([1u8; 32]), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let persister = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::clone(&persister) as _);
@@ -563,12 +539,7 @@ fn add_keys_empty_is_noop() {
 
 #[test]
 fn add_keys_surfaces_persist_failure() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(Identifier::from([1u8; 32]), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let wallet_id: WalletId = [0xAB; 32];
     let p = WalletPersister::new(wallet_id, std::sync::Arc::new(FailingPersister) as _);
@@ -586,12 +557,7 @@ fn add_keys_surfaces_persist_failure() {
 #[test]
 fn record_dashpay_payment_emits_single_row_overlay() {
     let owner_id = Identifier::from([1u8; 32]);
-    let identity = Identity::V0(IdentityV0 {
-        id: owner_id,
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(owner_id, BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let capturing = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new([0xAB; 32], capturing.clone() as _);
@@ -656,12 +622,7 @@ fn record_dashpay_payment_emits_single_row_overlay() {
 
 #[test]
 fn record_dashpay_payment_rolls_back_fresh_on_persist_failure() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(Identifier::from([1u8; 32]), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
     let alice = Identifier::from([0xAA; 32]);
@@ -677,12 +638,7 @@ fn record_dashpay_payment_rolls_back_fresh_on_persist_failure() {
 
 #[test]
 fn record_dashpay_payment_restores_previous_on_failed_overwrite() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(Identifier::from([1u8; 32]), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
     let alice = Identifier::from([0xAA; 32]);
@@ -706,12 +662,7 @@ fn record_dashpay_payment_restores_previous_on_failed_overwrite() {
 
 #[test]
 fn payments_for_contact_filters_by_counterparty() {
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([1u8; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(Identifier::from([1u8; 32]), BTreeMap::new());
     let mut managed = ManagedIdentity::new(identity, 0);
     let alice = Identifier::from([0xAA; 32]);
     let bob = Identifier::from([0xBB; 32]);

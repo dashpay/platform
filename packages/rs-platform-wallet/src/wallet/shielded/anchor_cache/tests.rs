@@ -12,8 +12,8 @@ fn set(bytes: &[u8]) -> Arc<HashSet<[u8; 32]>> {
 
 #[test]
 fn should_reject_a_cache_proved_by_another_sdk() {
-    let first = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
-    let other = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let first = Arc::new(dash_sdk::Sdk::new_mock());
+    let other = Arc::new(dash_sdk::Sdk::new_mock());
     let cache = RecordedAnchorCache::new();
     assert!(cache.for_sdk(&first).is_some());
     cache.insert(set(&[1]), cache.stamp(), 10, 100);

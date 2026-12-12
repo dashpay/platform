@@ -113,7 +113,7 @@ async fn funded_core_wallet<B: TransactionBroadcaster>(
     broadcaster: Arc<B>,
 ) -> (CoreWallet<B>, WalletSigner, Vec<(DashAddress, u64)>) {
     let (wallet_manager, wallet_id, balance, signer) = funded_wallet_manager(account_type).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, balance);
     let recipient = DashAddress::dummy(Network::Testnet, 42);
     (core, signer, vec![(recipient, 1_000_000u64)])
@@ -126,7 +126,7 @@ async fn funded_coinjoin_core_wallet<B: TransactionBroadcaster>(
 ) -> (CoreWallet<B>, WalletSigner, Vec<(DashAddress, u64)>) {
     let (wallet_manager, wallet_id, balance, signer) =
         crate::test_support::funded_coinjoin_wallet_manager().await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(sdk, wallet_manager, wallet_id, broadcaster, balance);
     let recipient = DashAddress::dummy(Network::Testnet, 42);
     (core, signer, vec![(recipient, 1_000_000u64)])
@@ -238,10 +238,7 @@ async fn build_then_broadcast_sends_registered_bytes() {
     let txid = registry.broadcast(token, &core.clone()).await.unwrap();
 
     assert_eq!(txid, expected_txid);
-    assert_eq!(
-        broadcaster.last_sent().expect("a tx was sent"),
-        expected_bytes
-    );
+    assert_eq!(broadcaster.last_sent().unwrap(), expected_bytes);
     assert_eq!(registry.outstanding(), 0);
 }
 

@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 
 use std::sync::OnceLock;
 
@@ -87,7 +88,7 @@ async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
 
     let persister = Arc::new(FatalFlushPersister);
     let mgr = PlatformWalletManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         Arc::clone(&persister),
         Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
     );
@@ -188,7 +189,7 @@ async fn should_not_publish_over_a_backfill_record_another_flush_took() {
             for_good,
         });
         let mgr = PlatformWalletManager::new(
-            Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+            Arc::new(dash_sdk::Sdk::new_mock()),
             Arc::clone(&persister),
             Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
         );
@@ -225,7 +226,7 @@ async fn should_not_publish_over_a_backfill_record_another_flush_took() {
 }
 
 fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     Arc::new(PlatformWalletManager::new(
         sdk,
         Arc::new(NoopPersister),
@@ -249,7 +250,7 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
         Arc::new(PlatformEventManager::new(Vec::new())),
     ));
     let wallet = Arc::new(PlatformWallet::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         wallet_id,
         wallet_manager,
         Arc::clone(&generation),
@@ -267,21 +268,19 @@ async fn constructor_wires_spend_observation_into_the_event_fanout() {
 
     // Fence an outpoint the way a dispatch does: pin, then settle into the
     // pending-spend phase that only an observed spend may end.
-    let tx = dashcore::Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![dashcore::TxIn {
+    let tx = fixtures::transaction(
+        2,
+        vec![dashcore::TxIn {
             previous_output: dashcore::OutPoint {
-                txid: dashcore::Txid::from_slice(&[9u8; 32]).expect("txid"),
+                txid: dashcore::Txid::from_slice(&[9u8; 32]).unwrap(),
                 vout: 0,
             },
             script_sig: dashcore::ScriptBuf::new(),
             sequence: 0xffff_ffff,
             witness: dashcore::Witness::new(),
         }],
-        output: Vec::new(),
-        special_transaction_payload: None,
-    };
+        Vec::new(),
+    );
     generation.pin_in_broadcast(&tx).settle_pending_spend();
     assert!(generation.in_broadcast_conflict(&tx).is_some());
 
@@ -361,7 +360,7 @@ async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
     let persister = Arc::new(WatermarkPersister {
         highest_synced_height: Arc::clone(&highest_synced_height),
     });
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = PlatformWalletManager::new(
         sdk,
         persister,
@@ -573,7 +572,7 @@ async fn balance_snapshot_survives_wallets_map_write_contention() {
     use key_wallet::wallet::balance::WalletCoreBalance;
 
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
 
     // The production unit under test, holding the same map the
     // manager registers at construction.
@@ -665,10 +664,7 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
         Err(PlatformWalletError::ShieldedOperationInProgress)
     );
     assert!(manager.shielded_sync().is_running());
-    assert_eq!(
-        coordinator.store().read().await.tree_size().expect("size"),
-        1
-    );
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 1);
 
     drop(operation);
     manager
@@ -676,10 +672,7 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
         .await
         .expect("clear succeeds once the operation has returned");
     assert!(!manager.shielded_sync().is_running());
-    assert_eq!(
-        coordinator.store().read().await.tree_size().expect("size"),
-        0
-    );
+    assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -690,7 +683,7 @@ async fn should_deliver_a_balance_event_through_the_manager_fanout_to_a_live_wal
     use key_wallet::wallet::balance::WalletCoreBalance;
 
     let (manager, wallet_id) = test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     assert_ne!(wallet.balance().confirmed(), 4_321);
 
     let snapshot = WalletCoreBalance::new(4_321, 0, 0, 0);

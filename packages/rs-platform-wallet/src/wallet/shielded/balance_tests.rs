@@ -1,3 +1,4 @@
+use crate::test_support::fixtures;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -9,8 +10,8 @@ use super::balance::{
     ShieldedLocalBalanceState, ShieldedOrdinaryBalance,
 };
 use super::{
-    shielded_identity_account_index, FileBackedShieldedStore, NetworkShieldedCoordinator,
-    OrchardKeySet, ShieldedNote, ShieldedStore, SubwalletId,
+    shielded_identity_account_index, NetworkShieldedCoordinator, OrchardKeySet, ShieldedNote,
+    ShieldedStore, SubwalletId,
 };
 use crate::changeset::{ShieldedSubwalletStartState, ShieldedSyncStartState};
 use crate::error::PlatformWalletError;
@@ -59,7 +60,7 @@ fn coordinator(path: &std::path::Path) -> NetworkShieldedCoordinator {
         Arc::new(dash_sdk::Sdk::new_mock()),
         dashcore::Network::Testnet,
         path.to_path_buf(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     )
 }
 
@@ -230,7 +231,7 @@ async fn local_balance_successful_empty_scan_marks_known_zero() {
         Arc::new(sdk),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     let wallet = [6; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -258,7 +259,7 @@ async fn local_balance_successful_scan_covers_unhydrated_registration() {
         Arc::new(empty_pool_sdk().await),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     let wallet = [7; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -282,7 +283,7 @@ async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
         Arc::new(empty_pool_sdk().await),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+        fixtures::open_store(&path),
     );
     let wallet = [8; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -408,21 +409,11 @@ async fn local_balance_restores_funds_and_durable_pending_reservations_offline()
     // Only the redrive reservation belongs to the tree DB. Decrypted notes
     // below are the host persister's snapshot, as on a real cold bind.
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store
             .arm_redrive(
                 id,
-                super::store::PendingRedrive {
-                    activity_id: [9; 32],
-                    anchor: [8; 32],
-                    nullifiers: vec![[2; 32]],
-                    st_bytes: vec![7; 32],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
-                },
+                fixtures::redrive([9; 32], [8; 32], vec![[2; 32]], vec![7; 32]),
             )
             .unwrap();
     }
@@ -725,7 +716,7 @@ async fn should_not_establish_a_hydrated_empty_ledger_until_an_empty_scan_comple
         Arc::new(empty_pool_sdk().await),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(path, 100).unwrap(),
+        fixtures::open_store(path),
     );
     let wallet = [16; 32];
     register(&coordinator, wallet, &[0]).await;
@@ -821,7 +812,7 @@ async fn empty_pool_coordinator() -> (Arc<NetworkShieldedCoordinator>, usize) {
         Arc::new(empty_pool_sdk().await),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+        fixtures::open_store(&path),
     ));
     register(&coordinator, [0x30; 32], &[0]).await;
     let calls = hook_tree_progress(&coordinator, |_, _| async {});

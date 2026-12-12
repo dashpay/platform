@@ -24,6 +24,7 @@
 //!     via the transition builder) is required: there is no builder path
 //!     that emits an own-OVK-recoverable output.
 
+use crate::test_support::fixtures;
 use dash_sdk::platform::shielded::{try_decrypt_note_with_memo, try_recover_outgoing_note};
 use dashcore::Network;
 use dpp::address_funds::{
@@ -266,9 +267,9 @@ fn should_keep_identity_account_notes_and_ordinary_account_notes_apart() {
     use crate::wallet::shielded::shielded_identity_account_index;
     let seed = [0x67; 64];
     let identity_account = shielded_identity_account_index(0).unwrap();
-    let identity = OrchardKeySet::from_seed(&seed, Network::Testnet, identity_account).unwrap();
-    let restored = OrchardKeySet::from_seed(&seed, Network::Testnet, identity_account).unwrap();
-    let ordinary = OrchardKeySet::from_seed(&seed, Network::Testnet, 0).unwrap();
+    let identity = fixtures::orchard_keys(&seed, identity_account);
+    let restored = fixtures::orchard_keys(&seed, identity_account);
+    let ordinary = fixtures::orchard_keys(&seed, 0);
     // Any address of the identity's account is found again from the seed, with no saved
     // diversifier index, and the ordinary account's key reads none of them.
     for recipient in [identity.default_address, identity.address_at(17)] {

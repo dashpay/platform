@@ -1,3 +1,4 @@
+use crate::test_support::fixtures;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -41,7 +42,6 @@ use simple_signer::signer::SimpleSigner;
 use super::*;
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
 use crate::wallet::shielded::token_pool::{create_tables, purge_all, purge_wallet};
-use crate::wallet::shielded::OrchardKeySet;
 use crate::PaymentDelivery;
 
 pub(in crate::wallet::shielded) const WALLET: WalletId = [0x11; 32];
@@ -531,9 +531,7 @@ async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_pr
     )
     .await;
     let store = TestTables::new();
-    let keys = OrchardKeySet::from_seed(&[0x21; 64], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let keys = fixtures::orchard_keys(&[0x21; 64], 0).viewing_keys();
 
     let error = token_direct_purchase_to_pool_from_identity(
         &sdk,
@@ -981,9 +979,7 @@ async fn should_refuse_a_mint_the_identity_may_not_make_before_watching_or_provi
     let floor = token_pool_batch_credit_floor(DEPOSIT_NUM_ACTIONS, version).unwrap();
     let sdk = sdk_with(version, Some(token_contract(true)), Some(floor), Some(3)).await;
     let store = TestTables::new();
-    let keys = OrchardKeySet::from_seed(&[0x21; 64], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let keys = fixtures::orchard_keys(&[0x21; 64], 0).viewing_keys();
 
     let error = token_mint_to_pool_from_identity(
         &sdk,
@@ -1032,9 +1028,7 @@ async fn should_hold_an_authorized_mint_to_the_fee_floor_alone() {
         )
     };
     let store = TestTables::new();
-    let keys = OrchardKeySet::from_seed(&[0x21; 64], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let keys = fixtures::orchard_keys(&[0x21; 64], 0).viewing_keys();
 
     let short = sdk_with(version, Some(mintable()), Some(floor - 1), Some(3)).await;
     let error = token_mint_to_pool_from_identity(

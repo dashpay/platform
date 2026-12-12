@@ -110,7 +110,7 @@ fn operator_keys_match_dashbls_reference_and_cross_check() {
     // account and on watch-only accounts alike).
     let xpub0 = account.operator_public_key_at(ChildIndex::ZERO).unwrap();
     assert_eq!(
-        hex::encode(xpub0.to_bytes_legacy().expect("legacy public key")),
+        hex::encode(xpub0.to_bytes_legacy().unwrap()),
         "078cad04aae29eb76171937eb7101452b401b026efbc27db840f130374e6a9ec8443d917277f8921e0ba6678a7709875");
     assert_eq!(
         hex::encode(xpub0.to_bytes()),
@@ -128,7 +128,7 @@ fn operator_keys_match_dashbls_reference_and_cross_check() {
     assert_eq!(
         sk0.as_scheme(BlsScheme::Modern)
             .public_key()
-            .expect("BLS public key")
+            .unwrap()
             .to_bytes(),
         xpub0.public_key.to_bytes()
     );
@@ -142,7 +142,7 @@ fn operator_keys_match_dashbls_reference_and_cross_check() {
         .unwrap();
     let xpub0_t = account_t.operator_public_key_at(ChildIndex::ZERO).unwrap();
     assert_eq!(
-        hex::encode(xpub0_t.to_bytes_legacy().expect("legacy public key")),
+        hex::encode(xpub0_t.to_bytes_legacy().unwrap()),
         "09d8beabae708de1638487f1aff44b38e8c07d9b09f22d76329d6c8ec01e2ad4d030b660bca40ddbd222373a72c5bcef");
     let sk0_t =
         BLSAccount::operator_private_key_at(&*seed_t, Network::Testnet, ChildIndex::ZERO).unwrap();
@@ -154,7 +154,7 @@ fn operator_keys_match_dashbls_reference_and_cross_check() {
         sk0_t
             .as_scheme(BlsScheme::Modern)
             .public_key()
-            .expect("BLS public key")
+            .unwrap()
             .to_bytes(),
         xpub0_t.public_key.to_bytes()
     );

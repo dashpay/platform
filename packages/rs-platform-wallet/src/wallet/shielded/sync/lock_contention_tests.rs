@@ -6,6 +6,7 @@
 //! Every test drives `sync_notes_from_stream` with a hand-fed stream, so a
 //! pass can be held "mid-download" for as long as the test needs.
 
+use crate::test_support::fixtures;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -89,7 +90,7 @@ fn open_store(
     TempTree,
 ) {
     let path = temp_tree_path(tag);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     (
         Arc::new(RwLock::new(store)),
         Arc::new(StoreEpoch::default()),
@@ -148,9 +149,7 @@ fn start_cancellable_pass(
     epoch: &Arc<StoreEpoch>,
     cancel: CancellationToken,
 ) -> (BatchSender, mpsc::UnboundedReceiver<u64>, PassHandle) {
-    let views = OrchardKeySet::from_seed(&[0x42; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42; 64], 0).viewing_keys();
     let subwallets = vec![(subwallet(), views)];
     let (tx, rx) = mpsc::unbounded();
     let (progress_tx, progress_rx) = mpsc::unbounded();
@@ -422,9 +421,7 @@ async fn should_supersede_pass_when_tree_is_reset_before_commit() {
 #[tokio::test]
 async fn should_compact_generations_on_clear_without_reviving_older_watches() {
     let (store, epoch, _tree) = open_store("compact_on_clear");
-    let views = OrchardKeySet::from_seed(&[0x42; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42; 64], 0).viewing_keys();
     let subwallets = vec![(subwallet(), views)];
 
     let before_clear = epoch.watch();
@@ -564,7 +561,7 @@ fn owned_note(keys: &OrchardKeySet, value: u64) -> (Note, [u8; 32]) {
 #[tokio::test]
 async fn should_keep_a_spend_confirmed_mid_download_when_rescanning_its_note() {
     let (store, epoch, _tree) = open_store("rescan_spent");
-    let keys = OrchardKeySet::from_seed(&[0x42; 64], dashcore::Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42; 64], 0);
     let (note, nullifier) = owned_note(&keys, 1_000);
     let position = 5;
     let note_cmx = ExtractedNoteCommitment::from(note.commitment()).to_bytes();

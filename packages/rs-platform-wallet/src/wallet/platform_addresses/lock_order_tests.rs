@@ -12,7 +12,6 @@ use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::{Network, PlatformP2PKHAddress};
 
 use super::provider::PerAccountPlatformAddressState;
@@ -132,7 +131,7 @@ pub(super) fn manager() -> (
     Arc<PlatformWalletManager<CountingStore>>,
     Arc<CountingStore>,
 ) {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let store = Arc::new(CountingStore::default());
     let manager = Arc::new(PlatformWalletManager::new(
@@ -148,15 +147,7 @@ pub(super) async fn register(
     manager: &PlatformWalletManager<CountingStore>,
 ) -> Arc<PlatformWallet> {
     let seed = Mnemonic::from_phrase(MNEMONIC).unwrap().to_seed("");
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .unwrap();
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed).await;
     assert!(wallet
         .platform()
         .provider
@@ -375,7 +366,7 @@ async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards
     .await
     .expect("the reload does not wait for the pass")
     .unwrap_err();
-    assert!(store.stored_state.lock().expect("lock").is_some());
+    assert!(store.stored_state.lock().unwrap().is_some());
     let refused = refused.downcast::<PlatformWalletError>().unwrap();
     std::assert_matches!(*refused, PlatformWalletError::PlatformAddressStateBusy);
     assert!(refused.is_retryable());

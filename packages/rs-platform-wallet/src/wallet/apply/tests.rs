@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -15,9 +16,7 @@ use crate::changeset::{
     SentContactRequestKey, TokenBalanceChangeSet,
 };
 use crate::wallet::asset_lock::tracked::AssetLockStatus;
-use crate::wallet::core::WalletGeneration;
 use crate::wallet::identity::state::managed_identity::ManagedIdentity;
-use crate::wallet::identity::IdentityManager;
 use crate::wallet::identity::{ContactRequest, EstablishedContact};
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -33,19 +32,7 @@ fn build_test_wallet() -> Wallet {
 }
 
 fn empty_info(wallet: &Wallet) -> PlatformWalletInfo {
-    PlatformWalletInfo {
-        core_wallet: ManagedWalletInfo::from_wallet(wallet, 0),
-        generation: std::sync::Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-    }
+    PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(wallet, 0))
 }
 
 fn make_test_identity(id_byte: u8, revision: u64) -> Identity {
@@ -317,13 +304,7 @@ fn apply_asset_locks_field_rename() {
             operation_id: None,
             shielded_recipient: None,
             out_point,
-            transaction: dashcore::Transaction {
-                version: 3,
-                lock_time: 0,
-                input: vec![],
-                output: vec![],
-                special_transaction_payload: None,
-            },
+            transaction: fixtures::transaction(3, vec![], vec![]),
             account_index: 0,
             funding_type: AssetLockFundingType::IdentityRegistration,
             identity_index: 0,
@@ -350,10 +331,7 @@ fn apply_asset_locks_field_rename() {
     cs.asset_locks = Some(al_cs);
     info.apply_changeset(&mut wallet, cs).unwrap();
     assert_eq!(
-        info.tracked_asset_locks
-            .get(&out_point)
-            .expect("consumed tombstone restored")
-            .status,
+        info.tracked_asset_locks.get(&out_point).unwrap().status,
         AssetLockStatus::Consumed
     );
 
@@ -373,13 +351,7 @@ fn recovery_asset_lock(status: AssetLockStatus, operation_id: Option<[u8; 16]>) 
     AssetLockEntry {
         operation_id,
         out_point: OutPoint::default(),
-        transaction: dashcore::Transaction {
-            version: 3,
-            lock_time: 0,
-            input: vec![],
-            output: vec![],
-            special_transaction_payload: None,
-        },
+        transaction: fixtures::transaction(3, vec![], vec![]),
         account_index: 0,
         funding_type: AssetLockFundingType::AssetLockShieldedAddressTopUp,
         identity_index: 0,
@@ -1470,7 +1442,7 @@ fn round_trip_clear_dashpay_profile() {
         info_a
             .identity_manager
             .managed_identity(&id)
-            .expect("a")
+            .unwrap()
             .dashpay()
             .profile,
         None
@@ -1479,7 +1451,7 @@ fn round_trip_clear_dashpay_profile() {
         info_b
             .identity_manager
             .managed_identity(&id)
-            .expect("b")
+            .unwrap()
             .dashpay()
             .profile,
         None

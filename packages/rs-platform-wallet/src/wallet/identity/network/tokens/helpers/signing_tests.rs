@@ -322,7 +322,7 @@ async fn wallet_with_group_bound_key(
 
 #[tokio::test]
 async fn should_choose_an_unbound_key_without_reading_the_contract_groups() {
-    let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let sdk = dash_sdk::Sdk::new_mock();
     let wallet = wallet_with_group_bound_key(sdk, Identifier::from([0x77; 32])).await;
     let chosen = wallet
         .identity()
@@ -343,7 +343,7 @@ async fn should_choose_an_unbound_key_without_reading_the_contract_groups() {
 
 #[tokio::test]
 async fn should_report_a_failed_contract_groups_read_as_not_sent() {
-    let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let sdk = dash_sdk::Sdk::new_mock();
     let wallet = wallet_with_group_bound_key(sdk, Identifier::from([0x77; 32])).await;
     let error = wallet
         .identity()
@@ -564,7 +564,7 @@ async fn should_sign_a_token_transfer_with_a_covering_group_bound_key_before_a_t
 
     let token_contract_id = Identifier::from([0x31; 32]);
     let group = Identifier::from([0x77; 32]);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch(
             token_contract_id,
@@ -816,7 +816,7 @@ async fn should_offer_a_group_bound_key_only_when_its_group_holds_the_token() {
             false,
         ),
     ] {
-        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        let mut sdk = dash_sdk::Sdk::new_mock();
         sdk.mock()
             .expect_fetch(token_contract_id, Some(memberships.clone()))
             .await

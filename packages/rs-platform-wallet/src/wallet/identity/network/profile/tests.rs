@@ -63,8 +63,7 @@ async fn should_send_a_profile_write_once_signed_with_the_next_key() {
     .await;
     let signer = MismatchedStoredKeys::new(&[1]);
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .create_profile_with_external_signer(&owner, named(), &signer)
         .await
         .unwrap_err();
@@ -100,8 +99,7 @@ async fn should_send_a_profile_write_once_signed_with_the_next_key() {
     let wallet = wallet_with_signing_keys_on(sdk, Arc::new(NoPlatformPersistence)).await;
     let signer = MismatchedStoredKeys::new(&[1]);
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .update_profile_with_external_signer(&owner, named(), &signer)
         .await
         .unwrap_err();
@@ -129,8 +127,7 @@ async fn should_choose_a_profile_key_of_a_type_no_emergency_switch_stops() {
     let chosen = |sdk: dash_sdk::Sdk| async move {
         let wallet = wallet_with_identity_on(sdk, identity()).await;
         wallet
-            .identity()
-            .dashpay()
+            .test_dashpay()
             .profile_signing_key_now(
                 &Identifier::default(),
                 Identifier::from(DASHPAY),
@@ -140,7 +137,7 @@ async fn should_choose_a_profile_key_of_a_type_no_emergency_switch_stops() {
             .map(|key| key.id())
     };
 
-    let no_switch = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let no_switch = dash_sdk::Sdk::new_mock();
     assert_eq!(chosen(no_switch).await.unwrap(), 1);
     assert_eq!(
         chosen(sdk_stopping(KeyType::ECDSA_SECP256K1).await)
@@ -172,8 +169,7 @@ async fn should_not_choose_a_profile_key_disabled_while_the_host_was_signing() {
     let (wallet, signer) = wallet_and_signer_disabling_key_2(sdk).await;
 
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .create_profile_with_external_signer(
             &owner,
             ProfileUpdate {

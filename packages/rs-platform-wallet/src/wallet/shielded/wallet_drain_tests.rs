@@ -2,6 +2,7 @@
 //! status over a recording persistence backend. The Type18 network path is
 //! covered at the manager level in `fund_from_asset_lock.rs`.
 
+use crate::test_support::fixtures;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -44,16 +45,14 @@ use crate::wallet::asset_lock::{
 use crate::wallet::PlatformWallet;
 
 use super::keys::AccountViewingKeys;
-use super::{FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet};
+use super::NetworkShieldedCoordinator;
 
 const OPERATION_ID: [u8; 16] = [0x33; 16];
 
 /// A pending drain lock (Core finality proven, Platform side unresolved)
 /// tagged with [`OPERATION_ID`], plus the viewing keys of its recipient.
 fn drain_lock_fixture() -> (TrackedAssetLock, BTreeMap<u32, AccountViewingKeys>) {
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let keys = fixtures::orchard_keys(&[0x42; 32], 0).viewing_keys();
     let secret = dpp::dashcore::crypto::ecdsa::EcdsaSecretKey::from_bytes(&[0x11; 32]).unwrap();
     let public = dashcore::PublicKey::new(secret.public_key());
     let transaction = Transaction {
@@ -439,7 +438,7 @@ async fn signed_wallet_fixture_on(
         TestDirectory(std::env::temp_dir().join(format!("wallet_drain_{}", rand::random::<u64>())));
     std::fs::create_dir_all(&dir.0).unwrap();
     let path = dir.0.join("shielded.sqlite");
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     let coordinator = NetworkShieldedCoordinator::new(sdk, Network::Testnet, path, store);
     (wallet, persistence, coordinator, dir, signer)
 }

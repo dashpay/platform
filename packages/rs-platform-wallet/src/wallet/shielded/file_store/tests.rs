@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures;
 use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
 
 /// Unique temp path for a test tree (no `tempfile` dev-dep).
@@ -14,46 +15,41 @@ fn temp_tree_path(tag: &str) -> std::path::PathBuf {
 fn redrive_roundtrip_rehydration_and_resolution() {
     let path = temp_tree_path("redrive_roundtrip");
     let id = SubwalletId::new([7u8; 32], 0);
-    let redrive = PendingRedrive {
-        activity_id: [1u8; 32],
-        anchor: [2u8; 32],
-        nullifiers: vec![[3u8; 32], [4u8; 32]],
-        st_bytes: vec![0xAB; 96],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
-    };
+    let redrive = fixtures::redrive(
+        [1u8; 32],
+        [2u8; 32],
+        vec![[3u8; 32], [4u8; 32]],
+        vec![0xAB; 96],
+    );
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store.arm_redrive(id, redrive.clone()).unwrap();
         assert_eq!(
             store
                 .bump_redrive_attempts(id, &redrive.activity_id)
-                .expect("bump"),
+                .unwrap(),
             1
         );
     }
     {
         // Reopen: record + attempts + reservations all rehydrated.
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let store = fixtures::open_store(&path);
         let got = store.pending_redrives(id).unwrap();
         assert_eq!(got.len(), 1);
         assert_eq!(got[0].attempts, 1);
         assert_eq!(got[0].st_bytes, redrive.st_bytes);
-        assert_eq!(store.stale_pending_spends(id).expect("stale").len(), 2);
+        assert_eq!(store.stale_pending_spends(id).unwrap().len(), 2);
     }
     {
         // Resolving one nullifier (release path) durably drops the row.
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-        assert!(store.clear_pending(id, &[3u8; 32]).expect("clear"));
-        assert!(store.pending_redrives(id).expect("redrives").is_empty());
+        let mut store = fixtures::open_store(&path);
+        assert!(store.clear_pending(id, &[3u8; 32]).unwrap());
+        assert!(store.pending_redrives(id).unwrap().is_empty());
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-        assert!(store.pending_redrives(id).expect("redrives").is_empty());
-        assert!(store.stale_pending_spends(id).expect("stale").is_empty());
+        let store = fixtures::open_store(&path);
+        assert!(store.pending_redrives(id).unwrap().is_empty());
+        assert!(store.stale_pending_spends(id).unwrap().is_empty());
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -63,16 +59,13 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
     let path = temp_tree_path("private_contact_payment");
     let wallet_id = [0x5A; 32];
     let id = SubwalletId::new(wallet_id, 0);
-    let record = |activity: u8, nullifier: u8| PendingRedrive {
-        activity_id: [activity; 32],
-        anchor: [2u8; 32],
-        nullifiers: vec![[nullifier; 32]],
-        st_bytes: vec![0xAB; 96],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
+    let record = |activity: u8, nullifier: u8| {
+        fixtures::redrive(
+            [activity; 32],
+            [2u8; 32],
+            vec![[nullifier; 32]],
+            vec![0xAB; 96],
+        )
     };
     let payment = PrivateContactPayment {
         sender: [0xB1; 32],
@@ -80,7 +73,7 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
         account_reference: 0x1000_0005,
     };
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store
             .arm_private_contact_payment(
                 id,
@@ -95,7 +88,7 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
         store.bump_redrive_attempts(id, &[1u8; 32]).unwrap();
     }
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         let listed = store
             .private_contact_redrives_for_wallet(wallet_id)
             .unwrap();
@@ -105,22 +98,22 @@ fn should_keep_a_private_contact_payment_with_its_record_across_reopen() {
         assert_eq!(listed[0].1, payment);
         assert!(store
             .private_contact_redrives_for_wallet([0x5B; 32])
-            .expect("another wallet")
+            .unwrap()
             .is_empty());
-        assert!(store.clear_pending(id, &[3u8; 32]).expect("clear"));
+        assert!(store.clear_pending(id, &[3u8; 32]).unwrap());
         assert!(store
             .private_contact_redrives_for_wallet(wallet_id)
-            .expect("listed")
+            .unwrap()
             .is_empty());
         assert!(store.private_contact_payments.is_empty());
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let store = fixtures::open_store(&path);
         assert!(store
             .private_contact_redrives_for_wallet(wallet_id)
-            .expect("listed")
+            .unwrap()
             .is_empty());
-        assert_eq!(store.pending_redrives(id).expect("redrives").len(), 1);
+        assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -131,23 +124,20 @@ fn should_drop_a_private_contact_payment_with_its_record() {
     let wallet_id = [0x5C; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let other = SubwalletId::new([0x5D; 32], 0);
-    let record = |activity: u8, nullifier: u8| PendingRedrive {
-        activity_id: [activity; 32],
-        anchor: [2u8; 32],
-        nullifiers: vec![[nullifier; 32]],
-        st_bytes: vec![0xAB; 96],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
+    let record = |activity: u8, nullifier: u8| {
+        fixtures::redrive(
+            [activity; 32],
+            [2u8; 32],
+            vec![[nullifier; 32]],
+            vec![0xAB; 96],
+        )
     };
     let payment = PrivateContactPayment {
         sender: [0xB1; 32],
         recipient: [0xA1; 32],
         account_reference: 5,
     };
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     let arm = |store: &mut FileBackedShieldedStore, id, activity, nullifier| {
         store
             .arm_private_contact_payment(
@@ -161,15 +151,7 @@ fn should_drop_a_private_contact_payment_with_its_record() {
             .unwrap();
     };
 
-    let note = ShieldedNote {
-        position: 0,
-        cmx: [1; 32],
-        nullifier: [11; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1,
-        note_data: vec![],
-    };
+    let note = fixtures::note([1; 32], [11; 32], 1, vec![]);
     store.save_note(id, &note).unwrap();
     arm(&mut store, id, 1, 11);
     store.mark_spent(id, &[11; 32]).unwrap();
@@ -210,27 +192,14 @@ fn should_drop_a_private_contact_payment_with_its_record() {
 fn identity_debit_guard_with_no_nullifiers_survives_reopen() {
     let path = temp_tree_path("identity_debit_guard");
     let id = SubwalletId::new([9u8; 32], 4);
-    let redrive = PendingRedrive {
-        activity_id: [1u8; 32],
-        anchor: [2u8; 32],
-        nullifiers: vec![],
-        st_bytes: vec![0xAB; 96],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
-    };
+    let redrive = fixtures::redrive([1u8; 32], [2u8; 32], vec![], vec![0xAB; 96]);
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store.arm_redrive(id, redrive.clone()).unwrap();
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-        assert_eq!(
-            store.pending_redrives(id).expect("pending redrives"),
-            vec![redrive]
-        );
+        let store = fixtures::open_store(&path);
+        assert_eq!(store.pending_redrives(id).unwrap(), vec![redrive]);
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -262,7 +231,7 @@ fn should_upgrade_old_redrive_schema_and_preserve_finalized_guard_on_reopen() {
         .unwrap();
     }
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         let mut record = store.pending_redrives(id).unwrap().remove(0);
         assert!(!record.identity_nonce_finalized);
         assert!(!record.identity_user_abandoned);
@@ -272,7 +241,7 @@ fn should_upgrade_old_redrive_schema_and_preserve_finalized_guard_on_reopen() {
         store.arm_redrive(id, record).unwrap();
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let store = fixtures::open_store(&path);
         let records = store.pending_redrives(id).unwrap();
         assert_eq!(records.len(), 1);
         assert!(records[0].identity_nonce_finalized);
@@ -295,21 +264,11 @@ fn should_reject_corrupt_recovery_metadata_without_discarding_durable_rows() {
         "identity_user_abandoned = 1, nullifiers = zeroblob(32)",
     ] {
         let path = temp_tree_path("corrupt_recovery_metadata");
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store
             .arm_redrive(
                 SubwalletId::new([1; 32], 2),
-                PendingRedrive {
-                    activity_id: [2; 32],
-                    anchor: [3; 32],
-                    nullifiers: vec![],
-                    st_bytes: vec![4; 32],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
-                },
+                fixtures::redrive([2; 32], [3; 32], vec![], vec![4; 32]),
             )
             .unwrap();
         drop(store);
@@ -354,15 +313,14 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
     }
     .into();
     let record = |activity: u8, spend_context| PendingRedrive {
-        activity_id: [activity; 32],
-        anchor: [0x53; 32],
-        nullifiers: vec![[activity ^ 0xFF; 32]],
-        st_bytes: transition.serialize_to_bytes().unwrap(),
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context,
         anchor_height: Some(5),
+        spend_context,
+        ..fixtures::redrive(
+            [activity; 32],
+            [0x53; 32],
+            vec![[activity ^ 0xFF; 32]],
+            transition.serialize_to_bytes().unwrap(),
+        )
     };
     let kinds = [
         ShieldedFeeKind::Base,
@@ -387,12 +345,12 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
         })
         .collect();
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         for redrive in &saved {
             store.arm_redrive(id, redrive.clone()).unwrap();
         }
     }
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     let mut got = store.pending_redrives(id).unwrap();
     got.sort_by_key(|redrive| redrive.activity_id);
     assert_eq!(got, saved);
@@ -407,7 +365,7 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
                 [],
             )
             .unwrap();
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         assert!(
             store.pending_redrives(id).unwrap().is_empty(),
             "{damaged}: not loaded, so never re-broadcast unchecked"
@@ -420,12 +378,12 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
                     id,
                     &ShieldedNote {
                         position: u64::from(record.activity_id[0]),
-                        cmx: [record.activity_id[0]; 32],
-                        nullifier: record.nullifiers[0],
-                        block_height: 1,
-                        is_spent: false,
-                        value: 10,
-                        note_data: vec![],
+                        ..fixtures::note(
+                            [record.activity_id[0]; 32],
+                            record.nullifiers[0],
+                            10,
+                            vec![],
+                        )
                     },
                 )
                 .unwrap();
@@ -445,7 +403,7 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
             "{damaged}: the prune backstop can still release them"
         );
         drop(store);
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let store = fixtures::open_store(&path);
         assert!(store.pending_redrives(id).unwrap().is_empty());
         let rows: u32 = rusqlite::Connection::open(&path)
             .unwrap()
@@ -457,19 +415,11 @@ fn should_keep_a_spends_protocol_context_across_a_reopen() {
     }
     // A quarantined record resolves as an armed one does: the scan seeing its
     // nullifier drops the row.
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     store
         .save_note(
             id,
-            &ShieldedNote {
-                position: 0,
-                cmx: [1; 32],
-                nullifier: saved[0].nullifiers[0],
-                block_height: 1,
-                is_spent: false,
-                value: 10,
-                note_data: vec![],
-            },
+            &fixtures::note([1; 32], saved[0].nullifiers[0], 10, vec![]),
         )
         .unwrap();
     store.mark_spent(id, &saved[0].nullifiers[0]).unwrap();
@@ -497,16 +447,13 @@ fn should_fail_restoring_a_wallet_whose_saved_association_does_not_read() {
     }
     .into();
     let record = PendingRedrive {
-        activity_id: [0x11; 32],
-        anchor: [0x52; 32],
-        nullifiers: vec![[0x13; 32]],
-        st_bytes: note_transition.serialize_to_bytes().unwrap(),
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        // As a spend saved by this build keeps it.
         anchor_height: Some(5),
+        ..fixtures::redrive(
+            [0x11; 32],
+            [0x52; 32],
+            vec![[0x13; 32]],
+            note_transition.serialize_to_bytes().unwrap(),
+        )
     };
     let payment = PrivateContactPayment {
         sender: [0xB1; 32],
@@ -514,7 +461,7 @@ fn should_fail_restoring_a_wallet_whose_saved_association_does_not_read() {
         account_reference: 5,
     };
     let arm = || {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store
             .arm_private_contact_payment(
                 id,
@@ -544,7 +491,7 @@ fn should_fail_restoring_a_wallet_whose_saved_association_does_not_read() {
 
     arm();
     set("private_contact_payment = x'01'");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     assert!(unreadable(&store));
     assert_eq!(store.pending_redrives(id).unwrap(), vec![record.clone()]);
     assert!(store
@@ -560,7 +507,7 @@ fn should_fail_restoring_a_wallet_whose_saved_association_does_not_read() {
 
     arm();
     set("anchor = x'01'");
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     assert!(store.pending_redrives(id).unwrap().is_empty());
     assert!(unreadable(&store));
     drop(store);
@@ -569,7 +516,7 @@ fn should_fail_restoring_a_wallet_whose_saved_association_does_not_read() {
         "anchor = x'5252525252525252525252525252525252525252525252525252525252525252', \
          private_contact_payment = NULL",
     );
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     assert_eq!(store.pending_redrives(id).unwrap(), vec![record]);
     assert!(store
         .private_contact_redrives_for_wallet(wallet_id)
@@ -605,33 +552,18 @@ fn should_skip_only_damaged_rows_proven_to_spend_shielded_notes() {
             binding_signature: [0; 64],
         }
         .into();
-        let guard = PendingRedrive {
-            activity_id: [0x61; 32],
-            anchor: [0x71; 32],
-            nullifiers: vec![],
-            st_bytes: vec![0x81; 32],
-            attempts: 0,
-            identity_nonce_finalized: false,
-            identity_user_abandoned: false,
-            spend_context: None,
-            anchor_height: None,
-        };
+        let guard = fixtures::redrive([0x61; 32], [0x71; 32], vec![], vec![0x81; 32]);
         {
-            let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+            let mut store = fixtures::open_store(&path);
             store
                 .arm_redrive(
                     note_id,
-                    PendingRedrive {
-                        activity_id: [0x21; 32],
-                        anchor: [0x51; 32],
-                        nullifiers: vec![[0x91; 32]],
-                        st_bytes: note_transition.serialize_to_bytes().unwrap(),
-                        attempts: 0,
-                        identity_nonce_finalized: false,
-                        identity_user_abandoned: false,
-                        spend_context: None,
-                        anchor_height: None,
-                    },
+                    fixtures::redrive(
+                        [0x21; 32],
+                        [0x51; 32],
+                        vec![[0x91; 32]],
+                        note_transition.serialize_to_bytes().unwrap(),
+                    ),
                 )
                 .unwrap();
             store.arm_redrive(guard_id, guard.clone()).unwrap();
@@ -681,21 +613,16 @@ fn should_fail_closed_when_identity_debit_has_note_spend_metadata() {
     }
     .into();
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store
             .arm_redrive(
                 id,
-                PendingRedrive {
-                    activity_id: [0xD1; 32],
-                    anchor: [0xC1; 32],
-                    nullifiers: vec![],
-                    st_bytes: transition.serialize_to_bytes().unwrap(),
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
-                },
+                fixtures::redrive(
+                    [0xD1; 32],
+                    [0xC1; 32],
+                    vec![],
+                    transition.serialize_to_bytes().unwrap(),
+                ),
             )
             .unwrap();
     }
@@ -736,21 +663,11 @@ fn should_fail_closed_for_note_spend_bytes_with_trailing_data() {
     let mut st_bytes = transition.serialize_to_bytes().unwrap();
     st_bytes.push(0xFF);
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store
             .arm_redrive(
                 id,
-                PendingRedrive {
-                    activity_id: [0xD2; 32],
-                    anchor: [0xF1; 32],
-                    nullifiers: vec![[0xC2; 32]],
-                    st_bytes,
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
-                },
+                fixtures::redrive([0xD2; 32], [0xF1; 32], vec![[0xC2; 32]], st_bytes),
             )
             .unwrap();
     }
@@ -775,19 +692,9 @@ fn should_fail_closed_for_note_spend_bytes_with_trailing_data() {
 fn should_keep_retry_state_when_persisting_nonce_finality_fails() {
     let path = temp_tree_path("redrive_park_failure");
     let id = SubwalletId::new([0x91; 32], 2);
-    let record = PendingRedrive {
-        activity_id: [0x12; 32],
-        anchor: [0x23; 32],
-        nullifiers: vec![],
-        st_bytes: vec![0x34; 24],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
-    };
+    let record = fixtures::redrive([0x12; 32], [0x23; 32], vec![], vec![0x34; 24]);
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store.arm_redrive(id, record.clone()).unwrap();
         store.pending_conn.lock().unwrap().execute_batch("CREATE TRIGGER reject_redrive_insert BEFORE INSERT ON shielded_pending_spends BEGIN SELECT RAISE(FAIL, 'injected insert failure'); END;").unwrap();
         let mut parked = record.clone();
@@ -795,7 +702,7 @@ fn should_keep_retry_state_when_persisting_nonce_finality_fails() {
         assert!(store.arm_redrive(id, parked).is_err());
         assert_eq!(store.pending_redrives(id).unwrap(), vec![record.clone()]);
     }
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     assert_eq!(store.pending_redrives(id).unwrap(), vec![record]);
     let _ = std::fs::remove_file(&path);
 }
@@ -804,19 +711,9 @@ fn should_keep_retry_state_when_persisting_nonce_finality_fails() {
 fn clear_redrive_sql_failure_keeps_memory_and_durable_guard() {
     let path = temp_tree_path("clear_redrive_failure");
     let id = SubwalletId::new([0x91; 32], 2);
-    let redrive = PendingRedrive {
-        activity_id: [0x12; 32],
-        anchor: [0x23; 32],
-        nullifiers: vec![],
-        st_bytes: vec![0x34; 24],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
-    };
+    let redrive = fixtures::redrive([0x12; 32], [0x23; 32], vec![], vec![0x34; 24]);
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store.arm_redrive(id, redrive.clone()).unwrap();
         store
             .pending_conn
@@ -830,17 +727,11 @@ fn clear_redrive_sql_failure_keeps_memory_and_durable_guard() {
             .unwrap();
 
         assert!(store.clear_redrive(id, &redrive.activity_id).is_err());
-        assert_eq!(
-            store.pending_redrives(id).expect("memory guard"),
-            vec![redrive.clone()]
-        );
+        assert_eq!(store.pending_redrives(id).unwrap(), vec![redrive.clone()]);
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-        assert_eq!(
-            store.pending_redrives(id).expect("durable guard"),
-            vec![redrive]
-        );
+        let store = fixtures::open_store(&path);
+        assert_eq!(store.pending_redrives(id).unwrap(), vec![redrive]);
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -851,43 +742,27 @@ fn account_purge_durably_retains_identity_guard_only() {
     let wallet_id = [0xA4; 32];
     let id = SubwalletId::new(wallet_id, 8);
     let identity_guard = PendingRedrive {
-        activity_id: [0x15; 32],
-        anchor: [0x26; 32],
-        nullifiers: vec![],
-        st_bytes: vec![0x37; 24],
         attempts: 5,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
+        ..fixtures::redrive([0x15; 32], [0x26; 32], vec![], vec![0x37; 24])
     };
     let note_spend = PendingRedrive {
-        activity_id: [0x48; 32],
-        anchor: [0x59; 32],
-        nullifiers: vec![[0x6A; 32]],
-        st_bytes: vec![0x7B; 24],
         attempts: 1,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
+        ..fixtures::redrive([0x48; 32], [0x59; 32], vec![[0x6A; 32]], vec![0x7B; 24])
     };
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store.arm_redrive(id, identity_guard.clone()).unwrap();
         store.arm_redrive(id, note_spend).unwrap();
         store.purge_subwallet(id).unwrap();
         assert_eq!(
-            store.pending_redrives(id).expect("retained guard"),
+            store.pending_redrives(id).unwrap(),
             vec![identity_guard.clone()]
         );
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let store = fixtures::open_store(&path);
         assert_eq!(
-            store
-                .pending_redrives_for_wallet(wallet_id)
-                .expect("wallet guards"),
+            store.pending_redrives_for_wallet(wallet_id).unwrap(),
             vec![(id, identity_guard)]
         );
     }
@@ -899,48 +774,40 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
     let path = temp_tree_path("purge_redrive");
     let id_a = SubwalletId::new([0xA1; 32], 0);
     let id_b = SubwalletId::new([0xB2; 32], 0);
-    let redrive = |activity: u8, nf: u8| PendingRedrive {
-        activity_id: [activity; 32],
-        anchor: [0x22; 32],
-        nullifiers: vec![[nf; 32]],
-        st_bytes: vec![0xCD; 32],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
+    let redrive = |activity: u8, nf: u8| {
+        fixtures::redrive([activity; 32], [0x22; 32], vec![[nf; 32]], vec![0xCD; 32])
     };
 
     // purge_wallet is scoped: it drops A's rows, keeps B's.
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store.arm_redrive(id_a, redrive(0x01, 0x0A)).unwrap();
         store.arm_redrive(id_b, redrive(0x02, 0x0B)).unwrap();
 
         // reset_commitment_tree leaves BOTH redrives intact.
         store.reset_commitment_tree().unwrap();
-        assert_eq!(store.pending_redrives(id_a).expect("a").len(), 1);
-        assert_eq!(store.pending_redrives(id_b).expect("b").len(), 1);
+        assert_eq!(store.pending_redrives(id_a).unwrap().len(), 1);
+        assert_eq!(store.pending_redrives(id_b).unwrap().len(), 1);
 
         store.purge_wallet(id_a.wallet_id).unwrap();
-        assert!(store.pending_redrives(id_a).expect("a").is_empty());
-        assert_eq!(store.pending_redrives(id_b).expect("b").len(), 1);
+        assert!(store.pending_redrives(id_a).unwrap().is_empty());
+        assert_eq!(store.pending_redrives(id_b).unwrap().len(), 1);
     }
     // The deletion is durable across reopen; B still rehydrates.
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-        assert!(store.pending_redrives(id_a).expect("a").is_empty());
-        assert_eq!(store.pending_redrives(id_b).expect("b").len(), 1);
+        let store = fixtures::open_store(&path);
+        assert!(store.pending_redrives(id_a).unwrap().is_empty());
+        assert_eq!(store.pending_redrives(id_b).unwrap().len(), 1);
     }
     // purge_all_subwallets drops everything, durably.
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store.purge_all_subwallets().unwrap();
-        assert!(store.pending_redrives(id_b).expect("b").is_empty());
+        assert!(store.pending_redrives(id_b).unwrap().is_empty());
     }
     {
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-        assert!(store.pending_redrives(id_b).expect("b").is_empty());
+        let store = fixtures::open_store(&path);
+        assert!(store.pending_redrives(id_b).unwrap().is_empty());
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -951,20 +818,15 @@ fn should_keep_a_note_spent_when_a_stale_copy_is_re_saved() {
     let id = SubwalletId::new([0x9; 32], 0);
     let nf = [0x3B; 32];
     let stale = ShieldedNote {
-        position: 0,
-        cmx: [0x1; 32],
-        nullifier: nf,
         block_height: 10,
-        is_spent: false,
-        value: 500,
-        note_data: vec![0u8; 115],
+        ..fixtures::note([0x1; 32], nf, 500, vec![0u8; 115])
     };
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     store.save_note(id, &stale).unwrap();
-    assert!(store.mark_spent(id, &nf).expect("mark spent"));
+    assert!(store.mark_spent(id, &nf).unwrap());
     store.save_note(id, &stale).unwrap();
-    assert!(store.is_note_spent(id, &nf).expect("read"));
-    assert!(store.get_unspent_notes(id).expect("read").is_empty());
+    assert!(store.is_note_spent(id, &nf).unwrap());
+    assert!(store.get_unspent_notes(id).unwrap().is_empty());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -985,34 +847,24 @@ fn mark_spent_on_restored_spent_note_clears_durable_redrive() {
         note_data: vec![0u8; 115],
     };
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store.save_note(id, &note).unwrap();
         store
             .arm_redrive(
                 id,
-                PendingRedrive {
-                    activity_id: [0x7; 32],
-                    anchor: [0x22; 32],
-                    nullifiers: vec![nf],
-                    st_bytes: vec![0xEF; 32],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
-                },
+                fixtures::redrive([0x7; 32], [0x22; 32], vec![nf], vec![0xEF; 32]),
             )
             .unwrap();
 
         // Already-spent → returns false, but STILL resolves the redrive.
         let newly = store.mark_spent(id, &nf).unwrap();
         assert!(!newly);
-        assert!(store.pending_redrives(id).expect("redrives").is_empty());
+        assert!(store.pending_redrives(id).unwrap().is_empty());
     }
     {
         // And the durable row was deleted — nothing rehydrates.
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-        assert!(store.pending_redrives(id).expect("redrives").is_empty());
+        let store = fixtures::open_store(&path);
+        assert!(store.pending_redrives(id).unwrap().is_empty());
     }
     let _ = std::fs::remove_file(&path);
 }
@@ -1020,7 +872,7 @@ fn mark_spent_on_restored_spent_note_clears_durable_redrive() {
 #[test]
 fn all_marked_tree_witnesses_every_position_after_reload() {
     let path = temp_tree_path("all_marked");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     // Mirror the real failing wallet's tree shape: 6
     // commitments, single checkpoint at the tip. The fix
@@ -1037,7 +889,7 @@ fn all_marked_tree_witnesses_every_position_after_reload() {
     // tree in one app session and witnesses it (at spend
     // time) in a later one.
     drop(store);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
 
     let mut failures = Vec::new();
     for pos in 0..N {
@@ -1059,7 +911,7 @@ fn all_marked_tree_witnesses_every_position_after_reload() {
 #[test]
 fn tree_size_tracks_leaf_count_across_reload() {
     let path = temp_tree_path("tree_size");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     assert_eq!(store.tree_size().unwrap(), 0);
 
@@ -1073,7 +925,7 @@ fn tree_size_tracks_leaf_count_across_reload() {
     store.checkpoint_tree(N as u32).unwrap();
 
     drop(store);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
 
     let size = store.tree_size().unwrap();
     let _ = std::fs::remove_file(&path);
@@ -1084,7 +936,7 @@ fn tree_size_tracks_leaf_count_across_reload() {
 #[test]
 fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
     let path = temp_tree_path("reset");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     // Build a non-trivial tree.
     const N: u64 = 6;
@@ -1112,7 +964,7 @@ fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
     // reload, proving the reset wiped the on-disk tables rather
     // than only the in-memory frontier.
     drop(store);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     let size = store.tree_size().unwrap();
     let _ = std::fs::remove_file(&path);
 
@@ -1122,7 +974,7 @@ fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
 #[test]
 fn reset_commitment_tree_flushes_to_main_db_file_not_just_wal() {
     let path = temp_tree_path("reset_durable");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     // Build a non-trivial tree and checkpoint it (durably, via the
     // normal append path).
@@ -1166,7 +1018,7 @@ fn depth0_spend_anchor_mid_block_is_not_a_recorded_block_boundary_anchor() {
     use grovedb_commitment_tree::ExtractedNoteCommitment;
 
     let path = temp_tree_path("anchor_midblock");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
 
     let cmx = |b: u8| {
         let mut c = [0u8; 32];
@@ -1257,7 +1109,7 @@ fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
 #[test]
 fn should_commit_recovery_records_at_full_sync() {
     let path = temp_tree_path("recovery_full_sync");
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     let synchronous = |conn: &rusqlite::Connection| {
         conn.pragma_query_value(None, "synchronous", |row| row.get::<_, i64>(0))
             .unwrap()
@@ -1280,17 +1132,12 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
         recipient: [0xA1; 32],
         account_reference: 7,
     };
-    let redrive = PendingRedrive {
-        activity_id: [0x21; 32],
-        anchor: [0x22; 32],
-        nullifiers: vec![[0x23; 32], [0x24; 32]],
-        st_bytes: private_document_create_bytes(0xC3),
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
-    };
+    let redrive = fixtures::redrive(
+        [0x21; 32],
+        [0x22; 32],
+        vec![[0x23; 32], [0x24; 32]],
+        private_document_create_bytes(0xC3),
+    );
     let expected = PrivatePaymentRecord {
         account_index: 1,
         activity_id: redrive.activity_id,
@@ -1302,7 +1149,7 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
         entry_hash: Some([0; 32]),
         store_position: None,
     };
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     assert!(!store
         .private_payment_journal_open(wallet_id)
         .expect("open?"));
@@ -1323,22 +1170,22 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
         .private_payment_journal_open(wallet_id)
         .expect("open?"));
     assert_eq!(
-        store.private_payment_journal(wallet_id).expect("journal"),
+        store.private_payment_journal(wallet_id).unwrap(),
         vec![expected.clone()]
     );
     // A note release drops the redrive record, not the journal record.
-    assert!(store.clear_pending(id, &[0x23; 32]).expect("released"));
-    assert!(store.pending_redrives(id).expect("records").is_empty());
+    assert!(store.clear_pending(id, &[0x23; 32]).unwrap());
+    assert!(store.pending_redrives(id).unwrap().is_empty());
     store.purge_subwallet(id).unwrap();
     store.purge_wallet(wallet_id).unwrap();
     store.purge_all_subwallets().unwrap();
     drop(store);
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     assert!(store
         .private_payment_journal_open(wallet_id)
         .expect("open?"));
     assert_eq!(
-        store.private_payment_journal(wallet_id).expect("journal"),
+        store.private_payment_journal(wallet_id).unwrap(),
         vec![expected]
     );
     assert!(store
@@ -1347,13 +1194,10 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
         .is_empty());
     assert!(store
         .discharge_private_payment(wallet_id, &[0xC3; 32])
-        .expect("discharged"));
+        .unwrap());
     drop(store);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    assert!(store
-        .private_payment_journal(wallet_id)
-        .expect("journal")
-        .is_empty());
+    let store = fixtures::open_store(&path);
+    assert!(store.private_payment_journal(wallet_id).unwrap().is_empty());
     let _ = std::fs::remove_file(&path);
 }
 
@@ -1381,19 +1225,19 @@ fn should_bound_heightless_anchors_by_the_largest_tree_the_store_held() {
             store.append_commitment(&[leaf + 1; 32], true).unwrap();
         }
     };
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     assert_eq!(store.legacy_anchor_tree_bound(), None);
     append(&mut store, 3);
     assert_eq!(store.legacy_anchor_tree_bound(), None);
     store.reset_commitment_tree().unwrap();
     append(&mut store, 1);
     drop(store);
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    assert_eq!(store.tree_size().expect("size"), 1);
+    let mut store = fixtures::open_store(&path);
+    assert_eq!(store.tree_size().unwrap(), 1);
     assert_eq!(store.legacy_anchor_tree_bound(), Some(3));
     append(&mut store, 4);
     drop(store);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     assert_eq!(store.legacy_anchor_tree_bound(), Some(5));
     let _ = std::fs::remove_file(&path);
 }
@@ -1410,18 +1254,13 @@ fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
         let path = temp_tree_path("retire_undelivered");
         let wallet_id = [0x5C; 32];
         let id = SubwalletId::new(wallet_id, 0);
-        let redrive = PendingRedrive {
-            activity_id: [0x31; 32],
-            anchor: [0x32; 32],
-            nullifiers: vec![[0x33; 32]],
-            st_bytes: private_document_create_bytes(0xC4),
-            attempts: 0,
-            identity_nonce_finalized: false,
-            identity_user_abandoned: false,
-            spend_context: None,
-            anchor_height: None,
-        };
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let redrive = fixtures::redrive(
+            [0x31; 32],
+            [0x32; 32],
+            vec![[0x33; 32]],
+            private_document_create_bytes(0xC4),
+        );
+        let mut store = fixtures::open_store(&path);
         store.mark_pending(id, &[0x33; 32]).unwrap();
         store
             .arm_private_contact_payment(
@@ -1448,7 +1287,7 @@ fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
                 assert_eq!(
                     store
                         .bump_redrive_attempts(id, &redrive.activity_id)
-                        .expect("claimed"),
+                        .unwrap(),
                     1
                 );
             }
@@ -1456,9 +1295,9 @@ fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
         }
         let retired = store.retire_undelivered_spend(id, &redrive.activity_id, &[commitment]);
         match case {
-            "retired" => assert!(retired.expect("retired"), "{case}"),
+            "retired" => assert!(retired.unwrap(), "{case}"),
             "write fails" => assert!(retired.is_err(), "{case}: {retired:?}"),
-            _ => assert!(!retired.expect("refused"), "{case}"),
+            _ => assert!(!retired.unwrap(), "{case}"),
         }
         let kept = case != "retired";
         let both = |store: &FileBackedShieldedStore| {
@@ -1470,7 +1309,7 @@ fn should_retire_an_undelivered_spend_with_its_journal_records_in_one_write() {
         let expected = if kept { (1, 1) } else { (0, 0) };
         assert_eq!(both(&store), expected, "{case}: in memory");
         drop(store);
-        let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let reopened = fixtures::open_store(&path);
         assert_eq!(both(&reopened), expected, "{case}: reopened");
         drop(reopened);
         let _ = std::fs::remove_file(&path);
@@ -1502,21 +1341,16 @@ fn should_fail_reading_a_journal_whose_record_does_not_read() {
             account_reference: 1,
         };
         {
-            let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+            let mut store = fixtures::open_store(&path);
             store
                 .arm_private_contact_payment(
                     id,
-                    PendingRedrive {
-                        activity_id: [0x31; 32],
-                        anchor: [0x32; 32],
-                        nullifiers: vec![[0x33; 32]],
-                        st_bytes: private_document_create_bytes(0xD4),
-                        attempts: 0,
-                        identity_nonce_finalized: false,
-                        identity_user_abandoned: false,
-                        spend_context: None,
-                        anchor_height: None,
-                    },
+                    fixtures::redrive(
+                        [0x31; 32],
+                        [0x32; 32],
+                        vec![[0x33; 32]],
+                        private_document_create_bytes(0xD4),
+                    ),
                     payment,
                     &[PrivatePaymentEntry::for_commitment([0xD4; 32])],
                     0,
@@ -1530,7 +1364,7 @@ fn should_fail_reading_a_journal_whose_record_does_not_read() {
                 .execute(damage, [])
                 .unwrap();
         }
-        let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let store = fixtures::open_store(&path);
         std::assert_matches!(
             store.private_payment_journal(wallet_id),
             Err(FileShieldedStoreError::RecoveryCorrupted { .. }),
@@ -1562,21 +1396,16 @@ fn should_retain_and_skip_a_damaged_private_document_payment_row() {
     let wallet_id = [0x7A; 32];
     let id = SubwalletId::new(wallet_id, 0);
     {
-        let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+        let mut store = fixtures::open_store(&path);
         store
             .arm_redrive(
                 id,
-                PendingRedrive {
-                    activity_id: [0x41; 32],
-                    anchor: [0x42; 32],
-                    nullifiers: vec![[0x43; 32]],
-                    st_bytes: private_document_create_bytes(0xE5),
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
-                },
+                fixtures::redrive(
+                    [0x41; 32],
+                    [0x42; 32],
+                    vec![[0x43; 32]],
+                    private_document_create_bytes(0xE5),
+                ),
             )
             .unwrap();
         store
@@ -1586,8 +1415,8 @@ fn should_retain_and_skip_a_damaged_private_document_payment_row() {
             .execute("UPDATE shielded_pending_spends SET anchor = x'01'", [])
             .unwrap();
     }
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
-    assert!(store.pending_redrives(id).expect("records").is_empty());
+    let store = fixtures::open_store(&path);
+    assert!(store.pending_redrives(id).unwrap().is_empty());
     std::assert_matches!(
         store.private_contact_redrives_for_wallet(wallet_id),
         Err(FileShieldedStoreError::RecoveryCorrupted { .. })
@@ -1601,33 +1430,25 @@ fn should_retain_and_skip_a_damaged_private_document_payment_row() {
 #[test]
 fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     let path = temp_tree_path("balance_signal");
-    let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut store = fixtures::open_store(&path);
     let mut changes = store.balance_change_signal().subscribe();
     changes.borrow_and_update();
     let id = SubwalletId::new([0x31; 32], 0);
     let note = |n: u8, value: u64| ShieldedNote {
         position: u64::from(n),
-        cmx: [n; 32],
-        nullifier: [n; 32],
-        block_height: 1,
-        is_spent: false,
-        value,
-        note_data: vec![n; 115],
+        ..fixtures::note([n; 32], [n; 32], value, vec![n; 115])
     };
-    let redrive = |activity: u8, nullifier: u8| PendingRedrive {
-        spend_context: None,
-        activity_id: [activity; 32],
-        anchor: [2u8; 32],
-        nullifiers: vec![[nullifier; 32]],
-        st_bytes: vec![0xAB; 96],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        anchor_height: None,
+    let redrive = |activity: u8, nullifier: u8| {
+        fixtures::redrive(
+            [activity; 32],
+            [2u8; 32],
+            vec![[nullifier; 32]],
+            vec![0xAB; 96],
+        )
     };
     let mut assert_raised = |name: &str| {
         assert!(
-            changes.has_changed().expect("signal open"),
+            changes.has_changed().unwrap(),
             "{name} must raise the balance change signal"
         );
         changes.borrow_and_update();
@@ -1657,9 +1478,7 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     assert_raised("clear_redrive");
     store.arm_redrive(id, redrive(5, 1)).unwrap();
     assert_raised("arm_redrive");
-    assert!(store
-        .retire_undelivered_spend(id, &[5; 32], &[])
-        .expect("retire"));
+    assert!(store.retire_undelivered_spend(id, &[5; 32], &[]).unwrap());
     assert_raised("retire_undelivered_spend");
     store.mark_spent(id, &[1; 32]).unwrap();
     assert_raised("mark_spent");
@@ -1681,7 +1500,7 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     // Reads leave it alone.
     let _ = store.local_account_balance(id).unwrap();
     let _ = store.get_unspent_notes(id).unwrap();
-    assert!(!changes.has_changed().expect("signal open"));
+    assert!(!changes.has_changed().unwrap());
     drop(store);
     let _ = std::fs::remove_file(&path);
 }
@@ -1737,7 +1556,7 @@ fn assert_symlink_refused<T>(result: Result<T, FileShieldedStoreError>, path: &P
 fn should_create_the_lock_file_private_to_its_owner() {
     use std::os::unix::fs::PermissionsExt;
     let path = temp_tree_path("store_lock_mode");
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     let mut lock_path = path.as_os_str().to_owned();
     lock_path.push(".lock");
     let mode = std::fs::metadata(&lock_path).unwrap().permissions().mode();
@@ -1750,27 +1569,12 @@ fn should_create_the_lock_file_private_to_its_owner() {
 fn should_refuse_a_second_open_of_a_live_store() {
     let path = temp_tree_path("store_owner_lock");
     let id = SubwalletId::new([0xDF; 32], 0);
-    let note = ShieldedNote {
-        position: 0,
-        cmx: [0xF3; 32],
-        nullifier: [0xF4; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1_000,
-        note_data: vec![],
-    };
+    let note = fixtures::note([0xF3; 32], [0xF4; 32], 1_000, vec![]);
     let redrive = PendingRedrive {
-        spend_context: None,
-        activity_id: [0x74; 32],
-        anchor: [0x75; 32],
-        nullifiers: vec![note.nullifier],
-        st_bytes: vec![0xAB; 96],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
         anchor_height: Some(1),
+        ..fixtures::redrive([0x74; 32], [0x75; 32], vec![note.nullifier], vec![0xAB; 96])
     };
-    let mut first = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut first = fixtures::open_store(&path);
     assert_already_open(FileBackedShieldedStore::open_path(&path, 100), &path);
 
     first.save_note(id, &note).unwrap();
@@ -1784,7 +1588,7 @@ fn should_refuse_a_second_open_of_a_live_store() {
             if message.contains(&path.display().to_string()));
 
     drop(first);
-    let mut second = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let mut second = fixtures::open_store(&path);
     second.save_note(id, &note).unwrap();
     assert!(second.get_unspent_notes(id).unwrap().is_empty());
     drop(second);
@@ -1803,7 +1607,7 @@ fn should_refuse_a_symlinked_database_file() {
     assert!(!real.exists());
     assert!(!dir.join("alias.sqlite.lock").exists());
 
-    let live = FileBackedShieldedStore::open_path(&real, 100).unwrap();
+    let live = fixtures::open_store(&real);
     assert_symlink_refused(FileBackedShieldedStore::open_path(&alias, 100), &alias);
     std::assert_matches!(
         PlatformWalletError::from(FileShieldedStoreError::DatabasePathIsSymlink {
@@ -1838,7 +1642,7 @@ fn should_reach_one_lock_through_every_spelling_of_one_database() {
         (&canonical, &relative),
         (&relative, &through_link),
     ] {
-        let live = FileBackedShieldedStore::open_path(first, 100).unwrap();
+        let live = fixtures::open_store(first);
         assert_already_open(FileBackedShieldedStore::open_path(second, 100), second);
         drop(live);
     }

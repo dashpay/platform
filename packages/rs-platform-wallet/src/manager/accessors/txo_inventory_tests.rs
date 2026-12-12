@@ -3,8 +3,7 @@
 //! `ManagedWalletInfo` through `check_core_transaction` in the exact
 //! arrival orders that produce each classification.
 
-use std::collections::BTreeMap;
-use std::sync::Arc;
+use crate::test_support::fixtures;
 
 use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
 use key_wallet::account::{AccountType, StandardAccountType};
@@ -17,8 +16,6 @@ use super::{
     classify_outpoints, wallet_utxos_page, OutpointClass, OutpointOwnershipQuery,
     WALLET_UTXO_PAGE_MAX,
 };
-use crate::wallet::core::WalletGeneration;
-use crate::wallet::identity::IdentityManager;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 pub(crate) fn bip44_account_0() -> AccountType {
@@ -46,35 +43,31 @@ fn input(previous_output: OutPoint) -> TxIn {
 }
 
 pub(crate) fn funding(script_pubkey: ScriptBuf, seed: u8, value: u64) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![input(OutPoint {
-            txid: Txid::from_slice(&[seed; 32]).expect("valid txid"),
+    fixtures::transaction(
+        2,
+        vec![input(OutPoint {
+            txid: Txid::from_slice(&[seed; 32]).unwrap(),
             vout: 0,
         })],
-        output: vec![TxOut {
+        vec![TxOut {
             value,
             script_pubkey,
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 /// The rust-dashcore#992 shape: one input, one zero-value `OP_RETURN`.
 pub(crate) fn collateral_burn(coin: OutPoint) -> Transaction {
-    Transaction {
-        version: 2,
-        lock_time: 0,
-        input: vec![input(coin)],
-        output: vec![TxOut {
+    fixtures::transaction(
+        2,
+        vec![input(coin)],
+        vec![TxOut {
             value: 0,
             script_pubkey: dashcore::blockdata::script::Builder::new()
                 .push_opcode(dashcore::opcodes::all::OP_RETURN)
                 .into_script(),
         }],
-        special_transaction_payload: None,
-    }
+    )
 }
 
 fn foreign_script() -> ScriptBuf {
@@ -90,19 +83,7 @@ fn foreign_script() -> ScriptBuf {
 pub(crate) fn manager_with(
     ctx: TestWalletContext,
 ) -> (WalletManager<PlatformWalletInfo>, WalletId) {
-    let info = PlatformWalletInfo {
-        core_wallet: ctx.managed_wallet,
-        generation: Arc::new(WalletGeneration::new()),
-        identity_manager: IdentityManager::new(),
-        tracked_asset_locks: BTreeMap::new(),
-        dpns_name_states: BTreeMap::new(),
-        dashpay_backfill: Default::default(),
-        rewind_barrier: Default::default(),
-        tracked_collaterals: Default::default(),
-        funding_issuance_floors: Default::default(),
-        observed_input_conflicts: Default::default(),
-        finalized_spends: Default::default(),
-    };
+    let info = PlatformWalletInfo::fixture(ctx.managed_wallet);
     let mut wm = WalletManager::<PlatformWalletInfo>::new(dashcore::Network::Testnet);
     let wallet_id = wm.insert_wallet(ctx.wallet, info).unwrap();
     (wm, wallet_id)

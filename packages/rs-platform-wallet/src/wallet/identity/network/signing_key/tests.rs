@@ -1454,11 +1454,7 @@ impl CapturingStore {
 pub(crate) async fn wallet_with_signing_keys() -> Arc<PlatformWallet> {
     use crate::wallet::persister::NoPlatformPersistence;
 
-    wallet_with_signing_keys_on(
-        dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-        Arc::new(NoPlatformPersistence),
-    )
-    .await
+    wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), Arc::new(NoPlatformPersistence)).await
 }
 
 /// [`wallet_with_signing_keys`] on a given SDK and store, for a test
@@ -1484,7 +1480,7 @@ where
 
 /// A mock-SDK wallet that owns `identity`.
 pub(crate) async fn wallet_with_identity(identity: Identity) -> Arc<PlatformWallet> {
-    wallet_with_identity_on(dash_sdk::SdkBuilder::new_mock().build().unwrap(), identity).await
+    wallet_with_identity_on(dash_sdk::Sdk::new_mock(), identity).await
 }
 
 /// A wallet on `sdk` that owns `identity`.
@@ -1663,7 +1659,7 @@ async fn should_report_no_usable_master_key_as_a_typed_error() {
     );
     let identity_id = identity.id();
     // The update refreshes the identity from Platform before it selects a key.
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch::<Identity, Identifier>(identity_id, Some(identity.clone()))
         .await
@@ -1688,8 +1684,7 @@ async fn should_release_profile_wallet_lock_before_signer_callback() {
     let wallet = wallet_with_signing_keys().await;
     let signer = lock_checking_signer(wallet.identity());
     let error = wallet
-        .identity()
-        .dashpay()
+        .test_dashpay()
         .create_profile_with_external_signer(
             &dpp::prelude::Identifier::default(),
             crate::wallet::identity::ProfileUpdate::default(),

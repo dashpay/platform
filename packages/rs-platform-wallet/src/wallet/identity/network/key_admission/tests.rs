@@ -121,7 +121,7 @@ async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
     assert_eq!(
         refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(latest)), [&ml_dsa_65_master()])
             .await
-            .expect("admitted"),
+            .unwrap(),
         latest
     );
 
@@ -131,7 +131,7 @@ async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
     assert_eq!(
         refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(15)), [&secp256k1_master()])
             .await
-            .expect("admitted at 15"),
+            .unwrap(),
         15
     );
     let refused =

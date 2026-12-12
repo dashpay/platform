@@ -773,7 +773,7 @@ async fn coinjoin_funded_asset_lock_manager<B: TransactionBroadcaster>(
     let (wallet_manager, wallet_id, _generation, signer) =
         crate::test_support::funded_coinjoin_wallet_manager().await;
 
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = Arc::new(AssetLockManager::new(
         sdk,
         wallet_manager,
@@ -1196,7 +1196,7 @@ async fn funded_asset_lock_manager_with_persistence<
     let (wallet_manager, wallet_id, _balance, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
 
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = Arc::new(AssetLockManager::new(
         sdk,
         wallet_manager,
@@ -1391,7 +1391,7 @@ async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation()
         wallet_id,
     });
     let persistence = Arc::new(CapturingPersistence::default());
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = Arc::new(AssetLockManager::new(
         sdk,
         Arc::clone(&wallet_manager),
@@ -1501,7 +1501,7 @@ async fn create_broadcast_does_not_downgrade_a_concurrently_finalized_row() {
     });
     let persistence = Arc::new(CapturingPersistence::default());
     let manager = AssetLockManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         Arc::clone(&wallet_manager),
         wallet_id,
         Arc::new(Notify::new()),
@@ -1605,7 +1605,7 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
         pool_stores_seen: std::sync::atomic::AtomicUsize::new(0),
         first_parked: std::sync::atomic::AtomicBool::new(false),
     });
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = Arc::new(AssetLockManager::new(
         sdk,
         wallet_manager,
@@ -2293,7 +2293,7 @@ fn asset_lock_manager_over<B: TransactionBroadcaster>(
     broadcaster: Arc<B>,
 ) -> (Arc<AssetLockManager<B>>, Arc<CapturingPersistence>) {
     let persistence = Arc::new(CapturingPersistence::for_wallet(&wallet_manager, wallet_id));
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let manager = Arc::new(AssetLockManager::new(
         sdk,
         wallet_manager,
@@ -2812,7 +2812,7 @@ async fn should_release_cleanup_exclusion_after_a_predispatch_resume_rejection()
         .read()
         .await
         .get_wallet_and_info(&wallet_id)
-        .expect("wallet present")
+        .unwrap()
         .1
         .tracked_asset_locks
         .contains_key(&out_point));
@@ -2921,7 +2921,7 @@ async fn cancelling_after_an_observable_resume_send_keeps_cleanup_excluded() {
             .read()
             .await
             .get_wallet_and_info(&wallet_id)
-            .expect("wallet present")
+            .unwrap()
             .1
             .tracked_asset_locks
             .get(&out_point)
@@ -3034,7 +3034,7 @@ async fn cancelling_after_observing_local_proof_keeps_cleanup_excluded() {
             .read()
             .await
             .get_wallet_and_info(&wallet_id)
-            .expect("wallet present")
+            .unwrap()
             .1
             .tracked_asset_locks
             .get(&out_point)
@@ -3106,7 +3106,7 @@ async fn should_wallet_drain_refuse_missing_durable_wallet_snapshot() {
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let manager = AssetLockManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         wallet_manager,
         wallet_id,
         Arc::new(Notify::new()),
@@ -3742,7 +3742,7 @@ async fn assert_wallet_drain_pool_failure_can_retry(fail_store: bool) {
     });
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let manager = AssetLockManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         wallet_manager,
         wallet_id,
         Arc::new(Notify::new()),
@@ -3958,7 +3958,7 @@ async fn should_release_rejected_drain_only_when_removal_committed() {
                 ..CapturingPersistence::for_wallet(&wallet_manager, wallet_id)
             });
             let manager = AssetLockManager::new(
-                Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+                Arc::new(dash_sdk::Sdk::new_mock()),
                 wallet_manager,
                 wallet_id,
                 Arc::new(Notify::new()),
@@ -4052,7 +4052,7 @@ async fn should_report_a_wallet_drain_lock_before_its_row_is_stored() {
     });
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let manager = AssetLockManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         wallet_manager,
         wallet_id,
         Arc::new(Notify::new()),
@@ -4144,7 +4144,7 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
         });
         let broadcaster = Arc::new(CountingOkBroadcaster::default());
         let manager = AssetLockManager::new(
-            Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+            Arc::new(dash_sdk::Sdk::new_mock()),
             wallet_manager,
             wallet_id,
             Arc::new(Notify::new()),
@@ -4276,7 +4276,7 @@ async fn should_wallet_drain_failed_row_flush_never_publish_resumable_lock() {
     });
     let broadcaster = Arc::new(CountingOkBroadcaster::default());
     let manager = AssetLockManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         wallet_manager,
         wallet_id,
         Arc::new(Notify::new()),
@@ -4370,7 +4370,7 @@ async fn should_wallet_drain_panic_keep_exact_outpoint_and_pending_status() {
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let persistence = Arc::new(CapturingPersistence::for_wallet(&wallet_manager, wallet_id));
     let manager = Arc::new(AssetLockManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::new(dash_sdk::Sdk::new_mock()),
         wallet_manager,
         wallet_id,
         Arc::new(Notify::new()),

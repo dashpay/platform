@@ -5,10 +5,11 @@ use crate::changeset::{
     ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
 };
 use crate::error::is_instant_lock_timeout;
+use crate::test_support::fixtures;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::identity::network::new_identity_keys;
 use crate::wallet::platform_wallet::WalletId;
-use dashcore::{Transaction, Txid};
+use dashcore::Txid;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::KeyType;
 use dpp::version::PlatformVersion;
@@ -42,19 +43,9 @@ impl PlatformWalletPersistence for IdentityRefusingStore {
 #[tokio::test]
 async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stored() {
     let store = Arc::new(IdentityRefusingStore::default());
-    let wallet = wallet_with_signing_keys_on(
-        dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-        store.clone(),
-    )
-    .await;
+    let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), store.clone()).await;
     let wallet = wallet.identity();
-    let transaction = Transaction {
-        version: 3,
-        lock_time: 0,
-        input: vec![],
-        output: vec![],
-        special_transaction_payload: None,
-    };
+    let transaction = fixtures::transaction(3, vec![], vec![]);
     let out_point = OutPoint::new(transaction.txid(), 0);
     {
         let mut wm = wallet.core.wallet_manager.write().await;
@@ -75,12 +66,7 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
             },
         );
     }
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([0xA1; 32]),
-        public_keys: BTreeMap::new(),
-        balance: 0,
-        revision: 0,
-    });
+    let identity = fixtures::identity(Identifier::from([0xA1; 32]), BTreeMap::new());
     store.0.lock().unwrap().clear();
 
     wallet
@@ -155,11 +141,7 @@ async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_bread
     const IDENTITY_INDEX: u32 = 1;
     for with_seed in [true, false] {
         let store = Arc::new(RecordingStore::default());
-        let wallet = wallet_with_signing_keys_on(
-            dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-            store.clone(),
-        )
-        .await;
+        let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), store.clone()).await;
         let wallet = wallet.identity();
         let keys = new_identity_keys(
             &WALLET_SEED,
@@ -172,15 +154,12 @@ async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_bread
         assert!(keys
             .iter()
             .all(|key| key.key.key_type() == KeyType::ML_DSA_65));
-        let identity = Identity::V0(IdentityV0 {
-            id: Identifier::from([0xB2; 32]),
-            public_keys: keys
-                .iter()
+        let identity = fixtures::identity(
+            Identifier::from([0xB2; 32]),
+            keys.iter()
                 .map(|key| (key.key.id(), key.key.clone()))
                 .collect(),
-            balance: 0,
-            revision: 0,
-        });
+        );
         let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
             Ok(Zeroizing::new(WALLET_SEED))
         };
@@ -214,11 +193,7 @@ async fn should_give_the_post_quantum_keys_of_an_accepted_identity_checked_bread
 async fn should_give_no_breadcrumb_to_a_post_quantum_key_another_seed_derived() {
     const IDENTITY_INDEX: u32 = 1;
     let store = Arc::new(RecordingStore::default());
-    let wallet = wallet_with_signing_keys_on(
-        dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-        store.clone(),
-    )
-    .await;
+    let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), store.clone()).await;
     let wallet = wallet.identity();
     let keys = new_identity_keys(
         &[0x33; 64],
@@ -228,15 +203,12 @@ async fn should_give_no_breadcrumb_to_a_post_quantum_key_another_seed_derived() 
     )
     .unwrap()
     .keys;
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([0xB3; 32]),
-        public_keys: keys
-            .iter()
+    let identity = fixtures::identity(
+        Identifier::from([0xB3; 32]),
+        keys.iter()
             .map(|key| (key.key.id(), key.key.clone()))
             .collect(),
-        balance: 0,
-        revision: 0,
-    });
+    );
     let resolve =
         || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> { Ok(Zeroizing::new(WALLET_SEED)) };
 
@@ -254,11 +226,7 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
     const IDENTITY_INDEX: u32 = 1;
     const OTHER_WALLET_SEED: [u8; 64] = [0x33; 64];
     let store = Arc::new(RecordingStore::default());
-    let wallet = wallet_with_signing_keys_on(
-        dash_sdk::SdkBuilder::new_mock().build().unwrap(),
-        store.clone(),
-    )
-    .await;
+    let wallet = wallet_with_signing_keys_on(dash_sdk::Sdk::new_mock(), store.clone()).await;
     let wallet = wallet.identity();
     let keys = new_identity_keys(
         &OTHER_WALLET_SEED,
@@ -268,15 +236,12 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
     )
     .unwrap()
     .keys;
-    let identity = Identity::V0(IdentityV0 {
-        id: Identifier::from([0xB4; 32]),
-        public_keys: keys
-            .iter()
+    let identity = fixtures::identity(
+        Identifier::from([0xB4; 32]),
+        keys.iter()
             .map(|key| (key.key.id(), key.key.clone()))
             .collect(),
-        balance: 0,
-        revision: 0,
-    });
+    );
     let resolve = || -> Result<Zeroizing<[u8; 64]>, PlatformWalletError> {
         Ok(Zeroizing::new(OTHER_WALLET_SEED))
     };

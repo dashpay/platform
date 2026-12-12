@@ -37,7 +37,7 @@ async fn core<B: TransactionBroadcaster>(
     broadcaster: Arc<B>,
 ) -> (CoreWallet<B>, WalletSigner) {
     let (manager, wallet_id, balance, signer) = funded_wallet_manager(account_type).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     (
         CoreWallet::new(sdk, manager, wallet_id, broadcaster, balance),
         signer,
@@ -49,7 +49,7 @@ async fn core<B: TransactionBroadcaster>(
 async fn pooled_send_spans_families_and_abandon_releases_all() {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -91,7 +91,7 @@ async fn pooled_send_spans_families_and_abandon_releases_all() {
 async fn pooled_send_spends_dashpay_contact_funds() {
     let (manager, wallet_id, generation, signer, contact_account) =
         funded_wallet_manager_with_contact(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -175,7 +175,7 @@ async fn single_source_missing_account_still_errors() {
 async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
     let (manager, wallet_id, generation, _signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -191,7 +191,7 @@ async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
     assert_eq!(
         core.pooled_spendable_balance(&crate::SEND_FUNDING_SOURCES, 0)
             .await
-            .expect("pooled balance"),
+            .unwrap(),
         1_400_000
     );
 
@@ -199,7 +199,7 @@ async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
     assert_eq!(
         core.pooled_spendable_balance(&[AccountTypePreference::BIP44], 0)
             .await
-            .expect("bip44 balance"),
+            .unwrap(),
         700_000
     );
 
@@ -221,7 +221,7 @@ async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
 async fn pooled_max_sendable_is_an_amount_a_build_accepts() {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -270,7 +270,7 @@ async fn pooled_max_sendable_is_an_amount_a_build_accepts() {
 
 #[tokio::test]
 async fn pooled_max_sendable_drops_utxos_that_cost_more_than_they_bring() {
-    let sdk = || Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = || Arc::new(dash_sdk::Sdk::new_mock());
 
     let (manager, wallet_id, generation, _signer) =
         funded_wallet_manager_dual_standard(&[700_000], &[700_000]).await;
@@ -302,14 +302,14 @@ async fn pooled_max_sendable_drops_utxos_that_cost_more_than_they_bring() {
         with_dust
             .pooled_spendable_balance(&crate::SEND_FUNDING_SOURCES, 0)
             .await
-            .expect("gross balance"),
+            .unwrap(),
         1_400_100
     );
     assert_eq!(
         with_dust
             .pooled_max_sendable(&crate::SEND_FUNDING_SOURCES, 0, None)
             .await
-            .expect("max sendable"),
+            .unwrap(),
         baseline
     );
 }
@@ -324,7 +324,7 @@ async fn pooled_max_sendable_is_buildable_at_a_fractional_fee_rate() {
             &outputs,
         )
         .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -369,7 +369,7 @@ async fn pooled_max_sendable_respects_the_input_cap() {
             &outputs,
         )
         .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -446,7 +446,7 @@ async fn pooled_max_sendable_refuses_a_fee_rate_that_would_overflow() {
             &[10_000_000],
         )
         .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -491,7 +491,7 @@ async fn pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust()
                 &[funding],
             )
             .await;
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+        let sdk = Arc::new(dash_sdk::Sdk::new_mock());
         CoreWallet::new(
             sdk,
             manager,
@@ -512,7 +512,7 @@ async fn pooled_max_sendable_reports_nothing_when_the_net_output_would_be_dust()
 async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
     let (manager, wallet_id, generation, _signer, _contact) =
         funded_wallet_manager_with_contact(&[700_000], &[700_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -523,7 +523,7 @@ async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
     assert_eq!(
         core.pooled_spendable_balance(&crate::SEND_FUNDING_SOURCES, 0)
             .await
-            .expect("pooled balance"),
+            .unwrap(),
         1_400_000
     );
 
@@ -533,7 +533,7 @@ async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
     // gap, on a 94 DASH wallet, is the whole of ticket 32081.
     let (manager, wallet_id, generation, _signer) =
         crate::test_support::funded_coinjoin_wallet_manager().await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let coinjoin_only = CoreWallet::new(
         sdk,
         manager,
@@ -545,7 +545,7 @@ async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
         coinjoin_only
             .pooled_spendable_balance(&crate::SEND_FUNDING_SOURCES, 0)
             .await
-            .expect("pooled balance"),
+            .unwrap(),
         0
     );
 }
@@ -554,7 +554,7 @@ async fn pooled_spendable_balance_counts_contacts_and_excludes_coinjoin() {
 async fn should_reserve_nothing_when_finalizing_from_a_recreated_generation() {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[1_200_000]).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let broadcaster = Arc::new(AlwaysOkBroadcaster);
     let stale = CoreWallet::new(
         Arc::clone(&sdk),
@@ -645,7 +645,7 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
     let (manager, wallet_id, generation, signer) =
         crate::test_support::funded_wallet_manager_with_outputs(account_type, &[900_000, 900_000])
             .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let core = CoreWallet::new(
         sdk,
         manager,
@@ -895,7 +895,7 @@ async fn collateral_core() -> (
             SPARE,
         )
         .await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     (
         CoreWallet::new(
             sdk,
@@ -985,14 +985,14 @@ async fn should_leave_the_masternode_collateral_out_of_max_sendable() {
     assert_eq!(
         core.pooled_spendable_balance(&sources[..], 0)
             .await
-            .expect("pooled balance"),
+            .unwrap(),
         SPARE
     );
     let fee = core_fee_rate().calculate_fee(estimate_tx_size(1, 1, false));
     assert_eq!(
         core.pooled_max_sendable(&sources[..], 0, None)
             .await
-            .expect("max sendable"),
+            .unwrap(),
         SPARE - fee
     );
 }
@@ -1061,7 +1061,7 @@ const BIP44: [AccountTypePreference; 1] = [AccountTypePreference::BIP44];
 async fn core_with_coins(outputs: &[u64]) -> (CoreWallet<AlwaysOkBroadcaster>, WalletSigner) {
     let (manager, wallet_id, generation, signer) =
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, outputs).await;
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     (
         CoreWallet::new(
             sdk,
@@ -1227,9 +1227,7 @@ async fn should_count_only_final_coins_in_the_pooled_balance_and_max_sendable() 
     set_coin_finality(&core, 900_000, false, false).await;
 
     assert_eq!(
-        core.pooled_spendable_balance(&BIP44, 0)
-            .await
-            .expect("balance"),
+        core.pooled_spendable_balance(&BIP44, 0).await.unwrap(),
         600_000
     );
     let max = core.pooled_max_sendable(&BIP44, 0, None).await.unwrap();
@@ -1240,9 +1238,7 @@ async fn should_count_only_final_coins_in_the_pooled_balance_and_max_sendable() 
 
     set_coin_finality(&core, 900_000, false, true).await;
     assert_eq!(
-        core.pooled_spendable_balance(&BIP44, 0)
-            .await
-            .expect("balance"),
+        core.pooled_spendable_balance(&BIP44, 0).await.unwrap(),
         1_500_000
     );
     let max_with_locked = core.pooled_max_sendable(&BIP44, 0, None).await.unwrap();
@@ -1361,9 +1357,7 @@ async fn should_not_spend_the_wallets_own_trusted_change_before_it_is_final() {
     }
 
     assert_eq!(
-        core.pooled_spendable_balance(&BIP44, 0)
-            .await
-            .expect("balance"),
+        core.pooled_spendable_balance(&BIP44, 0).await.unwrap(),
         600_000
     );
     let err = core

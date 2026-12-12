@@ -511,7 +511,7 @@ async fn should_keep_the_proved_balance_of_each_wallet_identity_the_claim_paid()
     assert_eq!(
         manager
             .wallet_identity(&wallet.wallet_id(), &owner())
-            .expect("the claimant")
+            .unwrap()
             .identity
             .balance(),
         777_000

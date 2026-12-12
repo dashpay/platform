@@ -1,7 +1,6 @@
 use super::*;
 
 use key_wallet::mnemonic::Mnemonic;
-use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
 
 use crate::changeset::{
@@ -46,7 +45,7 @@ impl PlatformEventHandler for NoopEventHandler {}
 /// each `dashpay_sync()` iterates an empty identity set and returns
 /// `Ok(())` without issuing a query.
 fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let persister = Arc::new(NoopPersister);
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
@@ -62,15 +61,7 @@ fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
 async fn register_test_wallet(manager: &Arc<PlatformWalletManager<NoopPersister>>) -> WalletId {
     let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     let seed_bytes = mnemonic.to_seed("");
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed_bytes,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("wallet registration should succeed");
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed_bytes).await;
     wallet.wallet_id()
 }
 

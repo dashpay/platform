@@ -319,7 +319,7 @@ fn should_offer_the_seated_team_only_the_abilities_the_declaration_gives_it() {
         post.settled_deletion,
         contract
             .document_type_for_name("post")
-            .expect("post")
+            .unwrap()
             .moderator_settled_deletion()
     );
     assert!(post.settled_deletion.is_some());
@@ -340,7 +340,7 @@ fn should_offer_no_deletion_window_to_a_team_that_may_not_delete() {
     assert_eq!(
         contract
             .document_type_for_name("post")
-            .expect("post")
+            .unwrap()
             .documents_can_be_deleted_by_moderators_for(),
         Some(86400)
     );
@@ -373,7 +373,7 @@ fn should_build_each_user_moderation_and_refuse_a_suspension_without_an_end() {
     assert_eq!(
         ContractUserModerationKind::Suspend
             .action(id(2), Some(1_000), reason.clone())
-            .expect("a suspension"),
+            .unwrap(),
         ContractUserModerationAction::Suspend {
             identity_id: id(2),
             until: 1_000,
@@ -387,7 +387,7 @@ fn should_build_each_user_moderation_and_refuse_a_suspension_without_an_end() {
     assert_eq!(
         ContractUserModerationKind::ClearWarnings
             .action(id(2), Some(1_000), reason.clone())
-            .expect("a clearing"),
+            .unwrap(),
         ContractUserModerationAction::ClearWarnings { identity_id: id(2) }
     );
     for kind in ContractUserModerationKind::ALL {

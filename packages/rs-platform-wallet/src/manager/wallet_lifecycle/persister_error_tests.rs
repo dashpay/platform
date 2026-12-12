@@ -121,7 +121,7 @@ impl PlatformWalletPersistence for FaultyPersister {
 }
 
 fn make_manager(persister: Arc<FaultyPersister>) -> Arc<PlatformWalletManager<FaultyPersister>> {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
 }
@@ -331,7 +331,7 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
         wallet_visible_during_load: AtomicBool::new(false),
         healthy: AtomicBool::new(false),
     });
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
+    let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopTestEventHandler);
     let manager = PlatformWalletManager::new(sdk, Arc::clone(&persister), event_handler);
     let _ = persister
@@ -362,15 +362,7 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
     // the aborted attempt left no wallet behind — a registration that
     // returned before publishing one has nothing to collide with.
     persister.healthy.store(true, Ordering::SeqCst);
-    manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed,
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("the retry a transient read invites must succeed");
+    manager.seeded_wallet(Network::Testnet, &seed).await;
     assert!(!persister.wallet_visible_during_load.load(Ordering::SeqCst));
 }
 
@@ -401,15 +393,7 @@ async fn a_transient_load_failure_leaves_the_registration_unwritten() {
 
 /// A seedless scan fails locally, publishes its verdict, and never queries Platform.
 async fn discover_without_resident_seed(manager: &PlatformWalletManager<FaultyPersister>) {
-    let wallet = manager
-        .create_wallet_from_seed_bytes(
-            Network::Testnet,
-            &seed_bytes(),
-            WalletAccountCreationOptions::Default,
-            Some(0),
-        )
-        .await
-        .expect("registration succeeds without running discovery");
+    let wallet = manager.seeded_wallet(Network::Testnet, &seed_bytes()).await;
     assert!(!wallet.state().await.wallet().has_seed());
     assert_eq!(
         manager

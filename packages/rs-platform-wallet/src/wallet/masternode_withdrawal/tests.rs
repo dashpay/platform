@@ -265,7 +265,7 @@ async fn should_report_a_withdrawal_refused_before_its_broadcast_as_not_sent() {
     use dpp::identity::v0::IdentityV0;
     let (signer, hash, _) = fixture();
     let identity_id = Identifier::from(WITHDRAWN_FROM);
-    let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+    let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch::<Identity, Identifier>(
             identity_id,
@@ -404,7 +404,7 @@ fn keys_flags() {
 #[tokio::test]
 async fn should_refuse_an_owner_key_withdrawal_to_a_chosen_address_before_any_request() {
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
-    let wallet = manager.get_wallet(&wallet_id).await.unwrap();
+    let wallet = manager.registered_wallet(&wallet_id).await;
     let (signer, hash, _) = fixture();
     let keys = MasternodeWithdrawalKeys {
         owner_key: Some((0, DerivationPath::from_str("m/9'/1'/3'/2'/0").unwrap())),
@@ -445,7 +445,7 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
             revision: 0,
         }
         .into();
-        let mut sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        let mut sdk = dash_sdk::Sdk::new_mock();
         sdk.mock()
             .expect_fetch::<Identity, Identifier>(identity_id, Some(identity))
             .await

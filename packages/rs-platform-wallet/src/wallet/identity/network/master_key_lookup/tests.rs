@@ -1,9 +1,8 @@
 use super::super::identity_handle::derive_identity_auth_key_hash_from_master;
 use super::*;
+use crate::test_support::fixtures;
 use dash_sdk::platform::identity_keys::master_key_types;
 use dash_sdk::platform::proto::ResponseMetadata;
-use dpp::identity::v0::IdentityV0;
-use dpp::identity::Identity;
 use key_wallet::bip32::ExtendedPrivKey;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
@@ -23,12 +22,7 @@ fn mnemonic_wallet(network: Network) -> Wallet {
 fn found(key_type: KeyType, id: u8) -> IdentityFoundByMasterKey {
     IdentityFoundByMasterKey {
         key_type,
-        identity: Identity::V0(IdentityV0 {
-            id: Identifier::from([id; 32]),
-            public_keys: Default::default(),
-            balance: 0,
-            revision: 0,
-        }),
+        identity: fixtures::identity(Identifier::from([id; 32]), Default::default()),
         metadata: ResponseMetadata::default(),
     }
 }
@@ -55,7 +49,7 @@ fn should_look_an_index_up_by_the_sdks_hashes_with_the_wallets_secp256k1_one() {
         assert_eq!(
             hashes[1].hash,
             derive_identity_auth_key_hash_from_master(&master, network, 3, MASTER_KEY_INDEX)
-                .expect("derives"),
+                .unwrap(),
             "{network}"
         );
     }
@@ -67,8 +61,8 @@ fn should_give_a_resident_wallet_with_a_seed_the_hashes_of_its_seed() {
     let resident = ResidentMasterKeys::of(&mnemonic_wallet(network), network, 2).unwrap();
     assert!(matches!(resident, ResidentMasterKeys::Seed(_)));
     assert_eq!(
-        resident.into_hashes(network, 2).expect("derives"),
-        seed_master_key_hashes(&test_seed(), network, 2).expect("derives")
+        resident.into_hashes(network, 2).unwrap(),
+        seed_master_key_hashes(&test_seed(), network, 2).unwrap()
     );
 }
 

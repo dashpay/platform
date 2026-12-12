@@ -1,6 +1,6 @@
 use super::*;
+use crate::test_support::fixtures;
 use crate::wallet::persister::NoPlatformPersistence;
-use crate::wallet::shielded::keys::OrchardKeySet;
 use std::time::Duration;
 
 use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletPersistence};
@@ -124,15 +124,13 @@ fn identity_guard(keys: &AccountViewingKeys) -> (PendingRedrive, Vec<[u8; 32]>) 
     .into();
     (
         PendingRedrive {
-            activity_id: compute_activity_id(&cmxs),
-            anchor: [1; 32],
-            nullifiers: vec![],
-            st_bytes: transition.serialize_to_bytes().unwrap(),
-            attempts: 0,
             identity_nonce_finalized: true,
-            identity_user_abandoned: false,
-            spend_context: None,
-            anchor_height: None,
+            ..fixtures::redrive(
+                compute_activity_id(&cmxs),
+                [1; 32],
+                vec![],
+                transition.serialize_to_bytes().unwrap(),
+            )
         },
         cmxs,
     )
@@ -149,21 +147,15 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
     let (mut guard, cmxs) = identity_guard(&keys);
     guard.identity_nonce_finalized = false; // nonce can still execute
     let entry = ShieldedActivityEntry {
-        id: guard.activity_id,
-        kind: ShieldedActivityKind::ShieldFromIdentity {
-            identity_id: [0x42; 32],
-        },
         direction: ShieldedDirection::In,
-        amount: 2_000,
-        fee: None,
-        counterparty: None,
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: cmxs.clone(),
-        spent_nullifiers: vec![],
+        ..fixtures::outgoing(
+            guard.activity_id,
+            ShieldedActivityKind::ShieldFromIdentity {
+                identity_id: [0x42; 32],
+            },
+            2_000,
+        )
     };
     {
         let mut store = coordinator.store.write().await;
@@ -243,7 +235,7 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
         Arc::new(dash_sdk::Sdk::new_mock()),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+        fixtures::open_store(&path),
     );
     assert_eq!(
         restarted
@@ -382,7 +374,7 @@ async fn should_surface_damaged_signed_recovery_and_allow_explicit_unknown_witho
         Arc::new(dash_sdk::Sdk::new_mock()),
         dashcore::Network::Testnet,
         path.clone(),
-        FileBackedShieldedStore::open_path(&path, 100).unwrap(),
+        fixtures::open_store(&path),
     );
     std::assert_matches!(
         restarted
@@ -429,7 +421,7 @@ async fn should_surface_damaged_signed_recovery_and_allow_explicit_unknown_witho
     );
     drop(conn);
     drop(restarted);
-    let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let reopened = fixtures::open_store(&path);
     let archived = reopened.pending_redrives(id).unwrap().remove(0);
     assert!(archived.identity_user_abandoned);
     assert_eq!(archived.st_bytes, guard.st_bytes);
@@ -452,7 +444,7 @@ async fn should_reject_unobservable_identity_debit_keys_after_restart() {
         .unwrap();
     let path = coordinator.db_path.clone();
     drop(coordinator);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     let restarted = NetworkShieldedCoordinator::new(
         Arc::new(dash_sdk::Sdk::new_mock()),
         dashcore::Network::Testnet,
@@ -460,9 +452,7 @@ async fn should_reject_unobservable_identity_debit_keys_after_restart() {
         store,
     );
     let persister = WalletPersister::new(id.wallet_id, Arc::new(NoPlatformPersistence));
-    let wrong_keys = OrchardKeySet::from_seed(&[0x99; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let wrong_keys = fixtures::orchard_keys(&[0x99; 64], 0).viewing_keys();
     std::assert_matches!(
         restarted
             .register_wallet(
@@ -543,7 +533,7 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
     }
     let path = coordinator.db_path.clone();
     drop(coordinator);
-    let reopened = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let reopened = fixtures::open_store(&path);
     assert!(reopened.pending_redrives(id).unwrap().is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -552,19 +542,15 @@ async fn should_reconcile_identity_debit_outputs_without_live_activity_in_merged
 /// nullifier `spent` and expects its change note `change`.
 fn pending_purchase_row(spent: [u8; 32], change: [u8; 32]) -> ShieldedActivityEntry {
     ShieldedActivityEntry {
-        id: compute_activity_id(&[change]),
-        kind: ShieldedActivityKind::TokenPurchase,
-        direction: ShieldedDirection::Out,
-        amount: 1_000,
         fee: Some(100),
         counterparty: Some(vec![0x44; 32]),
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![change],
         spent_nullifiers: vec![spent],
+        ..fixtures::outgoing(
+            compute_activity_id(&[change]),
+            ShieldedActivityKind::TokenPurchase,
+            1_000,
+        )
     }
 }
 
@@ -639,7 +625,7 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let id = SubwalletId::new([0x11; 32], 0);
     let views = coordinator.accounts.read().await[&id].clone();
-    let keys = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42u8; 64], 0);
 
     // The change note the spend pays back to the wallet.
     let mut rng = OsRng;
@@ -698,15 +684,13 @@ async fn should_keep_a_landed_spend_pending_until_a_later_pass_reads_its_change(
             .arm_redrive(
                 id,
                 PendingRedrive {
-                    spend_context: None,
-                    activity_id: row.id,
-                    anchor: [0x52; 32],
-                    nullifiers: vec![PURCHASE_INPUT_NF],
-                    st_bytes: transition.serialize_to_bytes().unwrap(),
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
                     anchor_height: Some(5),
+                    ..fixtures::redrive(
+                        row.id,
+                        [0x52; 32],
+                        vec![PURCHASE_INPUT_NF],
+                        transition.serialize_to_bytes().unwrap(),
+                    )
                 },
             )
             .unwrap();
@@ -799,7 +783,7 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let views = coordinator.accounts.read().await[&id].clone();
-    let keys = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42u8; 64], 0);
     let own = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes()).unwrap();
     let platform_version = PlatformVersion::latest();
     let price = 1_000_000;
@@ -830,13 +814,8 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
     let input_cmx = ExtractedNoteCommitment::from(input.commitment());
     let input_nf = input.nullifier(&keys.full_viewing_key).to_bytes();
     let input_row = ShieldedNote {
-        position: 0,
-        cmx: input_cmx.to_bytes(),
-        nullifier: input_nf,
         block_height: 100,
-        is_spent: false,
-        value: price + fee,
-        note_data: vec![0u8; 115],
+        ..fixtures::note(input_cmx.to_bytes(), input_nf, price + fee, vec![0u8; 115])
     };
     let merkle_path = {
         let mut store = coordinator.store().write().await;
@@ -968,7 +947,7 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let views = coordinator.accounts.read().await[&id].clone();
-    let keys = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0).unwrap();
+    let keys = fixtures::orchard_keys(&[0x42u8; 64], 0);
     let own = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes()).unwrap();
     let platform_version = PlatformVersion::latest();
     let entry = BinaryData::new(vec![1; 589]);
@@ -1006,13 +985,8 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
     let input_cmx = ExtractedNoteCommitment::from(input.commitment());
     let input_nf = input.nullifier(&keys.full_viewing_key).to_bytes();
     let input_row = ShieldedNote {
-        position: 0,
-        cmx: input_cmx.to_bytes(),
-        nullifier: input_nf,
         block_height: 100,
-        is_spent: false,
-        value: fee + change,
-        note_data: vec![0u8; 115],
+        ..fixtures::note(input_cmx.to_bytes(), input_nf, fee + change, vec![0u8; 115])
     };
     let merkle_path = {
         let mut store = coordinator.store().write().await;
@@ -1195,14 +1169,12 @@ async fn coordinator_with_one_wallet_on(
 ) -> NetworkShieldedCoordinator {
     std::fs::create_dir_all(dir).unwrap();
     let db_path = dir.join("tree.sqlite");
-    let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
+    let store = fixtures::open_store(&db_path);
     let coordinator =
         NetworkShieldedCoordinator::new(Arc::new(sdk), dashcore::Network::Testnet, db_path, store);
 
     let wallet_id: WalletId = [0x11; 32];
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     let mut account_views = BTreeMap::new();
     account_views.insert(0u32, views);
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
@@ -1339,15 +1311,8 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
                     .arm_redrive(
                         id,
                         PendingRedrive {
-                            spend_context: None,
-                            activity_id: row.id,
-                            anchor: pruned_anchor,
-                            nullifiers: vec![fee_nf],
-                            st_bytes: vec![0],
-                            attempts: 0,
-                            identity_nonce_finalized: false,
-                            identity_user_abandoned: false,
                             anchor_height: Some(10),
+                            ..fixtures::redrive(row.id, pruned_anchor, vec![fee_nf], vec![0])
                         },
                     )
                     .unwrap();
@@ -1497,15 +1462,8 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
             .arm_redrive(
                 id,
                 PendingRedrive {
-                    spend_context: None,
-                    activity_id: row.id,
-                    anchor: [0xF2; 32],
-                    nullifiers: vec![fee_nf],
-                    st_bytes: vec![0],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
                     anchor_height: Some(10),
+                    ..fixtures::redrive(row.id, [0xF2; 32], vec![fee_nf], vec![0])
                 },
             )
             .unwrap();
@@ -1653,15 +1611,8 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
             .arm_redrive(
                 id,
                 PendingRedrive {
-                    spend_context: None,
-                    activity_id: row.id,
-                    anchor: pruned_anchor,
-                    nullifiers: vec![fee_nf],
-                    st_bytes: vec![0],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
                     anchor_height: Some(10),
+                    ..fixtures::redrive(row.id, pruned_anchor, vec![fee_nf], vec![0])
                 },
             )
             .unwrap();
@@ -1837,7 +1788,7 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
     let dir = temp_dir("token_pool_watch_refusals");
     std::fs::create_dir_all(&dir).unwrap();
     let db_path = dir.join("tree.sqlite");
-    let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
+    let store = fixtures::open_store(&db_path);
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch(contract_id, Some(without_pool))
@@ -1850,9 +1801,7 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
     let coordinator =
         NetworkShieldedCoordinator::new(Arc::new(sdk), dashcore::Network::Testnet, db_path, store);
     let wallet_id: WalletId = [0x11; 32];
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
             wallet_id,
@@ -1883,7 +1832,7 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
     assert!(coordinator
         .token_pool_balances(wallet_id)
         .await
-        .expect("balances")
+        .unwrap()
         .is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1922,7 +1871,7 @@ async fn should_list_a_watched_token_pool_until_the_wallet_goes() {
     assert!(coordinator
         .token_pool_balances(wallet_id)
         .await
-        .expect("balances")
+        .unwrap()
         .is_empty());
 
     coordinator
@@ -2071,17 +2020,7 @@ async fn clear_failure_preserves_registries() {
     let dir = temp_dir("clear_err");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let guard_id = SubwalletId::new([0x11; 32], 0);
-    let identity_guard = super::super::store::PendingRedrive {
-        activity_id: [0x31; 32],
-        anchor: [0x32; 32],
-        nullifiers: vec![],
-        st_bytes: vec![0x33; 64],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
-    };
+    let identity_guard = fixtures::redrive([0x31; 32], [0x32; 32], vec![], vec![0x33; 64]);
     coordinator
         .store()
         .write()
@@ -2151,9 +2090,7 @@ async fn release_stranded_spends_no_op_without_anchored_reservation() {
 
     let subwallets = vec![(
         SubwalletId::new([0x11; 32], 0),
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-            .expect("derive viewing keys")
-            .viewing_keys(),
+        fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys(),
     )];
 
     // No reservation was armed, so `stale_pending_spends` is empty and
@@ -2277,11 +2214,7 @@ async fn should_invalidate_in_flight_sync_snapshots_on_conflicting_lifecycle_cha
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
     let other_wallet: WalletId = [0x22; 32];
-    let views = |account| {
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-            .unwrap()
-            .viewing_keys()
-    };
+    let views = |account| fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     let coordinator = &coordinator;
     let register = |wallet: WalletId, accounts: &[u32]| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
@@ -2379,11 +2312,7 @@ async fn should_not_queue_a_completed_pass_to_state_purged_after_its_commit() {
     let dir = temp_dir("fan_out_after_lifecycle");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
-    let views = |account| {
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-            .unwrap()
-            .viewing_keys()
-    };
+    let views = |account| fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
     let rebind = |accounts: &'static [u32]| {
         let coordinator = &coordinator;
@@ -2472,11 +2401,7 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
     let dir = temp_dir("fan_out_after_kept_drop");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
-    let views = |account| {
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-            .unwrap()
-            .viewing_keys()
-    };
+    let views = |account| fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
     let register = |accounts: &'static [u32], recorder: Arc<RecordingPersistence>| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
@@ -2523,17 +2448,8 @@ async fn should_queue_a_pass_to_a_dropped_account_kept_for_its_spend() {
         .arm_redrive(
             account(1),
             PendingRedrive {
-                activity_id: [0xA1; 32],
-                anchor: [0xA2; 32],
-                nullifiers: vec![[0xC1; 32]],
-                st_bytes: vec![0],
-                attempts: 0,
-                identity_nonce_finalized: false,
-                identity_user_abandoned: false,
                 anchor_height: Some(1),
-                // An unresolved spend keeps the dropped account; no
-                // fee-bound recovery attempt is needed for that.
-                spend_context: None,
+                ..fixtures::redrive([0xA1; 32], [0xA2; 32], vec![[0xC1; 32]], vec![0])
             },
         )
         .unwrap();
@@ -2575,11 +2491,7 @@ async fn should_queue_a_pass_to_a_dropped_account_whose_purge_failed() {
     let dir = temp_dir("fan_out_after_failed_purge");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
-    let views = |account| {
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, account)
-            .unwrap()
-            .viewing_keys()
-    };
+    let views = |account| fixtures::orchard_keys(&[0x42u8; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
     let register = |accounts: &'static [u32], recorder: Arc<RecordingPersistence>| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
@@ -2653,11 +2565,7 @@ async fn should_not_queue_old_key_state_to_a_rekeyed_account_whose_purge_failed(
     let dir = temp_dir("fan_out_after_failed_rekey_purge");
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
-    let views = |seed: u8, account| {
-        OrchardKeySet::from_seed(&[seed; 64], dashcore::Network::Testnet, account)
-            .unwrap()
-            .viewing_keys()
-    };
+    let views = |seed: u8, account| fixtures::orchard_keys(&[seed; 64], account).viewing_keys();
     let account = |index| SubwalletId::new(wallet_id, index);
     let register = |seed_of_account_1: u8, recorder: Arc<RecordingPersistence>| {
         let account_views: BTreeMap<u32, AccountViewingKeys> =
@@ -2724,9 +2632,7 @@ async fn should_not_let_a_pass_revert_a_spend_finalized_after_its_commit() {
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let recorder = Arc::new(RecordingPersistence::default());
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
             wallet_id,
@@ -2799,9 +2705,7 @@ async fn should_keep_a_note_spent_when_its_spend_reaches_the_host_before_its_rec
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let recorder = Arc::new(RecordingPersistence::default());
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
             wallet_id,
@@ -3034,12 +2938,8 @@ async fn changed_set_reregister_keeps_retained_account_state_and_purges_dropped(
     let drop_id = SubwalletId::new(wallet_id, 1);
 
     // Register accounts {0, 1} and give both live store state.
-    let views0 = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
-    let views1 = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 1)
-        .unwrap()
-        .viewing_keys();
+    let views0 = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
+    let views1 = fixtures::orchard_keys(&[0x42u8; 64], 1).viewing_keys();
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
     let mut both = BTreeMap::new();
     both.insert(0u32, views0.clone());
@@ -3095,9 +2995,7 @@ async fn rekeyed_account_state_is_purged_on_reregister() {
     }
 
     // Same account index, different seed ⇒ different FVK.
-    let rekeyed = OrchardKeySet::from_seed(&[0x99u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let rekeyed = fixtures::orchard_keys(&[0x99u8; 64], 0).viewing_keys();
     let mut views = BTreeMap::new();
     views.insert(0u32, rekeyed);
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
@@ -3120,17 +3018,7 @@ async fn should_reject_rekey_without_replacing_keys_or_purging_guarded_notes() {
     let wallet_id: WalletId = [0x11; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let old_views = coordinator.accounts.read().await.get(&id).unwrap().clone();
-    let identity_guard = super::super::store::PendingRedrive {
-        activity_id: [0x71; 32],
-        anchor: [0x72; 32],
-        nullifiers: vec![],
-        st_bytes: vec![0x73; 64],
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        spend_context: None,
-        anchor_height: None,
-    };
+    let identity_guard = fixtures::redrive([0x71; 32], [0x72; 32], vec![], vec![0x73; 64]);
     coordinator
         .store()
         .write()
@@ -3138,9 +3026,7 @@ async fn should_reject_rekey_without_replacing_keys_or_purging_guarded_notes() {
         .arm_redrive(id, identity_guard.clone())
         .unwrap();
 
-    let rekeyed = OrchardKeySet::from_seed(&[0x99u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let rekeyed = fixtures::orchard_keys(&[0x99u8; 64], 0).viewing_keys();
     let mut views = BTreeMap::new();
     views.insert(0u32, rekeyed.clone());
     {
@@ -3162,7 +3048,7 @@ async fn should_reject_rekey_without_replacing_keys_or_purging_guarded_notes() {
             .read()
             .await
             .get(&id)
-            .expect("guarded account")
+            .unwrap()
             .to_fvk_bytes(),
         old_views.to_fvk_bytes()
     );
@@ -3172,7 +3058,7 @@ async fn should_reject_rekey_without_replacing_keys_or_purging_guarded_notes() {
             .read()
             .await
             .pending_redrives(id)
-            .expect("identity guard"),
+            .unwrap(),
         vec![identity_guard.clone()]
     );
 
@@ -3234,21 +3120,12 @@ async fn should_reject_omitting_guarded_account_including_after_restart() {
         .arm_redrive(
             id,
             super::super::store::PendingRedrive {
-                activity_id: [0x71; 32],
-                anchor: [0x72; 32],
-                nullifiers: vec![],
-                st_bytes: vec![0x73; 64],
-                attempts: 0,
                 identity_nonce_finalized: true,
-                identity_user_abandoned: false,
-                spend_context: None,
-                anchor_height: None,
+                ..fixtures::redrive([0x71; 32], [0x72; 32], vec![], vec![0x73; 64])
             },
         )
         .unwrap();
-    let views = OrchardKeySet::from_seed(&[0x42; 64], dashcore::Network::Testnet, 1)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42; 64], 1).viewing_keys();
     let registration = BTreeMap::from([(1, views)]);
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
     assert!(coordinator
@@ -3259,7 +3136,7 @@ async fn should_reject_omitting_guarded_account_including_after_restart() {
     // Reopen the durable store with no in-memory accounts, as at startup.
     let path = coordinator.db_path.clone();
     drop(coordinator);
-    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
+    let store = fixtures::open_store(&path);
     let restarted = NetworkShieldedCoordinator::new(
         Arc::new(dash_sdk::Sdk::new_mock()),
         dashcore::Network::Testnet,
@@ -3285,9 +3162,7 @@ async fn hydration_flag_follows_registration_lifecycle() {
     assert!(coordinator.is_hydrated(wallet_id).await);
 
     // Identical re-register preserves the flag.
-    let views0 = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views0 = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     let persister = WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence));
     let mut same = BTreeMap::new();
     same.insert(0u32, views0.clone());
@@ -3298,9 +3173,7 @@ async fn hydration_flag_follows_registration_lifecycle() {
     assert!(coordinator.is_hydrated(wallet_id).await);
 
     // Changed-set re-register clears it.
-    let views1 = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 1)
-        .unwrap()
-        .viewing_keys();
+    let views1 = fixtures::orchard_keys(&[0x42u8; 64], 1).viewing_keys();
     let mut expanded = same.clone();
     expanded.insert(1u32, views1);
     coordinator
@@ -3328,9 +3201,7 @@ async fn restore_skips_a_snapshot_produced_under_a_different_viewing_key() {
 
     // `coordinator_with_one_wallet` registers account 0 under the
     // 0x42 seed's key; stage a snapshot from a different one.
-    let old_key = OrchardKeySet::from_seed(&[0x99u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let old_key = fixtures::orchard_keys(&[0x99u8; 64], 0).viewing_keys();
     let mut snapshot = ShieldedSyncStartState::default();
     snapshot.per_subwallet.insert(
         id,
@@ -3356,9 +3227,7 @@ async fn restore_skips_a_snapshot_produced_under_a_different_viewing_key() {
     }
 
     // Same snapshot, now carrying the registered key: restored.
-    let current_key = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let current_key = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     snapshot
         .viewing_keys
         .insert(id, current_key.to_fvk_bytes().to_vec());
@@ -3497,9 +3366,7 @@ async fn wallet_registration_matches_detects_identical_rebind() {
     let coordinator = coordinator_with_one_wallet(&dir).await;
     let wallet_id: WalletId = [0x11; 32];
 
-    let same_views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let same_views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     let mut same = BTreeMap::new();
     same.insert(0u32, same_views.clone());
     assert!(
@@ -3516,9 +3383,7 @@ async fn wallet_registration_matches_detects_identical_rebind() {
     );
 
     // Extra account on the request side.
-    let extra_views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 1)
-        .unwrap()
-        .viewing_keys();
+    let extra_views = fixtures::orchard_keys(&[0x42u8; 64], 1).viewing_keys();
     let mut extra = same.clone();
     extra.insert(1u32, extra_views.clone());
     assert!(
@@ -3655,8 +3520,8 @@ async fn should_report_no_completion_and_clear_the_cooldown_when_the_scan_stops_
     );
     assert!(coordinator.last_caught_up_at.lock().unwrap().is_none());
     let store = coordinator.store.read().await;
-    assert_eq!(store.tree_size().expect("tree"), 2);
-    assert_eq!(store.last_synced_note_index(id).expect("watermark"), 0);
+    assert_eq!(store.tree_size().unwrap(), 2);
+    assert_eq!(store.last_synced_note_index(id).unwrap(), 0);
     drop(store);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -3671,21 +3536,16 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
     let id = SubwalletId::new(wallet_id, 0);
     let anchor = [0xABu8; 32];
     let row = ShieldedActivityEntry {
-        id: [0xAC; 32],
-        kind: ShieldedActivityKind::IdentityTopUp {
-            identity_id: [0x33; 32],
-        },
-        direction: ShieldedDirection::Out,
-        amount: 1_500,
         fee: Some(10),
-        counterparty: None,
-        memo: None,
-        block_height: None,
-        status: ShieldedActivityStatus::Pending,
-        created_at_ms: 1,
-        min_note_position: None,
         note_cmxs: vec![[0x7C; 32]],
         spent_nullifiers: vec![[0xA1; 32], [0xA2; 32]],
+        ..fixtures::outgoing(
+            [0xAC; 32],
+            ShieldedActivityKind::IdentityTopUp {
+                identity_id: [0x33; 32],
+            },
+            1_500,
+        )
     };
     let notes: Vec<ShieldedNote> = (100u64..)
         .zip(&row.spent_nullifiers)
@@ -3752,8 +3612,8 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
     assert_eq!(
         store
             .get_activity_by_entry_id(id, &row.id)
-            .expect("read the row")
-            .expect("the row")
+            .unwrap()
+            .unwrap()
             .status,
         ShieldedActivityStatus::Failed
     );
@@ -3774,7 +3634,7 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
 
 #[tokio::test]
 async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_set() {
-    use super::super::activity::{ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection};
+    use super::super::activity::{ShieldedActivityEntry, ShieldedActivityKind};
     use crate::wallet::shielded::ShieldedNote;
     use drive_proof_verifier::types::{
         NoParamQuery, ShieldedAnchors, ShieldedEncryptedNotes, ShieldedEncryptedNotesQuery,
@@ -3821,12 +3681,10 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
         Arc::new(sdk.clone()),
         dashcore::Network::Testnet,
         db_path.clone(),
-        FileBackedShieldedStore::open_path(&db_path, 100).unwrap(),
+        fixtures::open_store(&db_path),
     );
     let wallet_id: WalletId = [0x11; 32];
-    let views = OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-        .unwrap()
-        .viewing_keys();
+    let views = fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys();
     coordinator
         .register_wallet(
             wallet_id,
@@ -3847,12 +3705,7 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
         for (index, (nullifier, anchor, activity, anchor_height)) in spends.iter().enumerate() {
             let note = ShieldedNote {
                 position: index as u64,
-                cmx: [0x40 + index as u8; 32],
-                nullifier: *nullifier,
-                block_height: 1,
-                is_spent: false,
-                value: 1_000,
-                note_data: vec![0u8; 115],
+                ..fixtures::note([0x40 + index as u8; 32], *nullifier, 1_000, vec![0u8; 115])
             };
             store.save_note(id, &note).unwrap();
             store.mark_pending(id, nullifier).unwrap();
@@ -3863,15 +3716,8 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
                 .arm_redrive(
                     id,
                     PendingRedrive {
-                        activity_id: *activity,
-                        anchor: *anchor,
-                        nullifiers: vec![*nullifier],
-                        st_bytes: vec![0xDE, 0xAD],
-                        attempts: 0,
-                        identity_nonce_finalized: false,
-                        identity_user_abandoned: false,
-                        spend_context: None,
                         anchor_height: Some(*anchor_height),
+                        ..fixtures::redrive(*activity, *anchor, vec![*nullifier], vec![0xDE, 0xAD])
                     },
                 )
                 .unwrap();
@@ -3879,19 +3725,8 @@ async fn should_release_a_stranded_spend_only_once_the_scan_covers_the_anchor_se
                 .save_activity(
                     id,
                     &ShieldedActivityEntry {
-                        id: *activity,
-                        kind: ShieldedActivityKind::Unshield,
-                        direction: ShieldedDirection::Out,
-                        amount: 900,
-                        fee: None,
-                        counterparty: None,
-                        memo: None,
-                        block_height: None,
-                        status: ShieldedActivityStatus::Pending,
-                        created_at_ms: 1,
-                        min_note_position: None,
-                        note_cmxs: vec![],
                         spent_nullifiers: vec![*nullifier],
+                        ..fixtures::outgoing(*activity, ShieldedActivityKind::Unshield, 900)
                     },
                 )
                 .unwrap();
@@ -3954,17 +3789,7 @@ async fn should_release_a_heightless_reservation_only_after_a_set_held_its_ancho
         store
             .arm_redrive(
                 id,
-                PendingRedrive {
-                    activity_id: activity,
-                    anchor,
-                    nullifiers: vec![nullifier],
-                    st_bytes: vec![0xDE, 0xAD],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
-                },
+                fixtures::redrive(activity, anchor, vec![nullifier], vec![0xDE, 0xAD]),
             )
             .unwrap();
     }
@@ -4012,7 +3837,7 @@ async fn should_release_a_heightless_reservation_only_after_a_set_held_its_ancho
     );
     let reopened = FileBackedShieldedStore::open_file_view(dir.join("tree.sqlite"), 100).unwrap();
     assert_eq!(
-        reopened.pending_redrives(id).expect("records")[0].anchor_height,
+        reopened.pending_redrives(id).unwrap()[0].anchor_height,
         Some(20)
     );
     drop(reopened);
@@ -4033,7 +3858,7 @@ async fn should_release_a_reopened_heightless_reservation_only_once_the_pool_rea
     let (nullifier, anchor, activity) = ([0x61; 32], [0x62; 32], [0x63; 32]);
     {
         // An earlier process, before heights were kept.
-        let mut store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
+        let mut store = fixtures::open_store(&db_path);
         for leaf in 0..TREE {
             store
                 .append_commitment(&[leaf as u8 + 1; 32], true)
@@ -4043,17 +3868,7 @@ async fn should_release_a_reopened_heightless_reservation_only_once_the_pool_rea
         store
             .arm_redrive(
                 id,
-                PendingRedrive {
-                    activity_id: activity,
-                    anchor,
-                    nullifiers: vec![nullifier],
-                    st_bytes: vec![0xDE, 0xAD],
-                    attempts: 0,
-                    identity_nonce_finalized: false,
-                    identity_user_abandoned: false,
-                    spend_context: None,
-                    anchor_height: None,
-                },
+                fixtures::redrive(activity, anchor, vec![nullifier], vec![0xDE, 0xAD]),
             )
             .unwrap();
     }
@@ -4061,7 +3876,7 @@ async fn should_release_a_reopened_heightless_reservation_only_once_the_pool_rea
         Arc::new(dash_sdk::Sdk::new_mock()),
         dashcore::Network::Testnet,
         db_path.clone(),
-        FileBackedShieldedStore::open_path(&db_path, 100).unwrap(),
+        fixtures::open_store(&db_path),
     );
     let stale = || async {
         coordinator
@@ -4141,12 +3956,7 @@ fn should_bound_a_heightless_anchor_s_tree_by_the_notes_spent_on_it() {
     let id = SubwalletId::new(wallet_id, 0);
     let note = |position: u64, nullifier: u8| ShieldedNote {
         position,
-        cmx: [nullifier; 32],
-        nullifier: [nullifier; 32],
-        block_height: 1,
-        is_spent: false,
-        value: 1,
-        note_data: vec![],
+        ..fixtures::note([nullifier; 32], [nullifier; 32], 1, vec![])
     };
     let mut store = InMemoryShieldedStore::new();
     for (position, nullifier) in [(3, 0x61), (8, 0x62), (20, 0x63)] {
@@ -4251,12 +4061,7 @@ async fn should_populate_the_spend_cache_from_the_stranded_release_fetch() {
             .unwrap();
     }
     let tree_size = coordinator.store.read().await.tree_size().unwrap();
-    let subwallets = vec![(
-        id,
-        OrchardKeySet::from_seed(&[0x42u8; 64], dashcore::Network::Testnet, 0)
-            .expect("derive viewing keys")
-            .viewing_keys(),
-    )];
+    let subwallets = vec![(id, fixtures::orchard_keys(&[0x42u8; 64], 0).viewing_keys())];
     // A fresh cached set from an earlier send still lists the
     // reservation's anchor; Platform's current set (the mock) does not.
     coordinator.anchor_cache().insert(
