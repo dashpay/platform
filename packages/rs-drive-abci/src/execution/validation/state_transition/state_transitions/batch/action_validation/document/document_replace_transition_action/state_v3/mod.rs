@@ -15,7 +15,7 @@ use dpp::data_contract::document_type::permissions::{
     AuthorizationRequest, DocumentAction, DocumentTypePermissionsGetters, PriceEffect,
 };
 use dpp::data_contract::document_type::property_constraints::{
-    data_with_stored_properties, DocumentSystemValues, StoredVersion,
+    data_with_stored_properties, DocumentSystemValues, StoredSystemValues, StoredVersion,
 };
 use dpp::document::property_names::PRICE;
 use dpp::document::DocumentV0Getters;
@@ -79,7 +79,6 @@ impl DocumentReplaceTransitionActionStateValidationV3 for DocumentReplaceTransit
         };
         let judged =
             self.judged()
-                .cloned()
                 .ok_or(Error::Execution(ExecutionError::CorruptedCodeExecution(
                 "a replace on a type with permissions carries what the decision reads, which the \
                  transformer of protocol version 16 sets",
@@ -91,12 +90,15 @@ impl DocumentReplaceTransitionActionStateValidationV3 for DocumentReplaceTransit
         let written = Value::from(self.data().clone());
         let stored_properties = Value::from(stored.properties().clone());
         let data = data_with_stored_properties(written.clone(), stored_properties.clone());
+        // The stored properties go into the data, so the system values carry the rest alone
         let system = DocumentSystemValues {
             consensus: true,
             ..self.condition_system_values(
                 stored_owner_id,
                 owner_id,
-                Some(StoredVersion::of_document(stored)),
+                Some(StoredVersion::without_properties(
+                    StoredSystemValues::of_document(stored),
+                )),
             )
         };
         let request = AuthorizationRequest {
@@ -125,7 +127,7 @@ impl DocumentReplaceTransitionActionStateValidationV3 for DocumentReplaceTransit
                 owner_id: stored_owner_id,
             }),
         };
-        let bar = self.bar().cloned();
+        let bar = self.bar();
         let decision = {
             let mut resolver = DocumentPermissionResolver::new(
                 platform,
@@ -143,7 +145,7 @@ impl DocumentReplaceTransitionActionStateValidationV3 for DocumentReplaceTransit
                 self.base().id(),
                 &document_type_name,
                 &request,
-                bar.as_ref(),
+                bar,
                 &mut resolver,
                 platform_version,
             )?
@@ -155,11 +157,16 @@ impl DocumentReplaceTransitionActionStateValidationV3 for DocumentReplaceTransit
         }
         // A replace carries only the type's properties, so the listing would end with it: kept
         // unless the signer may reprice the document
-        if decision.data == Some(PriceEffect::Kept) {
-            let price: Credits = stored
-                .properties()
-                .get_integer(PRICE)
-                .map_err(|error| Error::Protocol(error.into()))?;
+        let kept_price: Option<Credits> = match decision.data {
+            Some(PriceEffect::Kept) => Some(
+                stored
+                    .properties()
+                    .get_integer(PRICE)
+                    .map_err(|error| Error::Protocol(error.into()))?,
+            ),
+            _ => None,
+        };
+        if let Some(price) = kept_price {
             self.keep_price(price);
         }
 
