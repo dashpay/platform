@@ -486,26 +486,6 @@ async fn payment_pair() -> (
     )
 }
 
-async fn make_watch_only_wallet() -> (
-    Arc<PlatformWalletManager<RecordingPersister>>,
-    Arc<RecordingPersister>,
-    WalletId,
-) {
-    let sdk = fixtures::mock_sdk();
-    let persister = Arc::new(RecordingPersister::default());
-    let handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-    let manager = Arc::new(PlatformWalletManager::new(
-        sdk,
-        Arc::clone(&persister),
-        handler,
-    ));
-    let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
-    let seed = mnemonic.to_seed("");
-    let wallet = manager.seeded_wallet(Network::Testnet, &seed).await;
-    let wallet_id = wallet.wallet_id();
-    (manager, persister, wallet_id)
-}
-
 fn test_receiving_xpub(
     owner: &Identifier,
     contact: &Identifier,
@@ -1078,6 +1058,60 @@ impl PlatformWalletPersistence for ToggleFailPersister {
         }
     }
     noop_persistence!(flush, load);
+}
+
+#[tokio::test]
+async fn should_not_read_or_change_contacts_through_a_replaced_wallet() {
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
+    let old = manager.registered_wallet(&wallet_id).await;
+    manager.remove_wallet(&wallet_id).await.unwrap();
+    let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
+    let current = manager.seeded_wallet(Network::Testnet, &seed).await;
+    assert_eq!(current.wallet_id(), wallet_id);
+    let writer = fixtures::writer(wallet_id, &persister);
+    current
+        .state_mut()
+        .await
+        .add_owner(owner, wallet_id, &writer);
+
+    let writes = || persister.stores.lock().unwrap().len();
+    let before = writes();
+    assert_matches!(
+        old.core().read_info().await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert_matches!(
+        old.test_dashpay()
+            .ignore_contact_sender(&owner, &contact)
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert!(!current
+        .state()
+        .await
+        .managed(&owner)
+        .is_sender_ignored(&contact));
+    assert_eq!(writes(), before);
+
+    current
+        .test_dashpay()
+        .ignore_contact_sender(&owner, &contact)
+        .await
+        .unwrap();
+    let after = writes();
+    assert!(after > before);
+    assert_matches!(
+        old.test_dashpay()
+            .unignore_contact_sender(&owner, &contact)
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    );
+    assert!(current
+        .state()
+        .await
+        .managed(&owner)
+        .is_sender_ignored(&contact));
+    assert_eq!(writes(), after);
 }
 
 #[tokio::test]
@@ -6604,7 +6638,7 @@ async fn register_contact_account_with_precomputed_xpub_builds_account() {
 async fn drain_completes_register_receiving_and_clears_queue() {
     use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
 
-    let (manager, persister, wallet_id) = make_watch_only_wallet().await;
+    let (manager, persister, wallet_id) = make_wallet().await;
     let wallet_arc = manager.registered_wallet(&wallet_id).await;
     let iw = wallet_arc.identity();
 
@@ -6663,7 +6697,7 @@ async fn drain_completes_register_receiving_and_clears_queue() {
 async fn pending_contact_crypto_count_method_spans_both_identity_buckets() {
     use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
 
-    let (manager, persister, wallet_id) = make_watch_only_wallet().await;
+    let (manager, persister, wallet_id) = make_wallet().await;
     let wallet_arc = manager.registered_wallet(&wallet_id).await;
     let iw = wallet_arc.identity();
 
@@ -6711,7 +6745,7 @@ async fn pending_contact_crypto_count_method_spans_both_identity_buckets() {
 async fn drain_processes_out_of_wallet_identity_queue() {
     use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
 
-    let (manager, persister, wallet_id) = make_watch_only_wallet().await;
+    let (manager, persister, wallet_id) = make_wallet().await;
     let wallet_arc = manager.registered_wallet(&wallet_id).await;
     let iw = wallet_arc.identity();
 
@@ -7212,7 +7246,7 @@ async fn drain_leaves_register_external_it_cannot_complete() {
 
 #[tokio::test]
 async fn contact_info_decrypt_drain_rejects_non_owned_identity() {
-    let (manager, _persister, wallet_id) = make_watch_only_wallet().await;
+    let (manager, _persister, wallet_id) = make_wallet().await;
     let iw = manager.registered_wallet(&wallet_id).await;
     let iw = iw.identity();
     let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
@@ -7229,7 +7263,7 @@ async fn contact_info_decrypt_drain_rejects_non_owned_identity() {
 #[tokio::test]
 async fn seedless_sweep_enqueues_contact_info_decrypt() {
     use crate::changeset::PendingContactCryptoKind;
-    let (manager, persister, wallet_id) = make_watch_only_wallet().await;
+    let (manager, persister, wallet_id) = make_wallet().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
     let iw = wallet.identity();
     let owner = identifier(0x11);
@@ -7626,7 +7660,7 @@ async fn send_payment_runs_pending_contact_crypto_drain() {
 async fn assert_payment_runs_pending_contact_crypto_drain(reserve_only: bool) {
     use crate::changeset::{PendingContactCrypto, PendingContactCryptoOp};
 
-    let (manager, persister, wallet_id) = make_watch_only_wallet().await;
+    let (manager, persister, wallet_id) = make_wallet().await;
     let wallet_arc = manager.registered_wallet(&wallet_id).await;
     let iw = wallet_arc.identity();
 

@@ -34,9 +34,10 @@ and payment operations and `wallet.platform()` for Platform payment addresses.
   the generation changes. Use `CoreWallet::is_same_generation` when comparing
   handles across operations.
 - **The manager owns event delivery.** SPV handlers hold weak references to
-  the live wallet directory. Keep the manager alive for updates and await
-  `shutdown()` before releasing the backend. Dropping the manager requests
-  cancellation but does not wait for callbacks to finish.
+  the live wallet directory. Before releasing callback state, await `shutdown()`
+  and check `all_clean()` on the report. If shutdown times out or is cancelled,
+  retry it on the same manager: it retains outstanding joins. Dropping the
+  manager requests cancellation but does not wait for callbacks to finish.
 - **One admission gate per sync worker.** The periodic loop and manual passes
   use the same slot. `stop()` requests cancellation; `quiesce().await` also
   waits for the in-flight pass. A timeout is not a successful drain. The
@@ -45,10 +46,10 @@ and payment operations and `wallet.platform()` for Platform payment addresses.
   wallet ID. Clones share payment coordination, while the flush ledger follows
   the backend and wallet ID across registrations. A network confirmation and a
   successful local write are distinct outcomes.
-- **Claims follow the attempt.** A cancelled contact request releases only its
-  own claim on its original generation. A private payment that might have been
-  submitted keeps its reservation for reconciliation. Similarly, an ambiguous
-  shielded payout must not make its input notes available for another spend.
+- **Claims follow the attempt.** Cancelling before dispatch releases the
+  request's own claim. Once delivery is possible, the wallet keeps the signed
+  public request for reconciliation. It also keeps reservations for uncertain
+  private payments and shielded payouts so their inputs cannot be spent twice.
 
 ## Core payments spend only final coins
 
