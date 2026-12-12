@@ -1,7 +1,7 @@
 use crate::drive::document::paths::contract_document_type_path_vec;
 use crate::drive::document::private_document_store::{
-    private_document_entries_page_limit, private_document_of, private_document_stored_entry_size,
-    PrivateDocumentEntries, PrivateDocumentEntry, PRIVATE_DOCUMENT_STORE_KEY,
+    private_document_entries_page_limit, private_document_of, private_document_store_key,
+    private_document_stored_entry_size, PrivateDocumentEntries, PrivateDocumentEntry,
 };
 use crate::drive::Drive;
 use crate::error::proof::ProofError;
@@ -17,10 +17,19 @@ impl Drive {
         proof: &[u8],
         contract_id: [u8; 32],
         document_type: DocumentTypeRef,
+        bucket: u16,
         start_position: u64,
         platform_version: &PlatformVersion,
     ) -> Result<(RootHash, PrivateDocumentEntries), Error> {
         let private_document = private_document_of(document_type)?;
+        if !private_document.has_bucket(bucket) {
+            return Err(Error::Proof(ProofError::IncorrectProof(format!(
+                "the private document type \"{}\" has {} bucket(s), not bucket {bucket}",
+                document_type.name(),
+                private_document.buckets()
+            ))));
+        }
+        let store_key = private_document_store_key(bucket)?;
         let stored_entry_size = private_document_stored_entry_size(private_document)?;
         let grove_version = &platform_version.drive.grove_version;
         let type_path = contract_document_type_path_vec(&contract_id, document_type.name());
@@ -29,11 +38,11 @@ impl Drive {
         // the page derives too.
         let (element_root_hash, elements) = GroveDb::verify_subset_query(
             proof,
-            &PathQuery::new_single_key(type_path.clone(), vec![PRIVATE_DOCUMENT_STORE_KEY]),
+            &PathQuery::new_single_key(type_path.clone(), vec![store_key]),
             grove_version,
         )?;
         let chunk_power = match elements.as_slice() {
-            [(_, key, Some(element))] if key.as_slice() == [PRIVATE_DOCUMENT_STORE_KEY] => {
+            [(_, key, Some(element))] if key.as_slice() == [store_key] => {
                 match element.underlying() {
                     Element::PrivateDocumentStore(_, entry_size, chunk_power, _)
                         if *entry_size == stored_entry_size =>
@@ -59,7 +68,7 @@ impl Drive {
         let (root_hash, page) = GroveDb::verify_bulk_position_range_proof(
             proof,
             type_path,
-            &[PRIVATE_DOCUMENT_STORE_KEY],
+            &[store_key],
             start_position,
             limit,
             grove_version,

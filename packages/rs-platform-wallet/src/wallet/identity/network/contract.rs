@@ -47,6 +47,7 @@ use dpp::version::{PlatformVersion, TryFromPlatformVersioned, PLATFORM_VERSIONS}
 use dpp::ProtocolError;
 use std::collections::BTreeSet;
 
+use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dash_sdk::platform::query::ProtocolRequirement;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_contract::{
@@ -105,8 +106,9 @@ fn contract_signing_key(
     signer: &impl Signer<IdentityPublicKey>,
     security_levels: &[SecurityLevel],
     transition: &str,
+    stopped: &StoppedKeyTypes,
 ) -> Result<IdentityPublicKey, PlatformWalletError> {
-    super::signing_key::contract_signing_key(identity, signer, security_levels)?
+    super::signing_key::contract_signing_key(identity, signer, security_levels, stopped)?
         .cloned()
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
             identity_id: identity.id(),
@@ -141,7 +143,13 @@ impl IdentityWallet {
                 .map(|m| m.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?
         };
-        contract_signing_key(&identity, signer, security_levels, transition)
+        contract_signing_key(
+            &identity,
+            signer,
+            security_levels,
+            transition,
+            &self.sdk.stopped_key_types(),
+        )
     }
 
     /// The protocol version to build a new contract at again, after dpp refused to build it

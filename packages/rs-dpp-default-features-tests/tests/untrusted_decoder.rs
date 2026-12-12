@@ -2,8 +2,9 @@
 //! `StateTransition::deserialize_from_bytes_untrusted_in_version` and its `_exact_` variant, in a
 //! build of dpp without `validation`. Such a build holds to its active version range only a
 //! contract create or update, a transition registering a key of a type added after the first
-//! protocol version, and a transition naming a platform address of a type added after
-//! platform addresses started; it decodes every other transition at every version. These tests
+//! protocol version, a transition naming a platform address of a type added after
+//! platform addresses started, and a private document create of version 1, which names a
+//! bucket; it decodes every other transition at every version. These tests
 //! assert both halves, at every protocol version this build knows.
 
 use std::collections::BTreeMap;
@@ -20,6 +21,7 @@ use dpp::data_contract::DataContract;
 use dpp::identity::KeyType;
 use dpp::platform_value::{BinaryData, Identifier};
 use dpp::serialization::PlatformSerializable;
+use dpp::shielded::SerializedAction;
 use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransition;
 use dpp::state_transition::batch_transition::document_base_transition::v0::DocumentBaseTransitionV0;
@@ -39,11 +41,15 @@ use dpp::state_transition::identity_credit_transfer_to_addresses_transition::v0:
 use dpp::state_transition::identity_credit_transfer_to_addresses_transition::IdentityCreditTransferToAddressesTransition;
 use dpp::state_transition::identity_update_transition::v0::IdentityUpdateTransitionV0;
 use dpp::state_transition::identity_update_transition::IdentityUpdateTransition;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v0::PrivateDocumentCreateFromShieldedPoolTransitionV0;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::v1::PrivateDocumentCreateFromShieldedPoolTransitionV1;
+use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
 use dpp::state_transition::public_key_in_creation::v0::IdentityPublicKeyInCreationV0;
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::state_transition::StateTransition;
 use dpp::version::feature_initial_protocol_versions::{
     ADDRESS_FUNDS_INITIAL_PROTOCOL_VERSION, CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION,
+    PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION,
 };
 use dpp::version::{PlatformVersion, ProtocolVersion, INITIAL_PROTOCOL_VERSION, LATEST_VERSION};
 use dpp::ProtocolError;
@@ -388,6 +394,63 @@ fn should_decode_a_transfer_to_a_platform_address_of_a_later_type_only_from_the_
             address.initial_protocol_version()..=LATEST_VERSION,
         );
     }
+}
+
+/// A private document create of version 0 or of version 1 naming `bucket`, of one entry.
+fn private_create(bucket: Option<u16>) -> StateTransition {
+    let action = SerializedAction {
+        nullifier: [1; 32],
+        rk: [2; 32],
+        cmx: [3; 32],
+        encrypted_note: vec![4; 216],
+        cv_net: [5; 32],
+        spend_auth_sig: [6; 64],
+    };
+    let transition = match bucket {
+        None => PrivateDocumentCreateFromShieldedPoolTransition::V0(
+            PrivateDocumentCreateFromShieldedPoolTransitionV0 {
+                data_contract_id: Identifier::from([2; 32]),
+                document_type_name: "secret".to_string(),
+                entries: vec![BinaryData::new(vec![7; 64])],
+                actions: vec![action],
+                value_balance: 1_000,
+                anchor: [8; 32],
+                proof: vec![9; 100],
+                binding_signature: [10; 64],
+            },
+        ),
+        Some(bucket) => PrivateDocumentCreateFromShieldedPoolTransition::V1(
+            PrivateDocumentCreateFromShieldedPoolTransitionV1 {
+                data_contract_id: Identifier::from([2; 32]),
+                document_type_name: "secret".to_string(),
+                bucket,
+                entries: vec![BinaryData::new(vec![7; 64])],
+                actions: vec![action],
+                value_balance: 1_000,
+                anchor: [8; 32],
+                proof: vec![9; 100],
+                binding_signature: [10; 64],
+            },
+        ),
+    };
+    StateTransition::PrivateDocumentCreateFromShieldedPool(transition)
+}
+
+// Version 1 of a private document create, which names a bucket, did not decode in any build
+// before it existed: it decodes from protocol version 16, as a network takes it, and version 0
+// decodes at every version, as it did.
+#[test]
+fn should_decode_a_private_document_create_naming_a_bucket_only_from_its_version() {
+    assert_decoded_exactly_at(
+        "a private document create of version 1",
+        &private_create(Some(3)),
+        PRIVATE_DOCUMENT_BUCKETS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION,
+    );
+    assert_decoded_exactly_at(
+        "a private document create of version 0",
+        &private_create(None),
+        INITIAL_PROTOCOL_VERSION..=LATEST_VERSION,
+    );
 }
 
 // The transitions this build does not hold to their active range decode at every version,
