@@ -3310,10 +3310,10 @@
           "reason": "Swift exposes preview, execution, and status with durable operation UUIDs. Restart recovery resumes the exact asset-lock outpoint: a fresh Type18 that Platform executes, or that Platform rejects because the outpoint was already consumed by an earlier attempt, durably completes the operation. Unit tests cover store reopen, failed persistence and the terminal DrainCompleted rule. An iOS wallet testnet process-death test confirmed recovery after dispatch and enabled a subsequent Max transfer. SwiftExampleApp exposes the flow (TEST_PLAN SH-18 to SH-20): a Max toggle on the Core to shielded screen shows the preview and runs the drain, the operation UUID is written to a file before the call, the status is read at launch, and an unfinished transfer is listed on the wallet screen and resumed from the exact asset-lock outpoint its status names. Max in the app is shield-to-self only. The app is partial because only its unit tests have run (marker store reopen, the rule for forgetting a marker, the resume-list filter): the funded testnet run and the process-death run of SH-19 have not been executed in SwiftExampleApp, and the CoinJoin drain is not exposed there."
         },
         "kotlin": {
-          "sdk": "supported",
-          "example_app": "partial",
-          "restart": "tested",
-          "reason": "The SDK bridges preview, execution and status by a durable operation UUID, the two asset-lock operation-id persistence slots and the wallet-drain recovery rules. Like Swift, the Room store also keeps the Orchard recipient recorded on a shielded asset lock (the two shielded-recipient slots, attesting ASSET_LOCK_SHIELDED_RECIPIENTS), so a resume after a restart pays that recipient and refuses another; a unit test stores the lock and its recipient, closes and reopens the database and reads the recipient back. An instrumented test finds a persisted drain lock by its operation UUID from a new manager over the same database and sees a second drain refused. KotlinExampleApp exposes the flow (TEST_PLAN SH-18 to SH-20): a Max switch on the Core to shielded screen shows the preview and runs the drain, the operation UUID is stored in Room before the call, the status is read when the manager is activated, and a saved transfer is listed on the wallet screen and resumed from the exact asset-lock outpoint its status names. An emulator run against testnet killed the app after the asset lock was broadcast and finished the same lock through Resume. The app is partial because Max sweeps only Core account index 0 (the screen has no account picker), the refused second Max (SH-20) has not been run in the app, only through the instrumented test, and the CoinJoin drain has no Max flow there."
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "The drain preview works. Room stores the asset-lock operation ID and shielded recipient across restart. Drain execution and status reads require wallet_restore and asset_lock_operation_ids. Kotlin JNI lacks atomic replay callbacks, and the FFI withholds operation IDs until replay preserves durable operation records. The SDK tests cover refusal before and after restart and verify that a second drain leaves the stored lock intact. The successful SH-19 emulator run on 2026-11-23 predates these requirements."
         }
       },
       "verification": [
@@ -3377,7 +3377,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/wallet/WalletManagerRoundTripTest.kt",
-          "id": "walletDrainIsFoundByItsOperationIdAfterARestartAndASecondOneIsRefused",
+          "id": "walletDrainFailsClosedWithoutRequiredPersistenceCapabilitiesAcrossRestart",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": true
         },
@@ -3393,7 +3393,7 @@
           "host": "kotlin",
           "kind": "device",
           "file": "packages/kotlin-sdk/sdk/src/androidTest/kotlin/org/dashfoundation/dashsdk/FfiSmokeTest.kt",
-          "id": "assetLockOperationIdCapabilityNeedsEveryOverride",
+          "id": "assetLockOperationIdAndWalletRestoreCapabilitiesAreWithheld",
           "command": "cd packages/kotlin-sdk && ./gradlew :sdk:connectedDebugAndroidTest",
           "covers_restart": false
         },
