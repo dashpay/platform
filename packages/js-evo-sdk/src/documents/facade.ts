@@ -202,7 +202,10 @@ export class DocumentsFacade {
   }
 
   /**
-   * Buys a document listed for sale at `options.price` and resolves once Platform confirms it.
+   * Buys a document listed for sale at `options.price` and resolves once Platform proves the
+   * state the purchase leaves. On a document type with permissions that state, the buyer owning
+   * the document, unlisted and with no `editorId`, is also what the owner's transfer to the buyer
+   * leaves, so resolving is not a receipt that this purchase executed or paid `options.price`.
    *
    * Pass the document with its `revision` already increased by one: the
    * revision this purchase writes is the stored revision + 1, and the SDK

@@ -1114,8 +1114,13 @@ impl WasmSdk {
     /// The document's revision is sent as given: pass the stored revision + 1,
     /// the revision this purchase writes. A fetched document carries the stored one.
     ///
+    /// On a document type with `permissions` the wait checks the state a purchase leaves (the
+    /// buyer owns the document, unlisted, with no `editorId`, at the purchase's revision), which
+    /// the owner's transfer to the buyer leaves too: resolving there is not a receipt that this
+    /// purchase executed or paid the price. On any other type it proves the purchase executed.
+    ///
     /// @param options - Purchase options including document, buyer ID, price, and signer
-    /// @returns Promise that resolves when the purchase is complete
+    /// @returns Promise that resolves once Platform proves the state the purchase leaves
     #[wasm_bindgen(js_name = "documentPurchase")]
     pub async fn document_purchase(
         &self,

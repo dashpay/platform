@@ -10,7 +10,7 @@ use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{Rng, SeedableRng};
-use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dpp::data_contract::document_type::DocumentType;
 use dpp::document::{Document, DocumentV0Getters, DocumentV0Setters, INITIAL_REVISION};
@@ -18,6 +18,9 @@ use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::StateTransition;
@@ -115,9 +118,7 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
-        // An indexOnly document keeps no row: its proof shows the entry the
-        // create leaves, not that this create executed.
-        let execution_proof_required = !document_type.index_only();
+        let checked_type = document_type.clone();
         let state_transition = self
             .put_to_platform(
                 sdk,
@@ -129,6 +130,13 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
                 settings,
             )
             .await?;
+        // What the built transition writes decides what its proof can bind: an indexOnly
+        // document keeps no row, and on a type with permissions a replace may be another
+        // identity's, so either proof shows the state the write leaves, not that it executed
+        let execution_proof_required = proof_binds_document_write(
+            checked_type.as_ref(),
+            !creates_a_document(&state_transition),
+        );
 
         wait_for_document_and_owner_balance_with_metadata(
             sdk,
@@ -277,6 +285,17 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
 }
 
 /// Whether a put of `document` is a replace: its revision is above the initial revision.
+/// Whether `state_transition` is a batch whose document transition creates a document.
+fn creates_a_document(state_transition: &StateTransition) -> bool {
+    matches!(
+        state_transition,
+        StateTransition::Batch(batch) if matches!(
+            batch.first_transition(),
+            Some(BatchedTransitionRef::Document(DocumentTransition::Create(_)))
+        )
+    )
+}
+
 fn is_replacement(document: &Document) -> bool {
     document
         .revision()

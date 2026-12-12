@@ -36,7 +36,13 @@ pub trait PurchaseDocument<S: Signer<IdentityPublicKey>>: Waitable {
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error>;
 
-    /// Tries to purchase a document on platform and waits for the response
+    /// Tries to purchase a document on platform and waits for the response.
+    ///
+    /// On a document type with permissions the returned document is the state the purchase
+    /// leaves, proved at its revision (the buyer owns it, unlisted, with no `$editorId`), which
+    /// the owner's transfer to the buyer leaves too, and which a later write may have moved past:
+    /// it is not a receipt that this purchase executed or paid `price`. On any other type the
+    /// proof binds this purchase.
     #[allow(clippy::too_many_arguments)]
     async fn purchase_document_and_wait_for_response(
         &self,
