@@ -84,7 +84,7 @@ impl RecordingPersistence {
     /// accumulate, a spent nullifier marks its note spent, the watermark
     /// is the highest one received, and sync state exists only if a
     /// watermark was ever received.
-    fn start_state(&self) -> ShieldedSyncStartState {
+    pub(super) fn start_state(&self) -> ShieldedSyncStartState {
         let mut per_subwallet: BTreeMap<SubwalletId, ShieldedSubwalletStartState> = BTreeMap::new();
         for changeset in self.recorded() {
             for (id, notes) in changeset.notes_saved {
@@ -117,7 +117,7 @@ impl RecordingPersistence {
     }
 }
 
-fn tree_path() -> PathBuf {
+pub(super) fn tree_path() -> PathBuf {
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let nonce = std::time::SystemTime::now()
@@ -130,7 +130,7 @@ fn tree_path() -> PathBuf {
     ))
 }
 
-fn viewing_keys() -> AccountViewingKeys {
+pub(super) fn viewing_keys() -> AccountViewingKeys {
     OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, 0)
         .expect("test viewing key")
         .viewing_keys()
@@ -140,7 +140,7 @@ fn viewing_keys() -> AccountViewingKeys {
 /// network serves it. Real IVK encryption so the SDK's driver decryption
 /// finds it; no OVK, so it is a plain receipt and not a self-send; no
 /// proof, since nothing here is admitted to consensus.
-fn owned_note(keys: &AccountViewingKeys, value: u64) -> ShieldedEncryptedNote {
+pub(super) fn owned_note(keys: &AccountViewingKeys, value: u64) -> ShieldedEncryptedNote {
     owned_note_with_nullifier(keys, value).0
 }
 
@@ -248,7 +248,16 @@ async fn two_chunk_pool(
 /// with opaque ones, except the last chunk, which holds its notes alone
 /// and so ends the pool. Returns the SDK and the chunk size.
 pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc<Sdk>, u64) {
+    chunked_pool_at(leading, 0).await
+}
+
+/// [`chunked_pool`] whose every chunk is proven at block `height`.
+pub(super) async fn chunked_pool_at(
+    leading: &[Vec<ShieldedEncryptedNote>],
+    height: u64,
+) -> (Arc<Sdk>, u64) {
     let mut sdk = Sdk::new_mock();
+    sdk.mock().set_response_height(height);
     let count = 2048
         * u64::from(
             sdk.version()
@@ -286,7 +295,7 @@ pub(super) async fn chunked_pool(leading: &[Vec<ShieldedEncryptedNote>]) -> (Arc
     (Arc::new(sdk), count)
 }
 
-async fn coordinator_at(
+pub(super) async fn coordinator_at(
     sdk: Arc<Sdk>,
     path: &std::path::Path,
     keys: &AccountViewingKeys,
@@ -364,7 +373,9 @@ pub(super) fn host_note_values(host: &RecordingPersistence, sub: SubwalletId) ->
     values
 }
 
-async fn activity(coordinator: &NetworkShieldedCoordinator) -> Vec<ShieldedActivityEntry> {
+pub(super) async fn activity(
+    coordinator: &NetworkShieldedCoordinator,
+) -> Vec<ShieldedActivityEntry> {
     let mut entries = coordinator
         .store()
         .read()

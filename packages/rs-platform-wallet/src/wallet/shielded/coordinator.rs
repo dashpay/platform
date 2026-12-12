@@ -85,7 +85,7 @@ use std::time::Instant;
 
 use tokio::sync::{watch, RwLock};
 
-use super::activity::ShieldedActivityStatus;
+use super::activity::{FirstSeen, ShieldedActivityEntry, ShieldedActivityStatus};
 use super::activity_recorder::{
     changeset_for_entry, identity_redrive_output_cmxs, with_status, IdentityRecoveryError,
 };
@@ -2435,9 +2435,28 @@ impl NetworkShieldedCoordinator {
         // height, so deriving over a consumed prefix would freeze a
         // cluster that a later note at the same height could only
         // confirm, never extend.
+        //
+        // A subwallet whose pass started above watermark 0 resumed a
+        // completed scan: the notes found past that watermark are dated
+        // by this sighting. A first scan (watermark 0) stays undated.
+        let seen_at_ms = ShieldedActivityEntry::now_ms();
+        let first_seen: BTreeMap<SubwalletId, FirstSeen> = notes
+            .start_watermarks
+            .iter()
+            .filter(|(_, from)| **from > 0)
+            .map(|(id, from)| {
+                (
+                    *id,
+                    FirstSeen {
+                        from_position: *from,
+                        at_ms: seen_at_ms,
+                    },
+                )
+            })
+            .collect();
         let mut notes = notes;
         if let Err(e) = self
-            .derive_activity_into_changeset(&subwallets, &mut notes.changeset)
+            .derive_activity_into_changeset(&subwallets, &first_seen, &mut notes.changeset)
             .await
         {
             tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
@@ -3217,16 +3236,23 @@ impl NetworkShieldedCoordinator {
     /// entries are saved to the store and recorded on `changeset` so they
     /// reach the host persister on this pass's flush.
     ///
+    /// `first_seen` holds, per subwallet, the notes this pass found after
+    /// a completed scan; their entries are dated by the sighting (see
+    /// [`FirstSeen`]). A subwallet missing from it is
+    /// derived undated.
+    ///
     /// All client-side (Option B): no node / DAPI query, only data the
     /// store already holds.
     async fn derive_activity_into_changeset(
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
+        first_seen: &BTreeMap<SubwalletId, FirstSeen>,
         changeset: &mut crate::changeset::ShieldedChangeSet,
     ) -> Result<(), crate::error::PlatformWalletError> {
         use super::activity::{derive_activity_from_scan_data, ScanDeriveInput};
 
         for (id, views) in subwallets {
+            let first_seen = first_seen.get(id).copied();
             // The SQLite recovery choice is authoritative even if the host's
             // activity write failed or a stale snapshot still says Pending.
             {
@@ -3298,6 +3324,7 @@ impl NetworkShieldedCoordinator {
                         notes,
                         outgoing,
                         own_addresses,
+                        first_seen,
                     },
                     existing_cmxs,
                     store.pending_redrives(*id).map_err(|e| {
@@ -3426,6 +3453,9 @@ impl NetworkShieldedCoordinator {
                 // therefore `Pending || block_height.is_none()`, which
                 // also catches those Failed-no-height rows; only a
                 // Confirmed-with-height row is final.
+                // A scan-derived row a live pass dated by its sighting
+                // (`FirstSeen`) is a live row here: its sighting, too, is
+                // near the batch that found it.
                 // Scan-derived rows (`created_at_ms == 0`) are
                 // permanently height-less BY DESIGN — their inclusion
                 // height is unknowable client-side (see the entry's
@@ -4113,7 +4143,11 @@ mod tests {
             }
         }
         restarted
-            .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
+            .derive_activity_into_changeset(
+                &[(id, keys)],
+                &BTreeMap::new(),
+                &mut ShieldedChangeSet::default(),
+            )
             .await
             .unwrap();
         assert!(restarted
@@ -4329,7 +4363,7 @@ mod tests {
         }
         let mut changeset = ShieldedChangeSet::default();
         coordinator
-            .derive_activity_into_changeset(&subwallets, &mut changeset)
+            .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
             .await
             .unwrap();
         {
@@ -4348,7 +4382,7 @@ mod tests {
         // All outputs are now observed, despite the original row still being absent.
         for _ in 0..2 {
             coordinator
-                .derive_activity_into_changeset(&subwallets, &mut changeset)
+                .derive_activity_into_changeset(&subwallets, &BTreeMap::new(), &mut changeset)
                 .await
                 .unwrap();
             assert!(coordinator
@@ -4446,7 +4480,11 @@ mod tests {
             store.save_note(id, &change).unwrap();
         }
         coordinator
-            .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
+            .derive_activity_into_changeset(
+                &[(id, keys)],
+                &BTreeMap::new(),
+                &mut ShieldedChangeSet::default(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -4575,7 +4613,11 @@ mod tests {
         .await
         .expect("the first pass");
         coordinator
-            .derive_activity_into_changeset(&subwallets, &mut ShieldedChangeSet::default())
+            .derive_activity_into_changeset(
+                &subwallets,
+                &BTreeMap::new(),
+                &mut ShieldedChangeSet::default(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -4616,7 +4658,11 @@ mod tests {
         .await
         .expect("the second pass");
         coordinator
-            .derive_activity_into_changeset(&subwallets, &mut ShieldedChangeSet::default())
+            .derive_activity_into_changeset(
+                &subwallets,
+                &BTreeMap::new(),
+                &mut ShieldedChangeSet::default(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -4804,7 +4850,11 @@ mod tests {
             );
         }
         coordinator
-            .derive_activity_into_changeset(&[(id, views)], &mut ShieldedChangeSet::default())
+            .derive_activity_into_changeset(
+                &[(id, views)],
+                &BTreeMap::new(),
+                &mut ShieldedChangeSet::default(),
+            )
             .await
             .unwrap();
         assert_eq!(
@@ -5017,7 +5067,11 @@ mod tests {
             store.mark_spent(id, &input_nf).unwrap();
         }
         coordinator
-            .derive_activity_into_changeset(&[(id, views)], &mut ShieldedChangeSet::default())
+            .derive_activity_into_changeset(
+                &[(id, views)],
+                &BTreeMap::new(),
+                &mut ShieldedChangeSet::default(),
+            )
             .await
             .unwrap();
         let rows = coordinator

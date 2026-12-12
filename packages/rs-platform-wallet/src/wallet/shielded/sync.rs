@@ -193,6 +193,10 @@ pub struct MultiSyncNotesResult {
     /// `total_count` is the highest seen). `None` when no batch shows that:
     /// a proof of a longer tree than the run reached.
     pub covered_height: Option<u64>,
+    /// Each subwallet's watermark when this pass started: the notes it
+    /// found at or past that position are new since the last completed
+    /// pass. `0` = the subwallet's first scan.
+    pub start_watermarks: BTreeMap<SubwalletId, u64>,
 }
 
 impl MultiSyncNotesResult {
@@ -1181,6 +1185,7 @@ where
         total_scanned: scanned_volume,
         changeset,
         covered_height,
+        start_watermarks: watermarks,
     }))
 }
 

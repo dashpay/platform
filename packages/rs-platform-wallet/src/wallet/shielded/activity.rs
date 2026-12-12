@@ -293,7 +293,9 @@ pub struct ShieldedActivityEntry {
     /// no wall-clock provenance — the chain data carries no per-note
     /// block time — so they carry the honest sentinel instead of the
     /// scan moment (which dated weeks-old restored history "today" and
-    /// differed between devices). Display-only and a sort tiebreak;
+    /// differed between devices). A scan-derived entry found by a pass
+    /// that resumed a completed scan carries the time that pass saw it
+    /// instead (see [`FirstSeen`]). Display-only and a sort tiebreak;
     /// never the primary sort key. Hosts must render `0` as an unknown
     /// date, never as the epoch.
     pub created_at_ms: u64,
@@ -374,6 +376,23 @@ pub struct ScanDeriveInput {
     /// every diversified address the subwallet can recognize; an
     /// outgoing note whose recipient is in this set is self-change.
     pub own_addresses: Vec<Vec<u8>>,
+    /// Set when this pass resumed a completed scan: which notes it found
+    /// and when. `None` on the subwallet's first scan (a restore, a new
+    /// account), whose history stays undated.
+    pub first_seen: Option<FirstSeen>,
+}
+
+/// The notes a sync pass found that an earlier completed pass had not:
+/// every note at a tree position at or after `from_position`, the
+/// subwallet's watermark when the pass started. A cut-short pass never
+/// advances the watermark, so a watermark above zero always comes from a
+/// completed scan, and these notes landed on chain after it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FirstSeen {
+    /// The subwallet's watermark when the pass started.
+    pub from_position: u64,
+    /// When the pass saw them (ms since the Unix epoch).
+    pub at_ms: u64,
 }
 
 /// Output of [`derive_activity_from_scan_data`].
@@ -576,7 +595,14 @@ pub fn derive_activity_from_scan_data(
     //   reconstruction path uses the sentinel.
     //
     // Both values are device-independent, so two restores of the same
-    // wallet produce byte-identical entries for the same id. The
+    // wallet produce byte-identical entries for the same id.
+    //
+    // One exception, `input.first_seen`: a cluster whose notes a pass
+    // found after a completed scan landed on chain since that scan, so
+    // it is dated by when the pass saw it (product decision: "always
+    // when seen"), and a plain receive gets one row per note, since the
+    // batch key would otherwise merge every payment that arrived between
+    // two passes. Such a row is per device by nature. The
     // cluster height is still used ABOVE as the batch grouping key and
     // in `confirmations` (an "observed at-or-before" bound for
     // upgrading live pending rows) — it just never masquerades as an
@@ -621,6 +647,18 @@ pub fn derive_activity_from_scan_data(
         // clusters (no persisted position on OVK-recovered sends)
         // honestly report None.
         let min_note_position = cluster.received.iter().map(|n| n.position).min();
+        // Found by this pass after a completed scan: dated by the
+        // sighting. A cluster of received notes only; an outgoing-only
+        // cluster carries no position to tell.
+        let seen_at_ms = input.first_seen.and_then(|seen| {
+            (!cluster.received.is_empty()
+                && cluster
+                    .received
+                    .iter()
+                    .all(|n| n.position >= seen.from_position))
+            .then_some(seen.at_ms)
+        });
+        let created_at_ms = seen_at_ms.unwrap_or(0);
         // Overlap-based dedupe: any stored entry whose visible cmx set
         // intersects this cluster's cmxs already owns (part of) the
         // cluster. `BTreeSet` so each overlapped id is reported once even
@@ -670,6 +708,30 @@ pub fn derive_activity_from_scan_data(
         }
         let change_total: u64 = cluster.received.iter().map(|n| n.value).sum();
 
+        // A plain receive seen live: one row per note, each its own payment.
+        if let Some(at_ms) =
+            seen_at_ms.filter(|_| cluster.outgoing.is_empty() && linked_nullifiers.is_empty())
+        {
+            for n in &cluster.received {
+                out.new_entries.push(ShieldedActivityEntry {
+                    id: compute_activity_id(&[n.cmx]),
+                    kind: ShieldedActivityKind::Received,
+                    direction: ShieldedDirection::In,
+                    amount: n.value,
+                    fee: None,
+                    counterparty: None,
+                    memo: None,
+                    block_height: None,
+                    status: ShieldedActivityStatus::Confirmed,
+                    created_at_ms: at_ms,
+                    min_note_position: Some(n.position),
+                    note_cmxs: vec![n.cmx],
+                    spent_nullifiers: Vec::new(),
+                });
+            }
+            continue;
+        }
+
         let entry = if let Some(send) = external.first() {
             // SENT: at least one outgoing note to an address we don't own.
             // Amount = sum of external sends; own receipts in the cluster
@@ -694,7 +756,7 @@ pub fn derive_activity_from_scan_data(
                 memo: non_zero_memo(&send.memo),
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
+                created_at_ms,
                 min_note_position,
                 note_cmxs: visible_cmxs,
                 spent_nullifiers: linked_nullifiers,
@@ -717,7 +779,7 @@ pub fn derive_activity_from_scan_data(
                 memo: None,
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
+                created_at_ms,
                 min_note_position,
                 note_cmxs: visible_cmxs,
                 spent_nullifiers: linked_nullifiers,
@@ -736,7 +798,7 @@ pub fn derive_activity_from_scan_data(
                 memo: None,
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
+                created_at_ms,
                 min_note_position,
                 note_cmxs: visible_cmxs,
                 spent_nullifiers: Vec::new(),
@@ -755,7 +817,7 @@ pub fn derive_activity_from_scan_data(
                 memo: None,
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
+                created_at_ms,
                 min_note_position,
                 note_cmxs: visible_cmxs,
                 spent_nullifiers: Vec::new(),
@@ -779,7 +841,7 @@ pub fn derive_activity_from_scan_data(
                 memo: None,
                 block_height: None,
                 status: ShieldedActivityStatus::Confirmed,
-                created_at_ms: 0,
+                created_at_ms,
                 min_note_position,
                 note_cmxs: visible_cmxs,
                 spent_nullifiers: Vec::new(),
@@ -937,6 +999,7 @@ mod tests {
             notes: vec![],
             outgoing: vec![outgoing(7, addr(0xEE), 100, 500, vec![])],
             own_addresses: vec![addr(0x01)],
+            first_seen: None,
         };
         let derived = derive_activity_from_scan_data(&input, &existing);
         assert!(
@@ -983,6 +1046,7 @@ mod tests {
             ],
             outgoing: vec![],
             own_addresses: vec![addr(0x01)],
+            first_seen: None,
         };
         let derived = derive_activity_from_scan_data(&input, &existing);
         assert!(
@@ -1005,6 +1069,7 @@ mod tests {
             notes: vec![own_note(0x10, 0x20, 50, 1_000, false)],
             outgoing: vec![],
             own_addresses: vec![addr(0x01)],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         assert_eq!(d.len(), 1);
@@ -1035,6 +1100,7 @@ mod tests {
             notes: vec![],
             outgoing: vec![outgoing(0x30, addr(0xEE), 200, 750, memo.clone())],
             own_addresses: vec![addr(0x01)],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         assert_eq!(d.len(), 1);
@@ -1054,6 +1120,7 @@ mod tests {
             notes: vec![own_note(0x40, 0x41, 300, 9_999, false)], // change
             outgoing: vec![outgoing(0x42, addr(0xEE), 300, 600, vec![])], // payment
             own_addresses: vec![addr(0x01)],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         assert_eq!(d.len(), 1);
@@ -1074,6 +1141,7 @@ mod tests {
             notes: vec![spent_elsewhere],
             outgoing: vec![outgoing(0x50, own.clone(), 400, 0, vec![])],
             own_addresses: vec![own],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         let e = d
@@ -1092,6 +1160,7 @@ mod tests {
             notes: vec![],
             outgoing: vec![outgoing(0x60, addr(0xEE), 100, 500, vec![0u8; 36])],
             own_addresses: vec![addr(0x01)],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         assert_eq!(d.len(), 1);
@@ -1117,6 +1186,7 @@ mod tests {
             notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
             outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
             own_addresses: vec![addr(0x01)],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         assert_eq!(d.len(), 2);
@@ -1143,6 +1213,7 @@ mod tests {
             notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
             outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
             own_addresses: vec![addr(0x01)],
+            first_seen: None,
         };
         let live_id = compute_activity_id(&[[0x70u8; 32]]);
         let mut existing = BTreeMap::new();
@@ -1270,6 +1341,7 @@ mod tests {
             notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
             outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
             own_addresses: vec![addr(0x01)],
+            first_seen: None,
         };
         let device_a = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         // "Second device": same persisted chain data, different scan
@@ -1447,6 +1519,7 @@ mod tests {
             notes: vec![spent, change],
             outgoing: vec![outgoing(2, own.clone(), 113, 39_787_148_800, vec![0u8; 36])],
             own_addresses: vec![own],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         let spend = d
@@ -1477,6 +1550,7 @@ mod tests {
                 outgoing(2, own.clone(), 20, 39_900_000_000, vec![0u8; 36]),
             ],
             own_addresses: vec![own],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         let sent = d
@@ -1506,6 +1580,7 @@ mod tests {
             notes: vec![spent_elsewhere, note],
             outgoing: vec![outgoing(1, own.clone(), 30, 1_000_000, vec![0u8; 36])],
             own_addresses: vec![own],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         let e = d
@@ -1527,6 +1602,7 @@ mod tests {
             notes: vec![note],
             outgoing: vec![outgoing(1, own.clone(), 30, 1_000_000, vec![0u8; 36])],
             own_addresses: vec![own],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         assert_eq!(d.len(), 1);
@@ -1545,11 +1621,120 @@ mod tests {
             notes: vec![note],
             outgoing: vec![],
             own_addresses: vec![own],
+            first_seen: None,
         };
         let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
         assert_eq!(d.len(), 1);
         assert_eq!(d[0].kind, ShieldedActivityKind::Received);
         assert_eq!(d[0].direction, ShieldedDirection::In);
         assert_eq!(d[0].amount, 5_000_000_000);
+    }
+
+    // ── first seen after a completed scan ──────────────────────────
+
+    const SEEN_AT: u64 = 1_765_000_000_000;
+
+    fn note_at(cmx: u8, position: u64, height: u64, value: u64) -> ShieldedNote {
+        ShieldedNote {
+            position,
+            ..own_note(cmx, cmx.wrapping_add(0x80), height, value, false)
+        }
+    }
+
+    fn seen_from(from_position: u64) -> Option<FirstSeen> {
+        Some(FirstSeen {
+            from_position,
+            at_ms: SEEN_AT,
+        })
+    }
+
+    #[test]
+    fn should_give_each_receive_seen_after_a_completed_scan_its_own_dated_row() {
+        let input = ScanDeriveInput {
+            notes: vec![note_at(0x10, 5, 900, 200), note_at(0x11, 6, 900, 300)],
+            outgoing: vec![],
+            own_addresses: vec![addr(0x01)],
+            first_seen: seen_from(5),
+        };
+        let mut d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+        d.sort_by_key(|e| e.amount);
+        assert_eq!(d.len(), 2, "one row per payment, not one per batch");
+        for (entry, (cmx, position, value)) in d.iter().zip([(0x10, 5, 200), (0x11, 6, 300)]) {
+            assert_eq!(entry.kind, ShieldedActivityKind::Received);
+            assert_eq!(entry.amount, value);
+            assert_eq!(entry.created_at_ms, SEEN_AT);
+            assert_eq!(entry.block_height, None);
+            assert_eq!(entry.min_note_position, Some(position));
+            assert_eq!(entry.note_cmxs, vec![[cmx; 32]]);
+            assert_eq!(entry.id, compute_activity_id(&[[cmx; 32]]));
+        }
+    }
+
+    #[test]
+    fn should_keep_notes_below_the_watermark_undated_and_batched() {
+        // Notes an earlier completed pass found but no row was derived for
+        // (a derivation that failed then): restored-history treatment.
+        let input = ScanDeriveInput {
+            notes: vec![note_at(0x10, 3, 800, 200), note_at(0x11, 4, 800, 300)],
+            outgoing: vec![],
+            own_addresses: vec![addr(0x01)],
+            first_seen: seen_from(5),
+        };
+        let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].amount, 500);
+        assert_eq!(d[0].created_at_ms, 0);
+    }
+
+    #[test]
+    fn should_date_an_own_send_from_another_device_seen_live_as_one_row() {
+        // The same seed sent from another device: change + OVK-recovered
+        // payment in one batch, seen by this pass. Dated, not split.
+        let input = ScanDeriveInput {
+            notes: vec![note_at(0x40, 7, 900, 9_999)],
+            outgoing: vec![outgoing(0x42, addr(0xEE), 900, 600, vec![])],
+            own_addresses: vec![addr(0x01)],
+            first_seen: seen_from(5),
+        };
+        let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].kind, ShieldedActivityKind::Sent);
+        assert_eq!(d[0].amount, 600);
+        assert_eq!(d[0].created_at_ms, SEEN_AT);
+        assert_eq!(d[0].note_cmxs.len(), 2);
+    }
+
+    #[test]
+    fn should_keep_an_outgoing_only_cluster_undated() {
+        // No received note, so no position tells when it was found.
+        let input = ScanDeriveInput {
+            notes: vec![],
+            outgoing: vec![outgoing(0x30, addr(0xEE), 900, 750, vec![])],
+            own_addresses: vec![addr(0x01)],
+            first_seen: seen_from(5),
+        };
+        let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+        assert_eq!(d.len(), 1);
+        assert_eq!(d[0].created_at_ms, 0);
+    }
+
+    #[test]
+    fn should_not_add_rows_for_receives_already_given_their_own() {
+        // The next pass sees the batch again: its cmxs overlap the per-note
+        // rows, so it only reports sightings of them.
+        let notes = vec![note_at(0x10, 5, 900, 200), note_at(0x11, 6, 900, 300)];
+        let existing: BTreeMap<[u8; 32], [u8; 32]> = notes
+            .iter()
+            .map(|n| (n.cmx, compute_activity_id(&[n.cmx])))
+            .collect();
+        let input = ScanDeriveInput {
+            notes,
+            outgoing: vec![],
+            own_addresses: vec![addr(0x01)],
+            first_seen: seen_from(7),
+        };
+        let d = derive_activity_from_scan_data(&input, &existing);
+        assert!(d.new_entries.is_empty());
+        assert_eq!(d.confirmations.len(), 2);
     }
 }
