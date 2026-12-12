@@ -206,6 +206,8 @@ function readEuid() {
   return typeof process.geteuid === 'function' ? process.geteuid() : null;
 }
 
+export const PACKAGE_LAUNCH_REFUSED = 'PACKAGE_LAUNCH_REFUSED';
+
 export class PackageUpgradeError extends AbstractError {
   /**
    * @param {Object} properties
@@ -230,6 +232,7 @@ export class PackageUpgradeError extends AbstractError {
     installedVersion = null,
     elevation = null,
     commands = [],
+    code,
   }) {
     const sections = [summary];
 
@@ -243,6 +246,9 @@ export class PackageUpgradeError extends AbstractError {
 
     super(sections.join('\n\n'));
 
+    if (code !== undefined) {
+      this.code = code;
+    }
     this.step = step;
     this.summary = summary;
     this.packageState = packageState;
@@ -437,7 +443,7 @@ function isLaunchFailure(error) {
  * @param {Object} options
  * @return {Promise<CommandResult>}
  */
-function defaultRunTransaction(file, args, { env, timeout }) {
+function defaultRunTransaction(file, args, { env, timeout, onSpawn }) {
   return new Promise((resolve) => {
     const child = childProcess.spawn(file, args, {
       env,
@@ -453,7 +459,10 @@ function defaultRunTransaction(file, args, { env, timeout }) {
     let stderr = '';
     const tail = (previous, chunk) => (previous + chunk).slice(-(MAX_REPORTED_OUTPUT + 1));
 
-    child.once('spawn', () => { started = true; });
+    child.once('spawn', () => {
+      started = true;
+      onSpawn?.();
+    });
     child.on('error', (error) => {
       if (!started && isLaunchFailure(error)) {
         spawnError = error;
@@ -950,6 +959,40 @@ async function runStep(context, step, {
   return result;
 }
 
+async function runInstall(context, step, invocation) {
+  return runStep(context, step, invocation, async (file, args, options) => {
+    const authorization = await context.authorizeBeforeLaunch?.();
+    if (context.authorizeBeforeLaunch && !authorization) {
+      throw new PackageUpgradeError({
+        step,
+        summary: 'The saved automatic update policy no longer authorizes this package.',
+        packageState: PACKAGE_STATE.UNCHANGED,
+        commands: context.commands,
+        code: PACKAGE_LAUNCH_REFUSED,
+      });
+    }
+
+    let releasing;
+    const onSpawn = () => {
+      if (authorization && !releasing) {
+        // Start releasing immediately, but still wait for the installer and verify the package.
+        releasing = (async () => authorization.release())().catch(() => {
+          context.warnings.push('Could not release an automatic update config lease cleanly.');
+        });
+      }
+    };
+
+    try {
+      authorization?.assertHeld();
+      context.packageManagerRan = true;
+      return await context.runTransaction(file, args, options, onSpawn);
+    } finally {
+      onSpawn();
+      await releasing;
+    }
+  });
+}
+
 /**
  * Whether the installed dashmate still executes.
  *
@@ -1181,14 +1224,14 @@ async function upgradeDebPackage(context) {
     });
   }
 
-  const invocation = buildPrivilegedInvocation(rootAccess, buildAptInstallCommand(context));
+  const command = buildAptInstallCommand(context);
+  const invocation = context.authorizeBeforeLaunch && rootAccess.elevation === ROOT_ACCESS.ALREADY_ROOT
+    ? { ...command, env: buildAptEnv() } : buildPrivilegedInvocation(rootAccess, command);
 
-  context.packageManagerRan = true;
-
-  const install = await runStep(context, UPGRADE_STEP.APT_INSTALL, {
+  const install = await runInstall(context, UPGRADE_STEP.APT_INSTALL, {
     ...invocation,
     timeout: context.installTimeoutMs,
-  }, context.runTransaction);
+  });
 
   if (isLaunchFailure(install.spawnError)) {
     throw new PackageUpgradeError({
@@ -1353,14 +1396,12 @@ async function upgradeNpmPackage(context) {
 
   const npmPath = await locateNpm(context);
 
-  context.packageManagerRan = true;
-
-  const install = await runStep(context, UPGRADE_STEP.NPM_INSTALL, {
+  const install = await runInstall(context, UPGRADE_STEP.NPM_INSTALL, {
     file: npmPath,
     args: context.npmInstallArgs,
     env: buildNpmEnv(context.env, context.nodeExecPath),
     timeout: context.installTimeoutMs,
-  }, context.runTransaction);
+  });
 
   if (isLaunchFailure(install.spawnError)) {
     throw new PackageUpgradeError({
@@ -1488,6 +1529,7 @@ export default async function upgradePackage(options = {}) {
     rootAccess = null,
     lockTimeoutSeconds = DEFAULT_LOCK_TIMEOUT_SECONDS,
     installTimeoutMs = DEFAULT_INSTALL_TIMEOUT_MS,
+    authorizeBeforeLaunch,
     euid = readEuid(),
     platform = process.platform,
     env = process.env,
@@ -1584,7 +1626,15 @@ export default async function upgradePackage(options = {}) {
     env,
     nodeExecPath,
     runCommand: runCommand ?? defaultRunCommand,
-    runTransaction: runCommand ?? defaultRunTransaction,
+    authorizeBeforeLaunch,
+    runTransaction: (file, args, settings, onSpawn) => {
+      if (!runCommand) {
+        return defaultRunTransaction(file, args, { ...settings, onSpawn });
+      }
+      const pending = runCommand(file, args, settings);
+      onSpawn();
+      return pending;
+    },
     pathExists,
     readFile,
     probeEnv: buildProbeEnv(env),
@@ -1638,6 +1688,7 @@ export default async function upgradePackage(options = {}) {
     // activate a node reads that field, and an undefined one reads as "not uncertain".
     throw new PackageUpgradeError({
       step: UPGRADE_STEP.UNEXPECTED,
+      code: e?.code,
       summary: `dashmate could not complete the package upgrade: ${sanitizeOutput(String(e?.message ?? e))}`,
       packageState: context.packageManagerRan
         ? PACKAGE_STATE.UNCERTAIN

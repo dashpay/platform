@@ -92,7 +92,6 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
      */
     function repinStockImage(docker, repository, image) {
       if (docker && historicalStockImagePattern(repository).test(docker.image)) {
-        // eslint-disable-next-line no-param-reassign
         docker.image = image;
       }
     }
@@ -2055,6 +2054,20 @@ export default function getConfigFileMigrationsFactory(homeDir, defaultConfigs) 
               mempool.maxTxsBytes = maxTxsBytes;
             }
           });
+
+        return configFile;
+      },
+      // Seed `dashmate.autoUpdate` with the opt-out mode in every config that has
+      // none. An entry of its own, after the ones above: a config a development
+      // build already stamped `5.2.0-dev.2` would never run an earlier one. A mode
+      // already set is kept.
+      '5.2.0-dev.3': (configFile) => {
+        Object.entries(configFile.configs).forEach(([name, options]) => {
+          configFile.configs[name] = {
+            ...options,
+            dashmate: { ...options.dashmate, autoUpdate: options.dashmate?.autoUpdate ?? { mode: 'off' } },
+          };
+        });
 
         return configFile;
       },

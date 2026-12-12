@@ -4,8 +4,25 @@ import colors from '../../status/colors.js';
 import ConfigBaseCommand from '../../oclif/command/ConfigBaseCommand.js';
 import { MasternodeStateEnum } from '../../status/enums/masternodeState.js';
 import { ServiceStatusEnum } from '../../status/enums/serviceStatus.js';
+import { getAutoUpdateActivation } from '../../update/autoUpdateScheduler.js';
 import printObject from '../../printers/printObject.js';
 import { emergencySwitchStatusRows } from '../../status/emergencySwitches.js';
+
+export function describeAutoUpdate({
+  mode, lastTickAt, outcome, newerOutsidePolicy, packageOutcome, packageState, recoveryMessage, message,
+}) {
+  const elapsed = Date.now() - Date.parse(lastTickAt);
+  const check = Number.isFinite(elapsed)
+    ? `last check ${Math.max(0, Math.floor(elapsed / 3600000))}h ago`
+    : 'never checked';
+  const status = outcome ? ` (${outcome.replaceAll('-', ' ')})` : '';
+  const shared = packageOutcome && (packageOutcome !== outcome || packageState)
+    ? ` · package ${packageOutcome.replaceAll('-', ' ')}${packageState ? ` (${packageState})` : ''}` : '';
+  const outside = newerOutsidePolicy ? ` · ${newerOutsidePolicy} is outside this policy` : '';
+  const interrupted = recoveryMessage ? ` · ${recoveryMessage}` : '';
+  const deferral = message ? ` · ${message}` : '';
+  return `${mode} · ${check}${status}${shared}${outside}${deferral}${interrupted}`;
+}
 
 export default class StatusCommand extends ConfigBaseCommand {
   static description = 'Show status overview';
@@ -33,6 +50,7 @@ export default class StatusCommand extends ConfigBaseCommand {
     dockerCompose,
     getOverviewScope,
     config,
+    homeDir,
   ) {
     const plain = {
       Network: 'n/a',
@@ -62,7 +80,7 @@ export default class StatusCommand extends ConfigBaseCommand {
 
     if (flags.format === OUTPUT_FORMATS.PLAIN) {
       const {
-        network, core, masternode, platform,
+        network, core, masternode, platform, autoUpdate,
       } = scope;
       const {
         dockerStatus, serviceStatus, version, verificationProgress, sizeOnDisk, blockHeight,
@@ -109,11 +127,10 @@ export default class StatusCommand extends ConfigBaseCommand {
 
       plain['Platform Enabled'] = platform.enabled || 'n/a';
 
-      const platformStatus = platform.tenderdash.serviceStatus !== ServiceStatusEnum.up
-        ? platform.tenderdash.serviceStatus
-        : platform.drive.serviceStatus;
-
       if (platform.enabled) {
+        const platformStatus = platform.tenderdash.serviceStatus !== ServiceStatusEnum.up
+          ? platform.tenderdash.serviceStatus
+          : platform.drive.serviceStatus;
         plain['Platform Status'] = colors.status(platformStatus)(platformStatus) || 'n/a';
 
         if (platform.tenderdash.serviceStatus === ServiceStatusEnum.up) {
@@ -126,6 +143,14 @@ export default class StatusCommand extends ConfigBaseCommand {
         Object.assign(plain, emergencySwitchStatusRows(platform.emergencySwitches));
       }
 
+      plain['Auto-update'] = describeAutoUpdate(autoUpdate);
+      if (autoUpdate.mode !== 'off' && autoUpdate.lastTickAt === null) {
+        try {
+          plain['Auto-update'] += ` · ${await getAutoUpdateActivation(homeDir)}`;
+        } catch (error) {
+          plain['Auto-update'] += ` · ${error.message}`;
+        }
+      }
       return printObject(plain, flags.format);
     }
 

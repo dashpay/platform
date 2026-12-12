@@ -1,5 +1,6 @@
 import sinon from 'sinon';
 import compose from '@dashevo/docker-compose';
+import { createDeadlineError } from '../../../src/update/autoUpdateDeadline.js';
 import DockerCompose from '../../../src/docker/DockerCompose.js';
 import getConfigMock from '../../../src/test/mock/getConfigMock.js';
 
@@ -130,6 +131,52 @@ describe('DockerCompose Tor lifecycle', () => {
     });
   });
 
+  it('should stop only the selected sidecars and leave project-wide cleanup alone', async () => {
+    const stop = sandbox.stub(compose, 'stopMany').resolves();
+    await dockerCompose.stop(config, { serviceNames: ['gateway', 'dashmate_helper'] });
+    expect(stop.calledOnce).to.equal(true);
+    expect(stop.firstCall.args.slice(1)).to.deep.equal(['gateway', 'dashmate_helper']);
+    expect(compose.stop.called || sidecar.stop.called).to.equal(false);
+
+    stop.resetHistory();
+    await dockerCompose.stop(config, { serviceNames: [] });
+    expect(stop.called || compose.stop.called).to.equal(false);
+  });
+
+  it('should only expose the core stop boundary after successful Tor cleanup', async () => {
+    const journal = sinon.stub();
+    const beforeStop = ({ stage } = {}) => {
+      if (stage === 'stop') {
+        journal();
+      }
+    };
+    sidecar.remove.rejects(new Error('Tor removal failed'));
+    await expect(dockerCompose.stop(config, { beforeStop })).to.be.rejectedWith('Tor removal failed');
+    expect(journal.called).to.equal(false);
+    expect(compose.stop.called).to.equal(false);
+
+    sidecar.remove.resolves();
+    await dockerCompose.stop(config, { beforeStop });
+    expect(journal.calledOnce).to.equal(true);
+    sinon.assert.callOrder(sidecar.remove, journal, compose.stop);
+  });
+
+  it('should refuse the core stop boundary when the deadline passes during Tor cleanup', async () => {
+    const controller = new AbortController();
+    sidecar.remove.callsFake(async () => controller.abort(createDeadlineError()));
+    const journal = sinon.stub();
+    const beforeStop = ({ stage } = {}) => {
+      controller.signal.throwIfAborted();
+      if (stage === 'stop') {
+        journal();
+      }
+    };
+    await expect(dockerCompose.stop(config, { beforeStop, signal: controller.signal }))
+      .to.be.rejectedWith('ran out of time');
+    expect(journal.called).to.equal(false);
+    expect(compose.stop.called).to.equal(false);
+  });
+
   it('should abort before compose stop when beforeStop fails after removing a disabled Tor sidecar', async () => {
     let guardLost = false;
     sidecar.remove.callsFake(async () => {
@@ -237,6 +284,24 @@ describe('DockerCompose', () => {
       expect(pulledImages).to.deep.equal(['dashpay/drive:4']);
       expect(dockerPull).to.have.been.calledOnce();
       expect(dockerPull.firstCall.firstArg).to.equal('dashpay/drive:4');
+    });
+
+    it('should abort a stalled missing-image pull with the original deadline reason', async function it() {
+      const controller = new AbortController();
+      const error = createDeadlineError();
+      const daemon = {
+        modem: {
+          dial: (options, callback) => callback(Object.assign(new Error('missing'), { statusCode: 404 })),
+        },
+      };
+      const pull = this.sinon.stub().callsFake(async (image, progress, platform, signal) => {
+        expect(signal).to.equal(controller.signal);
+        controller.abort(error);
+        return new Promise(() => {});
+      });
+      const instance = new DockerCompose(daemon, null, null, null, () => [{ image: 'dashpay/dashd:24' }], pull);
+      await expect(instance.pullMissingImages({}, { signal: controller.signal })).to.be.rejectedWith(error);
+      expect(pull.calledOnce).to.equal(true);
     });
 
     it('should report the reason when a missing image can not be pulled', async () => {

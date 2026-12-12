@@ -15,6 +15,10 @@ function getDashCoreNetwork(network) {
   return network;
 }
 
+export function getComposeProjectName(projectId, name) {
+  return `dashmate${projectId ? `_${projectId}` : ''}_${name}`;
+}
+
 /**
  * @param {ConfigFile} configFile
  * @param {HomeDir} homeDir
@@ -78,9 +82,6 @@ export default function generateEnvsFactory(configFile, homeDir, getConfigProfil
       }
     }
 
-    // we need this for compatibility with old configs
-    const projectIdWithPrefix = configFile.getProjectId() ? `_${configFile.getProjectId()}` : '';
-
     const { uid, gid } = os.userInfo();
 
     let driveAbciMetricsUrl = '';
@@ -93,7 +94,7 @@ export default function generateEnvsFactory(configFile, homeDir, getConfigProfil
       DASHMATE_HOME_DIR: homeDir.getPath(),
       LOCAL_UID: uid,
       LOCAL_GID: gid,
-      COMPOSE_PROJECT_NAME: `dashmate${projectIdWithPrefix}_${config.getName()}`,
+      COMPOSE_PROJECT_NAME: getComposeProjectName(configFile.getProjectId(), config.getName()),
       CONFIG_NAME: config.getName(),
       COMPOSE_FILE: dockerComposeFiles.join(':'),
       COMPOSE_PROFILES: profiles.join(','),

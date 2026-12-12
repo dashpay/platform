@@ -1,3 +1,4 @@
+import { AUTO_UPDATE_MODES } from '../update/autoUpdatePolicy.js';
 import { NETWORKS } from '../constants.js';
 
 export default {
@@ -1396,6 +1397,14 @@ export default {
     dashmate: {
       type: 'object',
       properties: {
+        autoUpdate: {
+          type: 'object',
+          properties: {
+            mode: { type: 'string', enum: AUTO_UPDATE_MODES, default: 'off' },
+          },
+          required: ['mode'],
+          additionalProperties: false,
+        },
         helper: {
           type: 'object',
           properties: {
@@ -1427,7 +1436,7 @@ export default {
           additionalProperties: false,
         },
       },
-      required: ['helper'],
+      required: ['helper', 'autoUpdate'],
       additionalProperties: false,
     },
     externalIp: {

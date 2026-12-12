@@ -24,6 +24,7 @@ The following commands are available at the top level:
 - [stop](./stop.md) - Stop a running node
 - [restart](./restart.md) - Restart a node
 - [reset](./reset.md) - Reset a node to its initial state
+- [auto-update](./auto-update.md) - Run an automatic update check
 - [update](./update.md) - Update the node and its dependencies
 
 ## Command Usage

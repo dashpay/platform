@@ -285,6 +285,16 @@ describe('Update command', () => {
     });
   });
 
+  it('should report the automatic DKG deadline as a structured deferral', async function it() {
+    const command = new UpdateCommand();
+    command.parsedFlags = { apply: true, 'auto-update': true, format: 'json' };
+    const log = this.sinon.stub(command, 'log');
+    await command.finally(Object.assign(new Error('The DKG wait expired.'), {
+      code: 'DKG_WAIT_TIMEOUT',
+    }));
+    expect(JSON.parse(log.firstCall.firstArg).node).to.include({ state: 'deferred' });
+  });
+
   describe('--apply', () => {
     const core = { Service: 'core', State: 'running' };
     const platform = ['drive_abci', 'drive_tenderdash', 'rs_dapi', 'gateway']
@@ -1793,7 +1803,7 @@ describe('Update command', () => {
         uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
       });
       lstat.withArgs(accessLog).returns({
-        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+        uid: 0, mode: 0o666, nlink: 1, isDirectory: () => false, isFile: () => true,
       });
       const readdir = this.sinon.stub(fs, 'readdirSync').returns([]);
       readdir.withArgs(dashmateHome).returns(['config.json', 'logs']);
@@ -1833,7 +1843,7 @@ describe('Update command', () => {
         uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
       });
       lstat.withArgs(accessLog).returns({
-        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+        uid: 0, mode: 0o666, nlink: 1, isDirectory: () => false, isFile: () => true,
       });
       const readdir = this.sinon.stub(fs, 'readdirSync').returns([]);
       readdir.withArgs(dashmateHome).returns(['config.json', 'testnet']);
@@ -1874,7 +1884,7 @@ describe('Update command', () => {
         uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
       });
       lstat.withArgs(accessLog).returns({
-        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+        uid: 0, mode: 0o666, nlink: 1, isDirectory: () => false, isFile: () => true,
       });
       const readdir = this.sinon.stub(fs, 'readdirSync').returns([]);
       readdir.withArgs(dashmateHome).returns(['config.json', 'testnet']);
@@ -1930,6 +1940,31 @@ describe('Update command', () => {
       expect(baseInit).not.to.have.been.called();
     });
 
+    for (const entry of ['.auto-update.json', '.auto-update.lock', '.auto-update.json.tmp']) {
+      it(`should reject a writable auto-update entry configured as a log at ${entry}`, async function it() {
+        const home = '/root/.dashmate';
+        const configPath = `${home}/config.json`;
+        const log = `${home}/${entry}`;
+        const directory = { uid: 0, mode: 0o755, isDirectory: () => true, isFile: () => false };
+        const file = { uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true };
+        const stat = this.sinon.stub(fs, 'lstatSync').returns(directory);
+        stat.withArgs(configPath).returns(file);
+        stat.withArgs(log).returns({ ...file, mode: 0o666 });
+        this.sinon.stub(fs, 'readdirSync').withArgs(home).returns(['config.json', entry]);
+        this.sinon.stub(fs, 'readFileSync').withArgs(configPath, 'utf8').returns(JSON.stringify({
+          configs: { testnet: { core: { log: { filePath: log } } } },
+        }));
+        this.sinon.stub(process, 'env').value({ ...process.env, DASHMATE_HOME_DIR: home });
+        this.sinon.stub(process, 'geteuid').returns(0);
+        const command = new UpdateCommand(['--apply']);
+        this.sinon.stub(command, 'parse').resolves({ flags: { apply: true } });
+        const baseInit = this.sinon.stub(BaseCommand.prototype, 'init').resolves();
+
+        await expect(command.init()).to.be.rejectedWith(log);
+        expect(baseInit).not.to.have.been.called();
+      });
+    }
+
     it('should reject an unconfigured 0666 file beside a configured service log under home', async function it() {
       const dashmateHome = '/root/.dashmate';
       const configPath = `${dashmateHome}/config.json`;
@@ -1954,7 +1989,7 @@ describe('Update command', () => {
         uid: 0, mode: 0o600, isDirectory: () => false, isFile: () => true,
       });
       lstat.withArgs(accessLog).returns({
-        uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
+        uid: 0, mode: 0o666, nlink: 1, isDirectory: () => false, isFile: () => true,
       });
       lstat.withArgs(extraFile).returns({
         uid: 0, mode: 0o666, isDirectory: () => false, isFile: () => true,
@@ -2722,7 +2757,10 @@ describe('Update command', () => {
 
   describe('flags', () => {
     it('should offer exactly the documented flags', () => {
-      expect(Object.keys(UpdateCommand.flags).sort()).to.deep.equal([
+      const visible = Object.entries(UpdateCommand.flags)
+        .filter(([, flag]) => !flag.hidden)
+        .map(([name]) => name).sort();
+      expect(visible).to.deep.equal([
         'apply',
         'config',
         'format',

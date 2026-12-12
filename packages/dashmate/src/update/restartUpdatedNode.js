@@ -1,5 +1,8 @@
 import { Listr } from 'listr2';
 import lockfile from 'proper-lockfile';
+import inspectDockerImage from '../docker/inspectDockerImage.js';
+import isOneOffContainer from '../docker/isOneOffContainer.js';
+import withAbort from '../util/withAbort.js';
 import { DASHMATE_HELPER_DOCKER_IMAGE, NETWORK_LOCAL, OUTPUT_FORMATS } from '../constants.js';
 import DockerComposeError from '../docker/errors/DockerComposeError.js';
 
@@ -8,7 +11,7 @@ const CORE_FULLNODE_REPLY = 'error code: -32603\nerror message:\nThis node does 
 // dash-cli returns the absolute RPC error code, truncated to one byte by Linux.
 const CORE_FULLNODE_EXIT = 32603 % 256;
 
-function assertRunningReplicas(running, expected) {
+export function assertRunningReplicas(running, expected) {
   const counts = new Map();
   for (const { Service: service } of running) {
     counts.set(service, (counts.get(service) ?? 0) + 1);
@@ -19,24 +22,6 @@ function assertRunningReplicas(running, expected) {
   if (missing.length > 0) {
     throw new Error(`The node is only partially running. Required service replicas missing: ${missing.join(', ')}.`);
   }
-}
-
-function isOneOffContainer({ Labels: labels }) {
-  if (typeof labels === 'string') {
-    return labels.split(',').some((entry) => {
-      const separator = entry.indexOf('=');
-      return separator !== -1
-        && entry.slice(0, separator).trim() === 'com.docker.compose.oneoff'
-        && entry.slice(separator + 1).trim().toLowerCase() === 'true';
-    });
-  }
-
-  if (labels && typeof labels === 'object') {
-    const value = labels['com.docker.compose.oneoff'];
-    return value === true || (typeof value === 'string' && value.trim().toLowerCase() === 'true');
-  }
-
-  return false;
 }
 
 function stoppedExpected(containers, expected) {
@@ -58,8 +43,9 @@ function stoppedExpected(containers, expected) {
  * @param {DockerCompose} dockerCompose
  * @return {Promise<Object>} Containers, running containers, and the reason to skip, if any
  */
-async function probeNode(config, docker, dockerCompose) {
-  const containers = (await dockerCompose.getContainersList(config, { all: true }))
+async function probeNode(config, docker, dockerCompose, signal) {
+  const options = signal ? { all: true, signal } : { all: true };
+  const containers = (await withAbort(signal, () => dockerCompose.getContainersList(config, options)))
     .filter((container) => !isOneOffContainer(container));
   const running = containers.filter(({ State: state }) => state === 'running');
   if (running.length === 0) {
@@ -80,8 +66,9 @@ async function probeNode(config, docker, dockerCompose) {
   }
 
   const { Image: image } = helper;
+  const inspectOptions = signal ? [{ abortSignal: signal }] : [];
   const inspected = !image || IMAGE_ID.test(image)
-    ? await docker.getContainer(helper.ID).inspect()
+    ? await withAbort(signal, () => docker.getContainer(helper.ID).inspect(...inspectOptions))
     : null;
   if ((inspected?.Config.Image ?? image) === 'dashmate-helper:local') {
     return {
@@ -95,7 +82,7 @@ async function probeNode(config, docker, dockerCompose) {
   // image. When Compose omits the name or shows an ID, compare image content.
   let current = image === DASHMATE_HELPER_DOCKER_IMAGE;
   if (inspected) {
-    const { Id: expectedId } = await docker.getImage(DASHMATE_HELPER_DOCKER_IMAGE).inspect();
+    const { Id: expectedId } = await inspectDockerImage(docker, DASHMATE_HELPER_DOCKER_IMAGE, { signal });
     if (!inspected.Image || !expectedId) {
       throw new Error('Docker did not report the Dashmate helper image IDs.');
     }
@@ -119,15 +106,16 @@ async function probeNode(config, docker, dockerCompose) {
  * @param {DockerCompose} dockerCompose
  * @return {Promise<void>}
  */
-async function assertLiveCoreIsFullnode(config, dockerCompose) {
+async function assertLiveCoreIsFullnode(config, dockerCompose, signal) {
   try {
     // Use Core's in-container cookie and loopback. If the mounted config's
     // RPC port changed since start, an inconclusive probe must refuse restart.
     await dockerCompose.execCommand(config, 'core', [
       'dash-cli', '-datadir=/home/dash/.dashcore', '-rpcconnect=127.0.0.1', '-rpcclienttimeout=5',
       'masternode', 'status',
-    ]);
+    ], ...(signal ? [[], signal] : []));
   } catch (e) {
+    signal?.throwIfAborted();
     const result = e instanceof DockerComposeError ? e.getDockerComposeResult() : null;
     if (result?.exitCode === CORE_FULLNODE_EXIT && result.err?.trim() === CORE_FULLNODE_REPLY) {
       return;
@@ -178,7 +166,7 @@ export async function probeUpdatedNode(config, docker, dockerCompose, serviceLis
  */
 export default async function restartUpdatedNode(config, {
   docker, dockerCompose, getServiceList, homeDir, assertPlatformCanStart, assertGatewayCanStart,
-  checkConfigBeforeStop, restartNodeTask, flags,
+  checkConfigBeforeStop, restartNodeTask, flags, dkgTimeoutMs, dkgSignal, onBeforeStop,
 }) {
   if (config.get('network') === NETWORK_LOCAL) {
     return {
@@ -187,11 +175,12 @@ export default async function restartUpdatedNode(config, {
     };
   }
 
-  const initial = await probeNode(config, docker, dockerCompose);
+  const initial = await probeNode(config, docker, dockerCompose, dkgSignal);
   if (initial.status && initial.status.state !== 'up-to-date') {
     return initial.status;
   }
-  const expected = await dockerCompose.getServiceReplicas(config);
+  const replicaOptions = dkgSignal ? [{ signal: dkgSignal }] : [];
+  const expected = await withAbort(dkgSignal, () => dockerCompose.getServiceReplicas(config, ...replicaOptions));
   if (initial.status) {
     assertRunningReplicas(initial.running, expected);
     return initial.status;
@@ -230,7 +219,7 @@ export default async function restartUpdatedNode(config, {
   const lockLost = 'Lost the dashmate update restart guard.';
   try {
     // Another update may have finished between the probe and acquisition.
-    const guarded = await probeNode(config, docker, dockerCompose);
+    const guarded = await probeNode(config, docker, dockerCompose, dkgSignal);
     if (compromised) {
       throw new Error(lockLost);
     }
@@ -242,7 +231,7 @@ export default async function restartUpdatedNode(config, {
     }
     assertRunningReplicas(guarded.running, stoppedExpected(guarded.containers, expected));
     if (config.get('core.masternode.enable') === false) {
-      await assertLiveCoreIsFullnode(config, dockerCompose);
+      await withAbort(dkgSignal, () => assertLiveCoreIsFullnode(config, dockerCompose, dkgSignal));
     }
 
     const isVerbose = flags.verbose;
@@ -250,12 +239,14 @@ export default async function restartUpdatedNode(config, {
       [{
         title: `Restarting ${config.getName()} node`,
         task: () => restartNodeTask(config, {
-          beforeStop: () => {
+          ...(flags['auto-update'] ? { noFollow: true } : {}),
+          beforeStop: (boundary) => {
             if (compromised) {
               throw new Error(lockLost);
             }
             checkConfigBeforeStop();
             assertGatewayCanStart({ beforeStop: true });
+            onBeforeStop?.(boundary, expected);
           },
         }),
       }],
@@ -275,6 +266,7 @@ export default async function restartUpdatedNode(config, {
     await tasks.run({
       isVerbose,
       isSafe: true,
+      ...(dkgTimeoutMs === undefined ? {} : { dkgTimeoutMs, dkgSignal }),
       isForce: undefined,
       platformOnly: false,
     });

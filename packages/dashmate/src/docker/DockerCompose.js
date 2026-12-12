@@ -1,19 +1,25 @@
+import { execFile } from 'node:child_process';
 import { Observable } from 'rxjs';
 
 import dockerCompose from '@dashevo/docker-compose';
 import isWsl from 'is-wsl';
 
 import hasbin from 'hasbin';
+import { load as parseYaml } from 'js-yaml';
 import util from 'node:util';
 import semver from 'semver';
 
 import { PACKAGE_ROOT_DIR } from '../constants.js';
+import withAbort from '../util/withAbort.js';
 import sanitizeRemoteText from '../util/sanitizeRemoteText.js';
+import inspectDockerImage from './inspectDockerImage.js';
 import { formatImagePlatform, getInspectedImagePlatform, parseImagePlatform } from './imagePlatform.js';
 import ContainerIsNotPresentError from './errors/ContainerIsNotPresentError.js';
 import DockerComposeError from './errors/DockerComposeError.js';
 import ServiceAlreadyRunningError from './errors/ServiceAlreadyRunningError.js';
 import ServiceIsNotRunningError from './errors/ServiceIsNotRunningError.js';
+
+const execFileAsync = util.promisify(execFile);
 
 const COMPOSE_MIN_VERSION_FOR_DEFAULT_PLATFORM = '2.14.2';
 
@@ -139,10 +145,10 @@ export default class DockerCompose {
    * @return {Promise<boolean>}
    */
   async isNodeRunning(config, options = { profiles: [] }) {
-    await this.throwErrorIfNotInstalled();
+    await this.throwErrorIfNotInstalled(options.signal);
 
     if (options.serviceNames) {
-      return this.#isAnyServiceRunning(config, options.serviceNames, options.profiles);
+      return this.#isAnyServiceRunning(config, options.serviceNames, options.signal, options.profiles);
     }
 
     let serviceList = this.#getServiceList(config);
@@ -157,7 +163,7 @@ export default class DockerCompose {
     // enables is in the listing. The filter's profiles are not enabled: a
     // selection without Core makes the project invalid when a selected
     // service depends on Core.
-    return this.#isAnyServiceRunning(config, serviceList.map((service) => service.name));
+    return this.#isAnyServiceRunning(config, serviceList.map((service) => service.name), options.signal);
   }
 
   /**
@@ -173,12 +179,12 @@ export default class DockerCompose {
    * @param {string[]} [profiles]
    * @return {Promise<boolean>}
    */
-  async #isAnyServiceRunning(config, serviceNames, profiles = []) {
+  async #isAnyServiceRunning(config, serviceNames, signal, profiles = []) {
     if (serviceNames.length === 0) {
       return false;
     }
 
-    const containers = await this.getContainersList(config, { profiles });
+    const containers = await this.getContainersList(config, { profiles, ...(signal ? { signal } : {}) });
 
     return containers.some(({ Service: service, State: state }) => state === 'running'
       && serviceNames.includes(service));
@@ -191,11 +197,12 @@ export default class DockerCompose {
    * @param {string} serviceName filter by service name
    * @return {Promise<boolean>}
    */
-  async isServiceRunning(config, serviceName) {
-    await this.throwErrorIfNotInstalled();
+  async isServiceRunning(config, serviceName, { signal } = {}) {
+    await this.throwErrorIfNotInstalled(signal);
 
     const [container] = await this.getContainersList(config, {
       filterServiceNames: serviceName,
+      ...(signal ? { signal } : {}),
     });
 
     return container?.State === 'running';
@@ -231,6 +238,7 @@ export default class DockerCompose {
    * @param {string} [options.serviceName]
    * @return {Observable<{string}>}
    */
+
   // eslint-disable-next-line no-unused-vars
   async build(config, options = {}) {
     const envs = this.#generateEnvs(config);
@@ -246,6 +254,7 @@ export default class DockerCompose {
    * @param {string} [options.serviceName]
    * @return {Observable<{string}>}
    */
+
   // eslint-disable-next-line no-unused-vars
   async buildWithEnvs(envs, options = {}) {
     try {
@@ -276,7 +285,7 @@ export default class DockerCompose {
   }
 
   /**
-   * Stop all docker compose containers
+   * Stop all or selected docker compose containers
    *
    * @param {Config} config
    * @param {Object} [options]
@@ -284,21 +293,34 @@ export default class DockerCompose {
    * @return {Promise<void>}
    */
   async stop(config, options = {}) {
-    await this.throwErrorIfNotInstalled();
+    const {
+      beforeStop, signal, serviceNames, ...composeOptions
+    } = options;
+    if (serviceNames?.length === 0) {
+      return;
+    }
+    await this.throwErrorIfNotInstalled(signal);
 
-    const { beforeStop, ...composeOptions } = options;
-    beforeStop?.();
+    beforeStop?.({ stage: 'pre-cleanup' });
 
     try {
-      await this.#removeDisabledTor(config, composeOptions);
+      if (!serviceNames) {
+        await this.#removeDisabledTor(config, { ...composeOptions, signal });
+      }
     } catch (e) {
+      signal?.throwIfAborted();
       throw new DockerComposeError(e);
     }
 
-    beforeStop?.();
+    beforeStop?.({ stage: 'stop' });
 
     try {
-      await dockerCompose.stop(this.#createOptions(config, composeOptions));
+      const commandOptions = this.#createOptions(config, composeOptions);
+      if (serviceNames) {
+        await dockerCompose.stopMany(commandOptions, ...serviceNames);
+      } else {
+        await dockerCompose.stop(commandOptions);
+      }
     } catch (e) {
       throw new DockerComposeError(e);
     }
@@ -314,33 +336,34 @@ export default class DockerCompose {
    * @param {string[]} [options.profiles]
    * @return {Promise<void>}
    */
-  async #removeDisabledTor(config, { profiles = [] } = {}) {
+  async #removeDisabledTor(config, { profiles = [], signal } = {}) {
     if (config.get('core.tor.enabled') || (profiles.length > 0 && !profiles.includes('core'))) {
       return;
     }
 
     const { COMPOSE_PROJECT_NAME: projectName } = this.#generateEnvs(config);
-    const containers = await this.#docker.listContainers({
+    const containers = await withAbort(signal, () => this.#docker.listContainers({
       all: true,
+      ...(signal ? { abortSignal: signal } : {}),
       filters: {
         label: [
           `com.docker.compose.project=${projectName}`,
           'com.docker.compose.service=core_tor',
         ],
       },
-    });
+    }));
 
     for (const { Id } of containers) {
       const container = this.#docker.getContainer(Id);
       try {
         try {
-          await container.stop({ t: 30 });
+          await withAbort(signal, () => container.stop({ t: 30, ...(signal ? { abortSignal: signal } : {}) }));
         } catch (e) {
           if (e.statusCode !== 304) { // Already stopped containers still need removal.
             throw e;
           }
         }
-        await container.remove();
+        await withAbort(signal, () => (signal ? container.remove({ abortSignal: signal }) : container.remove()));
       } catch (e) {
         if (e.statusCode !== 404) { // Another lifecycle operation may have removed it.
           throw e;
@@ -381,7 +404,22 @@ export default class DockerCompose {
    * @param {string[]} [commandOptions]
    * @return {Promise<object>}
    */
-  async execCommand(config, serviceName, command, commandOptions = []) {
+  async execCommand(config, serviceName, command, commandOptions, signal) {
+    if (signal) {
+      const options = this.#createOptions(config);
+      try {
+        const { stdout, stderr } = await execFileAsync(
+          'docker',
+          ['compose', ...options.composeOptions, 'exec', '-T', ...(commandOptions ?? []), serviceName, ...command],
+          { cwd: options.cwd, env: options.env, signal },
+        );
+        return { out: stdout, err: stderr, exitCode: 0 };
+      } catch (error) {
+        signal.throwIfAborted();
+        throw new DockerComposeError({ out: error.stdout, err: error.stderr ?? error.message, exitCode: error.code });
+      }
+    }
+
     await this.throwErrorIfNotInstalled();
 
     if (!(await this.isServiceRunning(config, serviceName))) {
@@ -392,7 +430,7 @@ export default class DockerCompose {
 
     const options = {
       ...this.#createOptions(config),
-      commandOptions,
+      commandOptions: commandOptions ?? [],
     };
 
     try {
@@ -414,14 +452,23 @@ export default class DockerCompose {
    * @param {Config} config
    * @return {Promise<Object<string, number>>}
    */
-  async getServiceReplicas(config) {
-    await this.throwErrorIfNotInstalled();
+  async getServiceReplicas(config, { signal } = {}) {
+    await this.throwErrorIfNotInstalled(signal);
 
     let services;
     try {
-      const { data } = await dockerCompose.config(this.#createOptions(config));
-      ({ services } = data.config);
+      const options = this.#createOptions(config);
+      if (signal) {
+        const { stdout } = await execFileAsync('docker', ['compose', ...options.composeOptions, 'config'], {
+          cwd: options.cwd, env: options.env, signal, maxBuffer: 4 * 1024 * 1024,
+        });
+        ({ services } = parseYaml(stdout));
+      } else {
+        const { data } = await dockerCompose.config(options);
+        ({ services } = data.config);
+      }
     } catch (e) {
+      signal?.throwIfAborted();
       throw new DockerComposeError(e);
     }
 
@@ -488,8 +535,22 @@ export default class DockerCompose {
       filterServiceNames = undefined,
       all = false,
       profiles = [],
+      signal,
     } = {},
   ) {
+    if (signal) {
+      const { COMPOSE_PROJECT_NAME: project } = this.#generateEnvs(config);
+      const containers = await withAbort(signal, () => this.#docker.listContainers({
+        all,
+        filters: { label: [`com.docker.compose.project=${project}`] },
+        abortSignal: signal,
+      }));
+      return containers.map((container) => ({
+        ...container,
+        ID: container.Id,
+        Service: container.Labels?.['com.docker.compose.service'],
+      })).filter(({ Service }) => !filterServiceNames || [filterServiceNames].flat().includes(Service));
+    }
     const commandOptions = ['--format', 'json'];
 
     if (all) {
@@ -749,8 +810,8 @@ export default class DockerCompose {
    * @param {function} [options.onProgress] - Called with pull progress messages
    * @return {Promise<string[]>} images that have been pulled
    */
-  async pullMissingImages(configOrGroup, { profiles = [], onProgress = undefined } = {}) {
-    await this.throwErrorIfNotInstalled();
+  async pullMissingImages(configOrGroup, { profiles = [], onProgress = undefined, signal } = {}) {
+    await this.throwErrorIfNotInstalled(signal);
 
     const defaultPlatform = process.env.DOCKER_DEFAULT_PLATFORM;
     if (defaultPlatform && (!this.#composeVersion
@@ -783,7 +844,7 @@ export default class DockerCompose {
     // All members share one Docker host. A registry pull must never supply
     // a tag that another active service expects from a local source build.
     for (const image of localImages) {
-      const reason = await this.#imageUnavailableReason(image, platform);
+      const reason = await this.#imageUnavailableReason(image, platform, signal);
       if (reason) {
         throw new Error(`Locally built image ${image} ${reason}`);
       }
@@ -793,25 +854,29 @@ export default class DockerCompose {
     const pulledImages = [];
 
     for (const image of remoteImages) {
-      if (!await this.#imageUnavailableReason(image, platform)) {
+      if (!await this.#imageUnavailableReason(image, platform, signal)) {
         continue;
       }
 
       try {
-        await this.#dockerPull(image, (message) => {
+        const reportProgress = (message) => {
           if (onProgress && message?.status) {
             const progress = message.progress ? ` ${message.progress}` : '';
 
             onProgress(`${image}: ${message.status}${progress}`);
           }
-        }, platform && formatImagePlatform(platform));
+        };
+        const platformName = platform && formatImagePlatform(platform);
+        const options = signal ? [signal] : [];
+        await withAbort(signal, () => this.#dockerPull(image, reportProgress, platformName, ...options));
       } catch (e) {
+        signal?.throwIfAborted();
         throw new Error(`Failed to pull image ${image}: ${e.message}`);
       }
 
       // Docker can report a successful pull without producing the image,
       // and the whole point of pulling here is to know the image is on the host
-      const reason = await this.#imageUnavailableReason(image, platform);
+      const reason = await this.#imageUnavailableReason(image, platform, signal);
       if (reason) {
         throw new Error(`Failed to pull image ${image}: it ${platform ? reason : 'is still not present on the host'}`);
       }
@@ -828,23 +893,12 @@ export default class DockerCompose {
    * @param {{os: string, architecture: string, variant?: string}} [platform]
    * @return {Promise<string|null>} reason the image is unavailable, or null when ready
    */
-  async #imageUnavailableReason(image, platform) {
+  async #imageUnavailableReason(image, platform, signal) {
     try {
+      const metadata = await inspectDockerImage(this.#docker, image, { platform, signal });
       if (!platform) {
-        await this.#docker.getImage(image).inspect();
         return null;
       }
-
-      // Dockerode's image.inspect route drops query options. The modem serializes
-      // the OCI selector when the route includes its query delimiter.
-      const metadata = await new Promise((resolve, reject) => {
-        this.#docker.modem.dial({
-          path: `/images/${encodeURIComponent(image)}/json?`,
-          method: 'GET',
-          options: { platform },
-          statusCodes: { 200: true, 404: 'no such image', 500: 'server error' },
-        }, (err, response) => (err ? reject(err) : resolve(response)));
-      });
 
       // Engines before API 1.49 ignore the inspect selector.
       const actual = getInspectedImagePlatform(metadata);
@@ -855,6 +909,7 @@ export default class DockerCompose {
       const observed = formatImagePlatform(actual);
       return observed === target ? null : `has platform ${sanitizeRemoteText(observed)}, expected ${target}`;
     } catch (e) {
+      signal?.throwIfAborted();
       if (e.statusCode === 404) {
         return platform ? `is missing for ${formatImagePlatform(platform)}` : 'is missing on the host';
       }
@@ -892,7 +947,8 @@ export default class DockerCompose {
   /**
    * @return {Promise<void>}
    */
-  async throwErrorIfNotInstalled() {
+  async throwErrorIfNotInstalled(signal) {
+    signal?.throwIfAborted();
     if (this.#isDockerSetupVerified) {
       if (this.#dockerVerifiicationError) {
         throw this.#dockerVerifiicationError;
@@ -902,22 +958,23 @@ export default class DockerCompose {
     }
 
     try {
-      await this.throwErrorIfDockerIsNotInstalled();
+      await this.throwErrorIfDockerIsNotInstalled(signal);
 
-      await this.throwErrorIfDockerComposeIsNotInstalled();
+      await this.throwErrorIfDockerComposeIsNotInstalled(signal);
     } catch (e) {
+      signal?.throwIfAborted();
       this.#dockerVerifiicationError = e;
 
       throw e;
     } finally {
-      this.#isDockerSetupVerified = true;
+      this.#isDockerSetupVerified = !signal?.aborted;
     }
   }
 
   /**
    * @private
    */
-  async throwErrorIfDockerIsNotInstalled() {
+  async throwErrorIfDockerIsNotInstalled(signal) {
     const dockerInstallLink = 'https://docs.docker.com/engine/install/';
     const dockerPostInstallLinuxLink = 'https://docs.docker.com/engine/install/linux-postinstall/';
     const dockerContextLink = 'https://docs.docker.com/engine/context/working-with-contexts/';
@@ -929,8 +986,10 @@ export default class DockerCompose {
 
     let dockerVersionInfo;
     try {
-      dockerVersionInfo = await this.#docker.version();
+      const options = signal ? [{ abortSignal: signal }] : [];
+      dockerVersionInfo = await withAbort(signal, () => this.#docker.version(...options));
     } catch (e) {
+      signal?.throwIfAborted();
       throw new Error(`Can't connect to Docker Engine: ${e.message}.\n\nPossible reasons:\n1. Docker is not started\n2. Permission issues ${dockerPostInstallLinuxLink}\n3. Wrong context ${dockerContextLink}`);
     }
 
@@ -983,14 +1042,19 @@ export default class DockerCompose {
   /**
    * @private
    */
-  async throwErrorIfDockerComposeIsNotInstalled() {
+  async throwErrorIfDockerComposeIsNotInstalled(signal) {
     const dockerComposeInstallLink = 'https://docs.docker.com/compose/install/';
 
     // Check docker compose
     let version;
     try {
-      ({ out: version } = await dockerCompose.version());
+      if (signal) {
+        ({ stdout: version } = await execFileAsync('docker', ['compose', 'version', '--short'], { signal }));
+      } else {
+        ({ out: version } = await dockerCompose.version());
+      }
     } catch (e) {
+      signal?.throwIfAborted();
       throw new Error(`Docker Compose V2 is not available in your system. Please follow instructions ${dockerComposeInstallLink}`);
     }
 

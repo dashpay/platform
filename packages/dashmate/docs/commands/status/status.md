@@ -32,10 +32,13 @@ It displays information such as:
 - Platform block height and peers
 - Emergency switches: which Platform features the evonodes have paused or turned off, and
   until when (see [status platform](./platform.md#emergency-switches))
+- Automatic update policy, last check and any newer release outside the policy
 
 The information displayed is useful for quickly checking if your node is operating correctly and for troubleshooting issues.
 
 You can choose to output the status in different formats using the `--format` option, which is particularly useful when integrating with scripts or other tools.
+
+JSON output includes the automatic update details in `autoUpdate`. See the [automatic update guide](../../update.md#automatic-updates-on-linux) to enroll or opt out.
 
 ## Examples
 
