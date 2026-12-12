@@ -339,6 +339,7 @@ CF_EXTERN_C_BEGIN
 @class GetPrefundedSpecializedBalanceRequest_GetPrefundedSpecializedBalanceRequestV0;
 @class GetPrefundedSpecializedBalanceResponse_GetPrefundedSpecializedBalanceResponseV0;
 @class GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0;
+@class GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1;
 @class GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0;
 @class GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntries;
 @class GetPrivateDocumentEntriesResponse_GetPrivateDocumentEntriesResponseV0_PrivateDocumentEntry;
@@ -16428,11 +16429,13 @@ GPB_FINAL @interface GetShieldedNullifiersResponse_GetShieldedNullifiersResponse
 
 typedef GPB_ENUM(GetPrivateDocumentEntriesRequest_FieldNumber) {
   GetPrivateDocumentEntriesRequest_FieldNumber_V0 = 1,
+  GetPrivateDocumentEntriesRequest_FieldNumber_V1 = 2,
 };
 
 typedef GPB_ENUM(GetPrivateDocumentEntriesRequest_Version_OneOfCase) {
   GetPrivateDocumentEntriesRequest_Version_OneOfCase_GPBUnsetOneOfCase = 0,
   GetPrivateDocumentEntriesRequest_Version_OneOfCase_V0 = 1,
+  GetPrivateDocumentEntriesRequest_Version_OneOfCase_V1 = 2,
 };
 
 /**
@@ -16445,6 +16448,8 @@ GPB_FINAL @interface GetPrivateDocumentEntriesRequest : GPBMessage
 @property(nonatomic, readonly) GetPrivateDocumentEntriesRequest_Version_OneOfCase versionOneOfCase;
 
 @property(nonatomic, readwrite, strong, null_resettable) GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV0 *v0;
+
+@property(nonatomic, readwrite, strong, null_resettable) GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1 *v1;
 
 @end
 
@@ -16471,6 +16476,39 @@ GPB_FINAL @interface GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesR
 /**
  * The page's first position; the page reads to the end of the store's chunk holding it
  * (2^chunk_power entries to a chunk)
+ **/
+@property(nonatomic, readwrite) uint64_t startPosition;
+
+@property(nonatomic, readwrite) BOOL prove;
+
+@end
+
+#pragma mark - GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1
+
+typedef GPB_ENUM(GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber) {
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber_DataContractId = 1,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber_DocumentTypeName = 2,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber_Bucket = 3,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber_StartPosition = 4,
+  GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1_FieldNumber_Prove = 5,
+};
+
+/**
+ * Names the bucket of the private document type whose store the page reads (protocol
+ * version 16). V0 reads bucket 0, the one store a type without buckets has.
+ **/
+GPB_FINAL @interface GetPrivateDocumentEntriesRequest_GetPrivateDocumentEntriesRequestV1 : GPBMessage
+
+@property(nonatomic, readwrite, copy, null_resettable) NSData *dataContractId;
+
+@property(nonatomic, readwrite, copy, null_resettable) NSString *documentTypeName;
+
+/** The bucket, from 0 to one below the type's `buckets` */
+@property(nonatomic, readwrite) uint32_t bucket;
+
+/**
+ * The page's first position in the bucket's store; the page reads to the end of the
+ * store's chunk holding it (2^chunk_power entries to a chunk)
  **/
 @property(nonatomic, readwrite) uint64_t startPosition;
 

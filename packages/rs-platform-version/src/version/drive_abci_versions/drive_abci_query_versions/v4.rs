@@ -22,6 +22,10 @@ use versioned_feature_core::FeatureVersionBounds;
 /// whole identity, because a client sends them until it has verified an answer signed by a
 /// version that accepts the new ones, and older clients only know them. Drop them only once
 /// no supported client sends them.
+///
+/// `private_document_entries` accepts request V1 (the default), which names the bucket of a
+/// private document type whose store a page reads. Request V0 reads bucket 0, the one store a
+/// type without buckets has, and stays accepted for the clients that only know it.
 pub const DRIVE_ABCI_QUERY_VERSIONS_V4: DriveAbciQueryVersions = DriveAbciQueryVersions {
     identity_based_queries: DriveAbciQueryIdentityVersions {
         identity: FeatureVersionBounds {
@@ -45,6 +49,11 @@ pub const DRIVE_ABCI_QUERY_VERSIONS_V4: DriveAbciQueryVersions = DriveAbciQueryV
             default_current_version: 2,
         },
         ..DRIVE_ABCI_QUERY_VERSIONS_V3.identity_based_queries
+    },
+    private_document_entries: FeatureVersionBounds {
+        min_version: 0,
+        max_version: 1,
+        default_current_version: 1,
     },
     ..DRIVE_ABCI_QUERY_VERSIONS_V3
 };
