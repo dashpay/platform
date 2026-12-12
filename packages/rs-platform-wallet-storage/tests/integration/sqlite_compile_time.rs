@@ -8,6 +8,7 @@ use crate::common;
 
 use std::sync::Arc;
 
+use platform_wallet::changeset::provider_key_account::provider_key_test_wallet;
 use platform_wallet::changeset::PlatformWalletPersistence;
 use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
 use static_assertions::assert_impl_all;
@@ -257,4 +258,12 @@ fn tc_p4_011_client_start_state_base_shape() {
             "`ClientStartState` must not carry the reverted `{removed}` slot"
         );
     }
+}
+
+/// Downstream crates enabling `platform-wallet/test-utils` keep access to the
+/// shared provider-key test wallet fixture.
+#[test]
+fn should_export_provider_key_test_wallet_under_test_utils() {
+    let wallet = provider_key_test_wallet();
+    assert_ne!(wallet.wallet_id, [0; 32]);
 }
