@@ -512,6 +512,8 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
                 _ = signer.signOnDemand(publicKey: pubkey, keyType: ecdsa, data: Data("x".utf8))
             }
             XCTAssertEqual(lines.count, 1, "\(lines)")
+            // `key_id` is "none" exactly when there is no row.
+            XCTAssertFalse(lines.first?.contains("row_found") ?? false, "\(lines)")
             return lines.first ?? ""
         }
 
