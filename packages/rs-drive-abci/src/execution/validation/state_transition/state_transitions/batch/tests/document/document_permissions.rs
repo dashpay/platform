@@ -8,7 +8,8 @@
 //! before any read, one a role or a condition refuses is refused once the reads are made and
 //! paid for. The contract keeps a banlist: a banned identity acts on its own documents only.
 //!
-//! A `tag`'s `normalizedName` is generated from its `name`, so a grant of the name covers it.
+//! A `tag`'s `normalizedName` and `normalizedNickname` are generated from its `name` and its
+//! optional `nickname`, so a grant of the sources covers them.
 
 use super::*;
 
@@ -235,12 +236,26 @@ mod document_permissions_tests {
                                 "params": ["name"]
                             },
                             "position": 1
+                        },
+                        "nickname": { "type": "string", "maxLength": 63, "position": 2 },
+                        "normalizedNickname": {
+                            "type": "string",
+                            "maxLength": 63,
+                            "generatedFrom": {
+                                "function": "sys.stringTransformations.lowercase",
+                                "params": ["nickname"]
+                            },
+                            "position": 3
                         }
                     },
                     "required": ["name"],
                     "additionalProperties": false,
                     "permissions": {
-                        "anyoneNames": { "roles": "$authenticated", "actions": ["create", "replace"], "fields": ["name"] }
+                        "anyoneNames": {
+                            "roles": "$authenticated",
+                            "actions": ["create", "replace"],
+                            "fields": ["name", "nickname"]
+                        }
                     }
                 }
             }),
@@ -829,7 +844,7 @@ mod document_permissions_tests {
         assert_successful(&result, "contractOwnerPosts");
     }
 
-    /// A `generatedFrom` property follows its params: an identity granted only a tag's `name`
+    /// A `generatedFrom` property follows its params: an identity granted only a tag's sources
     /// creates one and renames another's through the standard builders, which send the
     /// `normalizedName` they generate, and the rename is written in the owner's name.
     #[tokio::test]
@@ -856,6 +871,56 @@ mod document_permissions_tests {
             setup.author.id,
             "the author still owns it"
         );
+    }
+
+    /// An identity granted only a tag's sources clears another's optional `nickname`: the
+    /// standard builder leaves its `normalizedNickname` out too, and the removal of the generated
+    /// property needs no grant of its own, as its source's removal is granted.
+    #[tokio::test]
+    async fn should_let_a_grant_of_an_optional_source_clear_the_property_generated_from_it() {
+        let mut setup = Setup::new().await;
+        let (tag, result) = setup
+            .create(
+                Who::Author,
+                "tag",
+                &[("name", "Gold".into()), ("nickname", "Goldie".into())],
+            )
+            .await;
+        assert_successful(&result, "anyoneNames");
+        let mut cleared = setup.stored("tag", tag.id()).expect("the tag is stored");
+        assert_eq!(
+            cleared.get("normalizedNickname"),
+            Some(&Value::from("goldie"))
+        );
+        cleared.properties_mut().remove("nickname");
+        cleared.increment_revision().expect("revision increments");
+        let stranger = &mut setup.stranger;
+        let nonce = stranger.next_nonce();
+        let transition = BatchTransition::new_document_replacement_transition_from_document(
+            cleared,
+            setup
+                .contract
+                .document_type_for_name("tag")
+                .expect("the type"),
+            &stranger.key,
+            nonce,
+            0,
+            None,
+            &stranger.signer,
+            PlatformVersion::latest(),
+            Some(StateTransitionCreationOptions {
+                signer_identity_id: Some(stranger.id),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("expected the replace transition");
+        let result = process(&setup.platform, &setup.platform_state, &transition);
+        assert_successful(&result, "a grantee clears the nickname");
+        let stored = setup.stored("tag", tag.id()).expect("the tag is stored");
+        assert_eq!(stored.get("nickname"), None);
+        assert_eq!(stored.get("normalizedNickname"), None);
+        assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
     }
 
     /// `transition` with its document's `normalizedName` set to `value`, signed again with `key`.
