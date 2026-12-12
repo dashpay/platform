@@ -55,18 +55,17 @@ mod tests {
     use crate::data_contract::document_type::DocumentType;
     use crate::data_contract::DataContract;
     use crate::tests::fixtures::document_permissions::club;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 
-    /// The club's `event` type, parsed at the permission tables.
+    /// The club's `event` type, parsed at the latest protocol version.
     fn event() -> DocumentType {
         event_of(club())
     }
 
-    /// The `event` type of the club `contract`, parsed at the permission tables.
+    /// The `event` type of the club `contract`, parsed at the latest protocol version.
     fn event_of(contract: serde_json::Value) -> DocumentType {
         let value = platform_value::to_value(contract).expect("the club converts");
-        let contract =
-            DataContract::from_value(value, true, &TEST_PLATFORM_V5).expect("the club registers");
+        let contract = DataContract::from_value(value, true, PlatformVersion::latest())
+            .expect("the club registers");
         contract
             .document_type_cloned_for_name("event")
             .expect("the event type")
@@ -79,7 +78,7 @@ mod tests {
         let stored = event();
         let mut changed = stored.clone();
         let DocumentType::V2(v2) = &mut changed else {
-            panic!("the permission tables parse a type V2");
+            panic!("the latest protocol version parses a type V2");
         };
         let permissions = v2
             .permissions
@@ -90,7 +89,7 @@ mod tests {
 
         let result = stored
             .as_ref()
-            .validate_update_v3(changed.as_ref(), 2, &TEST_PLATFORM_V5)
+            .validate_update_v3(changed.as_ref(), 2, PlatformVersion::latest())
             .expect("generation 3 judges the update");
         assert!(
             result.is_valid(),
@@ -100,7 +99,7 @@ mod tests {
 
         let result = stored
             .as_ref()
-            .validate_update_v4(changed.as_ref(), 2, &TEST_PLATFORM_V5)
+            .validate_update_v4(changed.as_ref(), 2, PlatformVersion::latest())
             .expect("generation 4 judges the update");
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         assert_eq!(result.errors[0].code(), 40212, "{:?}", result.errors);
@@ -114,7 +113,7 @@ mod tests {
 
         let result = stored
             .as_ref()
-            .validate_update_v4(stored.as_ref(), 2, &TEST_PLATFORM_V5)
+            .validate_update_v4(stored.as_ref(), 2, PlatformVersion::latest())
             .expect("generation 4 judges the update");
         assert!(result.is_valid(), "{:?}", result.errors);
     }
@@ -134,7 +133,7 @@ mod tests {
         assert!(without.as_ref().permissions().is_none());
         let held = |document_type: &DocumentType| {
             document_type
-                .holding_its_definition(&TEST_PLATFORM_V5)
+                .holding_its_definition(PlatformVersion::latest())
                 .expect("the event type reads as its definition")
         };
         for (stored, changed, change) in [(&without, &with, "added"), (&with, &without, "removed")]
@@ -145,7 +144,7 @@ mod tests {
             ] {
                 let result = stored
                     .as_ref()
-                    .validate_update_v4(changed.as_ref(), 2, &TEST_PLATFORM_V5)
+                    .validate_update_v4(changed.as_ref(), 2, PlatformVersion::latest())
                     .expect("generation 4 judges the update");
                 assert_eq!(
                     result.errors.len(),
@@ -181,20 +180,20 @@ mod tests {
 
         let result = stored
             .as_ref()
-            .validate_update_v4(changed.as_ref(), 2, &TEST_PLATFORM_V5)
+            .validate_update_v4(changed.as_ref(), 2, PlatformVersion::latest())
             .expect("generation 4 judges the update");
         assert!(!result.is_valid(), "held as schemas: refused");
 
         let held = |document_type: &DocumentType| {
             document_type
-                .holding_its_definition(&TEST_PLATFORM_V5)
+                .holding_its_definition(PlatformVersion::latest())
                 .expect("the event type reads as its definition")
         };
         let (stored, changed) = (held(&stored), held(&changed));
         assert!(stored.as_ref().definition().is_some());
         let result = stored
             .as_ref()
-            .validate_update_v4(changed.as_ref(), 2, &TEST_PLATFORM_V5)
+            .validate_update_v4(changed.as_ref(), 2, PlatformVersion::latest())
             .expect("generation 4 judges the update");
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         assert!(

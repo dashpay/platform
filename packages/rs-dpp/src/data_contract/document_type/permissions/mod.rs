@@ -36,8 +36,10 @@ use crate::data_contract::document_type::{DocumentType, DocumentTypeMutRef, Docu
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
+mod registration;
 mod role;
 
+pub use registration::registers_document_permissions;
 pub use role::{
     RoleDocumentById, RoleLeaf, RoleOperands, RoleTarget, MAX_ROLE_EXPRESSION_DECODE_DEPTH,
 };

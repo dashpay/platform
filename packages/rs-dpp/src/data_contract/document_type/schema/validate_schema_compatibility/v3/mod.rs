@@ -65,16 +65,13 @@ mod tests {
     use crate::data_contract::document_type::class_methods::DOCUMENT_SCHEMA_ROOT_KEYS_WITH_PERMISSIONS;
     use crate::data_contract::document_type::property_names::PRIVATE;
     use json_schema_compatibility_validator::KEYWORD_COMPATIBILITY_RULES;
-    use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
     use platform_version::version::{PlatformVersion, PLATFORM_VERSIONS};
     use serde_json::json;
 
-    /// The versions selecting this generation, the mock exercising document permissions
-    /// included: no protocol version selects it yet.
+    /// The versions selecting this generation: protocol version 16.
     fn selecting() -> Vec<&'static PlatformVersion> {
         PLATFORM_VERSIONS
             .iter()
-            .chain([&TEST_PLATFORM_V5])
             .filter(|platform_version| {
                 platform_version
                     .dpp
@@ -140,8 +137,8 @@ mod tests {
     }
 
     /// A schema holding `permissions` whose two rules both change: generation 3 reports each
-    /// change at its own path, where generation 2, which has no rule for the keyword, reports
-    /// the first alone.
+    /// change at its own path, where generation 2 (protocol version 15), which has no rule for
+    /// the keyword, reports the first alone.
     #[test]
     fn should_report_every_change_under_permissions_at_its_own_path() {
         let schema = |first: &str, second: &str| {
@@ -157,7 +154,7 @@ mod tests {
         };
         let original = schema("$owner", "$owner");
         let changed = schema("$contractOwner", "$contractOwner");
-        let v3 = validate_schema_compatibility(&original, &changed, &TEST_PLATFORM_V5)
+        let v3 = validate_schema_compatibility(&original, &changed, PlatformVersion::latest())
             .expect("the diff runs");
         let paths: Vec<&str> = v3.errors.iter().map(|error| error.path.as_str()).collect();
         assert!(
@@ -169,12 +166,13 @@ mod tests {
                     .any(|path| path.starts_with("/permissions/second")),
             "{paths:?}"
         );
-        let v2 = validate_schema_compatibility(&original, &changed, PlatformVersion::latest())
-            .expect("the diff runs");
+        let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+        let v2 =
+            validate_schema_compatibility(&original, &changed, version_15).expect("the diff runs");
         assert_eq!(v2.errors.len(), 1, "{:?}", v2.errors);
         // An unchanged `permissions` is no change
         assert!(
-            validate_schema_compatibility(&original, &original, &TEST_PLATFORM_V5)
+            validate_schema_compatibility(&original, &original, PlatformVersion::latest())
                 .expect("the diff runs")
                 .is_valid()
         );

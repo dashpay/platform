@@ -4,6 +4,7 @@ use crate::error::drive::DriveError;
 use crate::error::proof::ProofError;
 use crate::error::Error;
 use dpp::bincode;
+use dpp::data_contract::config::DataContractConfig;
 use dpp::data_contract::serialized_version::{
     DataContractInSerializationFormat, UnauthenticatedContractError,
 };
@@ -157,6 +158,20 @@ pub(super) fn decode_proof_data_contract(
         .into());
     }
 
+    // A contract in format version 0 or 1 was stored before protocol version 15, when no
+    // config of version 3 was admitted, so none in state holds one. An item that does is no
+    // contract a node stored, and is refused before any document type is built from it,
+    // which would read the shared roles the config declares
+    if decoded_stored_tag.is_none()
+        && matches!(serialized_format.config(), DataContractConfig::V3(_))
+    {
+        return Err(Error::Proof(ProofError::CorruptedProof(
+            "proof data contract in format version 0 or 1 holds a config of version 3, which \
+             no node stores"
+                .to_string(),
+        )));
+    }
+
     // Contract semantics were validated before insertion into authenticated Platform state;
     // proof decoding only reconstructs that stored object, without validation. The bytes are
     // not authenticated yet, so the build is the bounded one. It reads nothing more of a
@@ -249,14 +264,18 @@ mod tests {
         stored_definitions_referring_to_shared,
     };
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
+    use dpp::data_contract::config::v3::DataContractConfigGettersV3;
+    use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
     use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
     use dpp::data_contract::document_type::definition::{
         DocumentTypeDefinition, SchemaDefinitions,
     };
+    use dpp::data_contract::document_type::permissions::DocumentTypePermissionsGetters;
     use dpp::data_contract::document_type::{ContestedIndexFieldMatch, LazyRegex};
     use dpp::platform_serialization::PLATFORM_BINCODE_CONFIG;
     use dpp::platform_value::{platform_value, Value};
     use dpp::serialization::PlatformSerializableWithPlatformVersion;
+    use dpp::tests::fixtures::document_permissions::forum;
     use dpp::tests::fixtures::{get_data_contract_fixture, get_dpns_data_contract_fixture};
 
     #[test]
@@ -358,6 +377,104 @@ mod tests {
         }
     }
 
+    /// A contract declaring document permissions, and the shared roles its rules name, decodes
+    /// from a proof with both, in each form a node stores one in from protocol version 16: held
+    /// as schemas, in format version 2 with its document types compiled in form 1, and held as
+    /// its typed definitions, in format version 3.
+    #[test]
+    fn should_decode_a_proof_contract_declaring_permissions_in_each_form_a_node_stores_one_in() {
+        let platform_version = PlatformVersion::latest();
+        let value = dpp::platform_value::to_value(forum()).expect("the forum converts");
+        let contract = DataContract::from_value(value, true, platform_version)
+            .expect("the forum parses at the latest protocol version");
+        assert!(contract
+            .config()
+            .roles()
+            .is_some_and(|roles| !roles.is_empty()));
+        assert!(contract
+            .document_types()
+            .values()
+            .any(|document_type| document_type.as_ref().permissions().is_some()));
+        for (stored, tag) in [
+            (contract.clone(), COMPILED_CONTRACT_FORMAT_TAG),
+            (
+                held_as_definitions(&contract, platform_version),
+                DEFINITIONS_CONTRACT_FORMAT_TAG,
+            ),
+        ] {
+            let bytes = stored
+                .serialize_to_storage_bytes(platform_version)
+                .expect("serialize the contract for storage");
+            assert_eq!(bytes[0], tag);
+            let decoded = decode_proof_data_contract(&bytes, platform_version)
+                .expect("decode the stored contract");
+            assert_eq!(decoded, stored, "format version {tag}");
+            assert_eq!(
+                decoded.config().roles(),
+                contract.config().roles(),
+                "format version {tag}"
+            );
+            for (name, document_type) in contract.document_types() {
+                let decoded_type = decoded
+                    .document_type_for_name(name)
+                    .expect("the decoded contract holds the type");
+                assert_eq!(
+                    decoded_type.permissions(),
+                    document_type.as_ref().permissions(),
+                    "format version {tag}: {name}"
+                );
+            }
+        }
+    }
+
+    /// A contract in format version 0 or 1 was stored before protocol version 15, when no
+    /// config of version 3 was admitted, so none in state holds one: an item that does is no
+    /// contract a node stored, and is refused before a document type is built from it. A
+    /// contract in that format with a config of an earlier version decodes.
+    #[test]
+    fn should_refuse_a_proof_contract_in_format_1_holding_a_config_of_version_3() {
+        use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
+        use dpp::version::TryIntoPlatformVersioned;
+
+        let platform_version = PlatformVersion::latest();
+        let value = dpp::platform_value::to_value(forum()).expect("the forum converts");
+        let contract = DataContract::from_value(value, true, platform_version)
+            .expect("the forum parses at the latest protocol version");
+        let in_format_1: DataContractInSerializationFormat = contract
+            .clone()
+            .try_into_platform_versioned(platform_version)
+            .expect("the contract converts");
+        let DataContractInSerializationFormat::V1(in_format_1) = in_format_1 else {
+            panic!("the latest version writes the value form of a contract in format 1");
+        };
+        assert!(in_format_1.config.roles().is_some());
+        let bytes = |format: DataContractInSerializationFormat| {
+            bincode::encode_to_vec(format, PLATFORM_BINCODE_CONFIG).expect("the contract encodes")
+        };
+
+        let refusal = decode_proof_data_contract(
+            &bytes(DataContractInSerializationFormat::V1(in_format_1)),
+            platform_version,
+        )
+        .expect_err("a format 1 contract holding a config of version 3 is refused");
+        assert!(
+            matches!(refusal, Error::Proof(ProofError::CorruptedProof(_))),
+            "{refusal:?}"
+        );
+
+        // A contract in format 1 with a config of an earlier version decodes as before
+        let without_roles: DataContractInSerializationFormat =
+            get_data_contract_fixture(None, 0, platform_version.protocol_version)
+                .data_contract_owned()
+                .try_into_platform_versioned(platform_version)
+                .expect("the fixture converts");
+        assert!(matches!(
+            &without_roles,
+            DataContractInSerializationFormat::V1(format) if format.config.roles().is_none()
+        ));
+        assert!(decode_proof_data_contract(&bytes(without_roles), platform_version).is_ok());
+    }
+
     /// A compiled contract's bytes: its format version, then `len` more bytes
     fn compiled_contract_bytes(len: usize) -> Vec<u8> {
         let mut bytes = vec![0; len + 1];
@@ -447,18 +564,19 @@ mod tests {
             }
         }
         assert!(decode_proof_data_contract(&stored, PlatformVersion::latest()).is_ok());
-        // Held as schemas, the latest version stores it as protocol version 15 does
+        // Held as schemas, the latest version stores it in the format protocol version 15
+        // stores it in, its document types compiled in the latest version's form
         let with_schemas = contract
             .serialize_to_storage_bytes(version_15())
             .expect("serialize the contract for storage");
         assert_eq!(with_schemas[0], COMPILED_CONTRACT_FORMAT_TAG);
-        assert_eq!(
-            contract
-                .serialize_to_storage_bytes(PlatformVersion::latest())
-                .expect("serialize the contract for storage"),
-            with_schemas
-        );
-        assert!(decode_proof_data_contract(&with_schemas, PlatformVersion::latest()).is_ok());
+        let with_schemas_at_latest = contract
+            .serialize_to_storage_bytes(PlatformVersion::latest())
+            .expect("serialize the contract for storage");
+        assert_eq!(with_schemas_at_latest[0], COMPILED_CONTRACT_FORMAT_TAG);
+        for stored in [with_schemas, with_schemas_at_latest] {
+            assert!(decode_proof_data_contract(&stored, PlatformVersion::latest()).is_ok());
+        }
     }
 
     /// A contract's contested regexes are read back from a proof uncompiled, so decoding a forged

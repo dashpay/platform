@@ -15,8 +15,6 @@ description = "Tests of dpp as a client builds it: on its default features, with
 dpp = { path = "../rs-dpp" }
 # The version dpp derives `KeyType`'s iterator with
 strum = "0.28"
-# The mock version exercising document permissions, which selects the role compiler
-platform-version = { path = "../rs-platform-version", features = ["mock-versions"] }
 
 [lib]
 test = false

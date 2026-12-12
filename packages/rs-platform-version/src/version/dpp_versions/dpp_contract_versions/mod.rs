@@ -116,9 +116,9 @@ pub struct DocumentTypeClassMethodVersions {
     pub create_document_types_from_document_schemas: FeatureVersion,
     /// Builds a document type from its typed definition
     /// (`DocumentType::try_from_definition`). `None` where a document type is registered from
-    /// its schema alone. 0 (protocol version 16) builds through `try_from_schema` 4 and refuses
-    /// a definition declaring `permissions`; 1 builds through `try_from_schema` 5, which reads
-    /// them. A table selecting one selects the schema generation it builds through.
+    /// its schema alone. 0 builds through `try_from_schema` 4 and refuses a definition
+    /// declaring `permissions`; 1 (protocol version 16) builds through `try_from_schema` 5,
+    /// which reads them. A table selecting one selects the schema generation it builds through.
     pub try_from_definition: OptionalFeatureVersion,
     /// Builds the document types of a contract from their typed definitions
     /// (`DocumentType::create_document_types_from_definitions`), as
@@ -223,8 +223,8 @@ pub struct DocumentTypeSchemaVersions {
     /// (`validate_document` 2). 3: the rules of 1, with `permissions`
     /// among the keys of a document schema and `$actorId` naming the writer wherever a
     /// reference may name `$ownerId`; every other rule keyed on this choice reads 3 as it
-    /// reads 1. No protocol version selects it yet. (2 was a generation no protocol version
-    /// selected; 0 now decides what it decided.)
+    /// reads 1 (protocol version 16). (2 was a generation no protocol version selected; 0 now
+    /// decides what it decided.)
     pub check_document_type_schema: FeatureVersion,
     pub should_add_creator_id: FeatureVersion,
     pub enrich_with_base_schema: FeatureVersion,
@@ -236,9 +236,9 @@ pub struct DocumentTypeSchemaVersions {
     /// on an identifier property, a permanent or moderated document reference whose target
     /// the referring document names (`contractId` and `documentType` written
     /// `"$self.<property>"`, with `documentTypeRequirements`), and refuses such a
-    /// declaration wherever else a reference sits. 2 (no protocol version yet, only the mock
-    /// version exercising document permissions) is 1 plus `"$actorId"`, the identity that
-    /// signs the transition, read wherever 1 reads the writer as `"$ownerId"`.
+    /// declaration wherever else a reference sits. 2 (protocol version 16) is 1 plus
+    /// `"$actorId"`, the identity that signs the transition, read wherever 1 reads the writer
+    /// as `"$ownerId"`.
     pub apply_property_reference: OptionalFeatureVersion,
     /// Parses the `requiredSince` property keyword (the contract version from
     /// which a property is required). `None` on versions that predate the
@@ -370,22 +370,24 @@ pub struct RecursiveSchemaValidatorVersions {
 mod tests {
     use crate::version::protocol_version::PLATFORM_VERSIONS;
 
-    /// The native schema check (`check_document_type_schema` 1) admits `private` as a key of a
-    /// document schema, and only parser generation 3 under `parse_private_document` reads it:
-    /// a table selecting the check without both would register a public type whose schema
-    /// says it is private.
+    /// The native schema checks (`check_document_type_schema` 1, and 3, its rules with
+    /// `permissions`) admit `private` as a key of a document schema, and only parser
+    /// generation 3 or later under `parse_private_document` reads it: a table selecting either
+    /// check without both would register a public type whose schema says it is private.
     #[test]
     fn should_parse_private_wherever_the_native_schema_check_admits_it() {
         let admitting: Vec<_> = PLATFORM_VERSIONS
             .iter()
             .filter(|platform_version| {
-                platform_version
-                    .dpp
-                    .contract_versions
-                    .document_type_versions
-                    .schema
-                    .check_document_type_schema
-                    == 1
+                matches!(
+                    platform_version
+                        .dpp
+                        .contract_versions
+                        .document_type_versions
+                        .schema
+                        .check_document_type_schema,
+                    1 | 3
+                )
             })
             .collect();
         assert!(

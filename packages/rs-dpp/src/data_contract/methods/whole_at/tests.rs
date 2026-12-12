@@ -593,18 +593,19 @@ fn should_refuse_to_write_document_types_compiled_against_defs_the_contract_does
 }
 
 /// A config written in an earlier generation that holds every value of it is the same config
-/// to a reader, and is not held against the contract.
+/// to a reader, and is not held against the contract: protocol version 15 writes a config V3
+/// declaring no roles as a V2.
 #[test]
 fn should_write_a_contract_whose_config_is_lowered_to_a_generation_holding_all_of_it() {
-    let latest = PlatformVersion::latest();
-    let mut contract = default_contract_at(counter_note(), latest);
+    let version_15 = version(15);
+    let mut contract = default_contract_at(counter_note(), version_15);
     let newest = DataContractConfig::V3(contract.config().clone().values_in_newest_generation());
     contract.set_config(newest.clone());
 
     let bytes = contract
-        .serialize_whole_to_bytes(latest)
+        .serialize_whole_to_bytes(version_15)
         .expect("expected the contract whole");
-    let read_back = read(&bytes, latest);
+    let read_back = read(&bytes, version_15);
     assert_ne!(read_back.config().version(), newest.version());
     assert_eq!(
         read_back.config().clone().values_in_newest_generation(),

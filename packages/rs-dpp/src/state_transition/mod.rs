@@ -1240,18 +1240,20 @@ impl IdentityPublicKeyInCreation {
 /// before it, whatever their config.
 ///
 /// A config of version 3 carries the contract's shared roles, which only document permissions
-/// read. It is active at no protocol version: no protocol version admits permissions, and an
-/// earlier binary could not decode the config.
+/// read. Protocol version 16 admits them, and format version 3 is the one a transition carries
+/// from that version, so a format 3 contract is active from it whatever its config. Formats 0
+/// and 1 carrying one are active at no protocol version: those formats are active only below
+/// protocol version 16, whose binaries could not decode the config.
 fn active_version_range_for_contract(
     contract: &DataContractInSerializationFormat,
 ) -> RangeInclusive<ProtocolVersion> {
     let last_version_carrying_schemas = CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION - 1;
     match contract {
         DataContractInSerializationFormat::V2(_) => NO_VERSION,
-        _ if matches!(contract.config(), DataContractConfig::V3(_)) => NO_VERSION,
         DataContractInSerializationFormat::V3(_) => {
             CONTRACT_DEFINITIONS_INITIAL_PROTOCOL_VERSION..=LATEST_VERSION
         }
+        _ if matches!(contract.config(), DataContractConfig::V3(_)) => NO_VERSION,
         _ if matches!(contract.config(), DataContractConfig::V2(_)) => {
             14..=last_version_carrying_schemas
         }
@@ -5091,19 +5093,19 @@ mod tests {
         }))
     }
 
+    /// A config carrying shared roles (version 3) serves document permissions, which protocol
+    /// version 16 admits. A transition carries it there in format version 3, the format a
+    /// transition carries from that version, so it is active from 16. Formats 0 and 1 carrying
+    /// one are active at no protocol version: those formats are active only below 16, where no
+    /// binary decodes the config.
     #[test]
-    fn should_activate_a_contract_transition_carrying_a_config_with_shared_roles_at_no_version() {
+    fn should_activate_a_contract_transition_carrying_a_config_with_shared_roles_from_protocol_version_16_in_format_3(
+    ) {
         use crate::data_contract::config::role::ContractRole;
         use crate::data_contract::config::v3::DataContractConfigV3;
         use crate::serialization::PlatformSerializable;
         use crate::version::TryIntoPlatformVersioned;
-        let carried: DataContractInSerializationFormat = sample_data_contract()
-            .try_into_platform_versioned(PlatformVersion::latest())
-            .expect("expected the contract to convert");
-        let DataContractInSerializationFormat::V1(mut carried) = carried else {
-            panic!("the latest version carries contracts in format 1");
-        };
-        carried.config = DataContractConfig::V3(DataContractConfigV3 {
+        let config = DataContractConfig::V3(DataContractConfigV3 {
             roles: [(
                 "member".to_string(),
                 platform_value::from_value::<ContractRole>(platform_value::platform_value!({
@@ -5116,48 +5118,90 @@ mod tests {
             .into(),
             ..DataContractConfigV3::default()
         });
-        let carried = DataContractInSerializationFormat::V1(carried);
-        let transitions = [
-            StateTransition::DataContractCreate(DataContractCreateTransition::V0(
-                DataContractCreateTransitionV0 {
-                    data_contract: carried.clone(),
-                    identity_nonce: 1,
-                    user_fee_increase: 0,
-                    signature_public_key_id: 2,
-                    signature: BinaryData::new(vec![0xAB; 65]),
-                },
-            )),
-            StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
-                DataContractUpdateTransitionV0 {
-                    identity_contract_nonce: 4,
-                    data_contract: carried,
-                    user_fee_increase: 0,
-                    signature_public_key_id: 6,
-                    signature: BinaryData::new(vec![0xCD; 65]),
-                },
-            )),
+        let carried: DataContractInSerializationFormat = sample_data_contract()
+            .try_into_platform_versioned(PlatformVersion::latest())
+            .expect("expected the contract to convert");
+        let DataContractInSerializationFormat::V1(mut in_format_1) = carried else {
+            panic!("the latest version writes the value form of a contract in format 1");
+        };
+        in_format_1.config = config.clone();
+        // A contract without document types holds no schema: the latest version stores it, as
+        // a transition carries it, as its typed definitions, format version 3
+        let Ok(DataContractInSerializationFormat::V3(mut in_format_3)) =
+            DataContractInSerializationFormat::try_from_data_contract_for_storage(
+                &sample_data_contract(),
+                PlatformVersion::latest(),
+            )
+        else {
+            panic!("the latest version stores the contract in format 3");
+        };
+        in_format_3.config = config;
+        let cases = [
+            (
+                DataContractInSerializationFormat::V1(in_format_1),
+                NO_VERSION,
+            ),
+            (
+                DataContractInSerializationFormat::V3(in_format_3),
+                16..=LATEST_VERSION,
+            ),
         ];
-        for transition in transitions {
-            // The roles serve document permissions, which no protocol version admits
-            assert!(transition.active_version_range().is_empty());
-            let bytes =
-                PlatformSerializable::serialize_to_bytes(&transition).expect("serialize succeeds");
-            for protocol_version in 1..=LATEST_VERSION {
-                let platform_version =
-                    PlatformVersion::get(protocol_version).expect("known version");
-                let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
-                    &bytes,
-                    platform_version,
-                );
-                assert!(
-                    matches!(
-                        decoded,
-                        Err(ProtocolError::StateTransitionError(
-                            StateTransitionIsNotActiveError { .. }
-                        ))
-                    ),
-                    "protocol version {protocol_version}: {decoded:?}"
-                );
+        for (carried, active) in cases {
+            let transitions = [
+                StateTransition::DataContractCreate(DataContractCreateTransition::V0(
+                    DataContractCreateTransitionV0 {
+                        data_contract: carried.clone(),
+                        identity_nonce: 1,
+                        user_fee_increase: 0,
+                        signature_public_key_id: 2,
+                        signature: BinaryData::new(vec![0xAB; 65]),
+                    },
+                )),
+                StateTransition::DataContractUpdate(DataContractUpdateTransition::V0(
+                    DataContractUpdateTransitionV0 {
+                        identity_contract_nonce: 4,
+                        data_contract: carried,
+                        user_fee_increase: 0,
+                        signature_public_key_id: 6,
+                        signature: BinaryData::new(vec![0xCD; 65]),
+                    },
+                )),
+            ];
+            for transition in transitions {
+                assert_eq!(transition.active_version_range(), active);
+                let bytes = PlatformSerializable::serialize_to_bytes(&transition)
+                    .expect("serialize succeeds");
+                for protocol_version in 1..=LATEST_VERSION {
+                    let platform_version =
+                        PlatformVersion::get(protocol_version).expect("known version");
+                    let decoded = StateTransition::deserialize_from_bytes_untrusted_in_version(
+                        &bytes,
+                        platform_version,
+                    );
+                    if active.contains(&protocol_version) {
+                        assert!(
+                            decoded.is_ok(),
+                            "protocol version {protocol_version}: {decoded:?}"
+                        );
+                    } else {
+                        // The refusal carries the transition's own range, from which a node
+                        // reports the protocol version the transition needs: 16..=latest for
+                        // format 3, so 16 at protocol versions 14 and 15, and an empty range
+                        // for formats 0 and 1
+                        assert!(
+                            matches!(
+                                &decoded,
+                                Err(ProtocolError::StateTransitionError(
+                                    StateTransitionIsNotActiveError {
+                                        active_version_range,
+                                        ..
+                                    }
+                                )) if *active_version_range == active
+                            ),
+                            "protocol version {protocol_version}: {decoded:?}"
+                        );
+                    }
+                }
             }
         }
     }

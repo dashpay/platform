@@ -1180,9 +1180,8 @@ pub(in crate::data_contract::document_type::class_methods) fn apply_property_ref
     }
 }
 
-/// Version 2 (no protocol version yet, only the mock version exercising document permissions):
-/// version 1 reading `"$actorId"`, the identity that signs the transition, wherever version 1
-/// reads the writer as `"$ownerId"` (see [`actor_reference`]).
+/// Version 2 (protocol version 16): version 1 reading `"$actorId"`, the identity that signs the
+/// transition, wherever version 1 reads the writer as `"$ownerId"` (see [`actor_reference`]).
 fn apply_property_reference_v2(
     inner_properties: &BTreeMap<String, &Value>,
     property_type: DocumentPropertyType,
