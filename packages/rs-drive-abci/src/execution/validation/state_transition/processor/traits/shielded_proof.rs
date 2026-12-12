@@ -34,7 +34,7 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 };
 use dpp::shielded::{
     compute_platform_sighash, compute_private_document_create_from_shielded_pool_fee,
-    private_document_create_from_shielded_pool_extra_sighash_data, shield_extra_sighash_data, shield_from_identity_extra_sighash_data, TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE, TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE, compute_token_purchase_from_shielded_pool_fee, compute_token_shielded_transfer_with_shielded_fee_fee, compute_token_unshield_with_shielded_fee_fee, document_token_payment_extra_sighash_data, token_burn_from_pool_extra_sighash_data, token_pool_fee_bundle_extra_sighash_data, token_pool_output_only_extra_sighash_data, token_pool_paid_fee_binding_extra_sighash_data_v0, SerializedAction, token_purchase_from_shielded_pool_extra_sighash_data, token_shielded_transfer_extra_sighash_data, token_shielded_transfer_with_shielded_fee_extra_sighash_data, token_unshield_extra_sighash_data, token_unshield_with_shielded_fee_extra_sighash_data,
+    private_document_create_from_shielded_pool_extra_sighash_data, private_document_create_in_bucket_extra_sighash_data, shield_extra_sighash_data, shield_from_identity_extra_sighash_data, TOKEN_PURCHASE_FROM_SHIELDED_POOL_TYPE, TOKEN_SHIELDED_TRANSFER_WITH_SHIELDED_FEE_TYPE, TOKEN_UNSHIELD_WITH_SHIELDED_FEE_TYPE, compute_token_purchase_from_shielded_pool_fee, compute_token_shielded_transfer_with_shielded_fee_fee, compute_token_unshield_with_shielded_fee_fee, document_token_payment_extra_sighash_data, token_burn_from_pool_extra_sighash_data, token_pool_fee_bundle_extra_sighash_data, token_pool_output_only_extra_sighash_data, token_pool_paid_fee_binding_extra_sighash_data_v0, SerializedAction, token_purchase_from_shielded_pool_extra_sighash_data, token_shielded_transfer_extra_sighash_data, token_shielded_transfer_with_shielded_fee_extra_sighash_data, token_unshield_extra_sighash_data, token_unshield_with_shielded_fee_extra_sighash_data,
 };
 use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::batched_transition::token_transition_action_type::TokenTransitionActionType;
@@ -214,6 +214,7 @@ impl StateTransitionHasShieldedProofValidationV0 for StateTransition {
             },
             StateTransition::PrivateDocumentCreateFromShieldedPool(st) => match st {
                 PrivateDocumentCreateFromShieldedPoolTransition::V0(v0) => v0.actions.len(),
+                PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => v1.actions.len(),
             },
             StateTransition::ShieldFromAssetLock(st) => match st {
                 dpp::state_transition::shield_from_asset_lock_transition::ShieldFromAssetLockTransition::V0(v0) => {
@@ -466,7 +467,17 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                                 v0.unshielding_amount as i64,
                                 v0.actions.len(),
                                 platform_version.system_limits.min_withdrawal_amount,
-                                platform_version.system_limits.max_withdrawal_amount,
+                                // In-place change to a shipped generation, inert: the maximum
+                                // is read through `max_withdrawal_amount_with_core_fee`, whose
+                                // gate is `None` at every protocol version up to 15, where it
+                                // returns `system_limits.max_withdrawal_amount` whatever the
+                                // rate, the number read here before. From protocol version 16
+                                // it is that plus the withdrawal's Core fee: the limit applies
+                                // to the output.
+                                dpp::withdrawal::max_withdrawal_amount_with_core_fee(
+                                    v0.core_fee_per_byte,
+                                    platform_version,
+                                )?,
                                 false,
                                 ShieldedMinFeeKind::Withdrawal,
                             )
@@ -543,6 +554,22 @@ impl StateTransitionShieldedMinimumFeeValidationV0 for StateTransition {
                                 entry_count: v0.entries.len(),
                                 // Basic structure caps an entry at a u32 size.
                                 entry_size: v0
+                                    .entries
+                                    .first()
+                                    .map(|entry| entry.len().min(u32::MAX as usize) as u32)
+                                    .unwrap_or(0),
+                            },
+                        ),
+                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => (
+                            v1.value_balance as i64,
+                            v1.actions.len(),
+                            0,
+                            u64::MAX,
+                            true,
+                            ShieldedMinFeeKind::PrivateDocumentCreate {
+                                entry_count: v1.entries.len(),
+                                // Basic structure caps an entry at a u32 size.
+                                entry_size: v1
                                     .entries
                                     .first()
                                     .map(|entry| entry.len().min(u32::MAX as usize) as u32)
@@ -1498,7 +1525,26 @@ fn validate_shielded_proof_v1(
                                 &v0.binding_signature,
                                 &extra_sighash_data,
                             )
-                        }
+                        },
+                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
+                            let extra_sighash_data =
+                                private_document_create_in_bucket_extra_sighash_data(
+                                    &v1.data_contract_id.to_buffer(),
+                                    &v1.document_type_name,
+                                    v1.bucket,
+                                    &v1.entries,
+                                    platform_version,
+                                )?;
+                            reconstruct_and_verify_bundle(
+                                &v1.actions,
+                                FLAGS_SPENDS_AND_OUTPUTS,
+                                v1.value_balance as i64,
+                                &v1.anchor,
+                                v1.proof.as_slice(),
+                                &v1.binding_signature,
+                                &extra_sighash_data,
+                            )
+                        },
                     },
                     StateTransition::ShieldedWithdrawal(st) => match st {
                         dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition::V0(v0) => {
@@ -1855,7 +1901,26 @@ fn validate_shielded_proof_v2(
                                 &v0.binding_signature,
                                 &extra_sighash_data,
                             )
-                        }
+                        },
+                        PrivateDocumentCreateFromShieldedPoolTransition::V1(v1) => {
+                            let extra_sighash_data =
+                                private_document_create_in_bucket_extra_sighash_data(
+                                    &v1.data_contract_id.to_buffer(),
+                                    &v1.document_type_name,
+                                    v1.bucket,
+                                    &v1.entries,
+                                    platform_version,
+                                )?;
+                            reconstruct_and_verify_bundle(
+                                &v1.actions,
+                                FLAGS_SPENDS_AND_OUTPUTS,
+                                v1.value_balance as i64,
+                                &v1.anchor,
+                                v1.proof.as_slice(),
+                                &v1.binding_signature,
+                                &extra_sighash_data,
+                            )
+                        },
                     },
                     StateTransition::ShieldedWithdrawal(st) => match st {
                         dpp::state_transition::shielded_withdrawal_transition::ShieldedWithdrawalTransition::V0(v0) => {
@@ -2208,8 +2273,18 @@ mod tests {
         use super::*;
         use dpp::consensus::ConsensusError;
 
-        /// A ShieldedWithdrawal transition (no actions) with the given gross amount.
+        /// A ShieldedWithdrawal transition (no actions) with the given gross amount, at a
+        /// Core fee rate of 0, which adds nothing to the largest withdrawal.
         fn shielded_withdrawal_with_amount(unshielding_amount: u64) -> StateTransition {
+            shielded_withdrawal_with_amount_at_rate(unshielding_amount, 0)
+        }
+
+        /// A ShieldedWithdrawal transition (no actions) with the given gross amount and Core
+        /// fee rate.
+        fn shielded_withdrawal_with_amount_at_rate(
+            unshielding_amount: u64,
+            core_fee_per_byte: u32,
+        ) -> StateTransition {
             StateTransition::ShieldedWithdrawal(ShieldedWithdrawalTransition::V0(
                 ShieldedWithdrawalTransitionV0 {
                     actions: vec![],
@@ -2217,7 +2292,7 @@ mod tests {
                     anchor: [0u8; 32],
                     proof: vec![],
                     binding_signature: [0u8; 64],
-                    core_fee_per_byte: 0,
+                    core_fee_per_byte,
                     pooling: Default::default(),
                     output_script: Default::default(),
                 },
@@ -2332,6 +2407,52 @@ mod tests {
                 result.is_valid(),
                 "a withdrawal whose net equals max_withdrawal_amount must be accepted"
             );
+        }
+
+        /// Protocol version 16 applies the largest withdrawal after the Core fee: the net may
+        /// exceed `max_withdrawal_amount` by that fee and no more. Protocol version 15 holds
+        /// the net itself to its limit.
+        #[test]
+        fn should_admit_the_core_fee_above_the_largest_withdrawal_only_from_protocol_version_16() {
+            let version_15 = PlatformVersion::get(15).expect("protocol version 15");
+            let latest = PlatformVersion::latest();
+            let core_fee_per_byte = 5;
+            let core_fee = dpp::withdrawal::core_fee_in_credits(core_fee_per_byte)
+                .expect("expected the Core fee");
+
+            for (platform_version, largest) in [
+                (
+                    latest,
+                    latest.system_limits.max_withdrawal_amount + core_fee,
+                ),
+                (version_15, version_15.system_limits.max_withdrawal_amount),
+            ] {
+                let min_fee = dpp::shielded::compute_shielded_withdrawal_fee(0, platform_version)
+                    .expect("fee computation should not overflow");
+                assert!(shielded_withdrawal_with_amount_at_rate(
+                    min_fee + largest,
+                    core_fee_per_byte
+                )
+                .validate_minimum_shielded_fee(platform_version)
+                .expect("should not error")
+                .is_valid());
+                let result = shielded_withdrawal_with_amount_at_rate(
+                    min_fee + largest + 1,
+                    core_fee_per_byte,
+                )
+                .validate_minimum_shielded_fee(platform_version)
+                .expect("should not error");
+                assert!(
+                    matches!(
+                        result.errors.first(),
+                        Some(ConsensusError::BasicError(
+                            BasicError::InvalidIdentityCreditWithdrawalTransitionAmountError(error)
+                        )) if error.max_amount() == largest
+                    ),
+                    "got {:?}",
+                    result.errors
+                );
+            }
         }
 
         #[test]

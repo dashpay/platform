@@ -116,8 +116,8 @@ class KeystoreSignerInstrumentedTest {
             platformAddressDao = database.platformAddressDao(),
         ).use { signer ->
             // BLS12_381, BIP13_SCRIPT_HASH, EDDSA_25519_HASH160, ML_KEM_768,
-            // ML_KEM_1024, ECDSA_P384, ML_DSA_65_ECDSA_P384.
-            for (keyType in listOf(1, 3, 4, 6, 7, 10, 11)) {
+            // ML_KEM_1024, ECDSA_P384, ML_DSA_65_ECDSA_P384, ML_KEM_768_ECDH_P384.
+            for (keyType in listOf(1, 3, 4, 6, 7, 10, 11, 13)) {
                 assertFalse("key type $keyType", signer.canSignWith(publicKey, keyType))
                 val refused = signer.signWithStoredKeyForTesting(publicKey, keyType, payload)
                 assertNull("key type $keyType", refused.signature)
@@ -324,14 +324,15 @@ class KeystoreSignerInstrumentedTest {
      * Every key type the wallet derives beyond the 32-byte ones goes through
      * [WalletStorage] as Rust gives it: ML_KEM_768 and ML_KEM_1024 (a 64-byte
      * seed), ECDSA_P384 (a 48-byte scalar), ML_DSA_65_ECDSA_P384 (80 bytes:
-     * the ML-DSA-65 seed, then the P-384 scalar) and ML_DSA_44 (a 32-byte
-     * seed). Each is stored, read back byte for byte, reported recoverable, and
+     * the ML-DSA-65 seed, then the P-384 scalar), ML_DSA_44 (a 32-byte
+     * seed) and ML_KEM_768_ECDH_P384 (112 bytes: the ML-KEM seed, then the
+     * P-384 scalar). Each is stored, read back byte for byte, reported recoverable, and
      * matched to its key by Rust ([WalletStorage.checkStoredPrivateKey] with
      * [SignerNative.identityPrivateKeyMatch]). The signer signs the ML_DSA_44
      * key from its stored seed, a 2,420-byte signature, and neither offers nor
-     * signs the others: Rust does not sign an ML-KEM key, nor an ECDSA_P384 or
-     * ML_DSA_65_ECDSA_P384 key from a stored private key, so it refuses them
-     * before anything is decrypted.
+     * signs the others: Rust does not sign an ML-KEM or ML_KEM_768_ECDH_P384
+     * key, nor an ECDSA_P384 or ML_DSA_65_ECDSA_P384 key from a stored private
+     * key, so it refuses them before anything is decrypted.
      */
     @Test
     fun storesEveryDerivedPrivateKeySizeAndSignsOnlyTheTypesRustSigns() = runBlocking {
@@ -353,7 +354,7 @@ class KeystoreSignerInstrumentedTest {
         val resolver = MnemonicNative.createResolver(bridge)
         val payload = ByteArray(40) { 3 }
         // Key type to its private key's size, as dpp's `KeyType::private_key_size` gives it.
-        val sizes = mapOf(6 to 64, 7 to 64, 10 to 48, 11 to 80, 12 to 32)
+        val sizes = mapOf(6 to 64, 7 to 64, 10 to 48, 11 to 80, 12 to 32, 13 to 112)
         try {
             for ((keyType, privateKeySize) in sizes) {
                 val pair = IdentityNative.deriveIdentityKeyOfTypeWithResolver(
@@ -466,5 +467,80 @@ class KeystoreSignerInstrumentedTest {
             )
         }
         deviceBound.deletePrivateKey(publicKeyHex)
+    }
+
+    /**
+     * A new identity's ML_DSA_65 key, stored as the registration flows store
+     * it: its 32-byte seed under the hex of its whole 1,952-byte public key
+     * (`NewIdentityKey.publicKeyHex`), with no breadcrumb anywhere. The signer
+     * finds it by the public key bytes Rust asks for, as the IdentityCreate's
+     * proof of possession and every later signature ask, and Rust signs it in
+     * the key type's scheme: a 3,309-byte ML-DSA-65 signature. The same seed
+     * is not offered as a key of another type whose data it is not.
+     */
+    @Test
+    fun signsAStoredMlDsa65SeedFoundByItsWholePublicKey() = runBlocking {
+        val deviceBound = deviceBoundStorage()
+        val walletId = ByteArray(32) { 0x5D }
+        val resolver = MnemonicNative.createResolver(
+            object : NativeMnemonicBridge() {
+                override fun resolveMnemonicInto(walletId: ByteArray, out: ByteArray): Int {
+                    val phrase = (
+                        "abandon abandon abandon abandon abandon abandon abandon abandon " +
+                            "abandon abandon abandon about"
+                        ).encodeToByteArray()
+                    if (phrase.size > out.size) return RESOLVE_BUFFER_TOO_SMALL
+                    phrase.copyInto(out)
+                    val length = phrase.size
+                    phrase.fill(0)
+                    return length
+                }
+            },
+        )
+        val pair = try {
+            IdentityNative.deriveIdentityKeyOfTypeWithResolver(
+                networkOrd = Network.TESTNET.ffiValue,
+                walletId = walletId,
+                resolverHandle = resolver,
+                keyType = 5,
+                identityIndex = 0,
+                keyIndex = 0,
+                expectedPublicKeyData = null,
+            )
+        } finally {
+            MnemonicNative.destroyResolver(resolver)
+        }
+        val seed = pair[0]
+        val publicKey = pair[1]
+        val publicKeyHex = publicKey.joinToString("") { "%02x".format(it) }
+        try {
+            assertEquals(32, seed.size)
+            assertEquals(1952, publicKey.size)
+            assertEquals(3904, publicKeyHex.length)
+            // The shared DataStore outlives a run.
+            deviceBound.deletePrivateKeys(listOf(publicKeyHex))
+            deviceBound.storePrivateKey(publicKeyHex, seed, ownerWalletId = walletId)
+            assertTrue(deviceBound.hasPrivateKey(publicKeyHex))
+
+            KeystoreSigner(
+                storage = deviceBound,
+                network = Network.TESTNET,
+                biometricGate = null,
+                platformAddressDao = database.platformAddressDao(),
+            ).use { signer ->
+                assertTrue(signer.canSignWith(publicKey, 5))
+                val signed = signer.signWithStoredKeyForTesting(publicKey, keyType = 5, ByteArray(40) { 3 })
+                assertEquals(SignerNative.SIGNER_ERROR_CODE_GENERIC, signed.code)
+                assertEquals("no signature: ${signed.message}", 3309, signed.signature?.size)
+                // Asked for as an ML_DSA_44 key, the same bytes name no key the
+                // seed is the private key of: refused, not signed.
+                val refused = signer.signWithStoredKeyForTesting(publicKey, keyType = 12, ByteArray(40) { 3 })
+                assertNull(refused.signature)
+                assertEquals(SignerNative.SIGNER_ERROR_CODE_KEY_UNAVAILABLE, refused.code)
+            }
+        } finally {
+            seed.fill(0)
+            deviceBound.deletePrivateKeys(listOf(publicKeyHex))
+        }
     }
 }

@@ -38,4 +38,7 @@ zeroize = "1"
 # `DataContract.validateUpdate`: the contract update rules consensus runs. It
 # needs dpp's `validation`, which also compiles the document meta-schema into
 # the full validation of `DataContract.fromJSON` / `fromObject` / `fromBytes`.
-validation = ["dpp/validation"]
+#
+# With it, the schema checks of protocol versions 1 to 14: the package runs full validation
+# and `validateUpdate` at whichever protocol version the caller names.
+validation = ["dpp/validation", "dpp/legacy-schema-validation"]

@@ -153,6 +153,8 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     private_document_store_min_chunk_power: None,
     private_document_store_max_chunk_power: None,
     max_private_document_entries_per_transition: None,
+    max_private_document_buckets: None,
+    max_private_document_stores_per_contract: None,
     max_references_per_document: 256, // refersTo (new in v14): contract registration caps the references one document carries, a typed array of references counting its maxItems
     max_reference_operands: 4, // refersTo anyOf / allOf (new in v14): contract registration caps the operands one list holds
     max_reference_expression_depth: 4, // refersTo anyOf / allOf (new in v14): contract registration caps how deep they nest
@@ -167,11 +169,13 @@ pub const SYSTEM_LIMITS_V4: SystemLimits = SystemLimits {
     // SystemLimits::max_transitions_in_documents_batch and SYSTEM_LIMITS_V1.
     max_transitions_in_documents_batch: 1,
     withdrawal_transactions_per_block_limit: 4,
+    withdrawal_pooling_candidates_per_block_limit: None,
     retry_signing_expired_withdrawal_documents_per_block_limit: 1,
     max_withdrawal_amount: 50_000_000_000_000, //500 Dash
     daily_withdrawal_limit_percent: Some(15), // 15% of the total credits a day ago (replaces the flat 2000 Dash in v14)
     core_credit_pool_unlock_limit_percent: Some(15), // Core v24 allows 20% of the pool a window ago
     core_credit_pool_unlock_limit_floor: Some(150_000_000_000_000), // 1500 Dash; Core v24's floor is 2000 Dash
+    large_withdrawal_min_total_credits: None, // large withdrawals are held to Platform's total credits from v16
     core_credit_pool_window_blocks: Some(576), // Core's credit pool window (CreditPoolPeriodBlocks), mainnet, testnet and devnets
     regtest_core_credit_pool_window_blocks: Some(100), // Core's credit pool window on regtest
     min_withdrawal_amount: 1_000_000,          //1000 duffs (raised from 190 in v12)

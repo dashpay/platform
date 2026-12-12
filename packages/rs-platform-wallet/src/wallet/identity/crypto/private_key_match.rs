@@ -119,6 +119,7 @@ mod tests {
             KeyType::ML_KEM_1024,
             KeyType::ECDSA_P384,
             KeyType::ML_DSA_65_ECDSA_P384,
+            KeyType::ML_KEM_768_ECDH_P384,
         ] {
             let key = derive_identity_key_from_seed(&seed(), NETWORK, key_type, 0, 1)
                 .expect("the wallet derives the key type");

@@ -254,6 +254,13 @@ jobs:
           cargo clippy \
             -p dpp-default-features-tests \
             --test untrusted_decoder \
+            --test role_shape \
+            --locked \
+            -- --no-deps -D warnings
+          cargo clippy \
+            -p dpp-default-features-tests \
+            --features client-validation \
+            --test client_validation \
             --locked \
             -- --no-deps -D warnings
 
@@ -298,6 +305,33 @@ jobs:
               fi
             done
           done
+          # The schema checks of protocol versions 1 to 14 are a node's: no SDK
+          # release may turn them on. Each graph is the one its release builds:
+          # the root package, features and target of `build_ios.sh`,
+          # `build_android.sh` and the wasm-sdk build, and the Rust SDK itself.
+          # wasm-dpp2 is checked as wasm-sdk embeds it, on its default
+          # features: its standalone npm build asks for `validation`, which
+          # brings those checks on purpose.
+          legacy_checks_in() {
+            local graph
+            graph=$(cargo tree "$@" -e features,normal -i dpp --locked)
+            if grep -q 'dpp feature "legacy-schema-validation"' <<<"$graph"; then
+              echo "::error::dpp/legacy-schema-validation is enabled in: cargo tree $*"
+              exit 1
+            fi
+          }
+          legacy_checks_in -p dash-sdk
+          # Under the release's target, so that a dependency only that target
+          # has is read too. `cargo tree` reads a target's cfg and needs no
+          # toolchain installed for it.
+          for target in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do
+            legacy_checks_in -p rs-unified-sdk-ffi --features shielded --target "$target"
+          done
+          for target in aarch64-linux-android x86_64-linux-android; do
+            legacy_checks_in -p rs-unified-sdk-jni --features shielded --target "$target"
+          done
+          legacy_checks_in -p wasm-sdk --target wasm32-unknown-unknown
+          legacy_checks_in -p wasm-dpp2 --target wasm32-unknown-unknown
           # The published wasm-sdk must not enable SDK mocks or the mock transport.
           # `-e features,normal` skips the dev-dependency that turns mocks on
           # for wasm-sdk's own tests. Each query is a standalone assignment so a
@@ -590,7 +624,11 @@ jobs:
           else
             RUN=(cargo test)
           fi
-          "${RUN[@]}" -p dpp-default-features-tests --test untrusted_decoder --locked
+          "${RUN[@]}" -p dpp-default-features-tests --test untrusted_decoder --test role_shape --locked
+          # dpp as an SDK builds it: with `validation`, without the schema checks
+          # of protocol versions 1 to 14 (`legacy-schema-validation`), which only
+          # a node's crates turn on. A separate invocation, for the same reason.
+          "${RUN[@]}" -p dpp-default-features-tests --features client-validation --test client_validation --locked
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
           CARGO_PROFILE_DEV_CODEGEN_UNITS: "256"

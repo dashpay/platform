@@ -242,6 +242,60 @@ message BroadcastStateTransitionRequest { bytes state_transition = 1; }
 
 message BroadcastStateTransitionResponse {}
 
+// Which keys of an identity a request for the identity is answered with.
+//
+// An identity holds any number of keys, so an answer holding all of them can
+// be larger than a client accepts. A request says which keys it wants.
+message IdentityKeySelection {
+  // The first page of all keys: the first 100 in storage order, which is key
+  // id order for ids below 128 only. A page of 100 keys may not be the last;
+  // getIdentityKeys V1 reads the keys after it.
+  message AllKeys {}
+
+  // The last key of a kind in the identity's key index, a disabled key
+  // included. The index holds AUTHENTICATION keys by security level, and
+  // TRANSFER and VOTING keys by purpose alone.
+  message LastKeyOfKind {
+    KeyPurpose purpose = 1;
+    // Set for AUTHENTICATION, and only for it.
+    optional uint32 security_level = 2;
+  }
+
+  // The current key of a purpose that the identity bound to a contract, or
+  // to one of its document types.
+  message CurrentContractBoundKey {
+    bytes contract_id = 1;
+    optional string document_type_name = 2;
+    KeyPurpose purpose = 3;
+  }
+
+  // Keys named one by one, at most 100 in all. Each entry is answered with
+  // at most one key; an entry the identity has no key for is left out.
+  message SelectedKeys {
+    repeated uint32 key_ids = 1;
+    repeated LastKeyOfKind last_of_kinds = 2;
+    repeated CurrentContractBoundKey current_contract_bound = 3;
+  }
+
+  oneof selection {
+    AllKeys all_keys = 1;
+    SelectedKeys selected_keys = 2;
+  }
+}
+
+// An identity with the keys a request selected, as answered without a proof.
+message IdentityWithSelectedKeys {
+  bytes id = 1;
+  uint64 balance = 2 [ jstype = JS_STRING ];
+  uint64 revision = 3 [ jstype = JS_STRING ];
+  // The selected keys the identity holds, each a serialized identity public
+  // key.
+  repeated bytes keys_bytes = 4;
+  // Set when the keys are a page of all keys that is full: the id of the last
+  // key of the page, to read the next page after with getIdentityKeys V1.
+  optional uint32 next_start_after_key_id = 5;
+}
+
 message GetIdentityRequest {
 
   message GetIdentityRequestV0 {
@@ -249,7 +303,19 @@ message GetIdentityRequest {
     bool prove = 2; // Flag to request a proof as the response
   }
 
-  oneof version { GetIdentityRequestV0 v0 = 1; }
+  // The identity's balance and revision with the keys the request selects,
+  // where V0 answers with every key. Accepted from protocol version 16.
+  message GetIdentityRequestV1 {
+    bytes id = 1;   // The ID of the identity being requested
+    bool prove = 2; // Flag to request a proof as the response
+    // The keys to answer with. The first page of all keys when not set.
+    IdentityKeySelection keys = 3;
+  }
+
+  oneof version {
+    GetIdentityRequestV0 v0 = 1;
+    GetIdentityRequestV1 v1 = 2;
+  }
 }
 
 message GetIdentityNonceRequest {
@@ -303,7 +369,20 @@ message GetIdentityResponse {
     ResponseMetadata metadata = 3; // Metadata about the blockchain state
   }
 
-  oneof version { GetIdentityResponseV0 v0 = 1; }
+  message GetIdentityResponseV1 {
+    oneof result {
+      // The identity with its selected keys
+      IdentityWithSelectedKeys identity = 1;
+      // One proof of the identity with its selected keys, if requested
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3; // Metadata about the blockchain state
+  }
+
+  oneof version {
+    GetIdentityResponseV0 v0 = 1;
+    GetIdentityResponseV1 v1 = 2;
+  }
 }
 
 message GetIdentityNonceResponse {
@@ -446,7 +525,31 @@ message GetIdentityKeysRequest {
     bool prove = 5; // Flag to request a proof as the response
   }
 
-  oneof version { GetIdentityKeysRequestV0 v0 = 1; }
+  // V0 with a cursor: a request for all keys can name the key its page starts
+  // after, with a proof. Accepted from protocol version 16.
+  message GetIdentityKeysRequestV1 {
+    bytes identity_id = 1; // ID of the identity for key retrieval
+    KeyRequestType request_type =
+        2; // Type of key request: all, specific, or search
+    // Limit on the number of keys to be returned. A request for all keys is
+    // always answered with a page of at most 100 keys, and sets no limit.
+    google.protobuf.UInt32Value limit = 3;
+    // Kept from V0, where it skips keys of a request for all keys answered
+    // without a proof. No V1 request is paged with it: a request for all keys
+    // sets none and names the key to start after, a request for specific keys
+    // ignores it, and a search refuses one above 0.
+    google.protobuf.UInt32Value offset = 4;
+    bool prove = 5; // Flag to request a proof as the response
+    // For a request for all keys: the id of the last key of the page before.
+    // The page holds the keys after it in storage order, which is key id
+    // order for ids below 128 only.
+    optional uint32 start_after_key_id = 6;
+  }
+
+  oneof version {
+    GetIdentityKeysRequestV0 v0 = 1;
+    GetIdentityKeysRequestV1 v1 = 2;
+  }
 }
 
 message GetIdentityKeysResponse {
@@ -462,7 +565,34 @@ message GetIdentityKeysResponse {
     }
     ResponseMetadata metadata = 3; // Metadata about the blockchain state
   }
-  oneof version { GetIdentityKeysResponseV0 v0 = 1; }
+  message GetIdentityKeysResponseV1 {
+    message Keys {
+      // The keys. For a request for all keys: in the order they are stored,
+      // which the next page continues. For any other request: as V0 orders
+      // them, a search by purpose, then by security level.
+      repeated bytes keys_bytes = 1;
+      // For a request for all keys answered with a full page: the id of the
+      // last key of the page, to read the next page after.
+      optional uint32 next_start_after_key_id = 2;
+      // For a request for all keys: the revision of the identity the page was
+      // read at. An identity update raises it; a change of a key's limits does
+      // not, so two pages are known to be of the same keys only when they are
+      // of one block (the height in each answer's metadata).
+      optional uint64 identity_revision = 3 [ jstype = JS_STRING ];
+    }
+
+    oneof result {
+      Keys keys = 1; // The actual key data
+      // Proof of the keys data, if requested. For a request for all keys it
+      // also proves the revision of the identity.
+      Proof proof = 2;
+    }
+    ResponseMetadata metadata = 3; // Metadata about the blockchain state
+  }
+  oneof version {
+    GetIdentityKeysResponseV0 v0 = 1;
+    GetIdentityKeysResponseV1 v1 = 2;
+  }
 }
 
 message GetIdentitiesContractKeysRequest {
@@ -2637,7 +2767,19 @@ message GetIdentityByPublicKeyHashRequest {
         1;          // The public key hash of the identity being requested
     bool prove = 2; // Flag to request a proof as the response
   }
-  oneof version { GetIdentityByPublicKeyHashRequestV0 v0 = 1; }
+  // The identity's balance and revision with the keys the request selects,
+  // where V0 answers with every key. Accepted from protocol version 16.
+  message GetIdentityByPublicKeyHashRequestV1 {
+    bytes public_key_hash =
+        1;          // The public key hash of the identity being requested
+    bool prove = 2; // Flag to request a proof as the response
+    // The keys to answer with. The first page of all keys when not set.
+    IdentityKeySelection keys = 3;
+  }
+  oneof version {
+    GetIdentityByPublicKeyHashRequestV0 v0 = 1;
+    GetIdentityByPublicKeyHashRequestV1 v1 = 2;
+  }
 }
 
 message GetIdentityByPublicKeyHashResponse {
@@ -2651,7 +2793,21 @@ message GetIdentityByPublicKeyHashResponse {
 
     ResponseMetadata metadata = 3; // Metadata about the blockchain state
   }
-  oneof version { GetIdentityByPublicKeyHashResponseV0 v0 = 1; }
+  message GetIdentityByPublicKeyHashResponseV1 {
+    oneof result {
+      // The identity with its selected keys
+      IdentityWithSelectedKeys identity = 1;
+      // One proof of the index entry and of the identity with its selected
+      // keys, if requested
+      Proof proof = 2;
+    }
+
+    ResponseMetadata metadata = 3; // Metadata about the blockchain state
+  }
+  oneof version {
+    GetIdentityByPublicKeyHashResponseV0 v0 = 1;
+    GetIdentityByPublicKeyHashResponseV1 v1 = 2;
+  }
 }
 
 message GetIdentityByNonUniquePublicKeyHashRequest {
@@ -2667,9 +2823,19 @@ message GetIdentityByNonUniquePublicKeyHashRequest {
     optional bytes start_after = 2; // Give one result after a previous result
     bool prove = 3;
   }
+  // The identity's balance and revision with the keys the request selects,
+  // answered with one proof as V1 is. Accepted from protocol version 16.
+  message GetIdentityByNonUniquePublicKeyHashRequestV2 {
+    bytes public_key_hash = 1;
+    optional bytes start_after = 2; // Give one result after a previous result
+    bool prove = 3;
+    // The keys to answer with. The first page of all keys when not set.
+    IdentityKeySelection keys = 4;
+  }
   oneof version {
     GetIdentityByNonUniquePublicKeyHashRequestV0 v0 = 1;
     GetIdentityByNonUniquePublicKeyHashRequestV1 v1 = 2;
+    GetIdentityByNonUniquePublicKeyHashRequestV2 v2 = 3;
   }
 }
 
@@ -2701,9 +2867,22 @@ message GetIdentityByNonUniquePublicKeyHashResponse {
 
     ResponseMetadata metadata = 3; // Metadata about the blockchain state
   }
+  // A proved answer is one proof of the index selection and of the identity
+  // with its selected keys.
+  message GetIdentityByNonUniquePublicKeyHashResponseV2 {
+    message IdentityResponse { optional IdentityWithSelectedKeys identity = 1; }
+
+    oneof result {
+      IdentityResponse identity = 1;
+      Proof proof = 2;
+    }
+
+    ResponseMetadata metadata = 3; // Metadata about the blockchain state
+  }
   oneof version {
     GetIdentityByNonUniquePublicKeyHashResponseV0 v0 = 1;
     GetIdentityByNonUniquePublicKeyHashResponseV1 v1 = 2;
+    GetIdentityByNonUniquePublicKeyHashResponseV2 v2 = 3;
   }
 }
 
@@ -4727,7 +4906,22 @@ message GetPrivateDocumentEntriesRequest {
     uint64 start_position = 3 [ jstype = JS_STRING ];
     bool prove = 5;
   }
-  oneof version { GetPrivateDocumentEntriesRequestV0 v0 = 1; }
+  // Names the bucket of the private document type whose store the page reads (protocol
+  // version 16). V0 reads bucket 0, the one store a type without buckets has.
+  message GetPrivateDocumentEntriesRequestV1 {
+    bytes data_contract_id = 1;
+    string document_type_name = 2;
+    // The bucket, from 0 to one below the type's `buckets`
+    uint32 bucket = 3;
+    // The page's first position in the bucket's store; the page reads to the end of the
+    // store's chunk holding it (2^chunk_power entries to a chunk)
+    uint64 start_position = 4 [ jstype = JS_STRING ];
+    bool prove = 5;
+  }
+  oneof version {
+    GetPrivateDocumentEntriesRequestV0 v0 = 1;
+    GetPrivateDocumentEntriesRequestV1 v1 = 2;
+  }
 }
 
 message GetPrivateDocumentEntriesResponse {

@@ -121,8 +121,9 @@ pub struct SystemLimits {
     /// mainnet and testnet expands to.
     pub max_expanded_definitions_size: Option<u32>,
     /// Most bytes an entry of a private document type may take (`private.entrySize`, protocol
-    /// version 15): 4096 from `SYSTEM_LIMITS_V5`, `None` in the earlier tables, which admit no
-    /// private document type. Read by `parse_private_document` 0 of parser generation 3
+    /// version 15): 4096 in `SYSTEM_LIMITS_V5`, 16,384 from `SYSTEM_LIMITS_V6`, `None` in the
+    /// earlier tables, which admit no private document type. A private create transition's
+    /// basic structure holds every entry to it as well. Read by `parse_private_document` 0 of parser generation 3
     /// (`apply_private_document`) under full validation: registration refuses a larger
     /// `entrySize`; a contract read back from state passed it. Drive stores each entry with a 16-byte header of its own, which
     /// this does not count.
@@ -147,6 +148,23 @@ pub struct SystemLimits {
     /// in the earlier tables, which refuse the transition before validating it. Read by the
     /// transition's basic structure 0.
     pub max_private_document_entries_per_transition: Option<u16>,
+    /// Most buckets a private document type may declare (`private.buckets`, protocol version
+    /// 16): 256 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where a private type has
+    /// one store. A bucket is a store of its own under the type, at the one-byte key of its
+    /// index, so 256 is also the most the layout takes. Read by `try_from_definition` 0 under
+    /// full validation: registration refuses a type declaring more; a contract read back from
+    /// state passed it.
+    pub max_private_document_buckets: Option<u16>,
+    /// Most stores the private document types of one contract may hold together, the sum of
+    /// their buckets (protocol version 16): 1024 from `SYSTEM_LIMITS_V6`, `None` in the
+    /// earlier tables, where each private type has one store. A contract registration or
+    /// update creates one store for each bucket, and its fee is estimated from them before
+    /// the balance is compared with it, so this bounds what admitting a contract builds. An
+    /// update cannot change a private type, so holding the whole contract to it bounds each
+    /// update too. Read by `DataContract::ensure_private_document_limits`, which both a
+    /// contract create's and an update's transforms run after the parse, in check tx and in a
+    /// block alike.
+    pub max_private_document_stores_per_contract: Option<u16>,
     /// Maximum number of references one document of a document type may carry, counted at
     /// contract registration or update from the type's `refersTo` declarations: one for each
     /// property that declares one (an identifier, or a key id carrying a key reference), one
@@ -340,7 +358,37 @@ pub struct SystemLimits {
     /// first and make them pass.
     pub max_transitions_in_documents_batch: u16,
     pub withdrawal_transactions_per_block_limit: u16,
+    /// How many queued withdrawals one block reads for pooling, in the queue's order, read by
+    /// `pool_withdrawals_into_transactions_queue` 3, which passes over a withdrawal that does
+    /// not fit the withdrawal limits and pools the ones behind it, up to
+    /// `withdrawal_transactions_per_block_limit`. It has to exceed that limit by at least as
+    /// many withdrawals as can never fit at once, or they would hide the ones behind them for
+    /// good. The daily limit is never below what one withdrawal may reserve
+    /// (`daily_withdrawal_limit` 3; on a chain younger than a day it is the flat limit of
+    /// version 1, and a withdrawal above that waits only for the first day-old total), so
+    /// only the Core-anchored limit can stay below a withdrawal. Such a withdrawal is larger than `core_credit_pool_unlock_limit_percent` of
+    /// Core's credit pool, which backs every queued withdrawal, so fewer than 100 divided by
+    /// the percent of them exist at once (6 at 15%). A withdrawal that does not fit only what
+    /// is left of a window can fill the rest of what is read; it fits when the window has
+    /// passed. `None` for the protocol versions whose pooling stops at the first withdrawal
+    /// that does not fit and reads `withdrawal_transactions_per_block_limit` of them.
+    pub withdrawal_pooling_candidates_per_block_limit: Option<u16>,
     pub retry_signing_expired_withdrawal_documents_per_block_limit: u16,
+    /// Largest withdrawal (in credits), shared by the identity, address and shielded
+    /// withdrawal paths: 500 Dash up to protocol version 15, 4000 Dash from `SYSTEM_LIMITS_V6`
+    /// (protocol version 16). Up to protocol version 15 it limits the amount a withdrawal
+    /// reserves for Core, which from protocol version 14 includes the Core fee, so the output
+    /// is below it. From protocol version 16 it limits the output: a withdrawal may reserve it
+    /// plus its Core fee (`max_withdrawal_amount_with_core_fee` `Some(0)`, read through
+    /// `dpp::withdrawal::max_withdrawal_amount_with_core_fee`).
+    ///
+    /// Up to protocol version 15 neither withdrawal limit is ever below one withdrawal: the
+    /// daily limit by `daily_withdrawal_limit` 2, the Core-anchored limit by its floor
+    /// (`core_credit_pool_unlock_limit_floor`). From protocol version 16 the Core-anchored
+    /// limit can be, because that floor may not follow it above Core's own: a withdrawal
+    /// larger than `core_credit_pool_unlock_limit_percent` of Core's credit pool waits until
+    /// the pool has grown, and `pool_withdrawals_into_transactions_queue` 3 pools the
+    /// withdrawals behind it meanwhile.
     pub max_withdrawal_amount: u64,
     /// Daily withdrawal limit as a percentage of the total credits Platform held a day ago.
     /// From protocol version 14 Platform pools at most this share of the total credits recorded
@@ -348,8 +396,9 @@ pub struct SystemLimits {
     /// transactions per 24 hours (`daily_withdrawal_limit` method version 2; the history is
     /// kept by `record_total_credits_history_for_withdrawals`). `None` for the protocol versions
     /// that predate the rule: method version 0 derived the limit from the current total, method
-    /// version 1 applied a flat 2000 Dash. Versioned: see `daily_withdrawal_limit_percent` in
-    /// each `SYSTEM_LIMITS_V*`.
+    /// version 1 applied a flat 2000 Dash. Method version 3 (protocol version 16) reads it the
+    /// same way, with a floor of what one withdrawal may reserve at the highest Core fee rate.
+    /// Versioned: see `daily_withdrawal_limit_percent` in each `SYSTEM_LIMITS_V*`.
     pub daily_withdrawal_limit_percent: Option<u8>,
     /// Allowed drop of Core's credit pool per window, as a percentage of its balance at the
     /// window start, in the Core-anchored withdrawal limit of protocol version 14, read by
@@ -362,9 +411,25 @@ pub struct SystemLimits {
     /// withdrawal limit, applied when `core_credit_pool_unlock_limit_percent` of the window start
     /// balance is less; read by `core_credit_pool_unlock_limit` method version 0. Below Core
     /// v24's own 2000 Dash floor, so small pools keep a margin too, and at least
-    /// `max_withdrawal_amount` so a queued withdrawal always fits eventually. `None` for the
-    /// protocol versions that predate the Core-anchored limit.
+    /// `max_withdrawal_amount` wherever pooling stops at the first queued withdrawal that does
+    /// not fit (`pool_withdrawals_into_transactions_queue` 2, protocol versions 14 and 15), so
+    /// a queued withdrawal always fits eventually there. From protocol version 16 the largest
+    /// withdrawal is above it, and above what Core's own floor could follow; version 3 of the
+    /// pooling passes over a withdrawal that does not fit instead. `None` for the protocol
+    /// versions that predate the Core-anchored limit.
     pub core_credit_pool_unlock_limit_floor: Option<u64>,
+    /// The total credits (in credits) Platform must hold for a large withdrawal to be accepted:
+    /// one that reserves more than `core_credit_pool_unlock_limit_floor`, the amount the
+    /// Core-anchored limit admits whatever Core's credit pool holds. Read through
+    /// `dpp::withdrawal::min_total_credits_for_withdrawal` by
+    /// `validate_large_withdrawal_total_credits` in drive-abci, on the identity, the address
+    /// and the shielded path alike. 50,000 Dash from `SYSTEM_LIMITS_V6` (protocol version 16),
+    /// where the largest withdrawal rises above that floor: `core_credit_pool_unlock_limit_percent`
+    /// (15) of it is 7500 Dash, so the largest withdrawal (4000 Dash) still fits the
+    /// Core-anchored limit after the pool has lost 23,333 Dash more. A smaller withdrawal is
+    /// accepted whatever Platform holds. `None` for the protocol versions whose largest
+    /// withdrawal is not above the floor.
+    pub large_withdrawal_min_total_credits: Option<u64>,
     /// Core's credit pool window on mainnet, testnet and devnets (`CreditPoolPeriodBlocks` in
     /// Dash Core's chain parameters): how many Core blocks before an asset unlock's block lies
     /// the balance Core v24 measures the unlock limit from. The Core-anchored withdrawal limit
@@ -891,14 +956,25 @@ mod tests {
         }
     }
 
-    /// The Core-anchored withdrawal limit never drops below its floor, and pooling stops at the
-    /// first queued withdrawal that does not fit: a floor below one maximal withdrawal would let
-    /// a maximal withdrawal wait forever on a small credit pool, with everything queued behind
-    /// it.
+    /// The Core-anchored withdrawal limit never drops below its floor. Where pooling stops at
+    /// the first queued withdrawal that does not fit (`pool_withdrawals_into_transactions_queue`
+    /// 0 to 2), a floor below one maximal withdrawal would let a maximal withdrawal wait
+    /// forever on a small credit pool, with everything queued behind it. Version 3 passes over
+    /// such a withdrawal, which is what lets protocol version 16 raise the largest withdrawal
+    /// above the floor; a version that raises it and keeps an earlier pooling fails here.
     #[test]
-    fn should_keep_the_core_credit_pool_floor_at_least_one_maximal_withdrawal() {
-        let with_a_floor: Vec<_> = PLATFORM_VERSIONS
+    fn should_keep_the_core_credit_pool_floor_at_least_one_maximal_withdrawal_where_pooling_stops_at_the_first_that_does_not_fit(
+    ) {
+        let stopping_at_the_first: Vec<_> = PLATFORM_VERSIONS
             .iter()
+            .filter(|platform_version| {
+                platform_version
+                    .drive_abci
+                    .methods
+                    .withdrawals
+                    .pool_withdrawals_into_transactions_queue
+                    < 3
+            })
             .filter_map(|platform_version| {
                 platform_version
                     .system_limits
@@ -907,17 +983,180 @@ mod tests {
             })
             .collect();
         assert!(
-            !with_a_floor.is_empty(),
+            !stopping_at_the_first.is_empty(),
             "no protocol version sets a Core credit pool floor; this test would assert nothing"
         );
-        for (platform_version, floor) in with_a_floor {
+        for (platform_version, floor) in stopping_at_the_first {
             assert!(
                 floor >= platform_version.system_limits.max_withdrawal_amount,
                 "protocol version {} sets a Core credit pool floor of {} credits, below one \
-                 maximal withdrawal ({} credits)",
+                 maximal withdrawal ({} credits), and its pooling stops at the first queued \
+                 withdrawal that does not fit",
                 platform_version.protocol_version,
                 floor,
                 platform_version.system_limits.max_withdrawal_amount
+            );
+        }
+    }
+
+    /// A version whose largest withdrawal is above the floor of its Core-anchored limit has
+    /// withdrawals that fit only a large enough credit pool, and a queued withdrawal cannot be
+    /// cancelled. Such a version holds them to a minimum of Platform's total credits
+    /// (`large_withdrawal_min_total_credits`, checked where
+    /// `validate_large_withdrawal_total_credits` is active), and the Core-anchored percent of
+    /// that minimum covers the largest withdrawal with room to spare.
+    #[test]
+    fn should_hold_withdrawals_above_the_core_credit_pool_floor_to_a_minimum_of_total_credits() {
+        let above_the_floor: Vec<_> = PLATFORM_VERSIONS
+            .iter()
+            .filter(|platform_version| {
+                platform_version
+                    .system_limits
+                    .core_credit_pool_unlock_limit_floor
+                    .is_some_and(|floor| {
+                        platform_version.system_limits.max_withdrawal_amount > floor
+                    })
+            })
+            .collect();
+        assert!(
+            !above_the_floor.is_empty(),
+            "no protocol version lets a withdrawal above its Core credit pool floor; this test \
+             would assert nothing"
+        );
+        for platform_version in above_the_floor {
+            let system_limits = &platform_version.system_limits;
+            let protocol_version = platform_version.protocol_version;
+            let min_total_credits = system_limits
+                .large_withdrawal_min_total_credits
+                .unwrap_or_else(|| {
+                    panic!(
+                        "protocol version {protocol_version} lets a withdrawal above its Core \
+                         credit pool floor and sets no minimum of total credits for it"
+                    )
+                });
+            assert!(
+                platform_version
+                    .drive_abci
+                    .validation_and_processing
+                    .validate_large_withdrawal_total_credits
+                    .is_some(),
+                "protocol version {protocol_version} sets a minimum of total credits for large \
+                 withdrawals and does not check it"
+            );
+            let core_percent = system_limits
+                .core_credit_pool_unlock_limit_percent
+                .unwrap_or_else(|| {
+                    panic!("protocol version {protocol_version} sets no Core-anchored percent")
+                });
+            let core_anchored_share =
+                u128::from(min_total_credits) * u128::from(core_percent) / 100;
+            assert!(
+                core_anchored_share > u128::from(system_limits.max_withdrawal_amount),
+                "protocol version {} holds large withdrawals to {} total credits, {}% of which \
+                 ({} credits) does not cover one maximal withdrawal ({} credits)",
+                protocol_version,
+                min_total_credits,
+                core_percent,
+                core_anchored_share,
+                system_limits.max_withdrawal_amount
+            );
+        }
+    }
+
+    /// Pooling that passes over a withdrawal reads more queued withdrawals than it may pool,
+    /// so the ones that can never fit cannot fill what it reads: at least the pooled count
+    /// plus the withdrawals that can be larger than the Core-anchored percent of Core's credit
+    /// pool at once. That pool backs each of them, so fewer than 100 divided by the percent
+    /// exist together. The daily limit adds none: it is never below what one withdrawal may
+    /// reserve (`daily_withdrawal_limit` 3 and its tests).
+    #[test]
+    fn should_read_more_queued_withdrawals_than_can_stay_unpoolable_together() {
+        let passing_over: Vec<_> = PLATFORM_VERSIONS
+            .iter()
+            .filter(|platform_version| {
+                platform_version
+                    .drive_abci
+                    .methods
+                    .withdrawals
+                    .pool_withdrawals_into_transactions_queue
+                    >= 3
+            })
+            .collect();
+        assert!(
+            !passing_over.is_empty(),
+            "no protocol version passes over a queued withdrawal; this test would assert nothing"
+        );
+        for platform_version in passing_over {
+            let system_limits = &platform_version.system_limits;
+            let protocol_version = platform_version.protocol_version;
+            let candidates = system_limits
+                .withdrawal_pooling_candidates_per_block_limit
+                .unwrap_or_else(|| {
+                    panic!("protocol version {protocol_version} sets no pooling candidates limit")
+                });
+            let core_percent = system_limits
+                .core_credit_pool_unlock_limit_percent
+                .unwrap_or_else(|| {
+                    panic!("protocol version {protocol_version} sets no Core-anchored percent")
+                });
+            assert!(
+                platform_version.dpp.methods.daily_withdrawal_limit >= 3,
+                "protocol version {protocol_version} passes over queued withdrawals with a \
+                 daily limit that can stay below one withdrawal"
+            );
+            let never_fitting_together = 100 / u16::from(core_percent);
+            assert!(
+                candidates
+                    > system_limits.withdrawal_transactions_per_block_limit
+                        + never_fitting_together,
+                "protocol version {} reads {} queued withdrawals per block, which {} that \
+                 never fit and the {} it may pool can fill",
+                protocol_version,
+                candidates,
+                never_fitting_together,
+                system_limits.withdrawal_transactions_per_block_limit
+            );
+        }
+    }
+
+    /// Where the largest withdrawal applies after the Core fee
+    /// (`max_withdrawal_amount_with_core_fee`), a withdrawal reserves more than
+    /// `max_withdrawal_amount`, by a fee that is bounded only by the Core fee-rate cap. The
+    /// daily limit has to be floored at that reserve, which `daily_withdrawal_limit` does from
+    /// version 3: version 2 floors it at `max_withdrawal_amount`, below such a withdrawal,
+    /// which would then never fit the daily limit of a small Platform.
+    #[test]
+    fn should_floor_the_daily_limit_at_one_withdrawal_wherever_the_core_fee_comes_on_top() {
+        let applying_after_the_fee: Vec<_> = PLATFORM_VERSIONS
+            .iter()
+            .filter(|platform_version| {
+                platform_version
+                    .dpp
+                    .methods
+                    .max_withdrawal_amount_with_core_fee
+                    .is_some()
+            })
+            .collect();
+        assert!(
+            !applying_after_the_fee.is_empty(),
+            "no protocol version applies the largest withdrawal after the Core fee; this test \
+             would assert nothing"
+        );
+        for platform_version in applying_after_the_fee {
+            assert!(
+                platform_version
+                    .system_limits
+                    .max_core_fee_per_byte
+                    .is_some(),
+                "protocol version {} applies the largest withdrawal after a Core fee it does \
+                 not cap",
+                platform_version.protocol_version
+            );
+            assert!(
+                platform_version.dpp.methods.daily_withdrawal_limit >= 3,
+                "protocol version {} lets a withdrawal reserve more than the floor of its \
+                 daily limit",
+                platform_version.protocol_version
             );
         }
     }

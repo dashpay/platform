@@ -19,9 +19,7 @@ use crate::data_contract::document_type::definition::v0::property::{
 };
 use crate::data_contract::document_type::definition::v0::support::SortedMap;
 use crate::data_contract::document_type::definition::DocumentTypeDefinitionV0;
-use crate::data_contract::document_type::property::{
-    DocumentPropertyType, DocumentPropertyTypeParsingOptions,
-};
+use crate::data_contract::document_type::property::DocumentPropertyType;
 use crate::data_contract::document_type::property_names;
 use crate::data_contract::document_type::ContestedPatterns;
 use crate::data_contract::errors::DataContractError;
@@ -128,19 +126,16 @@ impl<'a> TypedProperty<'a> {
     /// `parse_typed_array` decides it from the property's schema.
     pub(super) fn typed_array(
         self,
-        options: &DocumentPropertyTypeParsingOptions,
         platform_version: &PlatformVersion,
     ) -> Result<Option<DocumentPropertyType>, DataContractError> {
-        parse_typed_array_from_definition(self.property, options, platform_version)
+        parse_typed_array_from_definition(self.property, platform_version)
     }
 
     /// The type of the property where it is not a typed array, as
-    /// `DocumentPropertyType::try_from_value_map` decides it from the property's schema.
-    pub(super) fn property_type(
-        self,
-        options: &DocumentPropertyTypeParsingOptions,
-    ) -> Result<DocumentPropertyType, DataContractError> {
-        DocumentPropertyType::try_from_definition(self.property, options)
+    /// `DocumentPropertyType::try_from_value_map` decides it from the property's schema: an
+    /// integer property is the type it names.
+    pub(super) fn property_type(self) -> Result<DocumentPropertyType, DataContractError> {
+        DocumentPropertyType::try_from_definition(self.property)
     }
 
     /// The keyword `declared` reads off a property, where this one declares it: on the

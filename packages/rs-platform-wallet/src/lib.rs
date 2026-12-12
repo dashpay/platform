@@ -85,6 +85,7 @@ pub use masternode::{
     MasternodeStatus, TrackedMasternode, TrackedMasternodeSnapshot, WalletMasternodes,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
+pub use wallet::identity::network::IdentityFundingInputs;
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
 pub use wallet::identity::network::{
     check_signing_key, contract_fee_claim_eligibility, contract_moderation_offer,
@@ -101,6 +102,11 @@ pub use wallet::identity::network::{
     WALLET_SIGNING_KEY_TYPES,
 };
 pub use wallet::identity::network::{
+    classical_new_identity_keys, new_identity_funding_minimum, new_identity_funding_minimum_now,
+    new_identity_keys, new_identity_keys_now, IdentityKeySeedResolver, NewIdentityKey,
+    NewIdentityKeys, PersistedNewIdentityKey, CLASSICAL_NEW_IDENTITY_KEY_COUNT,
+};
+pub use wallet::identity::network::{
     private_document_create_fee, private_document_create_fee_for,
     private_document_recipient_key_choices, NewPrivateDocumentEntry, PrivateDocumentEntryCreated,
     PrivateDocumentRecipientKey, SealedPrivateDocumentEntry,
@@ -109,6 +115,7 @@ pub use wallet::identity::network::{
 #[allow(deprecated)]
 pub use wallet::identity::pubkey_binds_expected_key_data;
 pub use wallet::identity::types::dashpay::profile::{
+    is_post_quantum_platform_address, published_platform_address, valid_platform_payment_address,
     valid_transparent_payment_address, validated_shielded_address,
 };
 pub use wallet::identity::{

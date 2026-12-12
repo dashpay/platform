@@ -344,14 +344,12 @@ async fn should_check_a_pair_against_the_record_of_a_removed_post() {
     );
 }
 
-/// A writer gate written `$actorId`, the identity that signs the transition (read where the
-/// reference parse is generation 2, the mock version exercising document permissions), is not
-/// evaluated by the document reference validation the mock inherits from protocol version 16:
-/// that generation is handed the writer alone, and gives the actor no value of its own rather
-/// than the writer's. A create naming it is an internal error there, never a gate checked as
-/// `$ownerId`; the generation that hands it the signer comes with enforcement.
-#[tokio::test]
-async fn should_not_evaluate_an_actor_gate_in_a_generation_handed_the_writer_alone() {
+/// A create of a quote whose post reference, `reference`, reads `$actorId` (read where the
+/// reference parse is generation 2, the mock version exercising document permissions), processed
+/// by the document reference validation the mock inherits from protocol version 16: that
+/// generation is handed the writer alone, so the create is an internal error naming the actor,
+/// never a reference checked as if `$ownerId` were written.
+async fn assert_an_actor_read_is_an_internal_error(reference: Value) {
     use platform_version::version::mocks::v5_test::TEST_PLATFORM_V5;
 
     let mut actor_quote = quote_schema();
@@ -359,14 +357,7 @@ async fn should_not_evaluate_an_actor_gate_in_a_generation_handed_the_writer_alo
         .set_value(
             "properties",
             platform_value!({
-                "postId": identifier_property(
-                    0,
-                    platform_value!({
-                        "type": "moderatedDocument",
-                        "documentType": POST,
-                        "where": { "$ownerId": "$actorId" },
-                    }),
-                ),
+                "postId": identifier_property(0, reference),
                 "body": { "type": "string", "minLength": 1, "maxLength": 50, "position": 1 },
             }),
         )
@@ -402,8 +393,33 @@ async fn should_not_evaluate_an_actor_gate_in_a_generation_handed_the_writer_alo
         StateTransitionExecutionResult::InternalError(message) => {
             assert!(message.contains("actor"), "{message}")
         }
-        result => panic!("expected the actor gate to be an internal error, got {result:?}"),
+        result => panic!("expected the actor read to be an internal error, got {result:?}"),
     }
+}
+
+/// A writer gate written `$actorId`, the identity that signs the transition, is not evaluated
+/// by a generation handed the writer alone; the generation that hands it the signer comes with
+/// enforcement.
+#[tokio::test]
+async fn should_not_evaluate_an_actor_gate_in_a_generation_handed_the_writer_alone() {
+    assert_an_actor_read_is_an_internal_error(platform_value!({
+        "type": "moderatedDocument",
+        "documentType": POST,
+        "where": { "$ownerId": "$actorId" },
+    }))
+    .await;
+}
+
+/// The actor as the bound of a `notEqual`, which the `where` bound of a generation handed the
+/// writer alone reads, is an internal error there too.
+#[tokio::test]
+async fn should_not_evaluate_an_actor_bound_in_a_generation_handed_the_writer_alone() {
+    assert_an_actor_read_is_an_internal_error(platform_value!({
+        "type": "moderatedDocument",
+        "documentType": POST,
+        "where": { "$ownerId": { "notEqual": "$actorId" } },
+    }))
+    .await;
 }
 
 /// A removed post is kept wherever the stored document held it, not only as a top-level

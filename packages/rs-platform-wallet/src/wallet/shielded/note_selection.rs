@@ -33,7 +33,7 @@ use dpp::state_transition::token_unshield_with_shielded_fee_transition::v0::Toke
 use dpp::state_transition::token_unshield_with_shielded_fee_transition::TokenUnshieldWithShieldedFeeTransition;
 use dpp::state_transition::{validate_state_transition_size, StateTransition, StateTransitionType};
 use dpp::version::PlatformVersion;
-use dpp::withdrawal::preflight_shielded_withdrawal;
+use dpp::withdrawal::{max_withdrawal_amount_with_core_fee, preflight_shielded_withdrawal};
 use dpp::ProtocolError;
 use grovedb_commitment_tree::Proof;
 use sha2::{Digest, Sha256};
@@ -279,7 +279,7 @@ impl TokenPoolSpendKind {
 }
 
 /// A serialized action with every field at its largest.
-fn largest_action() -> SerializedAction {
+pub(super) fn largest_action() -> SerializedAction {
     SerializedAction {
         nullifier: [0; 32],
         rk: [0; 32],
@@ -291,7 +291,7 @@ fn largest_action() -> SerializedAction {
 }
 
 /// The most actions one shielded bundle may carry at `platform_version`.
-fn max_bundle_actions(platform_version: &PlatformVersion) -> usize {
+pub(super) fn max_bundle_actions(platform_version: &PlatformVersion) -> usize {
     usize::from(
         platform_version
             .system_limits
@@ -834,10 +834,12 @@ pub fn plan_spend(
         ShieldedSpendAmount::Sweep => {
             let sweep = sweep_amount(unspent, fee_kind, platform_version)?;
             match kind {
-                // Capped at the largest withdrawal, so the plan stays executable.
-                ShieldedSpendKind::Withdrawal { .. } => {
-                    sweep.min(platform_version.system_limits.max_withdrawal_amount)
-                }
+                // Capped at the most a withdrawal may reserve at its rate, so the plan stays
+                // executable.
+                ShieldedSpendKind::Withdrawal { core_fee_per_byte } => sweep.min(
+                    max_withdrawal_amount_with_core_fee(core_fee_per_byte, platform_version)
+                        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?,
+                ),
                 ShieldedSpendKind::Transfer
                 | ShieldedSpendKind::Unshield
                 | ShieldedSpendKind::IdentityTopUp => sweep,
@@ -2101,7 +2103,7 @@ mod tests {
         let platform_version = PlatformVersion::latest();
         let rate = 5;
         let min = dpp::withdrawal::min_withdrawal_amount_with_core_fee(rate, platform_version);
-        let max = platform_version.system_limits.max_withdrawal_amount;
+        let max = max_withdrawal_amount_with_core_fee(rate, platform_version).expect("maximum");
         let notes = vec![test_note(2 * max, 0)];
         for amount in [1, min - 1, max + 1] {
             let planned = plan_spend(
@@ -2136,7 +2138,7 @@ mod tests {
     #[test]
     fn should_cap_a_withdrawal_sweep_at_the_protocol_maximum_and_refuse_one_below_the_minimum() {
         let platform_version = PlatformVersion::latest();
-        let max = platform_version.system_limits.max_withdrawal_amount;
+        let max = max_withdrawal_amount_with_core_fee(5, platform_version).expect("maximum");
         let plan = plan_spend(
             &[test_note(2 * max, 0)],
             withdrawal(5),

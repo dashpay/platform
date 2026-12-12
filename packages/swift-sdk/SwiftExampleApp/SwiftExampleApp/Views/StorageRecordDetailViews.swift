@@ -432,7 +432,10 @@ struct DashpayPaymentAddressesStorageDetailView: View {
             }
             Section("Payment Addresses (Hex)") {
                 FieldRow(label: "Core (21 B)", value: record.corePaymentAddress.map(hexString) ?? "—")
-                FieldRow(label: "Platform (21 B)", value: record.platformPaymentAddress.map(hexString) ?? "—")
+                FieldRow(
+                    label: record.platformPaymentAddress.map { "Platform (\($0.count) B)" } ?? "Platform",
+                    value: record.platformPaymentAddress.map(hexString) ?? "—"
+                )
                 FieldRow(label: "Shielded (43 B)", value: record.shieldedAddress.map(hexString) ?? "—")
             }
         }
@@ -596,6 +599,10 @@ struct DashpayContactRequestStorageDetailView: View {
                 FieldRow(label: "Sender Key Index", value: "\(record.senderKeyIndex)")
                 FieldRow(label: "Recipient Key Index", value: "\(record.recipientKeyIndex)")
                 FieldRow(label: "Account Reference", value: "\(record.accountReference)")
+                FieldRow(
+                    label: "Outbound Account Built From",
+                    value: record.externalAccountReference.map { "\($0)" } ?? "—"
+                )
                 FieldRow(
                     label: "Core Height Created At",
                     value: "\(record.coreHeightCreatedAt)"

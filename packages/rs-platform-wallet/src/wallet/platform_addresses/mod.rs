@@ -20,6 +20,8 @@ pub mod p2pqkh;
 pub(crate) mod provider;
 #[cfg(test)]
 mod registration_tests;
+#[cfg(test)]
+mod scan_model_tests;
 mod sync;
 mod transfer;
 mod wallet;
@@ -74,10 +76,9 @@ pub use withdrawal::WithdrawalPlan;
 /// The wallet's `P2pqkh` addresses are spent with a
 /// [`P2pqkhSeedSigner`] ([`PlatformAddressWallet::p2pqkh_signer`]), by itself
 /// or in front of the signer of the other inputs ([`WithP2pqkhSigner`]).
-/// Name them as explicit inputs, or let [`Self::Auto`] choose them in a
-/// transfer: it takes the account's `P2pqkh` addresses that the transfer's
-/// signer can sign for beside its `P2pkh` ones. A withdrawal's automatic
-/// variants still choose among the `P2pkh` addresses alone.
+/// Name them as explicit inputs, or let the automatic variants choose them:
+/// in a transfer and in a withdrawal they take the account's `P2pqkh`
+/// addresses that the signer can sign for beside its `P2pkh` ones.
 pub enum InputSelection {
     /// Explicit inputs with balances (nonces fetched automatically).
     Explicit(BTreeMap<PlatformAddress, Credits>),

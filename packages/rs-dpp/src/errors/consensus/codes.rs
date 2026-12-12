@@ -415,6 +415,7 @@ impl ErrorWithCode for StateError {
             Self::PrivateDocumentEntrySizeMismatchError(_) => 40152,
             Self::ReferencedDocumentTypeRequirementNotMetError(_) => 40153,
             Self::DocumentSumOverflowError(_) => 40154,
+            Self::PrivateDocumentBucketNotFoundError(_) => 40155,
 
             // Identity Errors: 40200-40299
             Self::IdentityAlreadyExistsError(_) => 40200,
@@ -566,6 +567,9 @@ impl ErrorWithCode for StateError {
             Self::EmergencySwitchFlipChangeLimitReachedError(_) => 41404,
             Self::EmergencySwitchFlipWithdrawalWhilePausedError(_) => 41405,
             Self::EmergencySwitchAlreadyOffError(_) => 41406,
+
+            // Withdrawal Errors: 41500-41549
+            Self::LargeWithdrawalTotalCreditsTooLowError(_) => 41500,
         }
     }
 }

@@ -527,6 +527,28 @@ pub enum PlatformWalletError {
         required: Option<u64>,
     },
 
+    /// Only coins that are not final yet would fund the Core build: `waiting`
+    /// duffs of them are neither confirmed in a block nor InstantSend-locked.
+    ///
+    /// A build spends only final coins, so that a payment is never built on
+    /// one the network may not have, the wallet's own change in the mempool
+    /// included. Unlike [`CoreInsufficientFunds`] and
+    /// [`CorePooledInsufficientFunds`], the same build can succeed once the
+    /// waiting coins are final: the host tells the user to wait, not to add
+    /// funds. Nothing was reserved, signed or sent.
+    ///
+    /// The wait has no bound this wallet enforces. A coin whose transaction
+    /// the network dropped never becomes final, and the refusal then lasts
+    /// until that transaction is resolved.
+    ///
+    /// [`CoreInsufficientFunds`]: Self::CoreInsufficientFunds
+    /// [`CorePooledInsufficientFunds`]: Self::CorePooledInsufficientFunds
+    #[error(
+        "Core funds awaiting finality: {waiting} duffs of coins are neither confirmed nor \
+         InstantSend-locked yet"
+    )]
+    CoreFundsAwaitingFinality { waiting: u64 },
+
     #[error("no spendable inputs available on {account_type} account {account_index}: {context}")]
     NoSpendableInputs {
         account_type: StandardAccountType,
@@ -1308,6 +1330,53 @@ pub enum PlatformWalletError {
     )]
     NetworkProtocolVersionUnsupported { network: u32, latest_supported: u32 },
 
+    /// The keys of an identity create, which the network admits at its protocol version, need
+    /// a newer protocol version than the one this SDK builds the transition at
+    /// (`sdk_version`): an SDK pinned below the version that brought one of their key types.
+    /// The SDK would refuse to build the create once the identity is funded, so it is refused
+    /// before anything is funded or sent. The keys are not swapped for a set the SDK can
+    /// build, which the network may refuse. A retry does not lift it: only raising or removing
+    /// the SDK's version pin does.
+    #[error(
+        "The network runs protocol version {network_version} and admits these identity keys, \
+         but they need protocol version {active_from} and this SDK builds at protocol version \
+         {sdk_version}; nothing was sent: raise or remove the SDK's version pin"
+    )]
+    IdentityKeysNeedNewerSdkVersion {
+        sdk_version: u32,
+        network_version: u32,
+        active_from: u32,
+    },
+
+    /// An asset-lock-funded identity registration would lock less than its keys need: the
+    /// wallet's estimate of the credits the identity create, submitted with its user fee
+    /// increase, takes from the lock (`IdentityCreateTransition::estimated_funding_for_keys` at
+    /// the network's protocol version), in duffs, rounded up.
+    ///
+    /// For a new lock, refused before the lock was built or funded; nothing was sent, and the
+    /// host registers again with at least the minimum. For a resumed lock the resume would relay
+    /// with no finality proof (`Built` or `Broadcast`; `funding_duffs` is its recorded amount),
+    /// refused before that relay: the call withheld it, the lock stays tracked and is named as
+    /// held, an earlier send of it may still confirm, and the host registers keys it covers, or
+    /// leaves it. A lock with its proof is never refused for its amount.
+    #[error(
+        "An identity registering these keys needs a lock of at least {minimum_duffs} duffs; a \
+         lock of {funding_duffs} duffs was refused, and nothing was sent"
+    )]
+    IdentityFundingBelowMinimum {
+        funding_duffs: u64,
+        minimum_duffs: u64,
+    },
+
+    /// The keys of a new identity were being stored by the host when their wallet was removed,
+    /// or re-created under its id, after the handle they came through was taken. No key was
+    /// handed to the host after that; one handed to it before stays where the host put it.
+    #[error(
+        "wallet {0} was removed or re-created while the new identity's keys were being stored; \
+         no further key was stored"
+    )]
+    WalletRemovedBeforeKeysStored(String),
+
     /// A Platform Payment-account shield cannot be represented from the
     /// wallet's deterministic address-input set at the requested amount.
     /// Distinct from [`ShieldedInsufficientBalance`](Self::ShieldedInsufficientBalance),
@@ -1653,6 +1722,21 @@ pub enum PlatformWalletError {
         reason: String,
     },
 
+    /// The token's configuration does not let the identity mint into the
+    /// token's shielded pool by itself: its manual minting rule names someone
+    /// else or a group, or the token mints to a fixed destination only. Both
+    /// are read from the token's verified configuration with the protocol's
+    /// own rule, so the identity is not charged for a mint Platform would
+    /// refuse. Refused before anything was reserved or proved.
+    #[error(
+        "Identity {identity_id} cannot mint token {token_id} into its shielded pool: {reason}"
+    )]
+    TokenMintToPoolNotPermitted {
+        token_id: Identifier,
+        identity_id: Identifier,
+        reason: &'static str,
+    },
+
     /// The account's spendable notes in the token's shielded pool do not
     /// cover the amount, both in the token's smallest unit. Notes a spend in
     /// flight holds are not counted. Refused before anything was reserved.
@@ -1975,6 +2059,7 @@ impl PlatformWalletError {
             | Self::StaleReservation
             | Self::CoreInsufficientFunds { .. }
             | Self::CorePooledInsufficientFunds { .. }
+            | Self::CoreFundsAwaitingFinality { .. }
             | Self::NoSpendableInputs { .. }
             | Self::OnlyOutputAddressesFunded { .. }
             | Self::OnlyDustInputs { .. }
@@ -1992,6 +2077,9 @@ impl PlatformWalletError {
             | Self::ShieldedWithdrawalAmountOutOfRange { .. }
             | Self::WithdrawalAmountOutOfRange { .. }
             | Self::NetworkProtocolVersionUnsupported { .. }
+            | Self::IdentityKeysNeedNewerSdkVersion { .. }
+            | Self::IdentityFundingBelowMinimum { .. }
+            | Self::WalletRemovedBeforeKeysStored(_)
             | Self::PlatformShieldCapacityExceeded { .. }
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
@@ -2025,6 +2113,7 @@ impl PlatformWalletError {
             | Self::ShieldedProtocolVersionMismatch { .. }
             | Self::TokenShieldedPoolDisabled { .. }
             | Self::TokenConfigurationUnavailable { .. }
+            | Self::TokenMintToPoolNotPermitted { .. }
             | Self::TokenShieldedInsufficientBalance { .. }
             | Self::TokenShieldedPoolSpendPending { .. }
             | Self::ShieldedOperationInProgress => NotSent,
@@ -2360,11 +2449,13 @@ impl PlatformWalletError {
                 | Self::ShieldedTooManyNotes { .. }
                 | Self::ShieldedProtocolVersionMismatch { .. }
                 | Self::TokenShieldedPoolDisabled { .. }
+                | Self::TokenMintToPoolNotPermitted { .. }
                 | Self::TokenShieldedInsufficientBalance { .. }
                 | Self::TransactionBuild(_)
                 | Self::StaleReservation
                 | Self::CoreInsufficientFunds { .. }
                 | Self::CorePooledInsufficientFunds { .. }
+                | Self::CoreFundsAwaitingFinality { .. }
                 | Self::NoSpendableInputs { .. }
                 | Self::OnlyOutputAddressesFunded { .. }
                 | Self::OnlyDustInputs { .. }
@@ -2386,6 +2477,11 @@ impl PlatformWalletError {
                 | Self::ShieldedWithdrawalAmountOutOfRange { .. }
                 | Self::WithdrawalAmountOutOfRange { .. }
                 | Self::NetworkProtocolVersionUnsupported { .. }
+                // An SDK pin to raise, an amount to raise, a wallet that is
+                // gone.
+                | Self::IdentityKeysNeedNewerSdkVersion { .. }
+                | Self::IdentityFundingBelowMinimum { .. }
+                | Self::WalletRemovedBeforeKeysStored(_)
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
@@ -3506,7 +3602,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 136;
+    const VARIANT_COUNT: usize = 141;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3651,6 +3747,11 @@ mod payment_delivery_tests {
             E::NoUsableSigningKey { .. } => 133,
             E::AssetLockFeeAboveCeiling { .. } => 134,
             E::PlatformAddressStateBusy => 135,
+            E::TokenMintToPoolNotPermitted { .. } => 136,
+            E::IdentityKeysNeedNewerSdkVersion { .. } => 137,
+            E::IdentityFundingBelowMinimum { .. } => 138,
+            E::WalletRemovedBeforeKeysStored(_) => 139,
+            E::CoreFundsAwaitingFinality { .. } => 140,
         }
     }
 
@@ -3680,6 +3781,22 @@ mod payment_delivery_tests {
                 NotSent,
             ),
             (E::WalletRemovedBeforeSend(s()), NotSent),
+            (E::WalletRemovedBeforeKeysStored(s()), NotSent),
+            (
+                E::IdentityKeysNeedNewerSdkVersion {
+                    sdk_version: 15,
+                    network_version: 16,
+                    active_from: 16,
+                },
+                NotSent,
+            ),
+            (
+                E::IdentityFundingBelowMinimum {
+                    funding_duffs: 1,
+                    minimum_duffs: 2,
+                },
+                NotSent,
+            ),
             (E::PreparedPaymentAddressTaken(s()), NotSent),
             (E::WalletAlreadyExists(s()), NotSent),
             (E::IdentityAlreadyExists(id()), NotSent),
@@ -3791,6 +3908,7 @@ mod payment_delivery_tests {
                 },
                 NotSent,
             ),
+            (E::CoreFundsAwaitingFinality { waiting: 1 }, NotSent),
             (
                 E::NoSpendableInputs {
                     account_type: StandardAccountType::BIP44Account,
@@ -4200,6 +4318,14 @@ mod payment_delivery_tests {
                 E::TokenConfigurationUnavailable {
                     token_id: id(),
                     reason: s(),
+                },
+                NotSent,
+            ),
+            (
+                E::TokenMintToPoolNotPermitted {
+                    token_id: id(),
+                    identity_id: id(),
+                    reason: "its manual minting rule does not authorize this identity alone",
                 },
                 NotSent,
             ),

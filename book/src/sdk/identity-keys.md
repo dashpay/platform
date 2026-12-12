@@ -139,6 +139,7 @@ The `KeyType` enum determines the cryptographic algorithm and key size:
 | `ECDSA_P384` | 10 | 49 bytes | Yes | ECDSA on the NIST P-384 curve with SHA-384. Classical. `AUTHENTICATION` only, at `MEDIUM` or with an expiry. From protocol version 16. |
 | `ML_DSA_65_ECDSA_P384` | 11 | 2,001 bytes | Yes | ML-DSA-65 and ECDSA P-384 together (RFC 10073); both signatures must verify. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
 | `ML_DSA_44` | 12 | 1,312 bytes | Yes | ML-DSA-44 (FIPS 204), the smaller parameter set beside `ML_DSA_65`. Post-quantum. Wherever `ML_DSA_65` is allowed. From protocol version 16. |
+| `ML_KEM_768_ECDH_P384` | 13 | 1,233 bytes | No | ML-KEM-768 and ECDH on P-384 together (`id-MLKEM768-ECDH-P384-SHA3-256`), to encrypt to. Post-quantum. Signs nothing. From protocol version 16. |
 
 An `ML_DSA_65` key trades size for security against a quantum computer: its public key is
 1,952 bytes and each of its signatures is 3,309 bytes, against 33 and 65 bytes for
@@ -176,6 +177,42 @@ the one implementation: `encapsulate`, `decapsulate`, `encapsulation_key_from_se
 - A transition that registers one is not active before protocol version 16.
 - The evonodes can stop new registrations of either type with its emergency switch,
   `KeyTypeMlKem768` or `KeyTypeMlKem1024`.
+
+An `ML_KEM_768_ECDH_P384` key is a hybrid key to encrypt to: an ML-KEM-768 key and a P-384 key
+used together, the composite key encapsulation mechanism `id-MLKEM768-ECDH-P384-SHA3-256` of
+the IETF Composite ML-KEM specification
+([draft-ietf-lamps-pq-composite-kem](https://datatracker.ietf.org/doc/draft-ietf-lamps-pq-composite-kem/)).
+Whoever encapsulates to it makes an ML-KEM-768 shared secret and an ephemeral P-384 key
+exchange, and hashes both into one 32 byte secret,
+`SHA3-256(mlkemSS || tradSS || tradCT || tradPK || "MLKEM768-P384")`, so the secret stays
+hidden while either scheme holds. Every part is at security category 3, as `ML_DSA_65` and
+`ML_DSA_65_ECDSA_P384` are.
+
+- The key data is 1,233 bytes: the 1,184 byte ML-KEM-768 encapsulation key, then the 49 byte
+  compressed P-384 point. A ciphertext is 1,137 bytes: the 1,088 byte ML-KEM-768 ciphertext,
+  then the 49 byte compressed ephemeral point. The private key is 112 bytes: the 64 byte
+  ML-KEM seed, then the 48 byte P-384 scalar.
+- The specification writes its P-384 points uncompressed. This encoding differs only there, as
+  that of an `ML_DSA_65_ECDSA_P384` key does: the points enter the hash uncompressed, so the
+  shared secret is the specified one, and a key or a ciphertext converts to and from the
+  specification's with public operations.
+- It is one key type, not an `ML_KEM_768` key beside an `ECDSA_P384` key: the specification
+  forbids using either half by itself or in another key. A wallet derives both halves for this
+  key type alone, in the hardened tree under the number 13.
+- It is held to the rules of an ML-KEM key above: `ENCRYPTION` or `DECRYPTION` only, no proof
+  of possession, not unique, and never a signing key. Its data must be an encapsulation key:
+  the first half must pass the check of FIPS 203 section 7.2 and the second must be a
+  compressed point of the curve, or the key is refused with
+  `InvalidIdentityPublicKeyDataError` (10511).
+- It is a post-quantum key, so a new identity may add one (see
+  [No new classical keys](#no-new-classical-keys-from-protocol-version-16)).
+- Adding one checks no signature and is charged none. It pays for the bytes it stores and for
+  the hash it is found by, 106,000 credits.
+- The evonodes can stop new registrations with its emergency switch,
+  `KeyTypeMlKem768EcdhP384`. The switches of `ML_KEM_768` and `ECDSA_P384` do not reach it.
+
+`dpp::util::ml_kem_768_ecdh_p384` has the one implementation: `encapsulate`, `decapsulate`,
+`encapsulation_key_from_private_key` and `validate_encapsulation_key`.
 
 Platform stores and validates these keys. No system contract encrypts to them yet: DashPay
 still uses `ECDSA_SECP256K1` keys.
@@ -319,11 +356,17 @@ are otherwise equal: the wallet takes every key without limits before any key wi
 an expiry, and applies the order inside each of those two groups. So an identity with an
 eligible `ML_DSA_44` key and an eligible `ML_DSA_65` key, both without limits, signs with the
 `ML_DSA_44` one, and an `ML_DSA_65` key without limits is taken before an `ML_DSA_44` key with
-an expiry. Other selectors do not follow that order: a credit transfer sent without naming a
-key, for one, takes the first matching key by key id, whatever its type. None of these
-selectors looks at a key type's emergency switch, so while a type is paused or off they keep
-choosing a key of that type where it comes first, and the node refuses the transition. A caller
-that needs a certain key, or has to avoid one, names the key.
+an expiry. Other selectors do not follow that order: a credit transfer sent through the Rust
+SDK without naming a key, for one, takes the first matching key by key id, whatever its type.
+
+The selectors that follow the order, and the wallet's choice of a credit and of a token key,
+put the keys of a type an emergency switch stops after every other key, so while a type is
+paused or off an identity that also holds a key of another type signs with that one. They
+learn of a stopped type from the SDK, which reads the switches once a node has refused a
+transition by one, so the first transition signed with a stopped type is still refused; see
+[A client that picks its own signing key](../architecture/emergency-switches.md#a-client-that-picks-its-own-signing-key).
+A selector that does not follow the order does not look at the switches. A caller that needs
+a certain key, or has to avoid one, names the key.
 
 ### No new classical keys from protocol version 16
 
@@ -367,8 +410,8 @@ This distinction is critical for understanding how keys are stored and enforced:
   Only a hash is stored, of 20 bytes, or of 32 for ML_DSA_65_HASH256. Multiple identities can share the same hash. This
   makes sense for address-based key types where the same Dash address might legitimately
   be associated with multiple identities (e.g., through asset lock transactions).
-  `ML_KEM_768` and `ML_KEM_1024` are non-unique too, for another reason: the full key is
-  stored, but a key that cannot sign gives no proof of possession, so a unique type would
+  `ML_KEM_768`, `ML_KEM_1024` and `ML_KEM_768_ECDH_P384` are non-unique too, for another
+  reason: the full key is stored, but a key that cannot sign gives no proof of possession, so a unique type would
   let anyone register somebody else's public key first and keep its owner out.
 
 ### Core Address Key Types
@@ -540,6 +583,7 @@ All key types are hashed to 20 bytes for storage in the hash tables:
 - **ECDSA_P384** (49 bytes): `RIPEMD160(SHA256(pubkey))`
 - **ML_DSA_65_ECDSA_P384** (2,001 bytes): `RIPEMD160(SHA256(pubkey))`, of both halves together
 - **ML_DSA_44** (1,312 bytes): `RIPEMD160(SHA256(pubkey))`
+- **ML_KEM_768_ECDH_P384** (1,233 bytes): `RIPEMD160(SHA256(pubkey))`, of both halves together
 - **ECDSA_HASH160** (20 bytes): stored as-is (already a hash)
 - **BIP13_SCRIPT_HASH** (20 bytes): stored as-is
 - **EDDSA_25519_HASH160** (20 bytes): stored as-is
@@ -547,6 +591,15 @@ All key types are hashed to 20 bytes for storage in the hash tables:
   `SHA256(pubkey)`. This is not the hash the `ML_DSA_65` key of the same key pair is found
   by, so the full key in the unique table and its hash in the non-unique table never share
   an entry, and neither can keep the other from being registered.
+
+From protocol version 16, registering a key whose hash is computed pays for that hash as
+a processing fee, at the SHA-256 + RIPEMD-160 rate of the
+[fee schedule](../fees/overview.md): 6,000 credits and 5,000 for each 64 byte block of
+the key's data. That is 11,000 credits for a key of up to 63 bytes, 101,000 for an
+`ML_KEM_768` key, 106,000 for an `ML_KEM_768_ECDH_P384` key, 111,000 for an `ML_DSA_44`
+key, 131,000 for an `ML_KEM_1024` key, 161,000 for an `ML_DSA_65` key and 166,000 for an
+`ML_DSA_65_ECDSA_P384` key. A key stored as-is pays nothing for a hash. Before protocol
+version 16 no key paid for it.
 
 ## Key Lifecycle
 
@@ -728,14 +781,175 @@ before and after protocol 14 activates. The 5.0 prereleases from beta.5 to rc.7
 sent V0 and expected the proof at field 4, which nodes from rc.8 on no longer send;
 they must update.
 
-**Fetch all keys for an identity:**
+### Asking for an identity with some of its keys
+
+Nothing limits how many keys an identity holds, and from protocol version 16 one
+key takes up to 2,001 bytes. An answer holding every key of an identity can
+therefore be larger than a client accepts: gRPC clients refuse a message over
+4 MiB by default, which about 1,950 of the largest keys fill. So from protocol
+version 16 a request for an identity says which keys it wants, and is answered
+with the identity's balance and revision and those keys.
+
+| Call | Request that selects keys | Earlier requests |
+|---|---|---|
+| `getIdentity` | V1 | V0: every key |
+| `getIdentityByPublicKeyHash` | V1 | V0: every key |
+| `getIdentityByNonUniquePublicKeyHash` | V2, one proof as V1 | V0 and V1: every key |
+| `getIdentityKeys` | V1: a request for all keys names the key its page starts after | V0: offset, without a proof only |
+
+The earlier requests are still accepted at protocol version 16 and still answered
+with every key, because a client sends them until a verified answer shows it a
+network that accepts the new ones, and older clients only know them. A node below
+protocol version 16 refuses the new ones.
+
+A request selects keys in one of two ways (`IdentityKeySelection`):
+
+- **Keys named one by one**, at most `max_returned_elements` (100) in all, each
+  answered with at most one key:
+  - a key id. An id the identity does not hold is left out of the answer.
+  - the last key of a kind: AUTHENTICATION at a security level, TRANSFER, or
+    VOTING, the kinds the `IdentityTreeKeyReferences` tree holds. ENCRYPTION and
+    DECRYPTION keys are not in that tree.
+  - the current key of a purpose bound to a contract, or to one of its document
+    types. This is how an ENCRYPTION or DECRYPTION key is found without its id.
+- **All keys**, a page at a time: the first 100 keys, then the 100 after the last
+  key of the page before.
+
+An identity that has no key for an entry is answered without one. A request that
+selects nothing is read as a request for the first page of all keys.
+
+**"Last" and "first" follow storage order, not key id order.** A key is stored
+under the varint encoding of its id, and GroveDB orders keys by their bytes. That
+is the order of the ids below 128. Past it, 128 is followed by 256, 384 and
+16,384, and only then by 129. So:
+
+- The last key of a kind is the key added last for an identity that numbers its
+  keys in order and holds fewer than 128 of them, which is nearly every identity.
+  For any other it is the key whose encoded id sorts last.
+- A page of all keys is continued after the *last key of the page*, which the
+  answer names (`next_start_after_key_id`), not after its largest id.
+
+**A disabled key keeps its place.** Disabling a key marks it and leaves it where
+it is, in the key index and as the current bound key of its contract. The last
+key of a kind can therefore be a disabled key: check `disabled_at` before using
+one.
+
+**Paging.** A page of 100 keys is full and may be followed by more, so the answer
+names the key to continue after. A shorter page, an empty one included, proves
+that no key follows. An identity of exactly 100 keys therefore takes two requests
+to read to its end. `getIdentity` answers with the first page; `getIdentityKeys`
+V1 reads the pages after it and takes no `limit` or `offset` for a request for all
+keys, since the size of a page is the protocol's: a client verifying a proof has
+to know it without being told.
+
+**What a proof shows.** The answer to one of the three identity requests is one
+GroveDB proof of the balance, the revision and the selected keys. The answer to
+`getIdentityKeys` V1 for all keys is one proof of the revision and the page of
+keys, without the balance. Either is verified against exactly the query the
+request describes (`Drive::verify_identity_with_keys`). A proof of every key does
+not verify as a page, and a page does not verify as a whole identity. A page that
+leaves out a key in its middle does not verify, nor does one that stops before
+100 keys while keys remain: a page of fewer than 100 keys verifies only when the
+proof shows that no key follows. A proof for one cursor does not verify for
+another. A lookup by key hash proves the index entry that names the identity in
+the same proof.
+
+**Pages come from different blocks.** Each page is proved on its own, by a node
+answering at the block it has reached, so a key can change between two pages.
+Only pages of one block are known to be one set of keys, and the height in each
+answer's signed metadata tells which block a page is of. The identity's revision
+does not tell: an identity update raises it, but a change of a key's limits does
+not, and neither do the keys the network gives a masternode identity. A caller
+that pages itself compares the heights and starts over when they differ.
+
+**In the Rust SDK:**
+
 ```rust
-let keys = identity.public_keys();  // BTreeMap<KeyID, IdentityPublicKey>
+// The whole identity. On a network at protocol version 16 the SDK reads the first
+// page, then the pages after it, and starts over when they are not all of one block.
+let identity = Identity::fetch(&sdk, identity_id).await?;
+
+// Balance, revision and the default keys: the last key of every kind, and the
+// current ENCRYPTION and DECRYPTION keys of DashPay's `contactRequest` type.
+let identity = IdentityWithKeys::fetch(&sdk, IdentityWithKeysQuery::by_id(identity_id)).await?;
+
+// Or the keys the caller names.
+let query = IdentityWithKeysQuery::by_id(identity_id).with_keys(selection);
+
+// One page of all keys, for a caller that pages itself.
+let page = IdentityKeysPage::fetch(
+    &sdk,
+    IdentityKeysPageQuery { identity_id, start_after: Some(99) },
+).await?;
 ```
 
-**Fetch by purpose and security level:**
-Uses the `IdentityTreeKeyReferences` tree to efficiently look up keys without
-scanning all keys on the identity.
+`IdentityWithKeys` is not an `Identity`: it holds the keys that were asked for,
+and `next_start_after` when it holds a full page of all keys. The verifier gives
+an `Identity` only for a first page that is not full, so a part of an identity's
+keys is never read as the identity. `IdentityWithKeysQuery` needs a network at
+protocol version 16 and is refused below it
+([Protocol Versions in the SDK](protocol-versions.md)).
+
+`Identity::fetch` picks its request version as the non-unique lookup does: the new
+request goes out only once a verified answer shows the network at protocol
+version 16, and the identity is read whole before that. To decide whether to
+read in pages, `Identity::fetch` consults the version gate at two points:
+
+- **Before the read**, when no verified answer has shown the SDK a version yet.
+- **After a read in one answer that was refused for its size**, by the SDK's
+  receive limit or by an endpoint on the way. Such an answer shows the SDK
+  nothing, though the network may serve pages by then. When it does, the
+  identity is read in pages. That keeps an identity readable for an SDK that was
+  running when the network moved to protocol version 16.
+
+An SDK that has verified an earlier version does not ask before the read: the
+answer to the read shows the network's version, so the next read is in pages
+once the network serves them.
+
+It is the gate every request that needs a protocol version passes. The gate
+decides whether a query is sent at all, which queries it sends, and how long an
+answer keeps it from asking again:
+[Requests only newer nodes serve](protocol-versions.md#requests-only-newer-nodes-serve)
+and [How long a probe holds](protocol-versions.md#how-long-a-probe-holds). An SDK
+that had seen no version can pass the gate at both points in one read. What any
+proved fetch does with an answer it cannot read is apart from this, and is in
+[A network newer than the SDK](protocol-versions.md#a-network-newer-than-the-sdk).
+
+Three limits apply to an identity read whole in pages:
+
+- **One block.** The pages are put together only when they are all of one block.
+  The read starts over when they are not, for three attempts in all. After that the
+  identity is read in one answer, with the earlier request, as on a network that
+  serves no pages: an identity of many pages on a chain whose blocks come faster
+  than its pages are read stays readable as long as one answer holds it. Only an
+  identity that fits neither way is refused, with the error of the read in one
+  answer, and its pages are then read by hand.
+- **A budget of keys.** `Identity::fetch` returns an identity of up to
+  `WHOLE_IDENTITY_MAX_KEYS` keys (15,000, as many as a node reads for a whole
+  identity it answers without a proof) and refuses one that holds more, instead of
+  cutting it. Code that needs one key of someone else's identity should ask for
+  that key. This is a limit of the SDK on what it returns, new with this release
+  and on every network: a node's proved answer to the earlier request holds every
+  key, and before the limit the SDK returned an identity of more keys when the
+  answer fit the receive limit. In pages the read stops when the budget is passed;
+  in one answer the answer is received and verified before its keys can be
+  counted. `fetch_whole_identity_within` takes a higher budget.
+- **One proof needs one answer.** One proof holds a whole identity only when one
+  answer holds every key. So `fetch_with_metadata_and_proof` sends the earlier
+  request, answered with every key, on every network, as it did before pages
+  existed, and never returns a page's proof for an identity. An identity whose keys
+  do not fit one answer has no single proof: fetch its pages with their proofs
+  instead.
+
+`IdentityWithKeys` and `IdentityKeysPage` are read only from the requests of the
+new versions: the identity requests that select keys, and `getIdentityKeys` V1 for
+all keys. An earlier request, for a whole identity or for every key in one answer,
+is refused for them before it is sent, since no answer to it could be read as
+either. So is a request that asks for no proof.
+
+**Older clients.** A client that only knows the earlier requests is answered as
+before, at every protocol version: the whole identity, which it cannot read when
+it is larger than its receive limit.
 
 ## Design Rationale
 

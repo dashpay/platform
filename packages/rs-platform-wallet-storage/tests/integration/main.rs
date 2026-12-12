@@ -10,6 +10,7 @@ mod common;
 
 mod fixture_gen;
 mod persisted_core_transactions;
+mod persistence_conformance;
 mod persistence_error_kind_mapping;
 mod review_4651_concurrent_payment;
 mod secrets_api;
@@ -71,6 +72,7 @@ mod sqlite_provider_key_accounts;
 mod sqlite_qa_identity_removal;
 mod sqlite_recovery_mode;
 mod sqlite_recovery_mode_write_block;
+mod sqlite_release_on_shutdown;
 mod sqlite_restore_cross_process_exclusion;
 mod sqlite_restore_open_path_guard;
 mod sqlite_restore_staged_validation;

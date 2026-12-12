@@ -87,6 +87,7 @@ use dpp::consensus::state::document::referenced_document_type_private_error::Ref
 use dpp::consensus::state::document::referenced_document_type_requirement_not_met_error::ReferencedDocumentTypeRequirementNotMetError;
 use dpp::consensus::state::document::document_type_not_private_error::DocumentTypeNotPrivateError;
 use dpp::consensus::state::document::document_sum_overflow_error::DocumentSumOverflowError;
+use dpp::consensus::state::document::private_document_bucket_not_found_error::PrivateDocumentBucketNotFoundError;
 use dpp::consensus::state::document::private_document_entry_size_mismatch_error::PrivateDocumentEntrySizeMismatchError;
 use dpp::consensus::basic::document::{
     DuplicatePrivateDocumentEntryError, InvalidPrivateDocumentEntryCountError,
@@ -215,6 +216,7 @@ use dpp::consensus::state::emergency_switch::emergency_switch_flip_unchanged_err
 use dpp::consensus::state::emergency_switch::emergency_switch_flip_change_limit_reached_error::EmergencySwitchFlipChangeLimitReachedError;
 use dpp::consensus::state::emergency_switch::emergency_switch_flip_withdrawal_while_paused_error::EmergencySwitchFlipWithdrawalWhilePausedError;
 use dpp::consensus::state::emergency_switch::emergency_switch_already_off_error::EmergencySwitchAlreadyOffError;
+use dpp::consensus::state::withdrawal::large_withdrawal_total_credits_too_low_error::LargeWithdrawalTotalCreditsTooLowError;
 use dpp::consensus::basic::decision_proposal::{
     DecisionProposalFundMismatchError, InvalidDecisionProposalRuleError,
 };
@@ -875,6 +877,12 @@ pub fn from_state_error(state_error: &StateError) -> JsValue {
         }
         StateError::EmergencySwitchAlreadyOffError(e) => {
             generic_consensus_error!(EmergencySwitchAlreadyOffError, e).into()
+        }
+        StateError::LargeWithdrawalTotalCreditsTooLowError(e) => {
+            generic_consensus_error!(LargeWithdrawalTotalCreditsTooLowError, e).into()
+        }
+        StateError::PrivateDocumentBucketNotFoundError(e) => {
+            generic_consensus_error!(PrivateDocumentBucketNotFoundError, e).into()
         }
     }
 }
