@@ -270,10 +270,16 @@ pub fn populate_platform_node_pool(
     let Ok(pool) = platform_node_pool(wallet_info) else {
         return Ok(());
     };
-    let to_key_derivation = |index: u32, error: PlatformNodePoolError| {
-        PlatformWalletError::KeyDerivation(format!(
-            "failed to store platform node key {index}: {error:?}"
-        ))
+    let to_key_derivation = |error: PlatformNodePoolError| match error {
+        PlatformNodePoolError::InvalidChildIndex { index, source } => {
+            PlatformWalletError::KeyDerivation(format!(
+                "failed to build hardened child index {index}: {source}"
+            ))
+        }
+        PlatformNodePoolError::PoolRefused { index, source } => PlatformWalletError::KeyDerivation(
+            format!("failed to store platform node key {index} in its pool: {source}"),
+        ),
+        other => PlatformWalletError::KeyDerivation(other.to_string()),
     };
     // Insert into a copy and keep it only once every key landed, so a
     // refused key leaves the pool untouched.
@@ -289,7 +295,7 @@ pub fn populate_platform_node_pool(
             key.public_key,
             false,
         )
-        .map_err(|error| to_key_derivation(key.index, error))?;
+        .map_err(to_key_derivation)?;
     }
     *pool = staged;
     Ok(())
