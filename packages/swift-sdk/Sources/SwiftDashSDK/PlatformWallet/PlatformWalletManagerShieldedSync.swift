@@ -2948,6 +2948,132 @@ extension PlatformWalletManager {
         }
     }
 
+    /// Destroy tokens held in a token's shielded pool, with the fee paid by
+    /// the identity that burns. A batch carrying
+    /// `TokenTransition::BurnFromPool`: `amount` of the token at
+    /// `tokenContractPosition` of `dataContractId`, in the token's smallest
+    /// unit, leaves `walletId`'s notes on `account` in the token's shielded
+    /// pool and exists no more, and the change goes back to the account. The
+    /// pool and the token's total supply both fall by `amount`; no identity's
+    /// balance changes, and a burn cannot be undone. No note of the credit
+    /// pool is spent: `identityId` signs the batch and pays the fee in
+    /// credits.
+    ///
+    /// Rust checks that the network serves it, that the token has a pool and
+    /// that the token's manual burning rule lets `identityId` burn by itself
+    /// (no group takes part and no public note is sent), bounds the amount,
+    /// selects and reserves the notes, checks the identity's credits for the
+    /// fee, picks the signing key, builds, broadcasts and requests a shielded
+    /// sync. There is no fee quote for this kind: Platform meters the fee.
+    ///
+    /// `resolver` supplies the per-operation Orchard spend authority, as for
+    /// [`shieldedTokenUnshield`]. `identitySigner` signs with the identity's
+    /// AUTHENTICATION key at CRITICAL level, as its other token transitions
+    /// do. Both are borrowed for the duration of the call.
+    ///
+    /// Returning means the nullifiers of the spent notes were proved spent.
+    /// That does not prove this burn spent them. The notes stay reserved, and
+    /// `shieldedTokenPoolBalances(walletId:)` shows them as pending, until a
+    /// shielded sync has seen them spent. No shielded activity entry is
+    /// written.
+    ///
+    /// Throws `PlatformWalletError.shieldedSpendUnconfirmed` once the burn
+    /// may have reached a node and its result is not proved; a refusal by
+    /// Platform after the broadcast (a paused token, a pool holding fewer
+    /// notes than the token asks for, a root the pool forgot meanwhile) reads
+    /// the same. Its notes stay reserved until a shielded sync has seen them
+    /// spent or has shown that the burn can no longer execute, so don't
+    /// repeat the call before the pending amount has settled. Every other
+    /// error was raised before anything was sent, holds no note and carries
+    /// Rust's reason.
+    ///
+    /// Admitted until it returns, as [`shieldedTokenUnshield`] is.
+    public func shieldedTokenBurnFromPoolFromIdentity(
+        walletId: Data,
+        resolver: MnemonicResolver,
+        account: UInt32 = 0,
+        identityId: Data,
+        dataContractId: Data,
+        tokenContractPosition: UInt16,
+        amount: UInt64,
+        identitySigner: KeychainSigner
+    ) async throws {
+        guard isConfigured, handle != NULL_HANDLE else {
+            throw PlatformWalletError.invalidHandle(
+                "PlatformWalletManager not configured"
+            )
+        }
+        guard walletId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "walletId must be exactly 32 bytes"
+            )
+        }
+        guard identityId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "identityId must be exactly 32 bytes"
+            )
+        }
+        guard dataContractId.count == 32 else {
+            throw PlatformWalletError.invalidParameter(
+                "dataContractId must be exactly 32 bytes"
+            )
+        }
+        guard resolver.handle != nil else {
+            throw PlatformWalletError.invalidParameter(
+                "MnemonicResolver has no handle"
+            )
+        }
+
+        try await withAdmittedNativeOperation("shieldedTokenBurnFromPoolFromIdentity") {
+            handle -> Void in
+            // Guaranteed keepalive of the resolver and the signer across the
+            // FFI call, whose vtable callbacks fire during it.
+            try withExtendedLifetime((resolver, identitySigner)) {
+                guard let resolverHandle = resolver.handle else {
+                    throw PlatformWalletError.invalidParameter(
+                        "MnemonicResolver has no handle"
+                    )
+                }
+                let signerHandle = identitySigner.handle
+                try walletId.withUnsafeBytes { widRaw in
+                    guard let widPtr = widRaw.baseAddress?.assumingMemoryBound(to: UInt8.self)
+                    else {
+                        throw PlatformWalletError.invalidParameter("walletId baseAddress is nil")
+                    }
+                    try identityId.withUnsafeBytes { idRaw in
+                        guard let idPtr = idRaw.baseAddress?
+                            .assumingMemoryBound(to: UInt8.self)
+                        else {
+                            throw PlatformWalletError.invalidParameter(
+                                "identityId baseAddress is nil"
+                            )
+                        }
+                        try dataContractId.withUnsafeBytes { cidRaw in
+                            guard let cidPtr = cidRaw.baseAddress?
+                                .assumingMemoryBound(to: UInt8.self)
+                            else {
+                                throw PlatformWalletError.invalidParameter(
+                                    "dataContractId baseAddress is nil"
+                                )
+                            }
+                            try platform_wallet_manager_shielded_token_burn_from_pool_from_identity(
+                                handle,
+                                widPtr,
+                                resolverHandle,
+                                account,
+                                idPtr,
+                                cidPtr,
+                                tokenContractPosition,
+                                amount,
+                                signerHandle
+                            ).check()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     /// A token's shielded pool → an existing identity's token balance. The
     /// Type 27 `TokenUnshieldWithShieldedFee` transition: `amount` of the
     /// token at `tokenContractPosition` of `dataContractId`, in the token's

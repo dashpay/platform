@@ -83,8 +83,8 @@ use {
         token_shield_from_identity, TokenPoolDepositor,
     },
     super::shielded::token_pool_identity_spend::{
-        token_shielded_transfer_from_identity, token_unshield_from_identity,
-        TokenPoolIdentitySpender,
+        token_burn_from_pool_from_identity, token_shielded_transfer_from_identity,
+        token_unshield_from_identity, TokenPoolIdentitySpender,
     },
     super::shielded::{
         is_shielded_identity_account, AccountViewingKeys, FileBackedShieldedStore,
@@ -3159,6 +3159,102 @@ impl PlatformWallet {
             &keyset,
             &signing_key,
             *recipient_id,
+            amount,
+            signer,
+            &prover,
+        )
+        .await
+    }
+
+    /// Destroy `amount` of the token at `token_contract_position` of
+    /// `data_contract_id` from `account`'s notes in the token's shielded
+    /// pool, with a batch `identity_id` signs and pays for in credits
+    /// (`TokenTransition::BurnFromPool`). The pool and the token's total
+    /// supply both fall by `amount`; no balance of any identity changes, and
+    /// a burn cannot be undone. `seed` supplies the transient spend authority
+    /// over the notes; `identity_id` must be an identity this wallet manages,
+    /// and `signer` signs with its AUTHENTICATION key at CRITICAL level, as
+    /// its other token transitions do. No note of the credit pool is spent,
+    /// and no group takes part: a burn the token's rule gives to a group is
+    /// refused.
+    ///
+    /// The refusals before anything is reserved or proved are those of
+    /// [`Self::shielded_token_transfer_from_identity`], an amount above the
+    /// most one transition takes out of a token pool, and an identity the
+    /// token's manual burning rule does not let burn by itself
+    /// ([`PlatformWalletError::TokenBurnFromPoolNotPermitted`]). Every such
+    /// refusal is reported as not sent and holds no note. Platform decides
+    /// what the token's configuration does not hold (a paused token, the
+    /// fewest notes its pool must keep): a burn it refuses there, after the
+    /// identity was charged, reads as
+    /// [`PlatformWalletError::ShieldedSpendUnconfirmed`].
+    ///
+    /// An accepted burn stays pending
+    /// ([`ShieldedTokenSpendOutcome::Submitted`]): the proof it comes back
+    /// with shows the notes' nullifiers spent, which does not bind this
+    /// burn. Its notes stay reserved until a shielded sync has seen them
+    /// spent or has shown that the burn can no longer execute. No shielded
+    /// activity entry is written.
+    ///
+    /// The lifecycle gate, the coordinator's operation guard and the
+    /// configuration lock are held as
+    /// [`Self::shielded_token_transfer_from_identity`] holds them.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn shielded_token_burn_from_pool_from_identity<S, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        identity_id: &Identifier,
+        data_contract_id: &Identifier,
+        token_contract_position: TokenContractPosition,
+        amount: TokenAmount,
+        signer: &S,
+        prover: P,
+    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+    where
+        S: Signer<IdentityPublicKey> + Send + Sync,
+        P: OrchardProver,
+    {
+        let _lifecycle = self.core().generation_payment_guard().await;
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
+        // Held through the result, so a Clear is refused meanwhile instead of
+        // purging the store the burn reserves in and records itself in.
+        let _operation = coordinator.operation_guard().await;
+        let _config = self.shielded_config_lock.lock().await;
+        self.ensure_shielded_bound_on(coordinator)
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let keyset = self
+            .derive_spend_keyset(seed, account)
+            .await
+            .map_err(PlatformWalletError::before_dispatch)?;
+        let (_views, signing_key) = self
+            .token_pool_deposit_keys(
+                account,
+                identity_id,
+                data_contract_id,
+                token_contract_position,
+                TokenTransitionActionType::BurnFromPool,
+                signer,
+            )
+            .await?;
+        token_burn_from_pool_from_identity(
+            &self.sdk,
+            coordinator.store(),
+            &TokenPoolIdentitySpender {
+                wallet_id: self.wallet_id,
+                account,
+                identity_id: *identity_id,
+                data_contract_id: *data_contract_id,
+                token_contract_position,
+            },
+            &keyset,
+            &signing_key,
             amount,
             signer,
             &prover,
