@@ -214,8 +214,8 @@ pub enum PlatformNodePoolError {
 
 /// Build and insert one restored platform-node entry into a hardened
 /// `ProviderPlatformKeys` [`AddressPool`] at hardened `index`, preserving
-/// `state` and any public key already stored at `index` when `public_key` is
-/// `None`.
+/// `state` and any public key already stored for `address` at `index` when
+/// `public_key` is `None`.
 ///
 /// This is the single owner shared by typed (`Some(public_key)`) and keyless
 /// (`None`) platform-node restoration as well as [`insert_platform_node_entry`]:
@@ -243,6 +243,7 @@ pub fn restore_platform_node_entry(
         .or_else(|| {
             pool.addresses()
                 .get(&index)
+                .filter(|info| info.address == address)
                 .and_then(|info| info.public_key.clone())
         });
     let info = platform_node_entry(network, index, address, resolved_key, state)?;
@@ -1911,5 +1912,48 @@ mod platform_node_pool_tests {
             err,
             PlatformNodePoolError::InvalidChildIndex { index, .. } if index == invalid_index
         ));
+    }
+
+    #[test]
+    fn should_not_retain_existing_key_when_restoring_keyless_entry_at_different_address() {
+        let wallet = provider_key_test_wallet();
+        let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 2)
+            .expect("platform-node derivation");
+        let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        let pool = platform_node_pool(&mut wallet_info).expect("AbsentHardened pool");
+
+        let addr0 = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(keys[0].node_id)),
+        );
+        let addr1 = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array(keys[1].node_id)),
+        );
+
+        restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            0,
+            addr0,
+            Some(keys[0].public_key),
+            AddressState::Available,
+        )
+        .expect("seed typed entry at index 0");
+
+        restore_platform_node_entry(
+            pool,
+            Network::Testnet,
+            0,
+            addr1.clone(),
+            None,
+            AddressState::Reserved { at: 99 },
+        )
+        .expect("overwrite index 0 with keyless entry at a different address");
+
+        let entry = pool.addresses().get(&0).expect("entry at index 0");
+        assert_eq!(entry.address, addr1);
+        assert_eq!(entry.public_key, None);
+        assert_eq!(entry.state, AddressState::Reserved { at: 99 });
     }
 }

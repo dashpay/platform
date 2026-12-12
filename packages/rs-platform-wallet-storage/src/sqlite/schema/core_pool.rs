@@ -1101,6 +1101,16 @@ fn restore_platform_node_pool(
                     .reserved_at?
                     .map(|at| i64_to_u64("core_address_pool.reserved_at", at))
                     .transpose()?;
+                ChildIndex::new(index).map_err(|source| {
+                    map_platform_node_pool_error(
+                        PlatformNodePoolError::InvalidChildIndex {
+                            index,
+                            source: KeyWalletError::Bip32(source),
+                        },
+                        log,
+                        index,
+                    )
+                })?;
                 let overlay = prepare_pool_row_overlay(
                     pool,
                     log,
@@ -1568,6 +1578,7 @@ mod tests {
     use super::*;
     use dashcore::PubkeyHash;
     use key_wallet::bip32::ChildIndex;
+    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::wallet::{ManagedWalletInfo, Wallet};
 
@@ -2268,7 +2279,10 @@ mod tests {
                 if matches!(
                     row.script,
                     ScannedScript::Decoded(Err(AddressError::UnrecognizedScript))
-                ) && matches!(row.public_key, ScannedTypedPublicKey::EdDSA([0x44; 32]))
+                ) && matches!(
+                    &row.public_key,
+                    ScannedTypedPublicKey::EdDSA(bytes) if *bytes == [0x44; 32]
+                )
         ));
 
         // Row 5: oversize public_key is recorded as Oversize without reading column 4.
@@ -2495,6 +2509,74 @@ mod tests {
                 }
             ),
             "unexpected error: {err:?}"
+        );
+        for coordinate in [
+            hex::encode(wallet.wallet_id),
+            "account_type=ProviderPlatformKeys".to_string(),
+            "pool_type=AbsentHardened".to_string(),
+            format!("address_index={INVALID_INDEX}"),
+            "provider platform pool row refused".to_string(),
+        ] {
+            assert!(
+                logs_contain(&coordinate),
+                "missing coordinate in log: {coordinate}"
+            );
+        }
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn should_report_invalid_child_number_before_duplicate_address_on_keyless_platform_node_row() {
+        const INVALID_INDEX: u32 = 1 << 31;
+        let conn = migrated_conn();
+        let wallet =
+            Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
+        let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![wallet.wallet_id.as_slice()],
+        )
+        .unwrap();
+
+        let addr = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x34; 20])),
+        );
+        let label = accounts::account_type_db_label(&AccountType::ProviderPlatformKeys);
+        for index in [0i64, i64::from(INVALID_INDEX)] {
+            conn.execute(
+                "INSERT INTO core_address_pool \
+                    (wallet_id, account_type, account_index, key_class, pool_type, \
+                     address_index, script, public_key, key_type, used) \
+                 VALUES (?1, ?2, 0, 0, 3, ?3, ?4, NULL, NULL, 0)",
+                params![
+                    wallet.wallet_id.as_slice(),
+                    label,
+                    index,
+                    addr.script_pubkey().as_bytes(),
+                ],
+            )
+            .unwrap();
+        }
+
+        let err = restore_pools(
+            &conn,
+            &wallet.wallet_id,
+            &wallet,
+            &mut info,
+            &LoadCtx::strict(),
+        )
+        .expect_err("out-of-range keyless platform-node row with duplicate address must fail");
+        assert!(
+            matches!(
+                err,
+                WalletStorageError::AccountRecordInvalid {
+                    e: KeyWalletError::Bip32(key_wallet::bip32::Error::InvalidChildNumber(
+                        INVALID_INDEX
+                    ))
+                }
+            ),
+            "expected InvalidChildNumber before duplicate BlobDecode, got {err:?}"
         );
         for coordinate in [
             hex::encode(wallet.wallet_id),
