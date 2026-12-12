@@ -109,6 +109,8 @@ mod tests {
                     moderated_at: None,
                     moderated_by: None,
                     property_constraint_reads: None,
+                    stored_owner_id: None,
+                    storage_holder_id: None,
                 }),
             ),
             DocumentTransitionActionType::Delete => DocumentTransitionAction::DeleteAction(

@@ -123,7 +123,10 @@ impl Drive {
             // unknown prover generation is refused. Protocol versions 1 to 13 select
             // verifier and prover generation 0, and protocol versions from 14 select 1
             // for both, so a proof checked at the version that made it runs the same body
-            // with the layout that version's verifier generation named.
+            // with the layout that version's verifier generation named. A producer that
+            // writes in the document owner's name (protocol version 16) is read by the rules
+            // of generation 2 below, so a caller's older generation cannot claim more of its
+            // proof than that producer's own generation does.
             0 | 1 => Drive::verify_state_transition_was_executed_with_proof_v0(
                 state_transition,
                 block_info,
@@ -132,11 +135,31 @@ impl Drive {
                 Self::proof_carries_owner_balance(query_platform_version)?,
                 Self::proof_document_history_layout(query_platform_version)?,
                 Self::producer_registers_contracts_from_definitions(query_platform_version)?,
+                Self::producer_writes_in_the_owners_name(query_platform_version)?,
+                platform_version,
+            ),
+            // The checks of generation 1, but on a document type with permissions, whose
+            // documents another identity may replace or reprice in the owner's name, transfer or
+            // delete (protocol version 16), the owner and the price of a replaced document are
+            // taken from the proof, a document older than the revision a transfer, a price update
+            // or a purchase gave it is refused, and every write but a create is proved as the
+            // affected state only
+            2 => Drive::verify_state_transition_was_executed_with_proof_v0(
+                state_transition,
+                block_info,
+                proof,
+                known_contracts_provider_fn,
+                Self::proof_carries_owner_balance(query_platform_version)?,
+                Self::proof_document_history_layout(query_platform_version)?,
+                Self::producer_registers_contracts_from_definitions(query_platform_version)?,
+                // Every generation knows how the producer writes a replace, though this one
+                // reads every proof by the rules of a producer writing in the owner's name
+                Self::producer_writes_in_the_owners_name(query_platform_version).map(|_| true)?,
                 platform_version,
             ),
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_state_transition_was_executed_with_proof".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -168,7 +191,7 @@ impl Drive {
             .state_transition
             .verify_state_transition_was_executed_with_proof
         {
-            0 | 1 => Drive::verify_state_transition_proof_root_before_contract_build_v0(
+            0..=2 => Drive::verify_state_transition_proof_root_before_contract_build_v0(
                 state_transition,
                 proof,
                 Self::proof_carries_owner_balance(query_platform_version)?,
@@ -178,7 +201,7 @@ impl Drive {
             // so an unknown one is reported under its name, as the verification reports it
             version => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "verify_state_transition_was_executed_with_proof".to_string(),
-                known_versions: vec![0, 1],
+                known_versions: vec![0, 1, 2],
                 received: version,
             })),
         }
@@ -204,6 +227,30 @@ impl Drive {
             received => Err(Error::Drive(DriveError::UnknownVersionMismatch {
                 method: "contract_transition_serialization_version".to_string(),
                 known_versions: vec![0, 1, 3],
+                received,
+            })),
+        }
+    }
+
+    /// Whether a producer at `query_platform_version` writes a replace in the stored document's
+    /// owner's name (`document_replace_transition` 1, from protocol version 16), which document
+    /// permissions let an identity other than the owner sign. A generation this build does not
+    /// know is refused, as an unknown layout of the producer's is.
+    fn producer_writes_in_the_owners_name(
+        query_platform_version: &PlatformVersion,
+    ) -> Result<bool, Error> {
+        match query_platform_version
+            .drive
+            .methods
+            .state_transitions
+            .convert_to_high_level_operations
+            .document_replace_transition
+        {
+            0 => Ok(false),
+            1 => Ok(true),
+            received => Err(Error::Drive(DriveError::UnknownVersionMismatch {
+                method: "document_replace_transition".to_string(),
+                known_versions: vec![0, 1],
                 received,
             })),
         }
@@ -271,6 +318,31 @@ mod tests {
         assert!(matches!(Drive::proof_document_history_layout(&producer),
             Err(Error::Drive(DriveError::UnknownVersionMismatch { method, received: 2, .. }))
                 if method == "document_history_storage_layout"));
+    }
+
+    #[test]
+    fn should_say_which_producers_write_in_the_owners_name() {
+        for protocol_version in 1..=PlatformVersion::latest().protocol_version {
+            let producer = PlatformVersion::get(protocol_version).expect("expected the version");
+            assert_eq!(
+                Drive::producer_writes_in_the_owners_name(producer)
+                    .expect("expected a known replace generation"),
+                protocol_version >= 16,
+                "protocol version {protocol_version}"
+            );
+        }
+        let mut producer = PlatformVersion::latest().clone();
+        producer
+            .drive
+            .methods
+            .state_transitions
+            .convert_to_high_level_operations
+            .document_replace_transition = 2;
+        assert!(matches!(
+            Drive::producer_writes_in_the_owners_name(&producer),
+            Err(Error::Drive(DriveError::UnknownVersionMismatch { method, received: 2, .. }))
+                if method == "document_replace_transition"
+        ));
     }
 
     #[test]
@@ -428,6 +500,13 @@ mod tests {
             .verify_state_transition_was_executed_with_proof = 255;
         let mut unknown_prover = PlatformVersion::latest().clone();
         unknown_prover.drive.methods.prove.prove_state_transition = 255;
+        let mut unknown_replace_writer = PlatformVersion::latest().clone();
+        unknown_replace_writer
+            .drive
+            .methods
+            .state_transitions
+            .convert_to_high_level_operations
+            .document_replace_transition = 255;
         let known = PlatformVersion::latest();
 
         for (query_platform_version, platform_version, unknown_method) in [
@@ -437,6 +516,13 @@ mod tests {
                 "verify_state_transition_was_executed_with_proof",
             ),
             (&unknown_prover, known, "prove_state_transition"),
+            // Every verifier generation reads how the producer writes a replace, the latest
+            // one included, so an unknown way is refused by each
+            (
+                &unknown_replace_writer,
+                known,
+                "document_replace_transition",
+            ),
         ] {
             let result =
                 verify_empty_credit_transfer_proof(query_platform_version, platform_version);

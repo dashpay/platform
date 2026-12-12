@@ -1,8 +1,8 @@
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use super::validation::ensure_valid_state_transition_structure;
 use super::waitable::{
-    wait_for_document_and_owner_balance, wait_for_document_and_owner_balance_with_metadata,
-    Waitable,
+    proof_binds_document_write, wait_for_document_and_owner_balance,
+    wait_for_document_and_owner_balance_with_metadata, Waitable,
 };
 use crate::platform::documents::contest_fund::with_contest_fund_to_join;
 use crate::platform::transition::put_settings::PutSettings;
@@ -10,7 +10,7 @@ use crate::{Error, Sdk};
 use dapi_grpc::platform::v0::ResponseMetadata;
 use dpp::dashcore::key::rand::rngs::StdRng;
 use dpp::dashcore::key::rand::{Rng, SeedableRng};
-use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, DocumentTypeV2Getters};
+use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::methods::DocumentTypeV0Methods;
 use dpp::data_contract::document_type::DocumentType;
 use dpp::document::{Document, DocumentV0Getters, DocumentV0Setters, INITIAL_REVISION};
@@ -18,6 +18,9 @@ use dpp::fee::Credits;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use dpp::prelude::Identifier;
+use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransition;
+use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionRef;
 use dpp::state_transition::batch_transition::methods::v0::DocumentsBatchTransitionMethodsV0;
 use dpp::state_transition::batch_transition::BatchTransition;
 use dpp::state_transition::StateTransition;
@@ -45,9 +48,9 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
     ) -> Result<StateTransition, Error>;
 
     /// Puts a document on platform and waits for the confirmation proof. For an
-    /// indexOnly document type the proof shows the document's entry at the proof's
-    /// block, not that this put wrote it: no stronger proof exists for such a
-    /// document.
+    /// indexOnly document type, and for a replace on a document type with
+    /// permissions, the proof shows the document at the proof's block, not that
+    /// this put wrote it: no stronger proof exists for such a write.
     #[allow(clippy::too_many_arguments)]
     async fn put_to_platform_and_wait_for_response(
         &self,
@@ -62,9 +65,10 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
 
     /// Puts a document on platform, waits for the confirmation proof and
     /// returns the confirmed document together with the credit balance of the
-    /// document's owner after the write, which the proof carries next to the
-    /// document from protocol version 14 (a snapshot at the proof's block;
-    /// `None` for a proof made at an earlier version).
+    /// identity that signed the write after it, which the proof carries next to
+    /// the document from protocol version 14 (a snapshot at the proof's block;
+    /// `None` for a proof made at an earlier version). That is the document's
+    /// owner unless the creation options name another signer.
     #[allow(clippy::too_many_arguments)]
     async fn put_to_platform_and_wait_for_response_with_owner_balance(
         &self,
@@ -92,15 +96,16 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
     }
 
     /// Puts a document on platform, waits for the confirmation proof and
-    /// returns the confirmed document, the credit balance of its owner after
-    /// the write (`None` for a proof made before protocol version 14) and the
-    /// verified metadata of the response, whose height is the block the
-    /// balance is a snapshot at.
+    /// returns the confirmed document, the credit balance of the identity that
+    /// signed the write after it (`None` for a proof made before protocol
+    /// version 14) and the verified metadata of the response, whose height is
+    /// the block the balance is a snapshot at.
     ///
     /// The proof is checked as strictly as
     /// [`put_to_platform_and_wait_for_response`](Self::put_to_platform_and_wait_for_response)
     /// checks it: it must prove this write executed, unless the document type
-    /// is indexOnly. [`put_to_platform_and_wait_for_response_with_owner_balance`](Self::put_to_platform_and_wait_for_response_with_owner_balance)
+    /// is indexOnly or the write is a replace on a document type with
+    /// permissions. [`put_to_platform_and_wait_for_response_with_owner_balance`](Self::put_to_platform_and_wait_for_response_with_owner_balance)
     /// accepts an affected-state snapshot for any document type.
     #[allow(clippy::too_many_arguments)]
     async fn put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
@@ -113,9 +118,7 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
-        // An indexOnly document keeps no row: its proof shows the entry the
-        // create leaves, not that this create executed.
-        let execution_proof_required = !document_type.index_only();
+        let checked_type = document_type.clone();
         let state_transition = self
             .put_to_platform(
                 sdk,
@@ -127,6 +130,13 @@ pub trait PutDocument<S: Signer<IdentityPublicKey>>: Waitable {
                 settings,
             )
             .await?;
+        // What the built transition writes decides what its proof can bind: an indexOnly
+        // document keeps no row, and on a type with permissions a replace may be another
+        // identity's, so either proof shows the state the write leaves, not that it executed
+        let execution_proof_required = proof_binds_document_write(
+            checked_type.as_ref(),
+            !creates_a_document(&state_transition),
+        );
 
         wait_for_document_and_owner_balance_with_metadata(
             sdk,
@@ -176,7 +186,8 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
-        let index_only = document_type.index_only();
+        let proves_execution =
+            proof_binds_document_write(document_type.as_ref(), is_replacement(self));
         let state_transition = prepare_document_state_transition(
             self,
             sdk,
@@ -191,9 +202,10 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
 
         let broadcast = state_transition.broadcast(sdk, settings).await;
         wait_after_broadcast(broadcast, async move {
-            // An indexOnly document keeps no row: its proof shows the entry the create leaves, not
-            // that this create executed, and no stronger proof exists for it.
-            if index_only {
+            // The proof of a write to an indexOnly document, or of a replace on a type with
+            // permissions, shows the state the write leaves, not that this write executed, and
+            // no stronger proof exists for it
+            if !proves_execution {
                 return wait_for_document_and_owner_balance(sdk, state_transition, settings)
                     .await
                     .map(|(document, _owner_balance)| document);
@@ -242,9 +254,10 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), Error> {
-        // An indexOnly document keeps no row: its proof shows the entry the
-        // create leaves, not that this create executed.
-        let execution_proof_required = !document_type.index_only();
+        // The proof of a write to an indexOnly document, or of a replace on a type with
+        // permissions, shows the state the write leaves, not that this write executed
+        let execution_proof_required =
+            proof_binds_document_write(document_type.as_ref(), is_replacement(self));
         let state_transition = prepare_document_state_transition(
             self,
             sdk,
@@ -269,6 +282,25 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
         })
         .await
     }
+}
+
+/// Whether `state_transition` is a batch whose document transition creates a document.
+fn creates_a_document(state_transition: &StateTransition) -> bool {
+    matches!(
+        state_transition,
+        StateTransition::Batch(batch) if matches!(
+            batch.first_transition(),
+            Some(BatchedTransitionRef::Document(DocumentTransition::Create(_)))
+        )
+    )
+}
+
+/// Whether a put of `document` is a replace: it carries a revision other than the initial
+/// revision.
+fn is_replacement(document: &Document) -> bool {
+    document
+        .revision()
+        .is_some_and(|revision| revision != INITIAL_REVISION)
 }
 
 fn prepare_document_for_transition(document: &Document, document_type: &DocumentType) -> Document {
@@ -332,8 +364,7 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
     }
 
     let document = prepare_document_for_transition(document, &document_type);
-    let is_replacement =
-        document.revision().is_some() && document.revision().unwrap() != INITIAL_REVISION;
+    let is_replacement = is_replacement(&document);
     // A contested create states the most it pays to join its contest, read before the
     // nonce is reserved
     let creation_options = if is_replacement {
@@ -342,11 +373,22 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
         with_contest_fund_to_join(sdk, document_type.as_ref(), &document, creation_options).await?
     };
 
-    let (owner_id, contract_id) = (document.owner_id(), document_type.data_contract_id());
+    // A replace may be signed by an identity other than the document's owner, and reserves
+    // that identity's nonce; a create is always signed by its owner
+    let signer_id = if is_replacement {
+        creation_options.unwrap_or_default().batch_owner_id(
+            document_type.as_ref(),
+            document.owner_id(),
+            sdk.version(),
+        )?
+    } else {
+        document.owner_id()
+    };
+    let contract_id = document_type.data_contract_id();
     let put_settings = settings.unwrap_or_default();
     let (document_type, identity_public_key) = (&document_type, &identity_public_key);
     sdk.sign_with_identity_contract_nonce(
-        owner_id,
+        signer_id,
         contract_id,
         settings,
         |new_identity_contract_nonce| async move {

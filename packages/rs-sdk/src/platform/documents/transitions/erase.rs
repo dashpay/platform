@@ -128,9 +128,12 @@ impl DocumentEraseTransitionBuilder {
             moderated_by: None,
         });
 
-        let (owner_id, contract_id) = (self.owner_id, self.data_contract.id());
+        let signer_id = creation_options
+            .unwrap_or_default()
+            .erase_batch_owner_id(self.owner_id, platform_version)?;
+        let contract_id = self.data_contract.id();
         sdk.sign_with_identity_contract_nonce(
-            owner_id,
+            signer_id,
             contract_id,
             self.settings,
             |identity_contract_nonce| async move {

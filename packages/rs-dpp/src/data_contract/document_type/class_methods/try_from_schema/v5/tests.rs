@@ -2603,6 +2603,33 @@ fn should_open_a_role_whose_reads_an_untrusted_subject_may_replace() {
     ));
 }
 
+/// A property a `generatedFrom` function fills changes whenever its parameter does: a role
+/// whose leaf reads it is open while an untrusted subject may replace the parameter, and closed
+/// while only a closed role may.
+#[test]
+fn should_open_a_role_reading_a_property_generated_from_one_an_untrusted_subject_may_replace() {
+    let with_generated_level = |changer: Value| {
+        let mut contract = club_with_badges_changed_by(changer, json!(["note"]), false);
+        let badge = &mut contract["documentSchemas"]["badge"];
+        badge["properties"]["level"] = json!({
+            "type": "string",
+            "maxLength": 64,
+            "position": 1,
+            "generatedFrom": {
+                "function": "sys.stringTransformations.homographSafeASCII",
+                "params": ["note"]
+            }
+        });
+        badge["required"] = json!(["identityId", "meta"]);
+        contract
+    };
+    refused(
+        &with_generated_level(json!("$authenticated")),
+        "names the open role \"@champion\"",
+    );
+    accepted(&with_generated_level(json!("@admin")));
+}
+
 /// `$creator` changing what a leaf reads is trusted, as `$owner` is, where the contract owner
 /// alone creates the source's documents.
 #[test]

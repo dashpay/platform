@@ -2,7 +2,7 @@ use crate::{Error, Sdk};
 
 use super::broadcast::{wait_after_broadcast, BroadcastStateTransition};
 use super::validation::ensure_valid_state_transition_structure;
-use super::waitable::Waitable;
+use super::waitable::{proof_binds_document_write, wait_for_document_and_owner_balance, Waitable};
 use crate::platform::transition::put_settings::PutSettings;
 use dpp::data_contract::document_type::accessors::DocumentTypeV0Getters;
 use dpp::data_contract::document_type::DocumentType;
@@ -35,7 +35,9 @@ pub trait UpdatePriceOfDocument<S: Signer<IdentityPublicKey>>: Waitable {
         settings: Option<PutSettings>,
     ) -> Result<StateTransition, Error>;
 
-    /// Updates the price of a document on platform and waits for the response
+    /// Updates the price of a document on platform and waits for the response. On a
+    /// document type with permissions the proof shows the document at the proof's block,
+    /// not that this update wrote it: no stronger proof exists for such a write.
     #[allow(clippy::too_many_arguments)]
     async fn update_price_of_document_and_wait_for_response(
         &self,
@@ -87,6 +89,7 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
         signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<Document, Error> {
+        let proves_execution = proof_binds_document_write(document_type.as_ref(), true);
         let state_transition = prepare_price_update_state_transition(
             self,
             price,
@@ -101,6 +104,14 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
 
         let broadcast = state_transition.broadcast(sdk, settings).await;
         wait_after_broadcast(broadcast, async move {
+            // On a type with permissions another identity may reprice a document in its
+            // owner's name, leaving the same document, so the proof shows the state the update
+            // leaves, not that this update executed: no stronger proof exists for it
+            if !proves_execution {
+                return wait_for_document_and_owner_balance(sdk, state_transition, settings)
+                    .await
+                    .map(|(document, _owner_balance)| document);
+            }
             Self::wait_for_response(sdk, state_transition, settings).await
         })
         .await
@@ -109,7 +120,7 @@ impl<S: Signer<IdentityPublicKey>> UpdatePriceOfDocument<S> for Document {
 
 /// Construct and sign once; dispatch is chosen by the calling API.
 #[allow(clippy::too_many_arguments)]
-async fn prepare_price_update_state_transition<S: Signer<IdentityPublicKey>>(
+pub(crate) async fn prepare_price_update_state_transition<S: Signer<IdentityPublicKey>>(
     document: &Document,
     price: Credits,
     sdk: &Sdk,
@@ -127,11 +138,15 @@ async fn prepare_price_update_state_transition<S: Signer<IdentityPublicKey>>(
         creation_options.validate_base_carries_action_fee_agreement(sdk.version())?;
     }
 
-    let (owner_id, contract_id) = (document.owner_id(), document_type.data_contract_id());
     let put_settings = settings.unwrap_or_default();
+    let signer_id = put_settings
+        .state_transition_creation_options
+        .unwrap_or_default()
+        .batch_owner_id(document_type.as_ref(), document.owner_id(), sdk.version())?;
+    let contract_id = document_type.data_contract_id();
     let (document_type, identity_public_key) = (&document_type, &identity_public_key);
     sdk.sign_with_identity_contract_nonce(
-        owner_id,
+        signer_id,
         contract_id,
         settings,
         |new_identity_contract_nonce| async move {
