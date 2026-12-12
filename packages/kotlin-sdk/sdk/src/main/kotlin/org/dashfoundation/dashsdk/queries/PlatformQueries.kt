@@ -57,8 +57,8 @@ class Identities internal constructor(private val sdk: Sdk) {
      *
      * [FetchedIdentityPublicKeys.blockTimeMs] is a lower bound on Platform's current time, not
      * the current time: the SDK accepts a proof up to its time tolerance (31 minutes) old.
-     * [FetchedIdentityPublicKey.expiredAtProofTime] `false` does not mean the key is still valid
-     * now.
+     * [FetchedIdentityPublicKey.expiredAtProofTime] is Rust's decision at that time, not the
+     * key's validity now: a key may since have expired or had its expiry extended.
      *
      * An identity always holds at least one key, so Platform answering with no keys means it has
      * no such identity: [FetchedIdentityPublicKeys.keys] is then null, and the block time is still

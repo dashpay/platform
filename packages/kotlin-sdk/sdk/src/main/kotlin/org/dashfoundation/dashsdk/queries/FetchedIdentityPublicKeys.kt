@@ -88,9 +88,12 @@ data class FetchedIdentityPublicKey(
     val key: IdentityPublicKeyInfo,
     /**
      * Whether the key had expired at [FetchedIdentityPublicKeys.blockTimeMs], decided in Rust by
-     * dpp's rule (the expiry instant included). `true` means the key can no longer sign.
-     * `false` means it had not expired at that time; it may have since, because Platform's time
-     * is at least the proof's.
+     * dpp's rule on the unsigned values (the expiry instant included). Use this rather than
+     * comparing [IdentityPublicKeyInfo.expiresAt] with the block time yourself: both are `u64`
+     * bit patterns, and a far-future expiry reads negative. Both values describe the proved
+     * state, not the key's validity now: a key that had not expired may have since, because
+     * Platform's time is at least the proof's, and the owner may since have extended the
+     * expiry of a key that had.
      */
     val expiredAtProofTime: Boolean,
 )
@@ -113,9 +116,9 @@ data class FetchedIdentityPublicKeys(
      *
      * It is a lower bound on Platform's current time, not the current time: the SDK accepts a
      * proof up to its time tolerance old (31 minutes for an SDK built through `SdkBuilder::new`,
-     * as this one is), and any proof when it has none. A key whose `expiresAt <= blockTimeMs`
-     * can no longer sign ([FetchedIdentityPublicKey.expiredAtProofTime]); any other key may
-     * still have expired since.
+     * as this one is), and any proof when it has none. Use
+     * [FetchedIdentityPublicKey.expiredAtProofTime] for Rust's unsigned expiry decision at the
+     * proved block time. A key may since have expired or had its expiry extended.
      */
     val blockTimeMs: Long,
 )
