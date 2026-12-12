@@ -816,7 +816,7 @@ fn enforce_asset_lock_amount_covers_address_funding_floor(
 
 /// Minimum L1 asset-lock value that can pass DPP's count-based
 /// `AddressFundingFromAssetLock` admission-floor fee check.
-fn minimum_address_funding_asset_lock_duffs(
+pub(crate) fn minimum_address_funding_asset_lock_duffs(
     output_count: usize,
     platform_version: &PlatformVersion,
 ) -> u64 {

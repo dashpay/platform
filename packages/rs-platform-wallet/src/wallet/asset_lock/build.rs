@@ -960,6 +960,19 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// mixed coins. A drain has no change output, so the question a pooled
     /// source list answers — which account supplies change — does not arise,
     /// and CoinJoin must not be pooled with transparent sources anyway.
+    ///
+    /// [`AssetLockBuildAmount::DrainAll`] requires a positive
+    /// `minimum_lock_duffs` floor (`Some(floor)` with `floor > 0`); `None` or
+    /// `Some(0)` is refused with [`PlatformWalletError::InvalidParameter`]
+    /// before touching wallet state. `DrainAll` is also refused with
+    /// [`PlatformWalletError::InvalidParameter`] for
+    /// [`AssetLockFundingType::IdentityRegistration`] and
+    /// [`AssetLockFundingType::IdentityInvitation`] because their required
+    /// balance depends on the registration's key count. For shielded,
+    /// Platform-address, and identity top-up drains, the pre-broadcast floor
+    /// is raised to at least the versioned DPP minimum needed to redeem that
+    /// transition so small drains cannot burn Core coins into an unredeemable
+    /// lock.
     pub async fn create_funded_asset_lock_proof_with_funding<S: ExtendedPubKeySigner>(
         &self,
         amount: AssetLockBuildAmount,
@@ -968,9 +981,80 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         signer: &S,
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+        let amount = resolve_public_drain_amount(amount, funding_type, self.sdk.version())?;
         self.create_funded_asset_lock_proof_with_funding_observed(
             amount,
             funding_account,
+            funding_type,
+            identity_index,
+            None,
+            signer,
+            None,
+            |_| {},
+        )
+        .await
+    }
+
+    /// Source-list form of [`Self::create_funded_asset_lock_proof`]: pools
+    /// `funding_sources` at `source_index` with the amount semantics of
+    /// `amount` (exact or whole-balance [`AssetLockBuildAmount::DrainAll`]),
+    /// running the same build → track → broadcast → proof pipeline.
+    ///
+    /// Pass [`ASSET_LOCK_FUNDING_SOURCES`] with
+    /// [`AssetLockBuildAmount::DrainAll`] to drain BIP44, BIP32 and every
+    /// DashPay receiving account into one asset lock with no change output.
+    ///
+    /// * [`AssetLockBuildAmount::DrainAll`] requires a positive
+    ///   `minimum_lock_duffs` floor (`Some(floor)` with `floor > 0`); `None` or
+    ///   `Some(0)` is refused with [`PlatformWalletError::InvalidParameter`]
+    ///   before touching wallet state. `DrainAll` is also refused with
+    ///   [`PlatformWalletError::InvalidParameter`] for
+    ///   [`AssetLockFundingType::IdentityRegistration`] and
+    ///   [`AssetLockFundingType::IdentityInvitation`] because their required
+    ///   balance depends on the registration's key count. For shielded,
+    ///   Platform-address, and identity top-up drains, the pre-broadcast floor
+    ///   is raised to at least the versioned DPP minimum needed to redeem that
+    ///   transition so small drains cannot burn Core coins into an
+    ///   unredeemable lock.
+    /// * An empty `funding_sources` slice does **not** select zero sources:
+    ///   key-wallet substitutes [`AccountTypePreference::DEFAULT`] (BIP44 and
+    ///   BIP32 at `source_index`, without DashPay or CoinJoin), so `DrainAll`
+    ///   with an empty slice drains those default accounts.
+    /// * For exact forms (`Exact`, `ExactWithFeeCeiling`), the first source
+    ///   supplies the change address (see
+    ///   [`Self::build_asset_lock_transaction_with_funding`]).
+    /// * `DrainAll` consumes the final (spendable, unreserved) inputs of the
+    ///   selected sources, not necessarily every coin those accounts hold.
+    /// * CoinJoin funding remains drain-only and unpooled (enforced by
+    ///   key-wallet's builder).
+    /// * Like [`Self::create_funded_asset_lock_proof`] and
+    ///   [`Self::create_funded_asset_lock_proof_with_funding`], this is a
+    ///   low-level `AssetLockManager` entry point: it passes no operation
+    ///   context, shielded recipient, or pre-dispatch outpoint observer, so
+    ///   the tracked lock row is persisted best-effort and the outpoint is
+    ///   returned only after proof resolution. A host-side intent journal
+    ///   therefore does not hold the lock outpoint if the process exits
+    ///   between broadcast and return, and recovery must reconcile from
+    ///   tracked wallet state or a chain rescan. For shielded drains with
+    ///   durable operation-ID tracking and recipient binding, use
+    ///   `AssetLockFunding::DrainWalletBalance` (shielded-only, and requires a
+    ///   persister advertising
+    ///   [`PersistenceCapabilities::ASSET_LOCK_OPERATION_IDS`], which
+    ///   `SqlitePersister` does not advertise).
+    pub async fn create_funded_asset_lock_proof_with_sources<S: ExtendedPubKeySigner>(
+        &self,
+        amount: AssetLockBuildAmount,
+        funding_sources: &[AccountTypePreference],
+        source_index: u32,
+        funding_type: AssetLockFundingType,
+        identity_index: u32,
+        signer: &S,
+    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+        let amount = resolve_public_drain_amount(amount, funding_type, self.sdk.version())?;
+        self.create_funded_asset_lock_proof_pooled(
+            amount,
+            funding_sources,
+            source_index,
             funding_type,
             identity_index,
             None,
@@ -1875,6 +1959,53 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 fn asset_lock_child_index(index: u32, name: &str) -> Result<ChildIndex, PlatformWalletError> {
     ChildIndex::new(index).map_err(|e| {
         PlatformWalletError::AssetLockTransaction(format!("Invalid {name} {index}: {e}"))
+    })
+}
+
+fn resolve_public_drain_amount(
+    amount: AssetLockBuildAmount,
+    funding_type: AssetLockFundingType,
+    platform_version: &dpp::version::PlatformVersion,
+) -> Result<AssetLockBuildAmount, PlatformWalletError> {
+    let AssetLockBuildAmount::DrainAll { minimum_lock_duffs } = amount else {
+        return Ok(amount);
+    };
+    let Some(caller_floor) = minimum_lock_duffs.filter(|&floor| floor > 0) else {
+        return Err(PlatformWalletError::InvalidParameter(
+            "DrainAll requires a positive minimum_lock_duffs floor".to_string(),
+        ));
+    };
+    let effective_floor = match funding_type {
+        AssetLockFundingType::AssetLockShieldedAddressTopUp => {
+            let pool_fee = super::shield_from_asset_lock_pool_fee(
+                super::shield_from_asset_lock_num_actions(0),
+                platform_version,
+            )?;
+            super::drain_lock_floor(Some(caller_floor), pool_fee)
+        }
+        AssetLockFundingType::AssetLockAddressTopUp => {
+            let required =
+                crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs(
+                    1,
+                    platform_version,
+                );
+            caller_floor.max(required)
+        }
+        AssetLockFundingType::IdentityTopUp | AssetLockFundingType::IdentityTopUpNotBound => {
+            let required = super::minimum_identity_top_up_asset_lock_duffs(platform_version)?;
+            caller_floor.max(required)
+        }
+        AssetLockFundingType::IdentityRegistration | AssetLockFundingType::IdentityInvitation => {
+            return Err(PlatformWalletError::InvalidParameter(
+                "DrainAll is not supported for identity registration or invitation locks because \
+                 the required balance depends on the registration's key count; use key-aware \
+                 identity funding or pass an Exact amount"
+                    .to_string(),
+            ));
+        }
+    };
+    Ok(AssetLockBuildAmount::DrainAll {
+        minimum_lock_duffs: Some(effective_floor),
     })
 }
 
@@ -7121,5 +7252,403 @@ mod tests {
             vec![spare],
             "the drain must leave the collateral alone"
         );
+    }
+
+    #[derive(Default)]
+    struct CapturingRejectedBroadcaster {
+        captured: Mutex<Vec<Transaction>>,
+    }
+
+    #[async_trait]
+    impl TransactionBroadcaster for CapturingRejectedBroadcaster {
+        async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
+            self.captured
+                .lock()
+                .expect("captured mutex")
+                .push(transaction.clone());
+            Err(BroadcastError::Rejected {
+                reason: "test capture".to_string(),
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn should_create_funded_asset_lock_proof_with_sources_drain_pooled_without_change() {
+        let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+            funded_wallet_manager_with_contact(&[4_999_547], &[5_000_000]).await;
+        let broadcaster = Arc::new(CapturingRejectedBroadcaster::default());
+        let (manager, _persistence) =
+            asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+
+        let err = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("capturing broadcaster rejects after recording the signed lock");
+        assert!(
+            matches!(err, PlatformWalletError::TransactionBroadcast(_)),
+            "expected broadcast rejection, got {err:?}"
+        );
+
+        {
+            let captured = broadcaster.captured.lock().expect("captured mutex");
+            assert_eq!(captured.len(), 1);
+            let tx = &captured[0];
+            assert_eq!(
+                tx.input.len(),
+                2,
+                "must spend both BIP44 and contact inputs"
+            );
+            assert_eq!(
+                tx.output.len(),
+                1,
+                "pooled drain must emit only the burn output, no change"
+            );
+            assert!(tx.output[0].script_pubkey.is_op_return());
+            let total = 4_999_547 + 5_000_000;
+            let locked = tx.output[0].value;
+            let fee = total - locked;
+            let tx_bytes = dashcore::consensus::encode::serialize(tx).len() as u64;
+            assert!(
+                fee > 0 && fee < total,
+                "drain must deduct miner fee from locked amount (fee {fee}, locked {locked})"
+            );
+            assert!(
+                tx_bytes < 400,
+                "2-input drain with no change output should be under 400 bytes, got {tx_bytes}"
+            );
+            match &tx.special_transaction_payload {
+                Some(
+                    dashcore::blockdata::transaction::special_transaction::TransactionPayload::AssetLockPayloadType(payload),
+                ) => {
+                    assert_eq!(payload.credit_outputs.len(), 1);
+                    assert_eq!(payload.credit_outputs[0].value, locked);
+                }
+                other => panic!("expected AssetLockPayloadType, got {other:?}"),
+            }
+        }
+
+        let second_err = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                0,
+                &signer,
+            )
+            .await
+            .expect_err("rejection must have released reservations in every contributing account");
+        assert!(
+            matches!(second_err, PlatformWalletError::TransactionBroadcast(_)),
+            "retry after rejection must rebuild across both accounts, got {second_err:?}"
+        );
+        {
+            let captured = broadcaster.captured.lock().expect("captured mutex");
+            assert_eq!(captured.len(), 2);
+            let mut first_inputs: Vec<OutPoint> = captured[0]
+                .input
+                .iter()
+                .map(|input| input.previous_output)
+                .collect();
+            let mut retry_inputs: Vec<OutPoint> = captured[1]
+                .input
+                .iter()
+                .map(|input| input.previous_output)
+                .collect();
+            first_inputs.sort_unstable();
+            retry_inputs.sort_unstable();
+            assert_eq!(
+                retry_inputs, first_inputs,
+                "retry after rejection must re-select the same inputs across every contributing account"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn should_refuse_pooled_drain_below_minimum_and_coinjoin_pooling() {
+        let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+            funded_wallet_manager_with_contact(&[500_000], &[500_000]).await;
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, _persistence) =
+            asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+
+        for missing_floor in [None, Some(0)] {
+            let refused = manager
+                .create_funded_asset_lock_proof_with_sources(
+                    super::AssetLockBuildAmount::DrainAll {
+                        minimum_lock_duffs: missing_floor,
+                    },
+                    &ASSET_LOCK_FUNDING_SOURCES,
+                    0,
+                    AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                    0,
+                    &signer,
+                )
+                .await;
+            assert!(
+                matches!(refused, Err(PlatformWalletError::InvalidParameter(_))),
+                "expected InvalidParameter for DrainAll floor {missing_floor:?}, got {refused:?}"
+            );
+            let single_refused = manager
+                .create_funded_asset_lock_proof_with_funding(
+                    super::AssetLockBuildAmount::DrainAll {
+                        minimum_lock_duffs: missing_floor,
+                    },
+                    AssetLockFundingAccount::Bip44 {
+                        account_index: ChildIndex::ZERO,
+                    },
+                    AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                    0,
+                    &signer,
+                )
+                .await;
+            assert!(
+                matches!(
+                    single_refused,
+                    Err(PlatformWalletError::InvalidParameter(_))
+                ),
+                "expected InvalidParameter for single-account DrainAll floor {missing_floor:?}, got {single_refused:?}"
+            );
+        }
+        assert_eq!(broadcaster.calls(), 0);
+
+        let undersized = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1_000_000),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                undersized,
+                Err(PlatformWalletError::AssetLockInsufficientFunds { .. })
+            ),
+            "expected insufficient funds below drain floor, got {undersized:?}"
+        );
+        assert_eq!(broadcaster.calls(), 0);
+
+        let mixed_pool = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &[
+                    AccountTypePreference::BIP44,
+                    AccountTypePreference::CoinJoin,
+                ],
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                &mixed_pool,
+                Err(PlatformWalletError::AssetLockTransaction(msg))
+                    if msg.contains("CoinJoin funding cannot be pooled with other sources")
+            ),
+            "expected CoinJoin-pooling refusal, got {mixed_pool:?}"
+        );
+        assert_eq!(broadcaster.calls(), 0);
+    }
+
+    #[tokio::test]
+    async fn should_refuse_small_public_drain_below_protocol_redemption_floor() {
+        let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
+            funded_wallet_manager_with_contact(&[25_000], &[24_000]).await;
+        let broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (manager, _persistence) =
+            asset_lock_manager_over(wallet_manager, wallet_id, Arc::clone(&broadcaster));
+
+        let shielded_pool_fee = crate::wallet::asset_lock::shield_from_asset_lock_pool_fee(
+            crate::wallet::asset_lock::shield_from_asset_lock_num_actions(0),
+            manager.sdk.version(),
+        )
+        .expect("shielded pool fee");
+        let shielded_floor =
+            crate::wallet::asset_lock::drain_lock_floor(Some(1), shielded_pool_fee);
+        let address_floor =
+            crate::wallet::platform_addresses::minimum_address_funding_asset_lock_duffs(
+                1,
+                manager.sdk.version(),
+            );
+        let top_up_floor = crate::wallet::asset_lock::minimum_identity_top_up_asset_lock_duffs(
+            manager.sdk.version(),
+        )
+        .expect("identity top-up floor");
+
+        let shielded_pooled = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                shielded_pooled,
+                Err(PlatformWalletError::AssetLockInsufficientFunds {
+                    available,
+                    required,
+                }) if available > 0 && available < required && required == shielded_floor
+            ),
+            "expected pre-broadcast refusal at shielded floor {shielded_floor}, got {shielded_pooled:?}"
+        );
+
+        let address_pooled = manager
+            .create_funded_asset_lock_proof_with_sources(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                &ASSET_LOCK_FUNDING_SOURCES,
+                0,
+                AssetLockFundingType::AssetLockAddressTopUp,
+                0,
+                &signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                address_pooled,
+                Err(PlatformWalletError::AssetLockInsufficientFunds {
+                    available,
+                    required,
+                }) if available > 0 && available < required && required == address_floor
+            ),
+            "expected pre-broadcast refusal at address floor {address_floor}, got {address_pooled:?}"
+        );
+
+        for top_up_type in [
+            AssetLockFundingType::IdentityTopUp,
+            AssetLockFundingType::IdentityTopUpNotBound,
+        ] {
+            let top_up_pooled = manager
+                .create_funded_asset_lock_proof_with_sources(
+                    super::AssetLockBuildAmount::DrainAll {
+                        minimum_lock_duffs: Some(1),
+                    },
+                    &ASSET_LOCK_FUNDING_SOURCES,
+                    0,
+                    top_up_type,
+                    0,
+                    &signer,
+                )
+                .await;
+            assert!(
+                matches!(
+                    top_up_pooled,
+                    Err(PlatformWalletError::AssetLockInsufficientFunds {
+                        available,
+                        required,
+                    }) if available > 0 && available < required && required == top_up_floor
+                ),
+                "expected pre-broadcast refusal at top-up floor {top_up_floor} for {top_up_type:?}, got {top_up_pooled:?}"
+            );
+        }
+
+        let (create_wallet_manager, create_wallet_id, _gen_create, create_signer, _) =
+            funded_wallet_manager_with_contact(&[80_000], &[80_000]).await;
+        let create_broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (create_manager, _persistence_create) = asset_lock_manager_over(
+            create_wallet_manager,
+            create_wallet_id,
+            Arc::clone(&create_broadcaster),
+        );
+        for create_type in [
+            AssetLockFundingType::IdentityRegistration,
+            AssetLockFundingType::IdentityInvitation,
+        ] {
+            let create_pooled = create_manager
+                .create_funded_asset_lock_proof_with_sources(
+                    super::AssetLockBuildAmount::DrainAll {
+                        minimum_lock_duffs: Some(1),
+                    },
+                    &ASSET_LOCK_FUNDING_SOURCES,
+                    0,
+                    create_type,
+                    0,
+                    &create_signer,
+                )
+                .await;
+            assert!(
+                matches!(create_pooled, Err(PlatformWalletError::InvalidParameter(_))),
+                "expected InvalidParameter for DrainAll {create_type:?}, got {create_pooled:?}"
+            );
+            let create_single = create_manager
+                .create_funded_asset_lock_proof_with_funding(
+                    super::AssetLockBuildAmount::DrainAll {
+                        minimum_lock_duffs: Some(1),
+                    },
+                    AssetLockFundingAccount::Bip44 {
+                        account_index: ChildIndex::ZERO,
+                    },
+                    create_type,
+                    0,
+                    &create_signer,
+                )
+                .await;
+            assert!(
+                matches!(create_single, Err(PlatformWalletError::InvalidParameter(_))),
+                "expected InvalidParameter for single-account DrainAll {create_type:?}, got {create_single:?}"
+            );
+        }
+
+        let (single_wallet_manager, single_wallet_id, _gen2, single_signer) =
+            funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[49_000]).await;
+        let single_broadcaster = Arc::new(CountingOkBroadcaster::default());
+        let (single_manager, _persistence2) = asset_lock_manager_over(
+            single_wallet_manager,
+            single_wallet_id,
+            Arc::clone(&single_broadcaster),
+        );
+        let shielded_single = single_manager
+            .create_funded_asset_lock_proof_with_funding(
+                super::AssetLockBuildAmount::DrainAll {
+                    minimum_lock_duffs: Some(1),
+                },
+                AssetLockFundingAccount::Bip44 {
+                    account_index: ChildIndex::ZERO,
+                },
+                AssetLockFundingType::AssetLockShieldedAddressTopUp,
+                0,
+                &single_signer,
+            )
+            .await;
+        assert!(
+            matches!(
+                shielded_single,
+                Err(PlatformWalletError::AssetLockInsufficientFunds {
+                    available,
+                    required,
+                }) if available > 0 && available < required && required == shielded_floor
+            ),
+            "expected single-account pre-broadcast refusal at shielded floor {shielded_floor}, got {shielded_single:?}"
+        );
+        assert_eq!(broadcaster.calls(), 0);
+        assert_eq!(create_broadcaster.calls(), 0);
+        assert_eq!(single_broadcaster.calls(), 0);
     }
 }
