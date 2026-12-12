@@ -11,7 +11,7 @@ Every document carries a few values the platform manages rather than the writer:
 | [`$createdAtBlockHeight` and the other heights](#block-heights) | Platform and Core block heights of the same events | when listed in `required` |
 | [`$creatorId`](#creatorid) | the identity that created the document | on types whose documents can be transferred or sold |
 | [`$moderatedAt`, `$moderatedBy`](#moderatedat-and-moderatedby) | the block time and the moderator of the last write of the fields only moderators write | on types that keep such fields, once a moderator writes them |
-| [`$editorId`](#editorid) | the identity that wrote the revision when it is not the owner | on types with `permissions`, on such a revision |
+| [`$editorId`](#editorid) | the identity other than the stored owner that wrote a replace, price update or transfer | on types with `permissions`, on such a revision |
 
 ## Example
 
@@ -184,7 +184,7 @@ A type's permissions may let an identity other than the owner write a document i
 | A purchase | none: the buyer becomes the owner |
 | A moderator's field change (`changeDocumentFields`) | kept as it was |
 
-A document write sets or clears it every time, so it never passes into a revision it did not write; only a moderator's field change, which is not the document's writer, keeps the one before it. Each revision a type keeping its history retains keeps its own. It cannot be indexed, and no rule or condition reads it.
+A document write sets or clears it every time, so it never passes into a revision it did not write; only a moderator's field change, which is not the document's writer, keeps the one before it, and `$moderatedBy` names the moderator. So it is not the author of every revision: an absent value does not say the current owner signed, since after an owner's transfer the owner is the recipient, who signed nothing. Each revision a type keeping its history retains keeps its own. It cannot be indexed, and no rule or condition reads it.
 
 ## See also
 
