@@ -24,6 +24,7 @@ use crate::execution::types::state_transition_execution_context::{
 };
 use crate::execution::validation::state_transition::batch::choose_first_reservation;
 use crate::execution::validation::state_transition::batch::erase_refund_recipient_reservation;
+use crate::execution::validation::state_transition::batch::permission_reservation;
 use crate::execution::validation::state_transition::batch::reference_lookup_reservation;
 use crate::execution::validation::state_transition::common::asset_lock::proof::verify_is_not_spent::AssetLockProofVerifyIsNotSpent;
 use crate::execution::validation::state_transition::processor::address_witnesses::{StateTransitionAddressWitnessValidationV0, StateTransitionHasAddressWitnessValidationV0};
@@ -773,12 +774,15 @@ pub(super) fn state_transition_to_execution_event_for_check_tx_v0<'a, C: CoreRPC
 /// (`erase_refund_recipient_reservation`, priced at the epoch check tx estimates in), and the
 /// `refersTo` lookups of its creates (`reference_lookup_reservation`: the computed keys' hashes,
 /// an allowance for each lookup query and the delete of each document a lookup consumes, priced
-/// in the block check tx estimates in). Fee validation holds the payer to all of them; the gas
-/// check tx reports leaves out the bounds (see `CheckTxReservation`).
+/// in the block check tx estimates in), and the permission decisions of its document actions
+/// (`permission_reservation`: an allowance for each role leaf and total a decision may read,
+/// and the fetch of each other contract a leaf reads).
+/// Fee validation holds the payer to all of them; the gas check tx reports leaves out the
+/// bounds (see `CheckTxReservation`).
 ///
 /// Mempool admission only, at every protocol version: a block validates the state and bills
-/// what it reads. No erase exists before protocol version 15 and no lookup before 14, so their
-/// reservations add nothing there.
+/// what it reads. No erase exists before protocol version 15, no lookup before 14 and no
+/// permissions before 16, so their reservations add nothing there.
 fn reserve_unvalidated_state_work<C>(
     action: &StateTransitionAction,
     platform: &PlatformRef<C>,
@@ -800,6 +804,12 @@ fn reserve_unvalidated_state_work<C>(
         }
     }
     reserved.extend(reference_lookup_reservation(
+        action,
+        platform.drive,
+        platform.state.last_block_info(),
+        platform_version,
+    )?);
+    reserved.extend(permission_reservation(
         action,
         platform.drive,
         platform.state.last_block_info(),

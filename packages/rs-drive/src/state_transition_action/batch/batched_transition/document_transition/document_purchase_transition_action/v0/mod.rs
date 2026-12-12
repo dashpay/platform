@@ -27,6 +27,10 @@ pub struct DocumentPurchaseTransitionActionV0 {
     /// `sumOf` totals, each as it will be once this write is done, and the system values of
     /// the stored version it replaces, which a rule reads through `$old.`.
     pub property_constraint_reads: Option<Box<PropertyConstraintReads>>,
+    /// The stored document the action acts on, which a document type's permissions read, set
+    /// where the action is built on a type with permissions; `None` on any other type. Boxed,
+    /// since only such an action holds one.
+    pub stored_document: Option<Box<Document>>,
 }
 
 /// document purchase transition action accessors v0
@@ -58,4 +62,10 @@ pub trait DocumentPurchaseTransitionActionAccessorsV0 {
 
     /// Sets the system values of the stored version this write replaces, once it is read
     fn set_stored_system_values(&mut self, values: StoredSystemValues);
+
+    /// The stored document the action acts on, on a type with permissions
+    fn stored_document(&self) -> Option<&Document>;
+
+    /// Records the stored document the action acts on, which a permission decision reads
+    fn set_stored_document(&mut self, stored_document: Document);
 }

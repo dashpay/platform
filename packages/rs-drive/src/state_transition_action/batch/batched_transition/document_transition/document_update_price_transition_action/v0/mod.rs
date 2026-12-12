@@ -25,6 +25,10 @@ pub struct DocumentUpdatePriceTransitionActionV0 {
     /// Whoever holds the stored document's storage, as its storage flags name, when read;
     /// `None` for its owner.
     pub storage_holder_id: Option<Identifier>,
+    /// The stored document the action acts on, which a document type's permissions read, set
+    /// where the action is built on a type with permissions; `None` on any other type. Boxed,
+    /// since only such an action holds one.
+    pub stored_document: Option<Box<Document>>,
 }
 
 /// document transfer transition action accessors v0
@@ -57,4 +61,10 @@ pub trait DocumentUpdatePriceTransitionActionAccessorsV0 {
 
     /// Records whoever holds the stored document's storage, read with it
     fn set_storage_holder_id(&mut self, storage_holder_id: Option<Identifier>);
+
+    /// The stored document the action acts on, on a type with permissions
+    fn stored_document(&self) -> Option<&Document>;
+
+    /// Records the stored document the action acts on, which a permission decision reads
+    fn set_stored_document(&mut self, stored_document: Document);
 }

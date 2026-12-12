@@ -16,7 +16,8 @@ use crate::block::block_info::BlockInfo;
 #[derive(Debug, PartialEq, Eq, Clone)]
 pub enum DocumentEvent {
     /// The document was transferred to another identity without a trade.
-    /// The history document is owned by the sender.
+    /// The history document is owned by the identity signing the transfer: its owner, or an
+    /// identity the document type's permissions let transfer it.
     Transfer {
         /// The identity the document was transferred to
         to_identity_id: Identifier,

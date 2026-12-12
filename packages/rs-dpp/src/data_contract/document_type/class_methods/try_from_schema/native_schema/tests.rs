@@ -769,7 +769,7 @@ pub(super) fn corpus_cases() -> Vec<Case> {
 
 /// Keys a generated schema gains: every keyword the meta-schema names somewhere, and some
 /// it names nowhere.
-pub(super) const GENERATED_KEYS: [&str; 47] = [
+pub(super) const GENERATED_KEYS: [&str; 48] = [
     "type",
     "properties",
     "additionalProperties",
@@ -815,6 +815,7 @@ pub(super) const GENERATED_KEYS: [&str; 47] = [
     "unique",
     "summableOffCountIndex",
     "rankedSummable",
+    "permissions",
     "unknownKeyword",
     "a-b",
 ];
@@ -869,6 +870,7 @@ pub(super) fn generated_values() -> Vec<JsonValue> {
         json!({ "tokenPosition": 0, "amount": 1 }),
         json!({ "on": "$createdAt", "range": 1, "step": 1 }),
         json!({ "property": "a", "when": { "a": 1 } }),
+        json!({ "edit": { "roles": "$owner", "actions": ["replace"], "fields": ["*"] } }),
     ]
 }
 
@@ -7942,17 +7944,17 @@ fn should_answer_the_readers_of_an_unparsed_contract_from_a_definition_as_from_i
             .join("\n\n")
     );
     assert!(compared > corpus.len() + written.len() + 300, "{compared}");
-    // Two generated cases give an integer property a bound that is no 64-bit integer: such a
-    // property is given no type to name, and its schema reads as no definition
-    assert_eq!(compared, 1854);
+    // A generated case giving an integer property a bound that is no 64-bit integer is not
+    // compared: such a property is given no type to name, and its schema reads as no definition
+    assert_eq!(compared, 1864);
     assert_eq!(
         reached,
         BTreeMap::from([
-            ("charging moderators", 6),
-            ("member order", 5),
-            ("moderator abilities", 16),
-            ("pattern refusal", 2),
-            ("requiredSince", 18),
+            ("charging moderators", 5),
+            ("member order", 3),
+            ("moderator abilities", 11),
+            ("pattern refusal", 1),
+            ("requiredSince", 22),
         ]),
         "the answers reached over {compared} cases"
     );

@@ -1,6 +1,7 @@
 use crate::error::execution::ExecutionError;
 use crate::error::Error;
 use crate::execution::types::state_transition_execution_context::StateTransitionExecutionContext;
+use super::asset_actions::{carry_purchased_document, BatchTransitionJudgedAssetActionTransformerV1};
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::v0::moderator_fields::judge_moderator_field_write;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::v0::property_constraint_aggregates::attach_property_constraint_reads;
 use crate::execution::validation::state_transition::state_transitions::batch::transformer::v0::retraction::judge_barred_replace;
@@ -62,9 +63,13 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
     ///   here: only state validation tells a first erase from an erasure's continuation, which
     ///   any identity may send. The gate refuses a barred signer's erase, as on every type.
     ///
-    /// A transfer, a price update and a purchase are transformed as generation 0 does, owner
-    /// check included. Every other type is transformed by generation 0, its replace naming the
-    /// signer, its owner, as the stored owner.
+    /// - a transfer or a price update is not held to the stored owner, and a purchase is judged
+    ///   by the type's purchase rules: each is refused before any read when no rule could
+    ///   permit it, and carries the stored document; a price update keeps the document's
+    ///   storage with whoever holds it.
+    ///
+    /// Every other type is transformed by generation 0, its replace naming the signer, its
+    /// owner, as the stored owner.
     #[allow(clippy::too_many_arguments)]
     fn transform_document_transition_v1(
         drive: &Drive,
@@ -216,6 +221,70 @@ impl BatchTransitionDocumentTransformerV1 for BatchTransition {
                 {
                     delete_action.set_bar(bar.clone());
                 }
+                Ok(result)
+            }
+            DocumentTransition::Transfer(_) | DocumentTransition::UpdatePrice(_) => {
+                Self::transform_judged_asset_action_v1(
+                    drive,
+                    transaction,
+                    validate_against_state,
+                    block_info,
+                    data_contract_fetch_info.clone(),
+                    permissions,
+                    transition,
+                    replaced_documents,
+                    storage_holders,
+                    user_fee_increase,
+                    owner_id,
+                    execution_context,
+                    platform_version,
+                )
+            }
+            DocumentTransition::Purchase(purchase_transition) => {
+                // The buyer is judged by the type's purchase rules, read-free first, on the
+                // stored document generation 0 then checks the listing of
+                let base = purchase_transition.base();
+                if let Some(stored) = replaced_documents
+                    .iter()
+                    .find(|document| document.id() == base.id())
+                {
+                    if let Some(reason) = refusal_before_reads(
+                        permissions,
+                        contract,
+                        base.document_type_name(),
+                        DocumentAction::Purchase,
+                        owner_id,
+                        stored.owner_id(),
+                        stored.creator_id(),
+                        None,
+                        true,
+                        platform_version,
+                    )? {
+                        // Refused before generation 0 runs: what every document transition
+                        // pays and is refused for is charged here, once
+                        if let Some(refusal) = Self::document_transition_preamble_v0(
+                            transition,
+                            owner_id,
+                            execution_context,
+                            platform_version,
+                        )? {
+                            return Ok(refusal);
+                        }
+                        return Self::failed_per_transition_action(
+                            base,
+                            owner_id,
+                            vec![not_permitted(
+                                base,
+                                owner_id,
+                                DocumentAction::Purchase,
+                                reason,
+                            )],
+                            platform_version,
+                        );
+                    }
+                }
+                let mut result = as_generation_0(execution_context)?;
+                carry_purchased_document(&mut result, replaced_documents, base.id());
                 Ok(result)
             }
             _ => as_generation_0(execution_context),
