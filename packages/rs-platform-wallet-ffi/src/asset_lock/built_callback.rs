@@ -17,8 +17,10 @@ use crate::asset_lock_persistence::outpoint_to_bytes;
 /// call, and must return promptly. It runs on the SDK's runtime thread, so
 /// it must not call any wallet or SDK function: a blocking FFI call from
 /// there panics the runtime and aborts the process. It must also return
-/// normally: a panic or exception escaping it across the C boundary aborts
-/// the process, and no export's panic handler can catch it.
+/// normally, containing any panic or exception inside itself: no export's
+/// panic handler can catch one that escapes. A Rust panic escaping it
+/// aborts the process; a foreign (C++, JVM) exception crossing this C
+/// boundary is undefined behaviour, with no promise of how it ends.
 /// Record the outpoint before returning (durably, if it has to survive a
 /// restart): the lock's row is persisted right after. The funding call's
 /// result then tells what happened to the lock:
