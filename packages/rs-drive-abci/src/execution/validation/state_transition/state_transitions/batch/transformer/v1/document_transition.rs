@@ -345,6 +345,23 @@ impl BatchTransitionJudgedReplaceTransformerV1 for BatchTransition {
             }
         }
 
+        // The fields the replace changes as the document stores them, which the moderation
+        // judgement and the permission decision both read: a value that compares equal but is
+        // stored apart, such as a negative zero, is a change to each
+        let document_type = contract
+            .document_type_for_name(document_replace_transition.base().document_type_name())?;
+        let changed_fields = replace_action_mut(&mut document_replace_action).map(|replace| {
+            ChangeSet::of_replace(
+                original_document.properties(),
+                replace.data(),
+                &BTreeSet::new(),
+                &BTreeSet::new(),
+                false,
+                document_type.properties(),
+            )
+            .fields
+        });
+
         // A field only the contract's moderators write, changed by a writer who does not
         // moderate it, refused; by one who does, stamped
         if let Some(error) = judge_moderator_field_write(
@@ -352,6 +369,7 @@ impl BatchTransitionJudgedReplaceTransformerV1 for BatchTransition {
             contract,
             &mut document_replace_action,
             owner_id,
+            changed_fields.as_ref(),
             block_info,
             execution_context,
             transaction,
@@ -367,18 +385,15 @@ impl BatchTransitionJudgedReplaceTransformerV1 for BatchTransition {
 
         // What the replace changes, as the decision judges it, and the read-free part of the
         // decision on it
-        let change_set = match replace_action_mut(&mut document_replace_action) {
-            Some(replace) => {
+        let change_set = match (
+            replace_action_mut(&mut document_replace_action),
+            changed_fields.as_ref(),
+        ) {
+            (Some(replace), Some(changed_fields)) => {
                 let written = replace.data();
                 let filled = filled_properties(written, document_replace_transition.data());
-                let admitted = admitted_moderator_fields(
-                    contract,
-                    transition,
-                    replace.changed_data_fields().iter(),
-                );
-                let document_type = contract.document_type_for_name(
-                    document_replace_transition.base().document_type_name(),
-                )?;
+                let admitted =
+                    admitted_moderator_fields(contract, transition, changed_fields.iter());
                 Some(ChangeSet::of_replace(
                     original_document.properties(),
                     written,
@@ -388,7 +403,7 @@ impl BatchTransitionJudgedReplaceTransformerV1 for BatchTransition {
                     document_type.properties(),
                 ))
             }
-            None => None,
+            _ => None,
         };
         let Some(change_set) = change_set else {
             // Refused already

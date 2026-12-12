@@ -16,6 +16,7 @@ use drive::state_transition_action::batch::batched_transition::document_transiti
 use drive::state_transition_action::batch::batched_transition::document_transition::document_replace_transition_action::DocumentReplaceTransitionActionAccessorsV0;
 use drive::state_transition_action::batch::batched_transition::document_transition::DocumentTransitionAction;
 use drive::state_transition_action::batch::batched_transition::BatchedTransitionAction;
+use std::collections::BTreeSet;
 
 /// Judges a create or a replace in `result`, by `writer`, that sets, changes or removes a
 /// field its document type keeps for the contract's moderators
@@ -27,6 +28,9 @@ use drive::state_transition_action::batch::batched_transition::BatchedTransition
 /// the only place a create or replace is stamped: an action built without this judgement is
 /// written without a stamp.
 ///
+/// A replace's changed fields are `changed_fields` when given, the fields it changes as the
+/// document stores them, and otherwise the action's `changed_data_fields`.
+///
 /// Judged in the transformer, so the mempool refuses such a write as a block does. Added in
 /// place to the shipped transformer at protocol version 14 and inert before it: only meta-schema
 /// v3 (protocol version 14) admits the keyword, so no earlier document type keeps such a field
@@ -37,6 +41,7 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
     contract: &DataContract,
     result: &mut ConsensusValidationResult<BatchedTransitionAction>,
     writer: Identifier,
+    changed_fields: Option<&BTreeSet<String>>,
     block_info: &BlockInfo,
     execution_context: &mut StateTransitionExecutionContext,
     transaction: TransactionArg,
@@ -69,8 +74,8 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
                 .data()
                 .keys()
                 .find(|field| moderator_fields.contains(*field)),
-            DocumentTransitionAction::ReplaceAction(action) => action
-                .changed_data_fields()
+            DocumentTransitionAction::ReplaceAction(action) => changed_fields
+                .unwrap_or(action.changed_data_fields())
                 .iter()
                 .find(|field| moderator_fields.contains(*field)),
             _ => None,
