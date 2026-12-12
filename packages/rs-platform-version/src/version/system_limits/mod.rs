@@ -151,9 +151,9 @@ pub struct SystemLimits {
     /// Most buckets a private document type may declare (`private.buckets`, protocol version
     /// 16): 256 from `SYSTEM_LIMITS_V6`, `None` in the earlier tables, where a private type has
     /// one store. A bucket is a store of its own under the type, at the one-byte key of its
-    /// index, so 256 is also the most the layout takes. Read by `try_from_definition` 0 under
-    /// full validation: registration refuses a type declaring more; a contract read back from
-    /// state passed it.
+    /// index, so 256 is also the most the layout takes. Read by `try_from_definition` (0 and 1)
+    /// under full validation: registration refuses a type declaring more; a contract read back
+    /// from state passed it.
     pub max_private_document_buckets: Option<u16>,
     /// Most stores the private document types of one contract may hold together, the sum of
     /// their buckets (protocol version 16): 1024 from `SYSTEM_LIMITS_V6`, `None` in the
