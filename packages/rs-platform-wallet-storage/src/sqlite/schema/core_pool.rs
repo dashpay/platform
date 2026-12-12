@@ -11,9 +11,12 @@
 //! from the `account_address_pools` changeset snapshots; the UTXO writer reads
 //! it back to attribute an outpoint to its owning account.
 
+use dashcore::address::{Error as AddressError, Payload};
+use dashcore::{Address, Network, Script};
 use key_wallet::account::{derivation::AccountDerivation, AccountType};
 use key_wallet::bip32::{ChildIndex, ChildNumber};
 use key_wallet::error::Error as KeyWalletError;
+use rusqlite::types::{FromSql, FromSqlResult, ValueRef};
 use rusqlite::{params, Connection, Row, Rows, Transaction};
 
 use platform_wallet::changeset::AccountAddressPoolEntry;
@@ -567,10 +570,35 @@ fn read_pool_public_key(
     }
 }
 
+/// Decodes a SQLite `BLOB` script column directly into an address payload
+/// without copying raw script bytes into a `Vec<u8>`.
+struct DecodedScriptPayload(Result<Payload, AddressError>);
+
+impl FromSql for DecodedScriptPayload {
+    fn column_result(value: ValueRef<'_>) -> FromSqlResult<Self> {
+        let script = Script::from_bytes(value.as_blob()?);
+        Ok(Self(Payload::from_script(script)))
+    }
+}
+
+enum ScannedScript {
+    NotRead,
+    Sqlite(rusqlite::Error),
+    Decoded(Result<Address, AddressError>),
+}
+
+struct ScannedKeylessRow {
+    index_raw: Result<i64, rusqlite::Error>,
+    script_len: Result<i64, rusqlite::Error>,
+    script: ScannedScript,
+    used_raw: Result<i64, rusqlite::Error>,
+    reserved_at: Result<Option<i64>, rusqlite::Error>,
+}
+
 struct ScannedPlatformNodeRow {
     index_raw: Result<i64, rusqlite::Error>,
     script_len: Result<i64, rusqlite::Error>,
-    script_bytes: Option<Result<Vec<u8>, rusqlite::Error>>,
+    script: ScannedScript,
     key_len: Result<Option<i64>, rusqlite::Error>,
     public_key_bytes: Option<Result<Vec<u8>, rusqlite::Error>>,
     key_type: Result<Option<i64>, rusqlite::Error>,
@@ -582,13 +610,61 @@ struct ScannedPlatformNodeRow {
 enum PlatformNodeRow {
     Typed {
         index: u32,
-        script: Vec<u8>,
+        script: Option<Result<Address, AddressError>>,
         public_key: PublicKeyType,
         used_raw: i64,
         reserved_at: Result<Option<i64>, rusqlite::Error>,
-        inserted: Option<(dashcore::Address, bool)>,
+        inserted: Option<(Address, bool)>,
     },
-    Keyless(Box<ScannedPlatformNodeRow>),
+    Keyless(Box<ScannedKeylessRow>),
+}
+
+fn scan_platform_node_row(
+    row: &Row<'_>,
+    blob_size_limit: i64,
+    network: Network,
+) -> ScannedPlatformNodeRow {
+    let index_raw: Result<i64, rusqlite::Error> = row.get(0);
+    let script_len: Result<i64, rusqlite::Error> = row.get(1);
+    // Decode each script as its row arrives so raw script bytes are never
+    // retained across rows while error reporting stays deferred to its phase.
+    let script = match &script_len {
+        Ok(len) if *len >= 0 && *len <= blob_size_limit => {
+            match row.get::<_, DecodedScriptPayload>(2) {
+                Ok(DecodedScriptPayload(result)) => {
+                    ScannedScript::Decoded(result.map(|payload| Address::new(network, payload)))
+                }
+                Err(err) => ScannedScript::Sqlite(err),
+            }
+        }
+        _ => ScannedScript::NotRead,
+    };
+    let key_len: Result<Option<i64>, rusqlite::Error> = row.get(3);
+    let key_type: Result<Option<i64>, rusqlite::Error> = row.get(5);
+    let is_typed = !matches!((&key_len, &key_type), (Ok(None), Ok(None)));
+    let expected_key_len = match &key_type {
+        Ok(Some(KEY_TYPE_ECDSA)) => Some(ECDSA_PUBLIC_KEY_LEN),
+        Ok(Some(KEY_TYPE_EDDSA)) => Some(EDDSA_PUBLIC_KEY_LEN),
+        Ok(Some(KEY_TYPE_BLS)) => Some(BLS_PUBLIC_KEY_LEN),
+        _ => None,
+    };
+    let public_key_bytes = match (&key_len, expected_key_len) {
+        (Ok(Some(len)), Some(expected)) if *len == expected as i64 => Some(row.get(4)),
+        _ => None,
+    };
+    let used_raw: Result<i64, rusqlite::Error> = row.get(6);
+    let reserved_at: Result<Option<i64>, rusqlite::Error> = row.get(7);
+    ScannedPlatformNodeRow {
+        index_raw,
+        script_len,
+        script,
+        key_len,
+        public_key_bytes,
+        key_type,
+        used_raw,
+        reserved_at,
+        is_typed,
+    }
 }
 
 /// Restore a `ProviderPlatformKeys` / `AbsentHardened` pool from one SQL scan.
@@ -607,40 +683,10 @@ fn restore_platform_node_pool(
     ctx: &LoadCtx,
 ) -> Result<i64, WalletStorageError> {
     let pool_type = pool.pool_type();
+    let network = pool.network();
     let mut scanned = Vec::new();
     while let Some(row) = rows.next()? {
-        let index_raw: Result<i64, rusqlite::Error> = row.get(0);
-        let script_len: Result<i64, rusqlite::Error> = row.get(1);
-        let script_bytes = match &script_len {
-            Ok(len) if *len >= 0 && *len <= blob_size_limit => Some(row.get(2)),
-            _ => None,
-        };
-        let key_len: Result<Option<i64>, rusqlite::Error> = row.get(3);
-        let key_type: Result<Option<i64>, rusqlite::Error> = row.get(5);
-        let is_typed = !matches!((&key_len, &key_type), (Ok(None), Ok(None)));
-        let expected_key_len = match &key_type {
-            Ok(Some(KEY_TYPE_ECDSA)) => Some(ECDSA_PUBLIC_KEY_LEN),
-            Ok(Some(KEY_TYPE_EDDSA)) => Some(EDDSA_PUBLIC_KEY_LEN),
-            Ok(Some(KEY_TYPE_BLS)) => Some(BLS_PUBLIC_KEY_LEN),
-            _ => None,
-        };
-        let public_key_bytes = match (&key_len, expected_key_len) {
-            (Ok(Some(len)), Some(expected)) if *len == expected as i64 => Some(row.get(4)),
-            _ => None,
-        };
-        let used_raw: Result<i64, rusqlite::Error> = row.get(6);
-        let reserved_at: Result<Option<i64>, rusqlite::Error> = row.get(7);
-        scanned.push(ScannedPlatformNodeRow {
-            index_raw,
-            script_len,
-            script_bytes,
-            key_len,
-            public_key_bytes,
-            key_type,
-            used_raw,
-            reserved_at,
-            is_typed,
-        });
+        scanned.push(scan_platform_node_row(row, blob_size_limit, network));
     }
 
     // Phase 1a: check maximum typed blob lengths before structural checks.
@@ -666,14 +712,21 @@ fn restore_platform_node_pool(
     let mut staged = Vec::with_capacity(scanned.len());
     for row in scanned {
         if !row.is_typed {
-            staged.push(PlatformNodeRow::Keyless(Box::new(row)));
+            staged.push(PlatformNodeRow::Keyless(Box::new(ScannedKeylessRow {
+                index_raw: row.index_raw,
+                script_len: row.script_len,
+                script: row.script,
+                used_raw: row.used_raw,
+                reserved_at: row.reserved_at,
+            })));
             continue;
         }
         let index = i64_to_u32("core_address_pool.address_index", row.index_raw?)?;
         blob::check_size(row.script_len?)?;
-        let script = match row.script_bytes {
-            Some(bytes) => bytes?,
-            None => {
+        let script = match row.script {
+            ScannedScript::Decoded(decoded) => decoded,
+            ScannedScript::Sqlite(err) => return Err(err.into()),
+            ScannedScript::NotRead => {
                 return Err(refuse_pool_row(
                     wallet_id,
                     account_type,
@@ -738,7 +791,7 @@ fn restore_platform_node_pool(
         };
         staged.push(PlatformNodeRow::Typed {
             index,
-            script,
+            script: Some(script),
             public_key,
             used_raw,
             reserved_at: row.reserved_at,
@@ -746,8 +799,9 @@ fn restore_platform_node_pool(
         });
     }
 
-    // Phase 2: validate typed curves, decode typed scripts, and insert through
-    // the shared platform-node owner before touching `reserved_at` or keyless rows.
+    // Phase 2: validate typed curves, report any typed script-decode errors,
+    // and insert through the shared platform-node owner before touching
+    // `reserved_at` or keyless rows.
     for row in &mut staged {
         let PlatformNodeRow::Typed {
             index,
@@ -780,10 +834,9 @@ fn restore_platform_node_pool(
                 "provider platform pool row has the wrong EdDSA public-key length",
             )
         })?;
-        let script_buf = dashcore::ScriptBuf::from_bytes(std::mem::take(script));
-        let address = match dashcore::Address::from_script(&script_buf, pool.network()) {
-            Ok(address) => address,
-            Err(source) => {
+        let address = match script.take() {
+            Some(Ok(address)) => address,
+            Some(Err(source)) => {
                 // Match `load_used_addresses_with_ctx`'s `used = 1` filter so
                 // `used = 1` is not double-counted while other nonzero values still report.
                 if *used_raw == 1 {
@@ -802,6 +855,7 @@ fn restore_platform_node_pool(
                 )?;
                 continue;
             }
+            None => continue,
         };
         let used_stored = *used_raw != 0;
         let used = used_stored
@@ -864,9 +918,10 @@ fn restore_platform_node_pool(
             PlatformNodeRow::Keyless(row) => {
                 let index = i64_to_u32("core_address_pool.address_index", row.index_raw?)?;
                 blob::check_size(row.script_len?)?;
-                let script_bytes = match row.script_bytes {
-                    Some(bytes) => bytes?,
-                    None => {
+                let decoded_script = match row.script {
+                    ScannedScript::Decoded(decoded) => decoded,
+                    ScannedScript::Sqlite(err) => return Err(err.into()),
+                    ScannedScript::NotRead => {
                         return Err(refuse_pool_row(
                             wallet_id,
                             account_type,
@@ -877,8 +932,7 @@ fn restore_platform_node_pool(
                         ));
                     }
                 };
-                let script = dashcore::ScriptBuf::from_bytes(script_bytes);
-                let address = match dashcore::Address::from_script(&script, pool.network()) {
+                let address = match decoded_script {
                     Ok(address) => address,
                     Err(source) => {
                         if row.used_raw? != 0 {
@@ -1979,5 +2033,133 @@ mod tests {
         let key_discriminants: BTreeSet<_> = key_variants.iter().map(key_type_to_i64).collect();
         assert_eq!(key_discriminants, BTreeSet::from([0, 1, 2]));
         assert_eq!(key_discriminants.len(), key_variants.len());
+    }
+
+    #[test]
+    fn should_not_retain_raw_script_bytes_in_scanned_platform_node_rows() {
+        let conn = migrated_conn();
+        let w = [0x91u8; 32];
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![&w[..]],
+        )
+        .unwrap();
+
+        let valid_address = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(dashcore::PubkeyHash::from_byte_array([0x33; 20])),
+        );
+        let valid_script = valid_address.script_pubkey();
+        let large_unreadable_script = vec![0x6au8; 256 * 1024];
+        let blob_size_limit = i64::try_from(blob::BLOB_SIZE_LIMIT_BYTES).unwrap();
+
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                (wallet_id, account_type, account_index, key_class, pool_type, \
+                 address_index, script, used) \
+             VALUES (?1, 'provider_platform_keys', 0, 0, 3, 0, ?2, 0)",
+            params![&w[..], &large_unreadable_script[..]],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                (wallet_id, account_type, account_index, key_class, pool_type, \
+                 address_index, script, used) \
+             VALUES (?1, 'provider_platform_keys', 0, 0, 3, 1, ?2, 0)",
+            params![&w[..], valid_script.as_bytes()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                (wallet_id, account_type, account_index, key_class, pool_type, \
+                 address_index, script, used) \
+             VALUES (?1, 'provider_platform_keys', 0, 0, 3, 2, 'not-a-blob', 0)",
+            params![&w[..]],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                (wallet_id, account_type, account_index, key_class, pool_type, \
+                 address_index, script, used) \
+             VALUES (?1, 'provider_platform_keys', 0, 0, 3, 3, zeroblob(?2), 0)",
+            params![&w[..], blob_size_limit + 1],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                (wallet_id, account_type, account_index, key_class, pool_type, \
+                 address_index, script, public_key, key_type, used) \
+             VALUES (?1, 'provider_platform_keys', 0, 0, 3, 4, ?2, ?3, 1, 0)",
+            params![&w[..], &large_unreadable_script[..], &[0x44u8; 32][..]],
+        )
+        .unwrap();
+
+        // Decoded addresses carry no heap allocation and staged script /
+        // keyless row types have a small fixed footprint independent of script length.
+        assert!(!std::mem::needs_drop::<Address>());
+        assert!(
+            std::mem::size_of::<ScannedScript>() <= 128,
+            "ScannedScript must stay small and fixed-size"
+        );
+        assert!(
+            std::mem::size_of::<ScannedKeylessRow>() <= 512,
+            "ScannedKeylessRow must stay small and fixed-size"
+        );
+
+        let mut stmt = conn
+            .prepare_cached(
+                "SELECT address_index, length(script), \
+                 CASE WHEN length(script) <= ?2 THEN script END AS script, \
+                 length(public_key), \
+                 CASE WHEN length(public_key) <= ?2 THEN public_key END AS public_key, \
+                 key_type, used, reserved_at FROM core_address_pool \
+                 WHERE wallet_id = ?1 ORDER BY address_index",
+            )
+            .unwrap();
+        let mut rows = stmt.query(params![&w[..], blob_size_limit]).unwrap();
+        let mut scanned = Vec::new();
+        while let Some(row) = rows.next().unwrap() {
+            scanned.push(scan_platform_node_row(
+                row,
+                blob_size_limit,
+                Network::Testnet,
+            ));
+        }
+        assert_eq!(scanned.len(), 5);
+
+        // Row 0: 256 KiB unreadable keyless script reduces to unit error variant;
+        // no Vec<u8> is stored on the scanned keyless row.
+        assert!(!scanned[0].is_typed);
+        assert!(scanned[0].public_key_bytes.is_none());
+        assert!(matches!(
+            scanned[0].script,
+            ScannedScript::Decoded(Err(AddressError::UnrecognizedScript))
+        ));
+
+        // Row 1: valid keyless P2PKH script decodes directly to its Address.
+        assert!(matches!(
+            &scanned[1].script,
+            ScannedScript::Decoded(Ok(addr)) if *addr == valid_address
+        ));
+
+        // Row 2: TEXT script preserves rusqlite InvalidColumnType naming `script`.
+        assert!(matches!(
+            &scanned[2].script,
+            ScannedScript::Sqlite(rusqlite::Error::InvalidColumnType(
+                2,
+                col,
+                rusqlite::types::Type::Text,
+            )) if col == "script"
+        ));
+
+        // Row 3: script above blob cap is not read.
+        assert!(matches!(scanned[3].script, ScannedScript::NotRead));
+
+        // Row 4: 256 KiB unreadable typed script also reduces to unit error variant.
+        assert!(scanned[4].is_typed);
+        assert!(matches!(
+            scanned[4].script,
+            ScannedScript::Decoded(Err(AddressError::UnrecognizedScript))
+        ));
     }
 }
