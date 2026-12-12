@@ -94,6 +94,7 @@ impl ManagedIdentity {
             contested_dpns_names: Vec::new(),
             wallet_id: None,
             dashpay: Default::default(),
+            key_exchanges: Default::default(),
         }
     }
 
@@ -115,6 +116,7 @@ impl ManagedIdentity {
             contested_dpns_names: Vec::new(),
             wallet_id: None,
             dashpay: Default::default(),
+            key_exchanges: Default::default(),
         }
     }
 

@@ -61,13 +61,16 @@ use std::os::raw::c_char;
 
 use async_trait::async_trait;
 use dash_sdk::dpp::data_contract::DataContract;
-use dash_sdk::dpp::identity::{Identity, KeyID};
+use dash_sdk::dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
+use dash_sdk::dpp::identity::{Identity, KeyID, KeyType};
 use dash_sdk::dpp::platform_value::BinaryData;
 use dash_sdk::dpp::prelude::Identifier;
+use dash_sdk::dpp::util::ml_kem_768_ecdh_p384;
 use dash_sdk::dpp::version::PlatformVersion;
 use dash_sdk::platform::dashpay::{
     seal_private_contact_request, PrivateContactRequest, PrivateContactRequestSender,
 };
+use dash_sdk::platform::identity_keys::sender_recovery_path;
 use dash_sdk::platform::private_document_entries::PrivateDocumentEntries;
 use dash_sdk::platform::private_document_scan::{PrivateDocumentScan, PrivateDocumentScanKeys};
 use dash_sdk::platform::private_document_seal::{
@@ -180,6 +183,17 @@ pub enum MnemonicResolverSignerError {
     #[error("ECDSA signature conversion failed: {0}")]
     SignatureConversion(#[source] EcdsaError),
 
+    /// The seed does not hold the key asked for: the key it derives at the slot is not the
+    /// one the identity registered there, as an identity whose key came from another
+    /// source has. Renders with the key-unavailable marker, as [`Self::NotFound`] does: the
+    /// key is missing from this wallet, and nothing is wrong with what names it.
+    #[error(
+        "{prefix}{reason}",
+        prefix = crate::signer::DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX,
+        reason = .0
+    )]
+    KeyNotHeld(String),
+
     /// The SDK refused to seal a private contact request with the derived
     /// key: a malformed request, a key the identity does not hold, a
     /// signature that is not the signing key's, or a contract without the
@@ -193,6 +207,12 @@ pub enum MnemonicResolverSignerError {
     /// a derived key that is not the sender key's.
     #[error("private document: {0}")]
     PrivateDocument(PrivateDocumentSealError),
+
+    /// A key exchange ciphertext the key it names does not decapsulate (an invalid P-384
+    /// point, for one): the exchange is an immutable document and never opens, unlike a key
+    /// this wallet does not hold ([`Self::KeyNotHeld`]) or a resolver it could not reach.
+    #[error("key exchange ciphertext does not decapsulate: {0}")]
+    InvalidKeyExchangeCiphertext(String),
 }
 
 /// `key_wallet::signer::Signer` implementation that derives ECDSA
@@ -300,6 +320,24 @@ impl MnemonicResolverCoreSigner {
         &self,
         use_master: impl FnOnce(&ExtendedPrivKey) -> Result<T, MnemonicResolverSignerError>,
     ) -> Result<T, MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            let master = ExtendedPrivKey::new_master(self.network, seed).map_err(|e| {
+                MnemonicResolverSignerError::DerivationFailed(format!("master: {e}"))
+            })?;
+            use_master(&master)
+        })
+    }
+
+    /// Resolve the mnemonic from the host callback and hand its 64-byte BIP-39 seed *by
+    /// reference* to `use_seed`, returning whatever `use_seed` produces: what
+    /// [`Self::resolve_master`] builds the BIP-32 master key from, and what the trees that
+    /// derive from the seed alone (the hardened tree of the post-quantum identity keys)
+    /// take directly. The mnemonic and seed buffers ride [`Zeroizing`] wrappers and are
+    /// wiped when this returns; `use_seed` only borrows the seed.
+    fn resolve_seed<T>(
+        &self,
+        use_seed: impl FnOnce(&[u8; 64]) -> Result<T, MnemonicResolverSignerError>,
+    ) -> Result<T, MnemonicResolverSignerError> {
         if self.resolver_addr == 0 {
             return Err(MnemonicResolverSignerError::NullHandle);
         }
@@ -356,10 +394,7 @@ impl MnemonicResolverCoreSigner {
         let seed: Zeroizing<[u8; 64]> = mnemonic.to_seed("");
         drop(mnemonic);
 
-        let master = ExtendedPrivKey::new_master(self.network, seed.as_ref())
-            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(format!("master: {e}")))?;
-
-        use_master(&master)
+        use_seed(&seed)
     }
 
     /// Resolve the mnemonic, derive the BIP-32 extended private key at
@@ -535,6 +570,113 @@ impl MnemonicResolverCoreSigner {
             &secret,
             compact_xpub,
         ))
+    }
+
+    /// The shared secret of `kem_ciphertext`, the ciphertext of a key exchange written to
+    /// the identity (a `keyExchange` document, protocol version 16), decapsulated in-process
+    /// with the private key of the identity's `ML_KEM_768_ECDH_P384` key at `identity_index`,
+    /// `key_index`: the 112 bytes the seed derives in the hardened tree
+    /// (`dpp::identity::identity_public_key::hardened_derivation`). The private key is wiped
+    /// before this returns; only the 32-byte secret crosses the boundary, as the ECDH
+    /// product does for [`Self::ecdh_shared_secret`].
+    ///
+    /// `expected_public_key` is the data of the key the identity registered under
+    /// `key_index`. The derived private key must be that key's, as dpp's ownership check
+    /// decides (`KeyType::private_key_matches_public_key_data`), before anything is
+    /// decapsulated: a ciphertext made for another key decapsulates too, to a secret that is
+    /// nobody's. A key the seed does not derive there is
+    /// [`MnemonicResolverSignerError::KeyNotHeld`].
+    pub fn key_exchange_shared_secret(
+        &self,
+        identity_index: u32,
+        key_index: u32,
+        expected_public_key: &[u8],
+        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+    ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
+        self.resolve_seed(|seed| {
+            let private_key = derive_seed_tree_identity_private_key(
+                seed,
+                self.network,
+                KeyType::ML_KEM_768_ECDH_P384,
+                identity_index,
+                key_index,
+            )
+            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+            if !KeyType::ML_KEM_768_ECDH_P384
+                .private_key_matches_public_key_data(
+                    expected_public_key,
+                    private_key.as_slice(),
+                    self.network,
+                )
+                .unwrap_or(false)
+            {
+                return Err(MnemonicResolverSignerError::KeyNotHeld(format!(
+                    "the seed derives another ML_KEM_768_ECDH_P384 key at identity \
+                     {identity_index} key {key_index} than the one the identity registered \
+                     there"
+                )));
+            }
+            let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
+                private_key.as_slice().try_into().map_err(|_| {
+                    MnemonicResolverSignerError::DerivationFailed(
+                        "the ML_KEM_768_ECDH_P384 private key is not 112 bytes".to_string(),
+                    )
+                })?;
+            ml_kem_768_ecdh_p384::decapsulate(kem_ciphertext, private_key).map_err(|e| {
+                MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(e.to_string())
+            })
+        })
+    }
+
+    /// The sender recovery secret of the identity at `identity_index`: the 32-byte private key
+    /// at its sender recovery path, `m/9'/coin_type'/5'/65538'/identity_index'`, built by the
+    /// SDK's one definition of the path (`dash_sdk::platform::identity_keys::sender_recovery_path`)
+    /// for this signer's network. Private: the secret opens every key exchange the identity
+    /// wrote, so it is only ever used inside this signer ([`Self::key_exchange_row`],
+    /// [`Self::open_key_exchange_recovery`]).
+    fn sender_recovery_secret(
+        &self,
+        identity_index: u32,
+    ) -> Result<Zeroizing<[u8; 32]>, MnemonicResolverSignerError> {
+        let path = sender_recovery_path(self.network, identity_index)
+            .map_err(|e| MnemonicResolverSignerError::DerivationFailed(e.to_string()))?;
+        self.derive_priv(&path)
+    }
+
+    /// The private row of the identity at `identity_index`, whose id is `identity_id`, in the
+    /// 16 x 16 grid of key exchange buckets: the row its exchanges are written in
+    /// (`platform_encryption::key_exchange_row`), which takes the sender recovery secret, so
+    /// only this wallet computes it. The secret never leaves the signer; the row, four bits
+    /// that are public on every entry the identity writes, does.
+    pub fn key_exchange_row(
+        &self,
+        identity_index: u32,
+        identity_id: &[u8; 32],
+    ) -> Result<u8, MnemonicResolverSignerError> {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        Ok(platform_encryption::key_exchange_row(&secret, identity_id))
+    }
+
+    /// The secret of the key exchange `entry`, opened with the sender recovery secret of the
+    /// identity at `identity_index` (`platform_encryption::open_key_exchange_recovery`):
+    /// `Some` when the identity wrote it, `None` when its recovery block does not open with
+    /// this secret (another writer's entry, or another identity's). An entry of another length
+    /// or an unknown format version is an error: it is not one this build can read, which is
+    /// not the same as not being this identity's. Only the 32-byte secret of this one
+    /// exchange crosses the boundary.
+    pub fn open_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        entry: &[u8],
+    ) -> Result<Option<Zeroizing<[u8; 32]>>, MnemonicResolverSignerError> {
+        let secret = self.sender_recovery_secret(identity_index)?;
+        match platform_encryption::open_key_exchange_recovery(entry, &secret) {
+            Ok(shared_secret) => Ok(Some(Zeroizing::new(shared_secret))),
+            Err(platform_encryption::KeyExchangeEnvelopeError::RecoveryDoesNotOpen) => Ok(None),
+            Err(e) => Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(
+                e.to_string(),
+            )),
+        }
     }
 
     /// Derive the 32-byte AES key for one DIP-15 contactInfo feature
@@ -991,6 +1133,148 @@ mod tests {
                 "non-auto-accept path {bad} must be rejected, not exported"
             );
         }
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The signer opens a key exchange's ciphertext with the
+    /// `ML_KEM_768_ECDH_P384` key its seed derives in the hardened tree: the secret it
+    /// returns is the one the writer encapsulated to that key's public half, derived here
+    /// independently from the same seed. A ciphertext to another key of the identity gives
+    /// another secret and no error.
+    #[test]
+    fn key_exchange_shared_secret_decapsulates_with_the_seed_derived_ml_kem_key() {
+        let resolver = make_resolver(english_resolve);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+        let seed = parse_mnemonic_any_language(ENGLISH_PHRASE)
+            .expect("the test mnemonic")
+            .to_seed("");
+        let encapsulation_key = |key_index: u32| {
+            let private_key = derive_seed_tree_identity_private_key(
+                &seed,
+                Network::Testnet,
+                KeyType::ML_KEM_768_ECDH_P384,
+                2,
+                key_index,
+            )
+            .expect("the ML-KEM key derives");
+            let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
+                private_key.as_slice().try_into().expect("112 bytes");
+            ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
+                .expect("the encapsulation key")
+        };
+        let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
+            &encapsulation_key(5),
+            &[0x33; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
+        )
+        .expect("the sender encapsulates");
+        let kem_ciphertext: [u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN] =
+            kem_ciphertext
+                .as_slice()
+                .try_into()
+                .expect("a ciphertext of 1137 bytes");
+
+        let registered = encapsulation_key(5);
+        assert_eq!(
+            *signer
+                .key_exchange_shared_secret(2, 5, &registered, &kem_ciphertext)
+                .expect("the signer decapsulates"),
+            *shared_secret
+        );
+        // Another key of the identity, and the same key of another identity: the seed
+        // derives a key there that is not the registered one, so nothing is decapsulated,
+        // and the refusal is a key this wallet does not hold.
+        for (identity_index, key_index) in [(2, 6), (3, 5)] {
+            let refusal = signer
+                .key_exchange_shared_secret(identity_index, key_index, &registered, &kem_ciphertext)
+                .expect_err("another slot's key is not the registered one");
+            assert!(
+                matches!(refusal, MnemonicResolverSignerError::KeyNotHeld(_)),
+                "{refusal}"
+            );
+            assert!(refusal
+                .to_string()
+                .starts_with(crate::signer::DASH_SDK_SIGNER_ERR_KEY_UNAVAILABLE_PREFIX));
+        }
+
+        unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
+    }
+
+    /// The sender recovery secret is the private key at the SDK's one sender recovery path,
+    /// `m/9'/coin'/5'/65538'/identity'`, a sub-feature of its own and no identity key slot. The
+    /// signer derives it from an identity index only, so no caller can point it at another
+    /// path. The row it gives is `platform_encryption::key_exchange_row` of that secret, and
+    /// it opens the recovery block of an entry sealed with that secret and no other: another
+    /// identity's entry is `None`, not an error.
+    #[test]
+    fn key_exchange_recovery_uses_the_sender_recovery_path_of_the_identity_index() {
+        let resolver = make_resolver(english_resolve);
+        let signer =
+            unsafe { MnemonicResolverCoreSigner::new(resolver, [0u8; 32], Network::Testnet) };
+        let identity_id = [0xAA; 32];
+
+        let recovery_path = DerivationPath::from_str("m/9'/1'/5'/65538'/2'").expect("path");
+        assert_eq!(
+            sender_recovery_path(Network::Testnet, 2).expect("a path"),
+            recovery_path
+        );
+        assert_eq!(
+            sender_recovery_path(Network::Mainnet, 2).expect("a path"),
+            DerivationPath::from_str("m/9'/5'/5'/65538'/2'").expect("path")
+        );
+        assert!(sender_recovery_path(Network::Testnet, 1 << 31).is_err());
+        assert!(signer.key_exchange_row(1 << 31, &identity_id).is_err());
+
+        let secret = signer.derive_priv(&recovery_path).expect("the secret");
+        assert_eq!(
+            signer.key_exchange_row(2, &identity_id).expect("a row"),
+            platform_encryption::key_exchange_row(&secret, &identity_id)
+        );
+        // The ECDSA identity key at slot 65538, the old path, is not the secret
+        let old_path = DerivationPath::from_str("m/9'/1'/5'/0'/0'/2'/65538'").expect("path");
+        assert_ne!(
+            *signer.derive_priv(&old_path).expect("a key"),
+            *secret,
+            "the secret is no identity key"
+        );
+
+        // An entry whose recovery block is sealed with identity 2's secret opens for it and
+        // for no other identity
+        let kem_ciphertext = [0x5A; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN];
+        let shared_secret = [0x6B; platform_encryption::KEY_EXCHANGE_SHARED_SECRET_LEN];
+        let recovery =
+            platform_encryption::key_exchange_recovery(&secret, &kem_ciphertext, &shared_secret);
+        let header = platform_encryption::KeyExchangeHeader {
+            exchange_id: [0x01; 32],
+            initiator_id: identity_id,
+            recipient_id: [0xBB; 32],
+            initiator_key_id: 4,
+            recipient_key_id: 5,
+            bucket: 0x6C,
+        };
+        let entry = platform_encryption::seal_key_exchange_entry(
+            &header,
+            &kem_ciphertext,
+            &recovery,
+            &shared_secret,
+            &[0x7C; platform_encryption::KEY_EXCHANGE_SIGNATURE_LEN],
+        );
+        assert_eq!(
+            signer
+                .open_key_exchange_recovery(2, &entry)
+                .expect("an answer")
+                .as_deref(),
+            Some(&shared_secret)
+        );
+        assert!(signer
+            .open_key_exchange_recovery(3, &entry)
+            .expect("an answer")
+            .is_none());
+        assert!(matches!(
+            signer.open_key_exchange_recovery(2, &entry[..100]),
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_))
+        ));
 
         unsafe { dash_sdk_mnemonic_resolver_destroy(resolver) };
     }

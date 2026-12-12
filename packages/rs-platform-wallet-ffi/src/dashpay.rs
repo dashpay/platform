@@ -1128,6 +1128,67 @@ pub(crate) unsafe fn resolver_contact_crypto_provider(
     }
 }
 
+/// The key exchange half of the resolver-backed provider: the sender recovery
+/// secret and the `ML_KEM_768_ECDH_P384` private keys are derived inside the
+/// signer and never leave it; only a row and one exchange's secret do.
+#[async_trait::async_trait]
+impl platform_wallet::KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
+    async fn key_exchange_row(
+        &self,
+        identity_index: u32,
+        identity_id: &dpp::prelude::Identifier,
+    ) -> Result<u8, platform_wallet::PlatformWalletError> {
+        self.signer
+            .key_exchange_row(identity_index, identity_id.as_bytes())
+            .map_err(private_document_signer_error)
+    }
+
+    async fn open_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        entry: &[u8],
+    ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, platform_wallet::PlatformWalletError> {
+        match self
+            .signer
+            .open_key_exchange_recovery(identity_index, entry)
+        {
+            Ok(secret) => Ok(secret),
+            // An entry the sync could not even split is not one this
+            // identity wrote.
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_)) => Ok(None),
+            Err(error) => Err(private_document_signer_error(error)),
+        }
+    }
+
+    async fn key_exchange_decapsulate(
+        &self,
+        identity_index: u32,
+        key: &dpp::identity::IdentityPublicKey,
+        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+    ) -> Result<platform_wallet::KeyExchangeDecapsulation, platform_wallet::PlatformWalletError>
+    {
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+        use platform_wallet::KeyExchangeDecapsulation;
+        // The wallet's identity keys are derived at their key id in the
+        // hardened tree.
+        match self.signer.key_exchange_shared_secret(
+            identity_index,
+            key.id(),
+            key.data().as_slice(),
+            kem_ciphertext,
+        ) {
+            Ok(secret) => Ok(KeyExchangeDecapsulation::Secret(secret)),
+            Err(MnemonicResolverSignerError::KeyNotHeld(_)) => {
+                Ok(KeyExchangeDecapsulation::KeyNotHeld)
+            }
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_)) => {
+                Ok(KeyExchangeDecapsulation::InvalidCiphertext)
+            }
+            Err(error) => Err(private_document_signer_error(error)),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
     async fn receiving_xpub(

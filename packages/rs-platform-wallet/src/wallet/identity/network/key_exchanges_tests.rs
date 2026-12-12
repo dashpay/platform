@@ -1,0 +1,791 @@
+//! The key exchange sync over canned counts and pages, with real entries: written by the SDK
+//! (`prepare_key_exchange`), opened through a seed-free crypto provider that holds the test's
+//! private keys and recovery secrets, and checked against the canned identities.
+
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+
+use dash_sdk::platform::key_exchange::{
+    key_exchange_buckets_to_scan, prepare_key_exchange, SealedKeyExchange,
+    KEY_EXCHANGE_DOCUMENT_TYPE_NAME,
+};
+use dpp::dashcore::key::rand::rngs::StdRng;
+use dpp::dashcore::key::rand::SeedableRng;
+use dpp::identity::contract_bounds::ContractBounds;
+use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::v0::IdentityV0;
+use dpp::identity::{KeyType, Purpose, SecurityLevel};
+use dpp::platform_value::BinaryData;
+use dpp::system_data_contracts::key_exchange_contract;
+use dpp::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+use platform_encryption::{key_exchange_row, open_key_exchange_recovery, KEY_EXCHANGE_ENTRY_LEN};
+
+use super::*;
+use crate::test_support::RecordingPersister;
+use crate::wallet::identity::KeyExchangeBook;
+use crate::wallet::platform_wallet::PlatformWallet;
+
+type KemPrivateKey = [u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE];
+type SigningPrivateKey = [u8; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE];
+
+const APPENDED_AT: TimestampMillis = 1_800_000_000_000;
+
+/// One party of the tests: its id, its recovery secret, its signing key (id 1) and its
+/// `ML_KEM_768_ECDH_P384` keys.
+struct Party {
+    id: Identifier,
+    recovery_secret: [u8; 32],
+    signing_key: SigningPrivateKey,
+    kem_keys: Vec<(KeyID, KemPrivateKey)>,
+}
+
+impl Party {
+    fn new(byte: u8, kem_keys: &[(KeyID, u8)]) -> Self {
+        Self {
+            id: Identifier::new([byte; 32]),
+            recovery_secret: [byte ^ 0x5A; 32],
+            signing_key: [byte ^ 0x33; ml_dsa_65_ecdsa_p384::PRIVATE_KEY_SIZE],
+            kem_keys: kem_keys
+                .iter()
+                .map(|(id, seed)| (*id, [*seed; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE]))
+                .collect(),
+        }
+    }
+
+    /// The identity as the network proves it, with `disabled` keys disabled at `APPENDED_AT`.
+    fn identity_with_disabled(&self, disabled: &[KeyID]) -> Identity {
+        let signing_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+            id: 1,
+            purpose: Purpose::AUTHENTICATION,
+            security_level: SecurityLevel::HIGH,
+            contract_bounds: None,
+            key_type: KeyType::ML_DSA_65_ECDSA_P384,
+            read_only: false,
+            data: BinaryData::new(
+                ml_dsa_65_ecdsa_p384::public_key_from_private_key(&self.signing_key)
+                    .expect("a public key"),
+            ),
+            disabled_at: None,
+        });
+        let kem_keys = self.kem_keys.iter().map(|(id, private_key)| {
+            IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: *id,
+                purpose: Purpose::DECRYPTION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: Some(ContractBounds::SingleContractDocumentType {
+                    id: key_exchange_contract::ID,
+                    document_type_name: KEY_EXCHANGE_DOCUMENT_TYPE_NAME.to_string(),
+                }),
+                key_type: KeyType::ML_KEM_768_ECDH_P384,
+                read_only: false,
+                data: BinaryData::new(
+                    ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
+                        .expect("an encapsulation key"),
+                ),
+                disabled_at: disabled.contains(id).then_some(APPENDED_AT),
+            })
+        });
+        Identity::V0(IdentityV0 {
+            id: self.id,
+            public_keys: std::iter::once(signing_key)
+                .chain(kem_keys)
+                .map(|key| (key.id(), key))
+                .collect(),
+            balance: 0,
+            revision: 0,
+        })
+    }
+
+    fn identity(&self) -> Identity {
+        self.identity_with_disabled(&[])
+    }
+
+    fn row(&self) -> u8 {
+        key_exchange_row(&self.recovery_secret, self.id.as_bytes())
+    }
+
+    fn column(&self) -> u8 {
+        key_exchange_column(self.id.as_bytes())
+    }
+
+    /// An exchange from this party to `recipient`'s key `recipient_key_id`; the same `seed`
+    /// gives the same exchange id.
+    fn write_to(&self, recipient: &Party, recipient_key_id: KeyID, seed: u64) -> SealedKeyExchange {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let prepared = prepare_key_exchange(
+            &self.identity(),
+            1,
+            &recipient.identity(),
+            recipient_key_id,
+            &self.recovery_secret,
+            APPENDED_AT,
+            &mut rng,
+        )
+        .expect("prepared");
+        let signature = ml_dsa_65_ecdsa_p384::sign(prepared.signing_message(), &self.signing_key)
+            .expect("signed");
+        prepared.seal(&signature).expect("sealed")
+    }
+}
+
+/// The wallet's crypto, over the test's keys: the identity at index `i` is `parties[i]`.
+/// Counts its decapsulations. `seed_derives` replaces a key's private key with the one the
+/// seed would derive there instead, for a key registered from another source.
+#[derive(Default)]
+struct TestCrypto {
+    recovery_secrets: BTreeMap<u32, [u8; 32]>,
+    kem_keys: BTreeMap<(u32, KeyID), KemPrivateKey>,
+    decapsulations: AtomicUsize,
+}
+
+impl TestCrypto {
+    fn of(parties: &[&Party]) -> Self {
+        let mut crypto = Self::default();
+        for (index, party) in parties.iter().enumerate() {
+            let index = index as u32;
+            crypto.recovery_secrets.insert(index, party.recovery_secret);
+            for (key_id, private_key) in &party.kem_keys {
+                crypto.kem_keys.insert((index, *key_id), *private_key);
+            }
+        }
+        crypto
+    }
+
+    fn seed_derives(
+        mut self,
+        identity_index: u32,
+        key_id: KeyID,
+        private_key: KemPrivateKey,
+    ) -> Self {
+        self.kem_keys.insert((identity_index, key_id), private_key);
+        self
+    }
+
+    fn decapsulations(&self) -> usize {
+        self.decapsulations.load(Ordering::SeqCst)
+    }
+}
+
+#[async_trait::async_trait]
+impl KeyExchangeCryptoProvider for TestCrypto {
+    async fn key_exchange_row(
+        &self,
+        identity_index: u32,
+        identity_id: &Identifier,
+    ) -> Result<u8, PlatformWalletError> {
+        let secret = self
+            .recovery_secrets
+            .get(&identity_index)
+            .expect("a secret");
+        Ok(key_exchange_row(secret, identity_id.as_bytes()))
+    }
+
+    async fn open_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        entry: &[u8],
+    ) -> Result<Option<Zeroizing<[u8; KEY_EXCHANGE_SHARED_SECRET_LEN]>>, PlatformWalletError> {
+        let secret = self
+            .recovery_secrets
+            .get(&identity_index)
+            .expect("a secret");
+        Ok(open_key_exchange_recovery(entry, secret)
+            .ok()
+            .map(Zeroizing::new))
+    }
+
+    async fn key_exchange_decapsulate(
+        &self,
+        identity_index: u32,
+        key: &IdentityPublicKey,
+        kem_ciphertext: &[u8; KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+    ) -> Result<KeyExchangeDecapsulation, PlatformWalletError> {
+        self.decapsulations.fetch_add(1, Ordering::SeqCst);
+        let Some(private_key) = self.kem_keys.get(&(identity_index, key.id())) else {
+            return Ok(KeyExchangeDecapsulation::KeyNotHeld);
+        };
+        // The key-match check: the derived private key must be the registered key's.
+        let derived = ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
+            .expect("an encapsulation key");
+        if derived.as_slice() != key.data().as_slice() {
+            return Ok(KeyExchangeDecapsulation::KeyNotHeld);
+        }
+        Ok(
+            match ml_kem_768_ecdh_p384::decapsulate(kem_ciphertext, private_key) {
+                Ok(secret) => KeyExchangeDecapsulation::Secret(secret),
+                Err(_) => KeyExchangeDecapsulation::InvalidCiphertext,
+            },
+        )
+    }
+}
+
+/// Canned proved counts, pages and identities.
+struct TestSource {
+    buckets: BTreeMap<u8, Vec<PrivateDocumentEntry>>,
+    identities: BTreeMap<Identifier, Identity>,
+    /// The height of the block every identity is proved at: past every entry unless a test
+    /// lowers it.
+    proved_at_height: Mutex<u64>,
+    page_size: usize,
+    failing_page: Mutex<Option<(u8, u64)>>,
+    pages_read: Mutex<Vec<(u8, u64)>>,
+}
+
+impl TestSource {
+    fn new(identities: &[&Party]) -> Self {
+        Self {
+            buckets: BTreeMap::new(),
+            identities: identities
+                .iter()
+                .map(|party| (party.id, party.identity()))
+                .collect(),
+            proved_at_height: Mutex::new(1_000_000),
+            page_size: 100,
+            failing_page: Mutex::new(None),
+            pages_read: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn append(&mut self, bucket: u8, data: Vec<u8>) {
+        let entries = self.buckets.entry(bucket).or_default();
+        let position = entries.len() as u64;
+        entries.push(PrivateDocumentEntry {
+            position,
+            block_height: 1_000 + position,
+            block_time_ms: APPENDED_AT,
+            data,
+        });
+    }
+
+    fn append_exchange(&mut self, sealed: &SealedKeyExchange) {
+        self.append(sealed.bucket, sealed.entry.clone());
+    }
+
+    /// An entry no key opens.
+    fn append_noise(&mut self, bucket: u8) {
+        self.append(bucket, vec![0xEE; KEY_EXCHANGE_ENTRY_LEN]);
+    }
+
+    fn pages_read(&self) -> Vec<(u8, u64)> {
+        self.pages_read.lock().unwrap().clone()
+    }
+}
+
+#[async_trait::async_trait]
+impl KeyExchangeSource for TestSource {
+    async fn counts(&self) -> Result<[u64; KEY_EXCHANGE_BUCKETS], PlatformWalletError> {
+        let mut counts = [0u64; KEY_EXCHANGE_BUCKETS];
+        for (bucket, entries) in &self.buckets {
+            counts[*bucket as usize] = entries.len() as u64;
+        }
+        Ok(counts)
+    }
+
+    async fn page(
+        &self,
+        bucket: u8,
+        start_position: u64,
+    ) -> Result<PrivateDocumentEntries, PlatformWalletError> {
+        if *self.failing_page.lock().unwrap() == Some((bucket, start_position)) {
+            return Err(PlatformWalletError::Sdk(dash_sdk::Error::Generic(
+                "the node did not answer".to_string(),
+            )));
+        }
+        self.pages_read
+            .lock()
+            .unwrap()
+            .push((bucket, start_position));
+        let entries = self.buckets.get(&bucket).cloned().unwrap_or_default();
+        let total_count = entries.len() as u64;
+        Ok(PrivateDocumentEntries {
+            entries: entries
+                .into_iter()
+                .skip(start_position as usize)
+                .take(self.page_size)
+                .collect(),
+            total_count,
+            chunk_power: None,
+        })
+    }
+
+    async fn identity(&self, id: Identifier) -> Result<ProvedIdentity, PlatformWalletError> {
+        Ok(ProvedIdentity {
+            identity: self.identities.get(&id).cloned(),
+            proved_at_height: *self.proved_at_height.lock().unwrap(),
+        })
+    }
+}
+
+/// A wallet owning `parties`, the first at identity index 0, and the persister it stores to.
+async fn wallet_of(parties: &[&Party]) -> (Arc<PlatformWallet>, Arc<RecordingPersister>) {
+    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::PlatformWalletManager;
+    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+
+    struct Events;
+    impl EventHandler for Events {}
+    impl PlatformEventHandler for Events {}
+    let persister = Arc::new(RecordingPersister::new().committing_inline());
+    let manager = PlatformWalletManager::new(
+        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
+        Arc::clone(&persister),
+        Arc::new(Events),
+    );
+    let wallet = manager
+        .create_wallet_from_seed_bytes(
+            key_wallet::Network::Testnet,
+            &[7; 64],
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    {
+        let mut wm = manager.wallet_manager.write().await;
+        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        for (index, party) in parties.iter().enumerate() {
+            info.identity_manager
+                .add_identity(
+                    party.identity(),
+                    index as u32,
+                    wallet.wallet_id(),
+                    &wallet.identity().persister,
+                )
+                .unwrap();
+        }
+    }
+    (wallet, persister)
+}
+
+async fn book_of(wallet: &PlatformWallet, id: &Identifier) -> KeyExchangeBook {
+    let wm = wallet.identity().wallet_manager.read().await;
+    let info = wallet.identity().current_wallet_info(&wm).unwrap();
+    info.identity_manager
+        .managed_identity(id)
+        .unwrap()
+        .key_exchanges()
+        .clone()
+}
+
+/// The cursors the wallet persisted for `id`, furthest per bucket.
+fn persisted_cursors(persister: &RecordingPersister, id: &Identifier) -> BTreeMap<u8, u64> {
+    let mut cursors = BTreeMap::new();
+    for (_, changeset) in persister.stored() {
+        for cursor in changeset
+            .key_exchanges
+            .into_iter()
+            .flat_map(|cs| cs.cursors)
+        {
+            if cursor.identity_id == *id {
+                let kept = cursors.entry(cursor.bucket).or_insert(0);
+                *kept = (*kept).max(cursor.next_position);
+            }
+        }
+    }
+    cursors
+}
+
+/// Each identity reads its column and its private row, 31 buckets, the same the SDK names;
+/// the wallet reads the union once, and only buckets whose proved count passed a cursor: a
+/// second sync with nothing new reads no page.
+#[tokio::test]
+async fn should_read_the_31_buckets_of_each_identity_only_where_the_counts_moved() {
+    let alice = Party::new(0xA0, &[(5, 0x45)]);
+    let bob = Party::new(0xB0, &[(5, 0x47)]);
+    let (wallet, _persister) = wallet_of(&[&alice, &bob]).await;
+    let crypto = TestCrypto::of(&[&alice, &bob]);
+    let mut source = TestSource::new(&[&alice, &bob]);
+    for bucket in 0..=255u8 {
+        source.append_noise(bucket);
+    }
+
+    let alice_buckets = identity_buckets(alice.row(), alice.column());
+    let bob_buckets = identity_buckets(bob.row(), bob.column());
+    assert_eq!(alice_buckets.len(), 31);
+    assert_eq!(
+        alice_buckets,
+        key_exchange_buckets_to_scan(&alice.recovery_secret, &alice.id)
+            .into_iter()
+            .collect::<BTreeSet<u8>>()
+    );
+    let union: BTreeSet<u8> = alice_buckets.union(&bob_buckets).copied().collect();
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(
+        report.buckets_read,
+        union.iter().copied().collect::<Vec<_>>()
+    );
+    assert_eq!(
+        source.pages_read(),
+        union.iter().map(|bucket| (*bucket, 0)).collect::<Vec<_>>(),
+        "one page per bucket of the union, from the start"
+    );
+    assert_eq!(report.entries_read, union.len() as u64);
+    assert_eq!(report.exchanges_opened, 0, "noise opens nothing");
+    for (party, buckets) in [(&alice, &alice_buckets), (&bob, &bob_buckets)] {
+        let book = book_of(&wallet, &party.id).await;
+        assert_eq!(
+            book.cursors().keys().copied().collect::<BTreeSet<u8>>(),
+            *buckets,
+            "a cursor on each of its own buckets and no other"
+        );
+        assert!(book.cursors().values().all(|next| *next == 1));
+    }
+
+    let again = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert!(again.buckets_read.is_empty());
+    assert_eq!(source.pages_read().len(), union.len(), "no page read again");
+}
+
+/// A page that cannot be read ends the sync with its error; the cursor stays past the last
+/// processed page only, in memory and as persisted, and the next sync reads on from there.
+#[tokio::test]
+async fn should_not_move_a_cursor_past_a_page_it_did_not_process() {
+    let alice = Party::new(0xA1, &[(5, 0x45)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice]);
+    let bucket = key_exchange_bucket(0, alice.column());
+    for _ in 0..5 {
+        source.append_noise(bucket);
+    }
+    source.page_size = 2;
+    *source.failing_page.lock().unwrap() = Some((bucket, 2));
+
+    let refused = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect_err("the second page is not read");
+    assert!(
+        matches!(refused, PlatformWalletError::Sdk(_)),
+        "{refused:?}"
+    );
+    assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 2);
+    assert_eq!(
+        persisted_cursors(&persister, &alice.id).get(&bucket),
+        Some(&2)
+    );
+
+    *source.failing_page.lock().unwrap() = None;
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(book_of(&wallet, &alice.id).await.next_position(bucket), 5);
+    assert_eq!(
+        persisted_cursors(&persister, &alice.id).get(&bucket),
+        Some(&5)
+    );
+    assert!(source.pages_read().contains(&(bucket, 2)));
+    assert!(!source.pages_read().contains(&(bucket, 1)));
+}
+
+/// A restored identity reads on from its kept cursors; an identity with none reads from 0,
+/// so a bucket both read is paged from the lower cursor and each identity processes only
+/// what is past its own.
+#[tokio::test]
+async fn should_start_a_restored_identity_at_its_cursors_and_a_new_one_at_zero() {
+    let alice = Party::new(0xA2, &[(5, 0x45)]);
+    let bob = Party::new(0xB2, &[(5, 0x47)]);
+    let (wallet, _persister) = wallet_of(&[&alice, &bob]).await;
+    let crypto = TestCrypto::of(&[&alice, &bob]);
+    let mut source = TestSource::new(&[&alice, &bob]);
+    // In Alice's row and Bob's column: both read it.
+    let sealed = alice.write_to(&bob, 5, 1);
+    let shared = sealed.bucket;
+    source.append_exchange(&sealed);
+    source.append_noise(shared);
+    source.append_noise(shared);
+    {
+        let mut wm = wallet.identity().wallet_manager.write().await;
+        let info = wallet.identity().current_wallet_info_mut(&mut wm).unwrap();
+        info.identity_manager
+            .managed_identity_mut(&alice.id)
+            .unwrap()
+            .key_exchanges_mut()
+            .restore([(shared, 2)].into(), []);
+    }
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert!(
+        source.pages_read().contains(&(shared, 0)),
+        "from the lower cursor"
+    );
+    assert_eq!(report.exchanges_opened, 1, "Bob's only");
+    let alice_book = book_of(&wallet, &alice.id).await;
+    let bob_book = book_of(&wallet, &bob.id).await;
+    assert!(
+        alice_book.exchanges().is_empty(),
+        "Alice's kept cursor is past it"
+    );
+    assert_eq!(
+        bob_book
+            .exchange(&alice.id, &sealed.exchange_id)
+            .map(|kept| kept.position),
+        Some(0)
+    );
+    assert_eq!(alice_book.next_position(shared), 3);
+    assert_eq!(bob_book.next_position(shared), 3);
+}
+
+/// An exchange written to the second of two keys opens after the first is tried, is kept
+/// with that key, and its secret opens again from the kept entry.
+#[tokio::test]
+async fn should_open_an_exchange_as_recipient_with_the_second_of_two_keys() {
+    let alice = Party::new(0xA3, &[(5, 0x45), (6, 0x46)]);
+    let xavier = Party::new(0xC3, &[(5, 0x48)]);
+    let (wallet, persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = xavier.write_to(&alice, 6, 2);
+    source.append_exchange(&sealed);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 1);
+    assert_eq!(crypto.decapsulations(), 2, "key 5, then key 6");
+    let book = book_of(&wallet, &alice.id).await;
+    let kept = book
+        .exchange(&xavier.id, &sealed.exchange_id)
+        .expect("kept")
+        .clone();
+    assert_eq!(kept.recipient_id, alice.id);
+    assert_eq!(kept.recipient_key_id, 6);
+    assert_eq!(kept.initiator_key_id, 1);
+    assert_eq!((kept.bucket, kept.position), (sealed.bucket, 0));
+    assert_eq!(kept.block_time_ms, APPENDED_AT);
+    assert!(persister.stored().iter().any(|(_, changeset)| changeset
+        .key_exchanges
+        .as_ref()
+        .is_some_and(|cs| cs.exchanges.iter().any(|record| record.exchange == kept))));
+
+    let secret = wallet
+        .identity()
+        .key_exchange_secret(&alice.id, &kept, &crypto)
+        .await
+        .expect("opened again");
+    assert_eq!(*secret, *sealed.shared_secret);
+}
+
+/// An exchange the wallet's identity wrote opens with its recovery secret alone, with no
+/// decapsulation.
+#[tokio::test]
+async fn should_open_an_exchange_as_initiator_with_the_recovery_secret() {
+    let alice = Party::new(0xA4, &[(5, 0x45)]);
+    let xavier = Party::new(0xC4, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = alice.write_to(&xavier, 5, 3);
+    assert_eq!(sealed.bucket >> 4, alice.row());
+    source.append_exchange(&sealed);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 1);
+    assert_eq!(crypto.decapsulations(), 0);
+    let kept = book_of(&wallet, &alice.id)
+        .await
+        .exchange(&alice.id, &sealed.exchange_id)
+        .expect("kept")
+        .clone();
+    assert!(kept.is_initiated_by(&alice.id));
+    assert_eq!(kept.counterparty(&alice.id), xavier.id);
+    let secret = wallet
+        .identity()
+        .key_exchange_secret(&alice.id, &kept, &crypto)
+        .await
+        .expect("opened again");
+    assert_eq!(*secret, *sealed.shared_secret);
+}
+
+/// An entry whose identities the network proves only at a block before the one that appended
+/// it is not judged: nothing is kept, the bucket's cursor stops at that entry, and a later sync,
+/// once the proofs are at or past its block, reads it again and keeps the exchange.
+#[tokio::test]
+async fn should_leave_an_entry_for_later_while_its_identities_are_proved_before_its_block() {
+    let alice = Party::new(0xA7, &[(5, 0x45)]);
+    let xavier = Party::new(0xC7, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let sealed = alice.write_to(&xavier, 5, 3);
+    source.append_exchange(&sealed);
+    // The entry is at position 0, appended at height 1,000: prove the identities at 999
+    *source.proved_at_height.lock().unwrap() = 999;
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.deferred_entries, 1);
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&alice.id, &sealed.exchange_id)
+        .is_none());
+
+    *source.proved_at_height.lock().unwrap() = 1_000;
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced again");
+    assert_eq!(report.deferred_entries, 0);
+    assert_eq!(report.exchanges_opened, 1, "the entry was read again");
+    assert!(book_of(&wallet, &alice.id)
+        .await
+        .exchange(&alice.id, &sealed.exchange_id)
+        .is_some());
+}
+
+/// A second entry in which an initiator reuses an exchange id is refused, in the same sync
+/// and in a later one, and the first stays.
+#[tokio::test]
+async fn should_refuse_an_initiator_reusing_an_exchange_id() {
+    let alice = Party::new(0xA5, &[(5, 0x45), (6, 0x46)]);
+    let xavier = Party::new(0xC5, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    // The same seed gives the same exchange id; another key gives another entry.
+    let first = xavier.write_to(&alice, 5, 4);
+    let reuse = xavier.write_to(&alice, 6, 4);
+    assert_eq!(first.exchange_id, reuse.exchange_id);
+    assert_ne!(first.entry, reuse.entry);
+    source.append_exchange(&first);
+    source.append_exchange(&reuse);
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 1);
+    assert_eq!(report.conflicting_reuses, 1);
+
+    let later = xavier.write_to(&alice, 6, 4);
+    source.append_exchange(&later);
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 0);
+    assert_eq!(report.conflicting_reuses, 1);
+
+    let book = book_of(&wallet, &alice.id).await;
+    let kept = book
+        .exchange(&xavier.id, &first.exchange_id)
+        .expect("the first stays");
+    assert_eq!((kept.position, kept.recipient_key_id), (0, 5));
+    assert_eq!(kept.entry, first.entry);
+    assert_eq!(book.exchanges().len(), 1);
+}
+
+/// A key the seed does not derive (one the identity registered from another source) is a
+/// key the wallet does not hold, not a bad entry: its decapsulation is refused before it
+/// runs, the entry written to it is passed over, and the identity's other key still opens
+/// the entry written to that one.
+#[tokio::test]
+async fn should_pass_over_a_key_the_seed_does_not_derive() {
+    let alice = Party::new(0xA6, &[(5, 0x45), (6, 0x46)]);
+    let xavier = Party::new(0xC6, &[(5, 0x48)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]).seed_derives(0, 5, [0x49; 112]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let to_key_5 = xavier.write_to(&alice, 5, 5);
+    let to_key_6 = xavier.write_to(&alice, 6, 6);
+    source.append_exchange(&to_key_5);
+    source.append_exchange(&to_key_6);
+
+    let key_5 = alice.identity().public_keys()[&5].clone();
+    let kem_ciphertext = *key_exchange_entry_parts(&to_key_5.entry)
+        .expect("an entry")
+        .kem_ciphertext;
+    assert!(matches!(
+        crypto
+            .key_exchange_decapsulate(0, &key_5, &kem_ciphertext)
+            .await
+            .expect("answered"),
+        KeyExchangeDecapsulation::KeyNotHeld
+    ));
+
+    let report = wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+    assert_eq!(report.exchanges_opened, 1);
+    let book = book_of(&wallet, &alice.id).await;
+    assert!(book.exchange(&xavier.id, &to_key_5.exchange_id).is_none());
+    assert_eq!(
+        book.exchange(&xavier.id, &to_key_6.exchange_id)
+            .map(|kept| kept.recipient_key_id),
+        Some(6)
+    );
+    assert_eq!(book.next_position(to_key_5.bucket), 2);
+}
+
+/// The exchange to reuse with a counterparty is the newest whose recipient key still takes
+/// new exchanges.
+#[tokio::test]
+async fn should_find_the_newest_exchange_whose_recipient_key_is_still_eligible() {
+    let alice = Party::new(0xA7, &[(5, 0x45)]);
+    let xavier = Party::new(0xC7, &[(5, 0x48), (6, 0x4A)]);
+    let (wallet, _persister) = wallet_of(&[&alice]).await;
+    let crypto = TestCrypto::of(&[&alice]);
+    let mut source = TestSource::new(&[&alice, &xavier]);
+    let older = alice.write_to(&xavier, 5, 7);
+    let newer = alice.write_to(&xavier, 6, 8);
+    source.append_exchange(&older);
+    source.append_exchange(&newer);
+    wallet
+        .identity()
+        .sync_key_exchanges_from(&source, &crypto)
+        .await
+        .expect("synced");
+
+    let after = APPENDED_AT + 1;
+    let found = |counterparty: Identity| {
+        let wallet = Arc::clone(&wallet);
+        let alice_id = alice.id;
+        async move {
+            wallet
+                .identity()
+                .find_key_exchange(&alice_id, &counterparty, after)
+                .await
+                .expect("answered")
+                .map(|exchange| exchange.exchange_id)
+        }
+    };
+    assert_eq!(found(xavier.identity()).await, Some(newer.exchange_id));
+    assert_eq!(
+        found(xavier.identity_with_disabled(&[6])).await,
+        Some(older.exchange_id)
+    );
+    assert_eq!(found(xavier.identity_with_disabled(&[5, 6])).await, None);
+    let stranger = Party::new(0xD7, &[(5, 0x4B)]);
+    assert_eq!(found(stranger.identity()).await, None);
+}

@@ -23,6 +23,7 @@ pub mod identity_keys;
 pub mod identity_profile_encoding;
 pub mod identity_scan_states;
 pub mod invitations;
+pub mod key_exchanges;
 pub mod pending_contact_crypto;
 pub mod platform_addrs;
 #[cfg(feature = "shielded")]

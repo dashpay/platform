@@ -1858,9 +1858,10 @@ fn tc_p4_012_load_query_count_bounded() {
          (N=1 → {count_one}, N=10 → {count_ten}, delta → {delta})"
     );
     let per_wallet = delta / 9;
-    // Four Platform readers share the wallet transaction with the Core readers.
+    // Four Platform readers share the wallet transaction with the Core readers,
+    // and the identities' key exchange books add their two (V026).
     assert!(
-        (1..=24).contains(&per_wallet),
+        (1..=26).contains(&per_wallet),
         "per-wallet statement count must be small + bounded, got {per_wallet}"
     );
     // Shared (wallet-count-independent) overhead: the `list_ids` +

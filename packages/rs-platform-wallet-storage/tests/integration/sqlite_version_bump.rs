@@ -275,6 +275,17 @@ fn single_domain_changeset(domain: Domain) -> PlatformWalletChangeSet {
             use platform_wallet::changeset::IdentityScanStateEntry;
             cs.identity_scan_state = Some(IdentityScanStateEntry::incomplete(0, 5, vec![1]));
         }
+        Domain::KeyExchanges => {
+            use platform_wallet::changeset::{KeyExchangeChangeSet, KeyExchangeCursorEntry};
+            cs.key_exchanges = Some(KeyExchangeChangeSet {
+                cursors: vec![KeyExchangeCursorEntry {
+                    identity_id: Identifier::from([0x11; 32]),
+                    bucket: 7,
+                    next_position: 1,
+                }],
+                ..Default::default()
+            });
+        }
         #[cfg(feature = "shielded")]
         Domain::ShieldedViewingKeys => {
             let mut shielded = ShieldedChangeSet::default();
@@ -388,7 +399,7 @@ fn every_domain_maps_and_isolates() {
     use std::collections::BTreeSet;
     assert_eq!(
         Domain::ALL.len(),
-        if cfg!(feature = "shielded") { 17 } else { 16 },
+        if cfg!(feature = "shielded") { 18 } else { 17 },
         "every compiled persistence domain must be covered"
     );
     let mut covered = BTreeSet::new();

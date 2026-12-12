@@ -7,11 +7,13 @@ mod contact_requests;
 mod contacts;
 mod dashpay;
 mod identity_ops;
+mod key_exchanges;
 mod sync;
 
 pub(crate) use contact_requests::{freshness, predates, SentContactRequestOutcome};
 pub use dashpay::{DashPayState, PrivateContact};
 pub(crate) use identity_ops::with_raised_limits;
+pub use key_exchanges::{KeyExchangeBook, StoredKeyExchange};
 
 // `block_time` + `key_storage` moved to `crate::wallet::identity::types`.
 // Re-export so every `impl ManagedIdentity` block below keeps working
@@ -102,9 +104,26 @@ pub struct ManagedIdentity {
     /// (`mem::take` / reassignment), which would silently wipe the
     /// guarded relationship maps and sync cursors.
     dashpay: DashPayState,
+
+    /// The private key exchanges this identity is part of: its cursors over the key exchange
+    /// buckets and the exchanges it opened. Module-private like `dashpay`: reads go through
+    /// [`Self::key_exchanges`].
+    key_exchanges: KeyExchangeBook,
 }
 
 impl ManagedIdentity {
+    /// The private key exchanges this identity is part of.
+    pub fn key_exchanges(&self) -> &KeyExchangeBook {
+        &self.key_exchanges
+    }
+
+    /// Mutable access to the key exchange book: the sync that reads the buckets, and the
+    /// load that restores what was persisted. Bypasses persistence, as the other `*_mut`
+    /// replay surfaces do.
+    pub fn key_exchanges_mut(&mut self) -> &mut KeyExchangeBook {
+        &mut self.key_exchanges
+    }
+
     /// Read access to this identity's DashPay social state.
     pub fn dashpay(&self) -> &DashPayState {
         &self.dashpay

@@ -3948,6 +3948,64 @@ impl PlatformWallet {
         })
     }
 
+    /// Writes a key exchange from `initiator_id`, one of this wallet's
+    /// identities, to `recipient`, paid for from `account`'s shielded notes
+    /// (`PrivateDocumentCreateFromShieldedPool`): an entry of the key exchange
+    /// contract's private `keyExchange` type, prepared and sealed by
+    /// `dash_sdk::platform::key_exchange`, with the recovery block under
+    /// the initiator's sender recovery secret, which `crypto` holds.
+    ///
+    /// **Not written yet.** The initiator signs the exchange with an
+    /// `ML_DSA_65_ECDSA_P384` key, and the wallet does not sign with one, so
+    /// every call is refused before anything is sealed, signed or sent:
+    ///
+    /// - a wallet removed or re-created since this handle was taken, with
+    ///   [`PlatformWalletError::WalletRemovedBeforeSend`];
+    /// - an `account` with no unspent notes, with
+    ///   [`PlatformWalletError::KeyExchangeNoShieldedFunds`], before any key
+    ///   is read;
+    /// - otherwise with [`PlatformWalletError::KeyExchangeSendUnsupported`].
+    ///
+    /// All three are `NotSent`. Once it writes, it follows
+    /// [`Self::create_private_document_entry`]: admitted from the liveness
+    /// check until the spend returns, and a failure once the transition may
+    /// have reached a node is `MaybeSent`, the spend unconfirmed, and the
+    /// exchange may already be in its bucket: do not write it again, and let
+    /// [`IdentityWallet::sync_key_exchanges`] find it.
+    #[cfg(feature = "shielded")]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn send_key_exchange<C, P>(
+        &self,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+        seed: &[u8],
+        account: u32,
+        initiator_id: &Identifier,
+        recipient: &Identity,
+        crypto: &C,
+        prover: P,
+    ) -> Result<crate::KeyExchangeSent, PlatformWalletError>
+    where
+        C: crate::KeyExchangeCryptoProvider + Sync,
+        P: OrchardProver,
+    {
+        let _ = (seed, initiator_id, recipient, crypto, prover);
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
+                self.wallet_id,
+            )));
+        }
+        let balance = self
+            .shielded_balances(coordinator)
+            .await?
+            .get(&account)
+            .copied()
+            .unwrap_or(0);
+        if balance == 0 {
+            return Err(PlatformWalletError::KeyExchangeNoShieldedFunds { account });
+        }
+        Err(PlatformWalletError::KeyExchangeSendUnsupported)
+    }
+
     /// Withdraw from `account`'s notes to a Core L1 address
     /// (Base58Check string). `core_fee_per_byte` is the L1 fee
     /// rate (duffs/byte). `seed` supplies the transient spend
@@ -6713,6 +6771,139 @@ mod private_contact_request_payment_tests {
     #[tokio::test]
     async fn should_not_hold_a_token_purchase_from_the_pool_behind_a_bind_queued_on_a_funding() {
         does_not_wait_for_a_bind_queued_behind_a_funding(PoolPayment::TokenPurchase).await;
+    }
+
+    /// The key exchange send never reaches its crypto: each refusal comes
+    /// before anything is sealed or signed.
+    struct UnreachableKeyExchangeCrypto;
+
+    #[async_trait::async_trait]
+    impl crate::KeyExchangeCryptoProvider for UnreachableKeyExchangeCrypto {
+        async fn key_exchange_row(
+            &self,
+            _identity_index: u32,
+            _identity_id: &Identifier,
+        ) -> Result<u8, PlatformWalletError> {
+            panic!("nothing is routed")
+        }
+
+        async fn open_key_exchange_recovery(
+            &self,
+            _identity_index: u32,
+            _entry: &[u8],
+        ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, PlatformWalletError> {
+            panic!("nothing is opened")
+        }
+
+        async fn key_exchange_decapsulate(
+            &self,
+            _identity_index: u32,
+            _key: &IdentityPublicKey,
+            _kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+        ) -> Result<crate::KeyExchangeDecapsulation, PlatformWalletError> {
+            panic!("nothing is decapsulated")
+        }
+    }
+
+    /// Write a key exchange from `wallet`'s account 0.
+    async fn send_key_exchange(
+        wallet: &PlatformWallet,
+        coordinator: &Arc<NetworkShieldedCoordinator>,
+    ) -> Result<crate::KeyExchangeSent, PlatformWalletError> {
+        let recipient = Identity::V0(dpp::identity::v0::IdentityV0 {
+            id: Identifier::from([0xB2; 32]),
+            public_keys: Default::default(),
+            balance: 0,
+            revision: 0,
+        });
+        wallet
+            .send_key_exchange(
+                coordinator,
+                &SEED,
+                0,
+                &Identifier::from([0xA2; 32]),
+                &recipient,
+                &UnreachableKeyExchangeCrypto,
+                UnreachableProver,
+            )
+            .await
+    }
+
+    /// An account with no notes is refused with its own error, before
+    /// anything is signed, and nothing was sent.
+    #[tokio::test]
+    async fn should_refuse_a_key_exchange_from_an_account_without_notes_before_signing() {
+        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
+
+        let refused = send_key_exchange(&wallet, &coordinator)
+            .await
+            .expect_err("no notes pay for it");
+        assert!(
+            matches!(
+                refused,
+                PlatformWalletError::KeyExchangeNoShieldedFunds { account: 0 }
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert!(!refused.is_retryable());
+        assert!(!coordinator.has_admitted_operation());
+    }
+
+    /// With notes to pay, the send is still refused: the wallet does not sign
+    /// with an `ML_DSA_65_ECDSA_P384` key yet. Nothing was sent.
+    #[tokio::test]
+    async fn should_refuse_a_funded_key_exchange_until_the_wallet_signs_with_a_composite_key() {
+        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let (_manager, wallet, coordinator) = manager_with_bound_wallet(dir.path()).await;
+        let note = ShieldedNote {
+            position: 0,
+            cmx: [1; 32],
+            nullifier: [0x5F; 32],
+            block_height: 1,
+            is_spent: false,
+            value: 1_000_000_000,
+            note_data: vec![],
+        };
+        coordinator
+            .store()
+            .write()
+            .await
+            .save_note(SubwalletId::new(wallet.wallet_id(), 0), &note)
+            .expect("a funded note");
+
+        let refused = send_key_exchange(&wallet, &coordinator)
+            .await
+            .expect_err("the wallet cannot sign it yet");
+        assert!(
+            matches!(refused, PlatformWalletError::KeyExchangeSendUnsupported),
+            "{refused:?}"
+        );
+        assert!(refused.to_string().contains("ML_DSA_65_ECDSA_P384"));
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
+        assert!(!coordinator.has_admitted_operation());
+    }
+
+    /// A handle to a removed wallet writes no key exchange.
+    #[tokio::test]
+    async fn should_refuse_a_key_exchange_from_a_wallet_no_longer_current() {
+        let dir = tempfile::tempdir().expect("temporary shielded store");
+        let coordinator = coordinator_at(dir.path());
+        let (manager, removed) = manager_with_wallet().await;
+        manager
+            .remove_wallet(&removed.wallet_id())
+            .await
+            .expect("removed");
+
+        let refused = send_key_exchange(&removed, &coordinator)
+            .await
+            .expect_err("the wallet is gone");
+        assert!(
+            matches!(refused, PlatformWalletError::WalletRemovedBeforeSend(_)),
+            "{refused:?}"
+        );
+        assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
     }
 }
 
