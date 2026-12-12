@@ -58,9 +58,11 @@ pub(in crate::execution::validation::state_transition::state_transitions::batch:
     /// - a create carries its change set, which create advanced structure judges read-free and
     ///   create state validation decides on.
     /// - a delete no rule could permit, whoever the owner is, is refused read-free; a delete
-    ///   carries the bar contract moderation let it through under. An erase is never refused
-    ///   here: only state validation tells a first erase from an erasure's continuation, which
-    ///   any identity may send. The gate refuses a barred signer's erase, as on every type.
+    ///   carries the bar contract moderation let it through under, judged by state validation;
+    ///   without state validation a barred signer's delete is refused read-free as any other's
+    ///   is. An erase is never refused here: only state validation tells a first erase from an
+    ///   erasure's continuation, which any identity may send. The gate refuses a barred
+    ///   signer's erase, as on every type.
     ///
     /// A transfer, a price update and a purchase are transformed as generation 0 does, owner
     /// check included. Every other type is transformed by generation 0, its replace naming the
@@ -164,11 +166,13 @@ impl BatchTransitionDocumentTransformerV1 for BatchTransition {
             DocumentTransition::Delete(delete_transition) => {
                 // The stored document is not fetched for a delete: refused here only when no
                 // rule could permit it whoever owns the document. A barred signer's delete is
-                // left to state validation, which refuses it with the bar unless the document
-                // is its own, whatever the rules could name
+                // left to state validation, when it runs, which refuses it with the bar unless
+                // the document is its own, whatever the rules could name; without it (check tx
+                // of a batch it does not validate against the state) the read-free refusal
+                // stands, as for a signer without a bar
                 let refusal = match bar {
-                    Some(_) => None,
-                    None => refusal_before_reads(
+                    Some(_) if validate_against_state => None,
+                    _ => refusal_before_reads(
                         permissions,
                         contract,
                         delete_transition.base().document_type_name(),
