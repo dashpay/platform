@@ -45,9 +45,6 @@ fn dpns_label_strips_only_the_dash_suffix() {
 
 #[test]
 fn fee_reserve_is_one_millidash() {
-    // 0.001 DASH = 100_000 duffs? No: 1 DASH = 100_000_000 duffs, so
-    // 0.001 DASH = 100_000 duffs = 100_000_000 credits (1 duff =
-    // 1000 credits). Pin the constant against unit drift.
     assert_eq!(DOCUMENT_TRANSITION_FEE_RESERVE_CREDITS, 100_000 * 1_000);
 }
 
@@ -117,63 +114,25 @@ fn departure_attribution_ignores_later_multi_hop_owner() {
     assert_eq!(direct_departure_candidate(later_transfer, &seller), None);
 }
 
-// -----------------------------------------------------------------
-// Departed-name document-id recovery
-//
-// The bug these cover: `info.dpns_name_states` is session-scoped and
-// starts EMPTY on every process start (the load path builds it that
-// way and nothing rehydrates it). A name that departs during the
-// FIRST sync pass after a restart therefore had no in-memory row to
-// resolve its `document_id` from — so the pass emitted no removal
-// delta while still dropping the label, and the host's persisted
-// mirror kept an owned/listed row for a name the wallet no longer
-// holds, with nothing left to ever trigger its removal.
-// -----------------------------------------------------------------
-
 use crate::changeset::{PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
 
 const MIRROR_WALLET_ID: WalletId = [0x7A; 32];
-/// Display label whose homograph normalization is visibly different
-/// ("Alice" → "a11ce"), so a reader that forgot to normalize — or
-/// normalized the wrong string — cannot pass by accident.
 const DEPARTED_LABEL: &str = "Alice";
 
 /// Stand-in for the durable host mirror (Swift `PersistentDPNSName`,
 /// the Android Room `dpns_names` table, the SQLite
 /// `dpns_name_states` table) that survives a process restart.
-///
-/// Answers `get_dpns_name_state` from a hydrated map keyed exactly
-/// as the trait contract specifies — `(wallet_identity_id,
-/// normalized_label)` — and records every lookup, so a test can
-/// assert both whether the fallback was consulted and what key it
-/// was consulted with.
 struct MirrorPersister {
     rows: BTreeMap<(Identifier, String), DpnsNameStateEntry>,
     lookups: std::sync::Mutex<Vec<(WalletId, Identifier, String)>>,
-    /// `Some(kind)` makes every read fail with that retry
-    /// classification; [`Self::heal`] clears it so a later pass sees
-    /// a working backend, which is how the retry arm is proven to
-    /// actually make progress rather than merely defer forever.
     fail: std::sync::Mutex<Option<PersistenceErrorKind>>,
-    /// Every DPNS name-state changeset handed to [`Self::store`], in
-    /// order — the row deltas a real host would apply to its durable
-    /// mirror. Lets a test assert not merely what a sync summary
-    /// CLAIMS but what actually reached the persistence boundary.
     stored_dpns: std::sync::Mutex<Vec<DpnsNameStateChangeSet>>,
-    /// The DPNS label list of every identity snapshot handed to
-    /// [`Self::store`], in order, keyed by identity id.
     stored_identity_labels: std::sync::Mutex<Vec<(Identifier, Vec<String>)>>,
-    /// When set, every [`Self::store`] fails and records nothing, as a
-    /// backend that rejects the whole changeset does.
     fail_stores: std::sync::atomic::AtomicBool,
-    /// When set, every store carrying an identity snapshot fails.
     fail_identity_stores: std::sync::atomic::AtomicBool,
-    /// When set, every flush fails: a store is buffered but never committed.
     fail_flushes: std::sync::atomic::AtomicBool,
-    /// What each successful store carried, in order: `"rows"` for DPNS name-state rows,
-    /// `"identity"` for identity snapshots.
     store_order: std::sync::Mutex<Vec<&'static str>>,
 }
 
@@ -200,31 +159,25 @@ impl MirrorPersister {
         }
     }
 
-    /// Make every later store fail.
     fn fail_stores(&self) {
         self.fail_stores
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Make every later store of an identity snapshot fail.
     fn fail_identity_stores(&self) {
         self.fail_identity_stores
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// Make every later flush fail, so nothing stored is committed.
     fn fail_flushes(&self) {
         self.fail_flushes
             .store(true, std::sync::atomic::Ordering::SeqCst);
     }
 
-    /// What the successful stores carried, in order.
     fn store_order(&self) -> Vec<&'static str> {
         self.store_order.lock().unwrap().clone()
     }
 
-    /// Holds `rows`, but every read fails with `kind` until
-    /// [`Self::heal`] is called.
     fn hydrated_but_failing(rows: Vec<DpnsNameStateEntry>, kind: PersistenceErrorKind) -> Self {
         let mirror = Self::hydrated(rows);
         *mirror.fail.lock().unwrap() = Some(kind);
@@ -235,7 +188,6 @@ impl MirrorPersister {
         Self::hydrated_but_failing(Vec::new(), kind)
     }
 
-    /// The backend recovers: subsequent reads answer from `rows`.
     fn heal(&self) {
         *self.fail.lock().unwrap() = None;
     }
@@ -244,8 +196,6 @@ impl MirrorPersister {
         self.lookups.lock().unwrap().clone()
     }
 
-    /// Every document id a stored DPNS name-state delta removed, in
-    /// store order.
     fn stored_dpns_removals(&self) -> Vec<Identifier> {
         self.stored_dpns
             .lock()
@@ -255,8 +205,6 @@ impl MirrorPersister {
             .collect()
     }
 
-    /// The DPNS label list of every stored snapshot of `identity_id`,
-    /// in store order.
     fn stored_label_lists(&self, identity_id: &Identifier) -> Vec<Vec<String>> {
         self.stored_identity_labels
             .lock()
@@ -343,8 +291,6 @@ impl PlatformWalletPersistence for MirrorPersister {
     }
 }
 
-/// A persisted row for `DEPARTED_LABEL` owned by `identity_id`, as the
-/// host mirror would hold it after a previous session's sync pass.
 fn mirrored_row(document_id: Identifier, identity_id: Identifier) -> DpnsNameStateEntry {
     let mut entry = name_state_entry(document_id, identity_id, DpnsNameSaleStatus::Owned);
     entry.label = DEPARTED_LABEL.to_string();
@@ -371,8 +317,6 @@ fn departed_document_id_uses_the_in_memory_row_without_reading_the_persister() {
     let identity_id = Identifier::from([0x22; 32]);
     let row = mirrored_row(document_id, identity_id);
 
-    // The mirror also holds a row — for a DIFFERENT document — so a
-    // wrong-source regression would return the wrong id, not None.
     let mirror = Arc::new(MirrorPersister::hydrated(vec![mirrored_row(
         Identifier::from([0xEE; 32]),
         identity_id,
@@ -396,21 +340,14 @@ fn departed_document_id_prefers_the_current_owned_row_in_the_snapshot() {
     let buyer = Identifier::from([0x99; 32]);
 
     for (historical_doc, owned_doc) in [
-        // Historical row FIRST in map order: the first-match scan
-        // returns it — this is the orphaning bug.
         (Identifier::from([0x01; 32]), Identifier::from([0x02; 32])),
-        // And the reverse, so passing by iteration luck is impossible.
         (Identifier::from([0x03; 32]), Identifier::from([0x02; 32])),
     ] {
         let mut historical = mirrored_row(historical_doc, identity_id);
         historical.status = DpnsNameSaleStatus::Sold { to: buyer };
-        // The historical row is deliberately FRESHER: `Owned` must
-        // outrank recency, exactly as in the backends' ordering.
         historical.last_synced_at_ms = 2_000;
         let mut owned = mirrored_row(owned_doc, identity_id);
         owned.last_synced_at_ms = 1_000;
-        // Decoy for another identity, "better" on every tie-break —
-        // the identity filter must exclude it outright.
         let mut decoy = mirrored_row(Identifier::from([0xFE; 32]), Identifier::from([0xFD; 32]));
         decoy.last_synced_at_ms = 9_000;
 
@@ -419,8 +356,6 @@ fn departed_document_id_prefers_the_current_owned_row_in_the_snapshot() {
             previous_rows.insert(entry.document_id, entry);
         }
 
-        // A failing mirror proves the in-memory hit still
-        // short-circuits: consulting the persister here would error.
         let persister = mirror_wallet_persister(Arc::new(MirrorPersister::failing_with(
             PersistenceErrorKind::Fatal,
         )));
@@ -440,9 +375,6 @@ fn departed_document_id_breaks_snapshot_ties_like_the_persistence_contract() {
         PersistenceErrorKind::Fatal,
     )));
 
-    // Freshness decides between two historical rows. The fresher row
-    // gets the SMALLER document id, so a map-order or id-order scan
-    // cannot pass by accident.
     let mut stale = mirrored_row(Identifier::from([0x0A; 32]), identity_id);
     stale.status = DpnsNameSaleStatus::Sold { to: buyer };
     stale.last_synced_at_ms = 1_000;
@@ -460,7 +392,6 @@ fn departed_document_id_breaks_snapshot_ties_like_the_persistence_contract() {
         Some(fresh_doc)
     );
 
-    // An exact freshness tie falls to the greatest document id.
     let mut twin = mirrored_row(Identifier::from([0x0B; 32]), identity_id);
     twin.status = DpnsNameSaleStatus::Sold { to: buyer };
     twin.last_synced_at_ms = 1_000;
@@ -486,8 +417,6 @@ fn departed_document_id_falls_back_to_the_persisted_row_after_a_restart() {
     )]));
     let persister = mirror_wallet_persister(Arc::clone(&mirror));
 
-    // `BTreeMap::new()` IS the post-restart state: see the wallet load
-    // path, which initializes `dpns_name_states` empty.
     let previous_rows = BTreeMap::new();
 
     assert_eq!(
@@ -575,7 +504,6 @@ async fn resolve_departed_name_recovers_the_document_id_from_the_persister() {
     )]));
     let wallet = mirror_backed_identity_wallet(Arc::clone(&mirror));
 
-    // Post-restart in-memory state: empty.
     let resolved = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
@@ -597,8 +525,6 @@ async fn resolve_departed_name_retains_the_departure_when_the_persistence_read_f
     let document_id = Identifier::from([0xA1; 32]);
     let identity_id = Identifier::from([0xA2; 32]);
 
-    // Control: healthy mirror, Platform confirms absence. The
-    // departure RESOLVES and carries its removal delta.
     let healthy = Arc::new(MirrorPersister::hydrated(vec![mirrored_row(
         document_id,
         identity_id,
@@ -613,11 +539,6 @@ async fn resolve_departed_name_retains_the_departure_when_the_persistence_read_f
     std::assert_matches!(resolved.resolution, DepartureResolution::Resolved);
     assert_eq!(resolved.remove_document_id, Some(document_id));
 
-    // Same Platform answer, but the mirror read fails transiently.
-    // The departure must be RETAINED instead of resolved: `retry`
-    // makes the sync loop push it back on the queue and break before
-    // it can call `remove_dpns_label`, so the label, the queue entry
-    // and the durable row all survive to the next pass.
     let failing = Arc::new(MirrorPersister::hydrated_but_failing(
         vec![mirrored_row(document_id, identity_id)],
         PersistenceErrorKind::Transient,
@@ -635,8 +556,6 @@ async fn resolve_departed_name_retains_the_departure_when_the_persistence_read_f
     assert_eq!(retained.summary.status, None);
     assert_eq!(retained.summary.document_id, None);
 
-    // Next pass, backend recovered: the retained departure resolves
-    // normally and finally carries its removal delta.
     failing.heal();
     let healed = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
@@ -679,9 +598,6 @@ async fn resolve_departed_name_fails_terminally_when_the_persistence_error_is_no
     assert!(resolved.entry.is_none());
     assert_eq!(resolved.summary.document_id, None);
 
-    // Once the backend is repaired, the SAME departure — re-detected
-    // through the label the failure preserved — resolves normally and
-    // finally carries its removal delta.
     mirror.heal();
     let healed = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
@@ -751,9 +667,6 @@ async fn resolve_departed_name_removes_the_prior_incarnation_when_the_label_was_
             .await,
     );
 
-    // Post-restart in-memory state: empty, so the prior incarnation
-    // is recovered through the persister — the restart shape in which
-    // the orphan was originally reported.
     let resolved = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
@@ -817,9 +730,6 @@ async fn resolve_departed_name_fails_terminally_when_a_re_registered_label_needs
     assert!(resolved.entry.is_none());
     assert_eq!(resolved.summary.document_id, None);
 
-    // Backend repaired: the SAME departure — re-detected through the
-    // label the failure preserved — resolves against the prior
-    // incarnation and leaves the replacement untouched.
     mirror.heal();
     let healed = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
@@ -829,10 +739,6 @@ async fn resolve_departed_name_fails_terminally_when_a_re_registered_label_needs
     assert_eq!(healed.summary.document_id, Some(prior_document_id));
 }
 
-/// A Document History `transfer` document recording that `from`
-/// transferred the source domain document to `to` at `at_ms`. Only
-/// the fields [`history_event_from_document`] reads are populated
-/// (`$ownerId` is the departing side, `toIdentityId` the recipient).
 fn transfer_history_document(
     history_document_id: Identifier,
     from: Identifier,
@@ -897,8 +803,6 @@ async fn resolve_departed_name_retires_the_prior_incarnation_when_the_replacemen
         .await,
     );
 
-    // Post-restart in-memory state: empty, so the prior incarnation
-    // is recovered through the persister.
     let resolved = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
         .await;
@@ -989,9 +893,6 @@ async fn resolve_departed_name_fails_terminally_when_a_classified_departure_need
     assert_eq!(resolved.remove_document_id, None);
     assert_eq!(resolved.summary.document_id, None);
 
-    // Backend repaired: the SAME departure — re-detected through the
-    // label the failure preserved — writes the classified entry AND
-    // retires the recovered prior incarnation.
     mirror.heal();
     let healed = wallet
         .resolve_departed_name(&identity_id, DEPARTED_LABEL, &BTreeMap::new(), 1_000)
@@ -1008,8 +909,6 @@ async fn resolve_departed_name_fails_terminally_when_a_classified_departure_need
     );
 }
 
-/// The labels `identity_id` currently carries in the wallet manager —
-/// the departure trigger the Failed arm must preserve.
 async fn dpns_labels(wallet: &IdentityWallet, identity_id: &Identifier) -> Vec<String> {
     let wm = wallet.core.wallet_manager.read().await;
     let info = wm.get_wallet_info(&wallet.core.wallet_id).unwrap();
@@ -1038,8 +937,6 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
         sdk_for_departed_identity_sync(&identity_id, DEPARTED_LABEL).await,
     );
 
-    // The wallet still holds the identity AND its label; Platform
-    // (the mock) no longer shows the identity owning any document.
     {
         let mut wm = wallet.core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
@@ -1071,7 +968,6 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
         .await
         .expect("a terminal PER-ITEM failure must not fail the pass");
 
-    // Surfaced on the summary, not silently swallowed...
     assert_eq!(
         summary.departures_failed.len(),
         1,
@@ -1088,7 +984,6 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
         failure.error
     );
 
-    // ...and NOT reported as a successful departure or any other delta.
     assert!(
         summary.names_departed.is_empty(),
         "a failed departure must not appear in names_departed: {:?}",
@@ -1097,19 +992,13 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
     assert!(summary.is_empty_delta());
     assert_eq!(summary.names_tracked, 0);
 
-    // The label survives — it is the only trigger for re-detection.
     assert_eq!(
         dpns_labels(&wallet, &identity_id).await,
         vec![DEPARTED_LABEL.to_string()]
     );
 
-    // No row delta reached the durable mirror.
     assert_eq!(mirror.stored_dpns_removals(), Vec::<Identifier>::new());
 
-    // The queue is not parked: the failed item was consumed, not
-    // requeued, so the identity carries no pending sync progress and
-    // the next pass starts from a clean scan (which re-detects the
-    // departure from the retained label).
     assert!(wallet
         .operations
         .dpns_sync_progress
@@ -1118,9 +1007,6 @@ async fn sync_pass_surfaces_a_terminal_departure_failure_and_completes_it_once_h
         .get(&identity_id)
         .is_none());
 
-    // Backend repaired: the SAME departure — re-detected through the
-    // preserved label — now resolves, drops the label, and finally
-    // emits the removal delta for the mirror's row.
     mirror.heal();
     let healed = wallet.sync_dpns_marketplace().await.unwrap();
     assert!(
@@ -1158,8 +1044,6 @@ async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
         sdk_for_departed_identity_sync(&identity_id, DEPARTED_LABEL).await,
     );
 
-    // The identity does not carry the label (its list was lost); only
-    // the tracked marketplace row remembers the name.
     {
         let mut wm = wallet.core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
@@ -1194,25 +1078,14 @@ async fn sync_pass_resolves_a_departure_whose_label_was_already_pruned() {
     assert_eq!(mirror.stored_dpns_removals(), vec![document_id]);
 }
 
-/// A live `IdentityWallet` over a bare mock SDK (no expectations, so
-/// every network read fails) whose persister is `mirror`.
 fn mirror_backed_identity_wallet(mirror: Arc<MirrorPersister>) -> IdentityWallet {
     mirror_backed_identity_wallet_with_sdk(mirror, Arc::new(dash_sdk::Sdk::new_mock()))
 }
 
-/// A mock SDK primed so the departed-name domain lookup for `label`
-/// answers "no such document" — Platform CONFIRMING the name is
-/// gone, which is the branch that resolves a departure and emits its
-/// removal delta. Without this the mock has no expectations, every
-/// fetch errors, and resolution can only ever take its retry arm —
-/// which would make a "retained on persistence failure" assertion
-/// vacuous, since the network failure alone already retains.
 async fn sdk_with_absent_dpns_domain(label: &str) -> Arc<dash_sdk::Sdk> {
     sdk_answering_dpns_domain_query(label, dash_sdk::query_types::Documents::new()).await
 }
 
-/// A mock SDK primed to answer the DPNS contract fetch and the
-/// exact-match domain query for `label` with `documents`.
 async fn sdk_answering_dpns_domain_query(
     label: &str,
     documents: dash_sdk::query_types::Documents,
@@ -1220,18 +1093,10 @@ async fn sdk_answering_dpns_domain_query(
     Arc::new(mock_sdk_answering_dpns_domain_query(label, documents).await)
 }
 
-/// [`sdk_answering_dpns_domain_query`] before the `Arc` wrap, for
-/// helpers that need to register further expectations.
 async fn mock_sdk_answering_dpns_domain_query(
     label: &str,
     documents: dash_sdk::query_types::Documents,
 ) -> dash_sdk::Sdk {
-    // Pin the protocol version. Expectations are keyed by the ENCODED
-    // request, and an unpinned SDK seeds at the network minimum and
-    // ratchets up on the first response it sees — so the contract
-    // fetch would silently re-encode every later query into a
-    // different version than the one these expectations were
-    // registered against, and none of them would match.
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
         .with_version(dpp::version::PlatformVersion::latest())
         .build()
@@ -1259,12 +1124,6 @@ async fn mock_sdk_answering_dpns_domain_query(
     sdk
 }
 
-/// A mock SDK primed like [`sdk_answering_dpns_domain_query`] and
-/// additionally answering the Document History contract fetch and the
-/// purchase/transfer history lookups for `history_document_id` with
-/// the given pages. Without these expectations the history fetch
-/// errors and resolution can only take its retry arm, never reaching
-/// the branches under test.
 async fn sdk_with_dpns_domain_history(
     label: &str,
     documents: dash_sdk::query_types::Documents,
@@ -1308,10 +1167,6 @@ async fn sdk_with_dpns_domain_history(
     Arc::new(sdk)
 }
 
-/// [`sdk_with_dpns_domain_history`] with EMPTY history pages — a live
-/// domain document whose history never departs any wallet identity,
-/// which is exactly what [`IdentityWallet::classify_departure`] sees
-/// when a label was deleted and re-registered by an unrelated party.
 async fn sdk_with_history_unrelated_dpns_domain(
     label: &str,
     documents: dash_sdk::query_types::Documents,
@@ -1327,13 +1182,6 @@ async fn sdk_with_history_unrelated_dpns_domain(
     .await
 }
 
-/// A mock SDK primed for a full [`IdentityWallet::sync_dpns_marketplace`]
-/// pass over one identity that has LOST `label`: the DPNS contract
-/// fetch, the identity-owned domain page query (answered empty — the
-/// identity owns no documents on Platform, so every label it still
-/// carries locally is a departure) and the exact-match domain query
-/// for `label` (also empty — Platform CONFIRMING the name is gone,
-/// the branch whose removal delta needs the persisted document id).
 async fn sdk_for_departed_identity_sync(
     identity_id: &Identifier,
     label: &str,
@@ -1352,11 +1200,6 @@ async fn sdk_for_departed_identity_sync(
         .await
         .unwrap();
     let contract = Arc::new(contract);
-    // The exact first (cursor-less) page query
-    // `dpns_domain_states_page` issues during a sync pass. If the
-    // production query drifts from this shape the mock stops
-    // matching, the page fetch errors, and the test fails on its
-    // `departures_failed` precondition — loudly, not vacuously.
     let page_query = DocumentQuery {
         select: SelectProjection::documents(),
         data_contract: Arc::clone(&contract),
@@ -1397,9 +1240,6 @@ async fn sdk_for_departed_identity_sync(
     Arc::new(sdk)
 }
 
-/// A live `IdentityWallet` over `sdk` whose persister is `mirror`.
-/// Mirrors `PlatformWallet::new`'s wiring; only the persister and the
-/// SDK are substituted.
 fn mirror_backed_identity_wallet_with_sdk(
     mirror: Arc<MirrorPersister>,
     sdk: Arc<dash_sdk::Sdk>,
@@ -1414,7 +1254,6 @@ fn mirror_backed_identity_wallet_with_sdk(
     let wallet_id = wm
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
         .unwrap();
-    // The live generation, as `PlatformWallet::new` takes it.
     let generation = Arc::clone(&wm.get_wallet_info(&wallet_id).unwrap().generation);
     let wallet_manager = Arc::new(RwLock::new(wm));
 
@@ -1453,7 +1292,6 @@ async fn a_sync_pass_of_a_replaced_generation_reports_the_wallet_gone() {
         Arc::new(MirrorPersister::hydrated(Vec::new())),
         sdk,
     );
-    // The wallet is replaced before the pass gets to apply anything
     wallet
         .core
         .wallet_manager
@@ -1538,7 +1376,6 @@ async fn a_handle_of_a_replaced_generation_writes_nothing() {
                 }],
                 &wallet.persister,
             );
-        // The wallet is removed and re-created under its id
         info.generation = Arc::new(WalletGeneration::new());
     }
     let stores_before = mirror.store_order().len();
@@ -1571,13 +1408,6 @@ async fn a_handle_of_a_replaced_generation_writes_nothing() {
     assert_eq!(labels, vec![DEPARTED_LABEL.to_string()]);
 }
 
-// -----------------------------------------------------------------
-// Zero-price guards (listing side and purchase side)
-// -----------------------------------------------------------------
-
-/// A DPNS `domain` document for [`DEPARTED_LABEL`] owned by `owner`,
-/// carrying `price` as `$price` when listed. Only the fields
-/// [`DpnsDomainState::from_document`] reads are populated.
 fn listed_domain_document(
     document_id: Identifier,
     owner: Identifier,
@@ -1606,8 +1436,6 @@ fn listed_domain_document(
     })
 }
 
-/// A wallet whose Platform answers the domain query for
-/// [`DEPARTED_LABEL`] with a single document listed at `price`.
 async fn wallet_seeing_listing(
     document_id: Identifier,
     owner: Identifier,
@@ -1637,7 +1465,6 @@ async fn should_preserve_unavailable_signer_when_setting_dpns_price() {
         dpp::version::PlatformVersion::latest(),
     )
     .unwrap();
-    // The price write reads the current document by id before it selects a key.
     sdk.mock()
         .expect_fetch(
             DocumentQuery::new(Arc::new(contract), DPNS_DOCUMENT_TYPE)
@@ -1719,10 +1546,6 @@ async fn purchase_dpns_name_rejects_a_zero_listed_price_before_signing() {
     let wallet = wallet_seeing_listing(document_id, seller, Some(0)).await;
     let signer = simple_signer::signer::SimpleSigner::default();
 
-    // Non-zero expectation: without the zero guard this is a plain
-    // 0-vs-5000 mismatch and would surface as DocumentPriceChanged,
-    // inviting a "refresh the price and retry" loop that can never
-    // succeed.
     match wallet
         .purchase_dpns_name(&purchaser, DEPARTED_LABEL, 5_000, &signer)
         .await
@@ -1738,10 +1561,6 @@ async fn purchase_dpns_name_rejects_a_zero_listed_price_before_signing() {
         ),
     }
 
-    // Zero expectation: the prices MATCH, so without the guard the
-    // pre-flight would pass and the call would run on into signing
-    // and broadcast. Reaching an identity/signing error here instead
-    // of InvalidParameter is exactly the regression.
     match wallet
         .purchase_dpns_name(&purchaser, DEPARTED_LABEL, 0, &signer)
         .await
@@ -1818,23 +1637,14 @@ async fn set_dpns_name_price_lets_a_non_zero_price_reach_the_network() {
     );
 }
 
-// -----------------------------------------------------------------
-// Username sync: the `DpnsFetch` each call site forwards
-// -----------------------------------------------------------------
-
-/// The identity a username sync test watches (out-of-wallet bucket, so
-/// a complete fetch is allowed to drop names).
 const WATCHED_IDENTITY: [u8; 32] = [0xD1; 32];
 
-/// The label and document id of the `n`th fetched username; ids ascend
-/// with `n`, as Platform returns them on the `records.identity` index.
 fn fetched_username(n: u32) -> (String, Identifier) {
     let mut id = [0xE0; 32];
     id[28..].copy_from_slice(&n.to_be_bytes());
     (format!("name-{n:04}"), Identifier::from(id))
 }
 
-/// A parseable DPNS `domain` document for the `n`th fetched username.
 fn fetched_username_document(identity_id: Identifier, n: u32) -> (Identifier, Option<Document>) {
     let (label, id) = fetched_username(n);
     let mut properties = BTreeMap::new();
@@ -1906,12 +1716,6 @@ impl dash_sdk::platform::ContextProvider for DpnsContractProvider {
     }
 }
 
-/// A mock SDK pinned to `version` answering the paged username query
-/// for `identity_id` with pages of `page_sizes` consecutive usernames
-/// (numbered from 0), each continuation keyed on the previous page's
-/// last document id —
-/// the exact requests `Sdk::get_all_dpns_usernames_by_identity` issues.
-/// A request without an expectation fails the fetch.
 async fn sdk_answering_username_pages(
     version: &'static dpp::version::PlatformVersion,
     identity_id: Identifier,
@@ -1969,9 +1773,6 @@ async fn sdk_answering_username_pages(
     Arc::new(sdk)
 }
 
-/// A wallet over `sdk` watching [`WATCHED_IDENTITY`], which already
-/// carries `known` labels (a name that left it, plus the first fetched
-/// one). Returns the wallet, its mirror and the identity id.
 async fn wallet_watching_identity_with(
     sdk: Arc<dash_sdk::Sdk>,
     known: &[&str],

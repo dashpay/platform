@@ -1,19 +1,4 @@
 //! Creating an entry of any private document type (protocol version 15).
-//!
-//! One of the wallet's identities seals an entry to a key of any identity
-//! ([`IdentityWallet::seal_private_document_entry`]), and the wallet appends
-//! it to the type's store, paying from a shielded account
-//! (`PlatformWallet::create_private_document_entry`). The keys follow the
-//! rule the wallet reads a private type's store with
-//! ([`super::private_documents`]): the entry is sealed to a `DECRYPTION` or
-//! `ENCRYPTION` key of the recipient, and with the outgoing viewing key of the
-//! sender's `ENCRYPTION` key at its identity key slot, so a read of the store
-//! recovers it as sent. The sender's secret key stays in the
-//! [`ContactCryptoProvider`].
-//!
-//! An entry names its sender or nobody
-//! ([`PrivateDocumentSenderAuth`]). A signed entry is not built: which keys
-//! may sign for a type other than DashPay's contact requests is not decided.
 
 use std::collections::BTreeMap;
 
@@ -126,7 +111,6 @@ pub async fn private_document_recipient_key_choices(
     Ok(recipient_key_choices(&identity))
 }
 
-/// [`private_document_recipient_key_choices`] of a fetched identity.
 fn recipient_key_choices(identity: &Identity) -> Vec<PrivateDocumentRecipientKey> {
     private_document_recipient_keys(identity)
         .into_iter()
@@ -189,7 +173,6 @@ pub fn private_document_create_fee_for(
     .map_err(dash_sdk::Error::Protocol)?)
 }
 
-/// The entry size of the private type `document_type_name` of `contract`.
 fn private_entry_size(
     contract: &DataContract,
     document_type_name: &str,
@@ -222,16 +205,12 @@ struct SenderCandidates {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// The wallet's identity `sender_identity_id` and the keys it may seal a
-    /// private document entry with ([`SenderCandidates`]).
     async fn private_document_sender_candidates(
         &self,
         sender_identity_id: &Identifier,
     ) -> Result<SenderCandidates, PlatformWalletError> {
         let (identity, identity_index) = {
             let info = self.core.read_info_by_id().await?;
-            // The identities this wallet owns, not those of another wallet
-            // the manager holds or the contacts it observes.
             let managed = info
                 .identity_manager
                 .wallet_managed_identities(&self.core.wallet_id)
@@ -250,7 +229,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             let Ok(public_key) = private_document_sender_key(&identity, *key_id) else {
                 continue;
             };
-            // A key id past the hardened range names no slot.
             let Ok(path) = identity_auth_derivation_path_for_type(
                 self.core.sdk.network,
                 KeyDerivationType::ECDSA,
@@ -274,25 +252,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// identity `new.sender_identity_id` to the key `new.recipient_key_id`
     /// of the identity `new.recipient_identity_id`, for the wallet to append
     /// to the type's store.
-    ///
-    /// Before the signer is asked, the contract is fetched as a read of the
-    /// store fetches it (refused below protocol version 15 with the SDK's
-    /// `ProtocolVersionNotActive`, and when the type is not private), the
-    /// recipient is fetched, and the entry is checked
-    /// ([`PrivateDocumentEntryRequest::check`]): the recipient key is an
-    /// enabled `ECDSA_SECP256K1` `DECRYPTION` or `ENCRYPTION` key, the
-    /// properties satisfy the type's schema and fit an entry. Then the
-    /// signer's seed is checked to be the wallet's
-    /// ([`PlatformWalletError::SeedMismatch`]), and the entry is sealed with
-    /// the sender's first enabled `ECDSA_SECP256K1` `ENCRYPTION` key whose
-    /// identity key slot derives, inside `crypto`, the key it registered:
-    /// the key a read of the store recovers the entry with, as sent. Its
-    /// secret key stays in `crypto`.
-    ///
-    /// Every refusal of what was asked is a
-    /// [`PlatformWalletError::InvalidParameter`] with the reason; a sender
-    /// the wallet does not hold, or a recipient the network does not, is
-    /// [`PlatformWalletError::IdentityNotFound`].
     pub async fn seal_private_document_entry<C>(
         &self,
         crypto: &C,
@@ -315,9 +274,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let document_type = contract
             .document_type_for_name(&new.document_type_name)
             .map_err(|error| PlatformWalletError::InvalidParameter(error.to_string()))?;
-        // Properties that are not a JSON object are the caller's to fix, as
-        // the schema check's refusal below is; the helper's other callers
-        // report them as identity data.
         let properties: BTreeMap<String, Value> =
             document_properties_from_json(document_type, &new.properties_json).map_err(
                 |error| match error {
@@ -343,9 +299,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             recipient_key_id: new.recipient_key_id,
             properties: &properties,
         };
-        // Every candidate passes the sender key check alike: the check
-        // refuses what was asked before the signer is, each refusal an
-        // `InvalidParameter` by its variant (`From<PrivateDocumentSealError>`).
         request(keys[0].0).check(platform_version)?;
 
         self.verify_seed_binds(crypto).await?;
@@ -367,7 +320,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 ))
             })?;
 
-        // Wiped on drop, so a seal dropped while it is awaited wipes it too.
         let mut esk_seed = Zeroizing::new([0u8; 32]);
         StdRng::try_from_os_rng()
             .map_err(|error| {

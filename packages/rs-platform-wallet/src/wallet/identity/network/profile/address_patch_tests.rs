@@ -1,7 +1,6 @@
 use super::*;
 use crate::{PaymentAddressUpdate, ProfileUpdate};
 
-/// A wallet whose SDK fetches `dashpay` as the network's DashPay contract.
 async fn wallet_on_network_with(dashpay: DataContract) -> crate::PlatformWallet {
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
@@ -53,7 +52,6 @@ async fn should_report_no_payment_address_before_the_network_contract_has_them()
 async fn should_report_each_payment_address_the_network_contract_has() {
     use dpp::system_data_contracts::load_system_data_contract;
     use dpp::version::PlatformVersion;
-    // Protocol version 14's DashPay contract (v2) is the first with the three fields.
     let contract = load_system_data_contract(
         SystemDataContract::Dashpay,
         PlatformVersion::get(14).unwrap(),
@@ -72,7 +70,6 @@ async fn should_report_each_payment_address_the_network_contract_has() {
         ProfilePaymentAddressSupport {
             core: true,
             platform: true,
-            // The shielded address also needs a build that can publish it.
             shielded: cfg!(feature = "shielded"),
         }
     );

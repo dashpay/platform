@@ -16,7 +16,6 @@ use platform_encryption::{
 
 const BOB: [u8; 32] = [0xB0; 32];
 
-/// The entry to create: `text` from Alice to Bob's decryption key.
 fn new_entry(auth: PrivateDocumentSenderAuth, text: &str) -> NewPrivateDocumentEntry {
     NewPrivateDocumentEntry {
         data_contract_id: Identifier::from(CONTRACT_ID),
@@ -29,7 +28,6 @@ fn new_entry(auth: PrivateDocumentSenderAuth, text: &str) -> NewPrivateDocumentE
     }
 }
 
-/// `wallet`'s mock answers a fetch of Bob with `bob`.
 async fn serve_bob(wallet: &PlatformWallet, bob: Identity) {
     let mut sdk = (*wallet.identity().core.sdk).clone();
     sdk.mock()
@@ -139,7 +137,6 @@ async fn should_seal_an_anonymous_entry() {
 
 #[tokio::test]
 async fn should_refuse_what_cannot_be_sealed_before_the_signer() {
-    // Alice with her signing key only.
     let alice = identity(ALICE_PHRASE, ALICE, false);
     let (_bare_manager, bare) = wallet(ALICE_PHRASE, &alice).await;
     let refused = bare
@@ -171,7 +168,6 @@ async fn should_refuse_what_cannot_be_sealed_before_the_signer() {
         (too_short, "the properties do not satisfy \"secret\""),
         (not_json, "must be a JSON object"),
     ] {
-        // A provider that derives nothing: a refusal comes before it.
         let refused = wallet
             .identity()
             .seal_private_document_entry(&NoKeys, &new)
@@ -185,7 +181,6 @@ async fn should_refuse_what_cannot_be_sealed_before_the_signer() {
 #[tokio::test]
 async fn should_refuse_malformed_properties_json_as_an_invalid_parameter() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
-    // Bob is not served: the refusal comes before his fetch.
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
     for (properties_json, expected) in [
         ("{\"text\":", "Invalid document properties JSON"),
@@ -296,10 +291,8 @@ mod create {
     use std::sync::Arc;
     use std::time::Duration;
 
-    /// How long a spawned create gets to reach the point a test holds it at.
     const REACHED: Duration = Duration::from_secs(5);
 
-    /// A shielded coordinator on a fresh store under `dir`.
     fn coordinator_at(dir: &std::path::Path) -> Arc<NetworkShieldedCoordinator> {
         let db_path = dir.join("tree.sqlite");
         let store = FileBackedShieldedStore::open_path(&db_path, 100).unwrap();
@@ -311,7 +304,6 @@ mod create {
         ))
     }
 
-    /// Create `new` from `wallet`'s account 0, sealed by `crypto`.
     async fn create<C: ContactCryptoProvider + Sync>(
         wallet: &PlatformWallet,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -330,9 +322,6 @@ mod create {
             .await
     }
 
-    /// Whether `coordinator`'s store records nothing for `wallet`: no
-    /// transition saved for a redrive. The store holds no note, so none
-    /// can be reserved either.
     async fn records_nothing(
         coordinator: &Arc<NetworkShieldedCoordinator>,
         wallet: &PlatformWallet,
@@ -358,7 +347,6 @@ mod create {
         let mut not_json = new_entry(PrivateDocumentSenderAuth::Anonymous, "hello");
         not_json.properties_json = "[1]".to_string();
         for new in [signing_key, too_short, not_json] {
-            // `NoKeys` and `UnreachableProver` panic if reached.
             let refused = create(&wallet, &coordinator, &NoKeys, &new).await;
             std::assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
         }
@@ -416,10 +404,6 @@ mod create {
         assert!(records_nothing(&coordinator, &wallet).await);
     }
 
-    /// Alice's wallet, on a backend a bind accepts, its manager's shielded
-    /// store configured under `dir`, with her shielded account 0 bound on
-    /// the manager's coordinator, which is returned, and Bob served by its
-    /// mock.
     async fn bound_alice(
         dir: &std::path::Path,
     ) -> (
@@ -488,8 +472,6 @@ mod create {
             Err(PlatformWalletError::ShieldedOperationInProgress)
         );
         assert!(!running.is_finished());
-        // Not taken: a bind of this wallet does not wait for the proof
-        // and the result of the create.
         assert!(wallet.shielded().config.try_lock().is_ok());
 
         drop(keys);
@@ -543,13 +525,9 @@ mod create {
         while !held.get_unspent_notes(id).unwrap().is_empty() {
             steps += 1;
             assert!(steps <= 16);
-            // Driven to its next wait for the store: the seal first, which
-            // takes no lock of the store.
             if let std::task::Poll::Ready(created) = futures::poll!(&mut creating) {
                 panic!("the create returned before its note was seen reserved: {created:?}");
             }
-            // Queued behind the create, so the store comes back to this
-            // task right after the create's next step.
             let mut next = Box::pin(coordinator.store().write());
             assert!(futures::poll!(&mut next).is_pending());
             drop(held);
@@ -601,7 +579,6 @@ mod create {
         let dir = tempfile::tempdir().unwrap();
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
 
-        // As an asset-lock funding waiting for its ChainLock.
         let funding = wallet.shielded().funding.lock().await;
         let bind = {
             let wallet = Arc::clone(&wallet);
@@ -612,7 +589,6 @@ mod create {
                     .await
             })
         };
-        // The bind has the configuration lock, and waits for the guard.
         let deadline = tokio::time::Instant::now() + REACHED;
         while wallet.shielded().config.try_lock().is_ok() {
             assert!(tokio::time::Instant::now() < deadline);

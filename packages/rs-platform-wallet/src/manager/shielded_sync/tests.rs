@@ -25,8 +25,6 @@ impl PlatformEventHandler for CompletionCounter {
     }
 }
 
-/// A manager with an empty coordinator slot: `sync_now` still runs the
-/// slot → gate → event protocol, which is all these tests exercise.
 fn make_manager() -> (Arc<ShieldedSyncManager>, Arc<CompletionCounter>) {
     let counter = Arc::new(CompletionCounter {
         completions: AtomicUsize::new(0),
@@ -44,10 +42,6 @@ fn make_manager() -> (Arc<ShieldedSyncManager>, Arc<CompletionCounter>) {
     )
 }
 
-/// A manager whose coordinator has one wallet registered and scans a
-/// mock pool of two notes. With `gap`, the pool's second fetched range
-/// holds a note as well: the first range ends short of the second one's
-/// start, so the positions between them are in neither.
 async fn make_manager_over_pool(
     dir: &std::path::Path,
     gap: bool,
@@ -72,7 +66,6 @@ async fn make_manager_over_pool(
         }
     };
     let total_count = if gap { u64::from(count) + 1 } else { 2 };
-    // The scan's window of 16 range fetches.
     for range in 0..16u64 {
         let notes = match range {
             0 => vec![opaque(1), opaque(2)],
@@ -126,7 +119,6 @@ async fn make_manager_over_pool(
     )
 }
 
-/// (dashpay/platform#6109) reconciled no wallet's ledger: it sets no
 #[tokio::test]
 async fn should_report_no_completion_for_a_pass_whose_scan_stops_at_a_gap() {
     let dir = tempfile::tempdir().unwrap();
@@ -159,7 +151,6 @@ fn wedge_sync_slot(mgr: &ShieldedSyncManager) {
         .is_ok());
 }
 
-/// Regression for dashpay/platform#5222, traced on this coordinator in
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn start_resumes_passes_once_a_timed_out_drains_pass_clears() {
     let (mgr, counter) = make_manager();
@@ -168,8 +159,6 @@ async fn start_resumes_passes_once_a_timed_out_drains_pass_clears() {
     assert!(!mgr.quiesce_within(Duration::from_millis(50)).await);
     assert!(mgr.control.quiescing.is_closed());
 
-    // The loop's first attempt loses the slot CAS to the wedge; it then
-    // polls at `LATCHED_RETRY_INTERVAL`, not the 60 s default.
     Arc::clone(&mgr).start();
     assert!(mgr.is_running());
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -225,7 +214,6 @@ async fn sync_now_reopens_a_drained_latch() {
     assert!(!mgr.control.quiescing.is_closed());
 }
 
-/// born cancelled (dashpay/platform#5200).
 #[tokio::test]
 async fn should_cancel_current_pass_token_on_stop_and_rotate() {
     let (mgr, _counter) = make_manager();
@@ -242,14 +230,8 @@ async fn should_cancel_current_pass_token_on_stop_and_rotate() {
 async fn should_quiesce_promptly_when_pass_observes_cancellation() {
     let (mgr, _counter) = make_manager();
 
-    // Stand-in for a pass parked in a network await that checks its
-    // token: holds the slot until the manager cancels it.
     let holder = Arc::clone(&mgr);
     let pass = tokio::spawn(async move {
-        // Token before the slot, as the production entry points do:
-        // taken after, a quiesce that saw the occupied slot first
-        // would have rotated the parent and this task would wait on
-        // a fresh, uncancelled lineage.
         let pass_cancel = holder.pass_token();
         wedge_sync_slot(&holder);
         let _slot = SyncSlotGuard(&holder.control.is_syncing);

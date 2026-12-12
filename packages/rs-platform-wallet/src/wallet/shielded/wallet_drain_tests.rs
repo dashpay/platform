@@ -38,8 +38,6 @@ use super::{FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet};
 
 const OPERATION_ID: [u8; 16] = [0x33; 16];
 
-/// A pending drain lock (Core finality proven, Platform side unresolved)
-/// tagged with [`OPERATION_ID`], plus the viewing keys of its recipient.
 fn drain_lock_fixture() -> (TrackedAssetLock, BTreeMap<u32, AccountViewingKeys>) {
     let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0)
         .unwrap()
@@ -92,9 +90,7 @@ struct RecoveryPersistence {
     staged: Mutex<BTreeMap<OutPoint, AssetLockEntry>>,
     fail_store: AtomicBool,
     fail_flush: AtomicBool,
-    /// Fails the next store that carries an asset-lock row, and only it.
     fail_next_lock_store: AtomicBool,
-    /// Fails the next flush only.
     fail_next_flush: AtomicBool,
     commits_inline: AtomicBool,
     fail_load: AtomicBool,
@@ -130,8 +126,6 @@ impl PlatformWalletPersistence for RecoveryPersistence {
         if let Some(cs) = cs.asset_locks {
             let mut staged = self.staged.lock().unwrap();
             staged.extend(cs.asset_locks);
-            // A removal cancels a row that is still only staged; committed
-            // rows are kept so tests can read what a broadcast saw.
             for out_point in &cs.removed {
                 staged.remove(out_point);
             }
@@ -227,8 +221,6 @@ async fn wallet_fixture(
     (wallet, persistence, coordinator, dir)
 }
 
-/// [`wallet_fixture`] plus a signer over the fixture wallet's own seed, for
-/// tests whose funding has to build and sign a fresh Core lock.
 async fn signed_wallet_fixture(
     lock: &TrackedAssetLock,
     keys: BTreeMap<u32, AccountViewingKeys>,
@@ -255,8 +247,6 @@ async fn signed_wallet_fixture(
         fail_flush: AtomicBool::new(false),
         fail_next_lock_store: AtomicBool::new(false),
         fail_next_flush: AtomicBool::new(false),
-        // Drains admit inline-committing backends only; the buffered mode
-        // exists for `should_refuse_drain_on_a_buffered_persistence_backend`.
         commits_inline: AtomicBool::new(true),
         fail_load: AtomicBool::new(false),
         records_recipients: AtomicBool::new(true),
@@ -299,8 +289,6 @@ async fn signed_wallet_fixture(
     (wallet, persistence, coordinator, dir, signer)
 }
 
-/// A fresh wallet handle whose live tracked locks come from `persistence`'s
-/// committed rows, as after a process restart.
 async fn restart_wallet(
     old: PlatformWallet,
     persistence: Arc<RecoveryPersistence>,
@@ -384,8 +372,6 @@ async fn should_release_registration_after_returned_prebuild_load_failure() {
             std::assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
             assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
         } else {
-            // Reaching ordinary recipient validation proves the abandoned
-            // registration no longer blocks this same-context UUID retry.
             std::assert_matches!(result, Err(PlatformWalletError::AddressOperation(_)));
         }
     }
@@ -500,7 +486,6 @@ async fn should_refuse_drain_without_viewing_keys_before_core_funding() {
         assert_eq!(persistence.committed.lock().unwrap().len(), 1);
         assert!(persistence.staged.lock().unwrap().is_empty());
         assert_eq!(wallet.asset_locks().list_tracked_locks().await.len(), 1);
-        // Binding keys leaves the same UUID available for a fresh attempt.
         *wallet.shielded().keys.write().await = Some(keys);
         let _registration = wallet.register_wallet_drain_operation(operation.clone());
         assert_eq!(
@@ -519,8 +504,6 @@ async fn should_keep_a_consumed_legacy_drain_row_pending_and_refuse_generic_cons
     let (mut lock, keys) = drain_lock_fixture();
     lock.status = AssetLockStatus::Consumed;
     let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
-    // Generic consumption never manufactures a drain completion, and nothing
-    // short of `complete_wallet_drain` can write the receipt.
     assert!(wallet
         .asset_locks()
         .consume_asset_lock(&lock.out_point)
@@ -579,8 +562,6 @@ async fn should_evict_completed_context_after_last_lease_and_keep_pending_contex
             drop(contender);
         }
         assert!(weak.upgrade().is_none());
-        // A later status read of the durable receipt also releases a newly
-        // registered context once that caller's final lease leaves.
         let restored = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
         let weak = Arc::downgrade(&restored);
         let lease = wallet.register_wallet_drain_operation(restored.clone());
@@ -702,8 +683,6 @@ async fn should_refuse_drain_on_a_buffered_persistence_backend() {
         .register_wallet_drain_operation(fresh.clone());
     refused(wallet.asset_locks().begin_wallet_drain(&fresh).await);
     assert!(fresh.snapshot().out_point.is_none());
-    // The generic exact-outpoint resume of a drain's lock applies the same
-    // admission policy before anything is built or submitted.
     let (_, _, _, signer) = funded_wallet_manager(StandardAccountType::BIP44Account).await;
     refused(
         wallet
@@ -737,7 +716,6 @@ async fn should_refuse_drain_on_a_buffered_persistence_backend() {
     assert!(persistence.staged.lock().unwrap().is_empty());
     assert_eq!(wallet.asset_locks().list_tracked_locks().await.len(), 1);
 
-    // The same backend in inline-commit mode is admitted unchanged.
     persistence.commits_inline.store(true, Ordering::SeqCst);
     assert_eq!(
         wallet
@@ -777,8 +755,6 @@ async fn should_resume_the_same_lock_for_a_reused_uuid_without_a_second_core_loc
         AssetLockOperationState::Completed
     );
 
-    // A retry under the completed UUID is refused with the typed error and
-    // reports completion; a new UUID is free to start.
     let retry = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
     let _retry_registration = wallet.register_wallet_drain_operation(retry.clone());
     std::assert_matches!(
@@ -903,8 +879,6 @@ async fn should_report_a_wallet_drain_lock_to_the_caller() {
         .await
         .expect_err("a lock the SPV client refuses to send must fail the call");
 
-    // A definite rejection removed the lock again, so the operation records
-    // that nothing was sent.
     assert_eq!(seen.into_inner().unwrap().len(), 1);
     let snapshot = operation.snapshot();
     assert_eq!(snapshot.state, AssetLockOperationState::NotSent);
@@ -1043,8 +1017,6 @@ async fn should_accept_the_callers_recipient_for_a_legacy_row_without_one() {
         )
         .await
         .unwrap_err();
-    // The recipient check passed and funding resolution ran: this fixture's
-    // lock address is not in the funding account, which is where it fails.
     std::assert_matches!(
         error,
         PlatformWalletError::AssetLockTransaction(_),
@@ -1111,8 +1083,6 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
     }
 }
 
-/// One typed-amount shielded funding against the fixture, returning the call's
-/// error and the outpoints the caller was told about.
 async fn fund_typed_amount(
     wallet: &PlatformWallet,
     coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -1153,7 +1123,6 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
             signed_wallet_fixture(&lock, keys).await;
         let coordinator = Arc::new(coordinator);
         persistence.commits_inline.store(false, Ordering::SeqCst);
-        // The row's own store or flush fails; its removal's goes through.
         let switch = if fail_flush {
             &persistence.fail_next_flush
         } else {
@@ -1174,8 +1143,6 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
             .any(|tracked| tracked.out_point == seen[0]));
         assert!(!persistence.committed.lock().unwrap().contains_key(&seen[0]));
 
-        // The inputs were handed back: the retry builds a lock again and gets
-        // as far as the broadcaster.
         let (error, retried) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
         assert!(
             !matches!(error, PlatformWalletError::Persistence(_)),

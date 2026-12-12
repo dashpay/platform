@@ -43,8 +43,6 @@ fn spending(outpoints: &[OutPoint]) -> Transaction {
     }
 }
 
-/// A record whose `input_details` claim the given input indexes as ours —
-/// the shape upstream builds for inputs that spent our outpoints.
 fn record_claiming(tx: &Transaction, ours: &[u32]) -> TransactionRecord {
     TransactionRecord::new(
         tx.clone(),

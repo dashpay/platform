@@ -15,14 +15,8 @@ use super::super::manager::AssetLockManager;
 use super::super::tracked::AssetLockStatus;
 use super::locate::{chain_proof_height_from_lookup, HeaderLookup, Located};
 
-/// Least time between two mined-height lookups of the same transaction while a
-/// ChainLock-proof wait is parked. Lock events arrive every block and per
-/// InstantSend lock; this keeps them from turning into a DAPI request each.
 const LOCATE_MIN_INTERVAL: Duration = Duration::from_secs(30);
 
-/// How long a parked ChainLock-proof wait sleeps without a lock event before
-/// re-checking, so a DAPI outage or an SPV disconnect that heals is noticed
-/// without waiting for the next event.
 const LOCATE_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 /// Longest a single mined-height lookup may hold the ChainLock-proof wait.
@@ -102,15 +96,10 @@ struct LocateState {
     logged_placement_invalidated: bool,
     logged_header_read_stalled: bool,
     logged_header_unreadable: bool,
-    /// The `Unavailable` reason last logged, so a repeat of the same failure
-    /// stays quiet and a new one is logged.
     logged_unavailable_reason: Option<String>,
 }
 
 impl LocateState {
-    /// A lookup is due unless the transaction is already placed — after that
-    /// only the wallet's ChainLock can be short, which needs no DAPI call — or
-    /// the previous lookup was too recent.
     fn lookup_due(&self) -> bool {
         !matches!(self.last, Some(Located::Mined { .. }))
             && self
@@ -118,8 +107,6 @@ impl LocateState {
                 .is_none_or(|at| at.elapsed() >= LOCATE_MIN_INTERVAL)
     }
 
-    /// Keep `located` as the latest answer, stamp the throttle, and log it the
-    /// first time this wait sees that kind of answer.
     fn record(&mut self, out_point: &OutPoint, located: Located) {
         match &located {
             Located::Mined { height, .. } if !self.logged_placed => {
@@ -198,10 +185,6 @@ impl LocateState {
         self.last = Some(located);
     }
 
-    /// Drop a cached placement whose block the SPV header chain no longer
-    /// holds at its height (a reorg, or a header store that lost it), so the
-    /// next due lookup starts over. `last_lookup` is kept: the throttle still
-    /// applies.
     fn invalidate_placement(
         &mut self,
         out_point: &OutPoint,
@@ -225,26 +208,6 @@ impl LocateState {
 
 /// Fall back to the persister if the in-memory `transactions()` map
 /// didn't have the record.
-///
-/// With upstream's `keep-finalized-transactions` Cargo feature OFF
-/// (the default), chainlocked records are evicted from the in-memory
-/// map and only their txids retained in `finalized_txids`. The
-/// persister received the full record on the chainlock-transition
-/// `store` call before eviction, so it can answer the lookup. A
-/// persister that doesn't index records by txid (the trait's default
-/// impl,
-/// [`NoPlatformPersistence`](crate::wallet::persister::NoPlatformPersistence))
-/// returns `Ok(None)` here — callers must still handle the absence.
-///
-/// Persister errors are surfaced as `Err(PersistenceError)` so call
-/// sites can choose their own policy:
-///
-/// - **Poll loops** (`wait_for_chain_lock`, `wait_for_proof`) read every
-///   failure as a miss and keep waiting on the live sync stream — see
-///   [`record_or_persister_for_poll`].
-/// - **One-shot recovery / fast-fail call sites** want the error
-///   visible so a transient backend failure isn't silently classified
-///   as "tx not found" — they handle the `Err` arm explicitly.
 pub(super) fn record_or_persister(
     in_memory: Option<TransactionRecord>,
     persister: &crate::wallet::persister::WalletPersister,
@@ -256,10 +219,6 @@ pub(super) fn record_or_persister(
     persister.get_core_tx_record(txid)
 }
 
-/// [`record_or_persister`], reading a transient backend failure as a miss,
-/// for [`AssetLockManager::upgrade_to_chain_lock_proof`]: a miss there leads
-/// into the ChainLock wait, which re-reads the record every round, so a busy
-/// store is no reason to fail the upgrade. Any other failure is returned.
 pub(super) fn record_or_persister_tolerating_transient(
     in_memory: Option<TransactionRecord>,
     persister: &WalletPersister,
@@ -271,25 +230,6 @@ pub(super) fn record_or_persister_tolerating_transient(
     persister.get_core_tx_record_or_transient_miss(txid, &mut TransientMissTally::default())
 }
 
-/// Family-aware in-memory funding-tx record lookup, shared by EVERY proof,
-/// ChainLock-wait, and recovery path.
-///
-/// `TrackedAssetLock.account_index` is family-less — it records the source
-/// index, not which accounts ended up funding the lock — while key-wallet files
-/// a transaction under *every* account its inputs touch. So the record can sit
-/// in any of the families a lock may be funded from, and looking in only some
-/// of them leaves it invisible (fatal on hosts running `NoPlatformPersistence`,
-/// whose persister fallback always returns `None`, and a burnt proof-wait
-/// timeout everywhere else).
-///
-/// Two shapes make that a live concern: a whole-balance CoinJoin drain files
-/// only under `coinjoin_accounts`, and a POOLED asset lock
-/// (`ASSET_LOCK_FUNDING_SOURCES`) may take nothing from BIP44 and be funded
-/// entirely out of the BIP32 account or a DashPay contact-receiving one. All
-/// four families are therefore checked: the standard pair and CoinJoin at
-/// `account_index`, then the DashPay receiving accounts, which span their own
-/// indices and so are searched by txid alone. BIP44 stays first — it holds
-/// every historical lock.
 pub(in crate::wallet::asset_lock) fn funding_tx_record(
     accounts: &key_wallet::account::ManagedAccountCollection,
     account_index: u32,
@@ -299,9 +239,6 @@ pub(in crate::wallet::asset_lock) fn funding_tx_record(
         .find_map(|account| account.transactions().get(txid).cloned())
 }
 
-/// The account families a lock funded from `account_index` can have filed
-/// its funding transaction under, in the order [`funding_tx_record`]
-/// documents.
 fn funding_accounts(
     accounts: &key_wallet::account::ManagedAccountCollection,
     account_index: u32,
@@ -317,17 +254,6 @@ fn funding_accounts(
         .chain(accounts.dashpay_receival_accounts.values())
 }
 
-/// Whether any account family that could hold the funding transaction
-/// reports `txid` as chainlock-finalized.
-///
-/// This is the same finality question [`record_holds_local_finality`] asks,
-/// for the record that is no longer there to ask it of. Without the
-/// `keep-finalized-transactions` feature (the default) a chainlock promotion
-/// drops the promoted record and keeps only its txid in the account's finalized
-/// set, so from that moment on a lookup by record cannot see a finality the
-/// wallet has already recorded — the txid set is the only place it survives.
-/// Searched over the same families, in the same order, as
-/// [`funding_tx_record`].
 pub(in crate::wallet::asset_lock) fn funding_tx_is_finalized(
     accounts: &key_wallet::account::ManagedAccountCollection,
     account_index: u32,
@@ -339,18 +265,6 @@ pub(in crate::wallet::asset_lock) fn funding_tx_is_finalized(
 /// Whether `record` on its own already establishes local finality for a
 /// funding transaction — the three record shapes [`AssetLockManager::wait_for_proof`]
 /// turns into a proof, reduced to a yes/no.
-///
-/// It exists so a caller holding a wallet read guard can ask the finality
-/// question inside its own snapshot instead of taking a second read. The
-/// answer must be read together with the rest of a decision that depends on
-/// it; splitting the two reads lets finality land in between and be missed.
-///
-/// `wallet_chain_lock_height` and `networks_match` come from the same
-/// snapshot as `record`. They serve only the third shape — a record whose
-/// own context is not yet promoted but whose block the wallet's applied
-/// chainlock already buries — and carry the same chain-id refusal as the
-/// proof builder: a `last_applied_chain_lock` persisted from a different
-/// network says nothing about this record's block.
 pub(in crate::wallet::asset_lock) fn record_holds_local_finality(
     record: &TransactionRecord,
     wallet_chain_lock_height: Option<dashcore::prelude::CoreBlockHeight>,
@@ -372,14 +286,6 @@ pub(in crate::wallet::asset_lock) fn record_holds_local_finality(
 
 /// Variant of [`record_or_persister`] for poll loops: never aborts the wait,
 /// whatever the persister does.
-///
-/// This read is a FALLBACK for records the in-memory map evicted — the live
-/// SPV stream can still deliver one — so any failure reads as a miss and the
-/// loop keeps waiting, bounded by its own finality timeout.
-///
-/// Both failure classes report once per wait, via `state`: per-iteration
-/// logging would let a broken backend flood the log from inside an unbounded
-/// poll loop, saying the same thing every time.
 pub(super) fn record_or_persister_for_poll(
     in_memory: Option<TransactionRecord>,
     persister: &crate::wallet::persister::WalletPersister,
@@ -407,9 +313,6 @@ pub(super) fn record_or_persister_for_poll(
 }
 
 /// Read diagnostics for ONE wait, owned by the polling loop.
-///
-/// The permanent-failure latch fires on the first `Err`; the transient tally
-/// summarises itself when the wait ends, whichever way it ends.
 #[derive(Debug, Default)]
 pub(super) struct PollReadState {
     permanent_reported: bool,
@@ -417,18 +320,6 @@ pub(super) struct PollReadState {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    /// Validate an IS-lock proof and upgrade it to a ChainLock proof if the
-    /// transaction is old enough that the IS-lock may have expired.
-    ///
-    /// When the asset lock transaction has been chain-locked and has enough
-    /// confirmations (> 8), the InstantSend lock quorum may have rotated,
-    /// causing Platform to reject the IS proof. In that case, if the
-    /// transaction's block height is within Platform's verified range
-    /// (`core_chain_locked_height`), we can safely switch to a ChainLock
-    /// proof.
-    ///
-    /// If the proof is already a ChainLock proof, or the IS proof is still
-    /// fresh, it is returned unchanged.
     pub(crate) async fn validate_or_upgrade_proof(
         &self,
         proof: dpp::prelude::AssetLockProof,
@@ -445,7 +336,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let in_memory = {
             let info = self.core.read_info_by_id().await?;
             funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
-            // wm dropped at end of block — release before persister + DAPI calls.
         };
 
         let record =
@@ -455,20 +345,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     out_point.txid, e
                 ))
             })?;
-        // No record to read the context from (evicted after a ChainLock
-        // promotion, on a backend that keeps none): nothing here proves a
-        // ChainLock, so the InstantSend proof is returned as it is. If
-        // Platform cannot use it, the funding flow's IS→CL fallback builds
-        // the ChainLock proof (`upgrade_to_chain_lock_proof`).
         let Some(record) = record else {
             return Ok(proof);
         };
 
-        // Local SPV-verified ChainLock is the only signal we trust.
-        // Skipping a Platform-tip pre-flight: it's an unproven self-
-        // report and a malicious DAPI could stall us forever; the
-        // submission layer handles the CL-height race by retrying with
-        // a bumped `user_fee_increase` if Platform's tip lags ours.
         if matches!(record.context, TransactionContext::InChainLockedBlock(_)) {
             if let Some(height) = record.height() {
                 tracing::debug!(
@@ -486,25 +366,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         Ok(proof)
     }
 
-    /// [`Self::upgrade_to_chain_lock_proof`], then the tracked row advanced to
-    /// `ChainLocked` with that proof attached and its change queued, all
-    /// before the caller submits the proof: the IS→CL fallback and the
-    /// IS-timeout fallback of every funding flow. If the submit then fails
-    /// (the CL-height retry budget runs out, a transport error), the row
-    /// carries the ChainLock proof rather than the InstantSend proof
-    /// Platform refused, so a resume does not rebuild and refuse the same
-    /// transition again. The change is queued like every other status
-    /// advance: not flushed, and a refused store is logged rather than
-    /// returned.
     pub(crate) async fn upgrade_to_persisted_chain_lock_proof(
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
     ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
         let chain_proof = self.upgrade_to_chain_lock_proof(out_point, timeout).await?;
-        // The same advance the shielded and platform-address fallbacks made
-        // inline: a consumed row, an untracked one or a removed wallet is an
-        // error before the resubmit.
         let cs = self
             .advance_asset_lock_status(
                 out_point,
@@ -512,39 +379,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 Some(chain_proof.clone()),
             )
             .await?;
-        // Best-effort like every status advance: a refused store is logged,
-        // and the submit still goes ahead with the ChainLock proof the
-        // in-memory row already carries.
         self.queue_asset_lock_changeset(cs);
         Ok(chain_proof)
     }
 
     /// Upgrade an IS-lock proof to a ChainLock proof after a Platform
     /// rejection.
-    ///
-    /// Called from the recovery layer when `put_to_platform` fails with
-    /// `InvalidInstantAssetLockProofSignature`. If the TX is already
-    /// chain-locked, constructs the proof immediately. Otherwise, **waits**
-    /// for a ChainLock via SPV events so the caller doesn't see a failure —
-    /// just a longer wait.
-    ///
-    /// The wait does not depend on the record being promoted. A record can be
-    /// left with no height at all — an `InstantSend` context carries the lock
-    /// and no `BlockInfo` — and ChainLock promotion only advances `InBlock`
-    /// records, so such a record would never satisfy a promotion wait. For a
-    /// record without a height the wait asks the manager's mined-height
-    /// locator where the transaction was mined, and builds the proof at that
-    /// height once the SPV header chain holds the same block and the wallet's
-    /// own ChainLock covers it.
-    ///
-    /// `timeout` is `Option<Duration>`: `None` waits **indefinitely**. A
-    /// ChainLock is deterministic finality that will eventually cover any
-    /// broadcast asset-lock tx, so the user-facing funding flows
-    /// (identity registration / top-up, platform-address top-up, shielded
-    /// funding) pass `None` — a broadcast lock is pending, never failed.
-    /// The only bounded caller is the shielded seed pool, where a
-    /// `FinalityTimeout` is a deliberate pacing signal for the
-    /// unconfirmed-ancestor stall (see `CL_FALLBACK_TIMEOUT`).
     pub(crate) async fn upgrade_to_chain_lock_proof(
         &self,
         out_point: &OutPoint,
@@ -568,8 +408,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 })?
         };
 
-        // Check if already chain-locked. Falls back to the persister if
-        // the in-memory map already evicted the record (default config).
         let in_memory = {
             let info = self.core.read_info_by_id().await?;
             funding_tx_record(&info.core_wallet.accounts, account_index, &txid)
@@ -582,13 +420,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     txid, e
                 ))
             })?;
-        // Both lookups can miss for a lock that is still tracked: without
-        // `keep-finalized-transactions` a ChainLock promotion evicts the record
-        // from memory, a backend that keeps no transaction records answers
-        // `Ok(None)`, and the in-memory finalized set does not survive a
-        // restart. The ChainLock wait resolves such a lock through the
-        // SPV-verified mined-height locator, re-reading the record on every
-        // round; a failed persister lookup has already returned above.
         let height = match &record {
             Some(record) if matches!(record.context, TransactionContext::InChainLockedBlock(_)) => {
                 record.height()
@@ -599,7 +430,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let height = match height {
             Some(h) => h,
             None => {
-                // Not chain-locked yet — wait for a ChainLock via SPV events.
                 tracing::info!(
                     "Transaction {} not yet chain-locked, waiting for ChainLock...",
                     txid
@@ -609,17 +439,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         };
 
-        // Build the proof at the wallet's SPV-verified ChainLock height.
-        // We DON'T consult Platform's self-reported `core_chain_locked_height`
-        // here — that metadata is unproven and a malicious DAPI node could
-        // stall us indefinitely. If Platform's CL tip is briefly behind
-        // ours at submission time (race window up to
-        // `create-empty-blocks-interval`, ~3m on mainnet), the caller's
-        // submission layer (`registration.rs`) detects the resulting
-        // `InvalidAssetLockProofCoreChainHeightError` (code 10506) and
-        // retries with a fresh ST (bumped `user_fee_increase`) to bypass
-        // Tenderdash's invalid-tx cache (`keep-invalid-txs-in-cache = true`
-        // on mainnet/testnet).
         tracing::info!(
             "Building ChainLock proof for tx {} (height={}, SPV-verified locally)",
             txid,
@@ -632,25 +451,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }))
     }
 
-    /// Wait for a ChainLock that covers the given transaction.
-    ///
-    /// Resolves with the height to build the proof at, from whichever of these
-    /// holds first:
-    ///
-    /// 1. the record is `InChainLockedBlock`;
-    /// 2. the record is `InBlock` at a height the wallet's applied ChainLock
-    ///    already covers (the promotion event passed before the record was
-    ///    back in memory) and the SPV header at that height is still the block
-    ///    the record names;
-    /// 3. the record has no height, and the mined-height locator places the
-    ///    transaction in a block the SPV header chain holds, at a height the
-    ///    wallet's ChainLock covers.
-    ///
-    /// Re-checks on every InstantSend / ChainLock event and every
-    /// [`LOCATE_RETRY_INTERVAL`]; lookups are throttled by
-    /// [`LOCATE_MIN_INTERVAL`]. `timeout` is `Option<Duration>`: `None` waits
-    /// **indefinitely** (a ChainLock is guaranteed finality that will
-    /// eventually arrive, so a broadcast lock is pending, not failed).
     async fn wait_for_chain_lock(
         &self,
         account_index: u32,
@@ -658,30 +458,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout: Option<Duration>,
     ) -> Result<u32, PlatformWalletError> {
         let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
-        // Once-per-wait read diagnostics; see `record_or_persister_for_poll`.
         let mut read_state = PollReadState::default();
         let mut locate_state = LocateState::default();
         let mut record_header_log = RecordHeaderLog::default();
 
         loop {
-            // Arm the `Notify` future BEFORE the state check, closing
-            // the missed-wakeup race: `notify_waiters()` only wakes
-            // already-registered waiters and does NOT store a permit, so a
-            // CL/IS event arriving in the gap between "no proof yet"
-            // and the `.await` below would be discarded and we'd
-            // sleep until `FinalityTimeout`. Calling `enable()` on
-            // the pinned `Notified` future registers this waiter
-            // first; any subsequent `notify_waiters()` is captured
-            // and the `await` either completes immediately or, if
-            // the event fires after, wakes us up normally.
             let notified = self.lock_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            // Check — might have been updated by SPV sync. Falls back
-            // to the persister so a chainlock that arrived between
-            // polls (and was evicted from the in-memory map) is still
-            // observed.
             let in_memory = {
                 let wm = self.core.wallet_manager.read().await;
                 wm.get_wallet_info(&self.core.wallet_id).and_then(|info| {
@@ -694,9 +479,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 &out_point.txid,
                 &mut read_state,
             );
-            // Any record path goes through the one eligibility check, so a
-            // record the SPV headers contradict is refused here exactly as it
-            // is in `wait_for_proof`.
             let mut record_height_usable = false;
             if let Some(record) = record.as_ref() {
                 match self
@@ -712,13 +494,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         );
                         return Ok(h);
                     }
-                    // The record has a height that cannot be used; the lookup
-                    // is the only thing that can still resolve this wait.
                     RecordHeight::Contradicted | RecordHeight::None => {
                         record_height_usable = false;
                     }
-                    // The record may yet become usable — nothing for the
-                    // lookup to add this round.
                     RecordHeight::Pending => record_height_usable = true,
                 }
             }
@@ -739,9 +517,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            // Wait for a lock event, the retry tick, or the deadline when
-            // one is configured. The `notified` future is the one we armed
-            // above, so any CL/IS event since then is already buffered into it.
             let retry_tick = tokio::time::sleep(LOCATE_RETRY_INTERVAL);
             match deadline {
                 Some(dl) => {
@@ -757,7 +532,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         }
                     }
                 }
-                // No deadline: wait indefinitely, re-checking on each wake.
                 None => {
                     tokio::select! {
                         _ = &mut notified => {}
@@ -768,20 +542,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// Whether `record`'s own height may back a ChainLock proof right now.
-    ///
-    /// One place decides this for every caller — the ChainLock wait, the proof
-    /// wait, and the zero-timeout probes that run through them — so a record
-    /// the SPV headers contradict cannot be used by one path after another
-    /// refused it.
-    ///
-    /// An `InChainLockedBlock` context is accepted outright: its promotion was
-    /// driven by a BLS-verified ChainLock. Any other context with a height has
-    /// to clear three checks — the wallet's ChainLock covers it, the wallet's
-    /// network matches the SDK's, and the SPV header at that height is still
-    /// the block the record names. A store that holds no header there, or no
-    /// store at all, is accepted with a once-per-wait note: that is the
-    /// long-standing behaviour hosts without a header store rely on.
     pub(in crate::wallet::asset_lock) async fn record_chain_proof_height(
         &self,
         record: &TransactionRecord,
@@ -815,8 +575,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             return RecordHeight::Pending;
         }
 
-        // A height always comes from a `BlockInfo`, so this is the block the
-        // record names.
         let Some(recorded) = record.context.block_info().map(|info| info.block_hash()) else {
             return RecordHeight::Usable(height);
         };
@@ -835,8 +593,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
                 RecordHeight::Contradicted
             }
-            // Nothing to contradict the record — the compatibility path for
-            // hosts that keep no SPV headers.
             HeaderRead::Answer(HeaderLookup::Absent)
             | HeaderRead::Answer(HeaderLookup::NoSource) => {
                 if !log.logged_missing {
@@ -875,12 +631,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// Read the SPV header hash at `height`, bounded by [`HEADER_READ_TIMEOUT`]
-    /// and by whatever is left of `deadline`.
-    ///
-    /// The wait is blind while this runs — it sees neither lock events nor its
-    /// own deadline — so the read gets a budget rather than however long the
-    /// header store takes.
     async fn header_hash_within(
         &self,
         height: u32,
@@ -900,10 +650,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// The wallet's applied ChainLock height, and whether the wallet's
     /// declared network matches the SDK's.
-    ///
-    /// A persisted ChainLock from another network (config drift, a restore
-    /// gone wrong) must not be used to build a proof: Platform would reject
-    /// it with 10506 and the submission layer would burn its retry budget.
     async fn wallet_chain_lock_state(&self) -> (Option<u32>, bool) {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
@@ -917,23 +663,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     /// The proof height a mined-height lookup supports right now, if any.
-    ///
-    /// Calls the locator only when [`LocateState::lookup_due`] allows it and
-    /// otherwise re-evaluates the previous answer against the wallet's
-    /// current ChainLock.
-    ///
-    /// Each lookup is capped at [`LOCATE_ATTEMPT_TIMEOUT`] and at whatever is
-    /// left of `deadline`; with no time left it is skipped. A lookup that runs
-    /// out of time is recorded as `Unavailable`, which stamps the throttle like
-    /// any other answer, so the next attempt waits [`LOCATE_MIN_INTERVAL`].
-    ///
-    /// A verified placement is cached, but never trusted blindly: every time
-    /// it would yield a height, the SPV header at that height is read again
-    /// and must still be the block the inclusion was verified in. A mismatch
-    /// or a missing header discards the placement. A reorg can still land
-    /// between that read and the caller submitting the proof; Platform checks
-    /// the transaction's height against its own Core view, and a rejection
-    /// sends the row off that proof (see `invalidate_rejected_chain_proof`).
     async fn located_chain_proof_height(
         &self,
         out_point: &OutPoint,
@@ -975,14 +704,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     state.invalidate_placement(out_point, h, *verified, Some(now));
                     return None;
                 }
-                // The chain holds nothing at that height any more: the block
-                // the placement was verified in is gone.
                 HeaderRead::Answer(HeaderLookup::Absent) => {
                     state.invalidate_placement(out_point, h, *verified, None);
                     return None;
                 }
-                // Unread is not evidence — keep the placement and try again
-                // on the next wake.
                 HeaderRead::Answer(HeaderLookup::Unreadable(reason)) => {
                     if !state.logged_header_unreadable {
                         state.logged_header_unreadable = true;
@@ -1006,8 +731,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     }
                     return None;
                 }
-                // Keep the placement: a reader that did not answer says
-                // nothing about the header, and the next wake reads again.
                 HeaderRead::Stalled(budget) => {
                     if !state.logged_header_read_stalled {
                         state.logged_header_read_stalled = true;
@@ -1043,24 +766,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         height
     }
 
-    /// Wait for an asset lock proof by subscribing to SPV events.
-    ///
-    /// Wait for an asset lock proof by checking transaction context state.
-    ///
-    /// Wakes on `lock_notify` (fired by `LockNotifyHandler` on InstantLock /
-    /// ChainLock events) and re-checks the transaction record context.
-    ///
-    /// Reads the record only; see [`Self::wait_for_resumed_proof`] for the
-    /// wait that may also look the transaction up.
-    ///
-    /// Returns a properly-constructed `AssetLockProof` on success, or
-    /// `FinalityTimeout` if the timeout elapses first.
-    ///
-    /// `timeout` is `Option<Duration>`: `None` waits **indefinitely** for
-    /// either an InstantSend or a ChainLock proof. Bounded callers use the
-    /// deadline as an InstantSend-preference window — on expiry they get a
-    /// `FinalityTimeout` and fall back to an (unbounded) ChainLock wait via
-    /// [`Self::upgrade_to_chain_lock_proof`].
     pub(in crate::wallet::asset_lock) async fn wait_for_proof(
         &self,
         out_point: &OutPoint,
@@ -1070,15 +775,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .await
     }
 
-    /// [`Self::wait_for_proof`] for a resumed lock.
-    ///
-    /// While the record cannot prove finality (there is none in memory or in
-    /// the persister, or it has no height, or the SPV headers contradict it),
-    /// the wait also asks the manager's mined-height locator where the
-    /// transaction was mined, as [`Self::upgrade_to_chain_lock_proof`] does,
-    /// and builds a ChainLock proof once the SPV header chain and the wallet's
-    /// ChainLock cover that block. The lookup stays within the deadline; a
-    /// zero bound makes none.
     pub(in crate::wallet::asset_lock) async fn wait_for_resumed_proof(
         &self,
         out_point: &OutPoint,
@@ -1102,11 +798,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
         let mut iter: u32 = 0;
         let mut record_header_log = RecordHeaderLog::default();
-        // Once-per-wait read diagnostics; see `record_or_persister_for_poll`.
         let mut read_state = PollReadState::default();
         let mut locate_state = LocateState::default();
 
-        // Read account_index and transaction from the tracked lock.
         let (account_index, tracked_tx) = {
             let info = self.core.read_info_by_id().await?;
             let lock = info.tracked_asset_locks.get(out_point).ok_or_else(|| {
@@ -1120,21 +814,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         loop {
             iter += 1;
-            // Arm the `Notify` future BEFORE the state check, closing
-            // the missed-wakeup race: `notify_waiters()` only wakes
-            // already-registered waiters and does NOT store a permit, so an
-            // IS/CL event arriving in the gap between "no proof yet"
-            // and the `.await` below would be discarded and we'd
-            // sleep until `FinalityTimeout`. Calling `enable()` on
-            // the pinned `Notified` future registers this waiter
-            // first; any subsequent `notify_waiters()` is captured
-            // and the `await` either completes immediately or, if
-            // the event fires after, wakes us up normally.
             let notified = self.lock_notify.notified();
             tokio::pin!(notified);
             notified.as_mut().enable();
 
-            // Snapshot the wallet's global CL state for diagnostics.
             let (wallet_cl_height, in_memory_tx_ctx, in_memory_tx_height) = {
                 let wm = self.core.wallet_manager.read().await;
                 let info = wm.get_wallet_info(&self.core.wallet_id);
@@ -1157,9 +840,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 in_memory_tx_height = ?in_memory_tx_height,
                 "wait_for_proof: iteration"
             );
-            // Check the transaction record context for finality. Falls
-            // back to the persister so a chainlocked record evicted
-            // from the in-memory map is still observed.
             let in_memory = {
                 let wm = self.core.wallet_manager.read().await;
                 wm.get_wallet_info(&self.core.wallet_id).and_then(|info| {
@@ -1172,8 +852,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 &out_point.txid,
                 &mut read_state,
             );
-            // Whether this round's record cannot back a ChainLock proof: it is
-            // gone, has no height, or the SPV headers contradict it.
             let mut record_cannot_prove = record.is_none();
             if let Some(record) = record {
                 match &record.context {
@@ -1188,13 +866,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     }
                     TransactionContext::InChainLockedBlock(_) => {
                         if let Some(height) = record.height() {
-                            // SPV-verified ChainLock BLS signature already
-                            // promoted this record's context — local
-                            // finality is cryptographically established.
-                            // We don't pre-flight Platform here; the
-                            // submission layer handles the CL-height race
-                            // by retrying with a bumped `user_fee_increase`
-                            // when Platform's tip is briefly behind ours.
                             return Ok(dpp::prelude::AssetLockProof::Chain(ChainAssetLockProof {
                                 core_chain_locked_height: height,
                                 out_point: *out_point,
@@ -1203,16 +874,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         record_cannot_prove = true;
                     }
                     _ => {
-                        // Per-record context isn't `InChainLockedBlock` yet,
-                        // but the wallet's global `last_applied_chain_lock`
-                        // may already cover this record's block height — e.g.
-                        // on app-launch catch-up, when a record is re-injected
-                        // at its persisted `InBlock` context after the CL
-                        // event that would have promoted it already passed.
-                        //
-                        // The same eligibility check the ChainLock wait uses
-                        // decides that, so a record the SPV headers contradict
-                        // cannot produce a proof here either.
                         match self
                             .record_chain_proof_height(&record, deadline, &mut record_header_log)
                             .await
@@ -1240,10 +901,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            // A resumed lock whose record is gone (evicted after its
-            // promotion, or never kept by the persister), has no height, or
-            // is contradicted by the SPV headers: the mined-height lookup can
-            // still place it, within this wait's deadline.
             let look_up = lookup == MinedHeightLookup::WhenRecordCannotProve && record_cannot_prove;
             if look_up {
                 if let Some(height) = self
@@ -1263,10 +920,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 }
             }
 
-            // Wait for a lock event notification, the lookup's retry tick
-            // while it is looking up, or the deadline when one is
-            // configured. The `notified` future is the one we armed above,
-            // so any IS/CL event since then is already buffered into it.
             let retry_tick = tokio::time::sleep(LOCATE_RETRY_INTERVAL);
             match deadline {
                 Some(dl) => {
@@ -1282,7 +935,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         }
                     }
                 }
-                // No deadline: wait indefinitely for the next lock event.
                 None => {
                     tokio::select! {
                         _ = &mut notified => {}
@@ -1298,7 +950,5 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 #[cfg(test)]
 mod tests;
 
-/// The ChainLock-proof wait against funding records it cannot read a
-/// chain-locked height from, with a scripted mined-height locator.
 #[cfg(test)]
 mod chain_lock_wait_tests;

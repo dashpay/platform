@@ -62,8 +62,6 @@ fn choice_input() -> ChoiceInput {
     }
 }
 
-/// A multiple choice proposal of `owner_id` built by rs-sdk, as
-/// Platform stores it at its first revision.
 fn stored_proposal(owner_id: Identifier) -> Document {
     let mut document = build_multiple_choice_proposal_document(
         &proposals_contract(),
@@ -78,7 +76,6 @@ fn stored_proposal(owner_id: Identifier) -> Document {
     document
 }
 
-/// Points the proposal at its url alone, with a new url.
 fn readdress() -> MultipleChoiceProposalEdit {
     MultipleChoiceProposalEdit {
         description_document: Some(None),
@@ -87,7 +84,6 @@ fn readdress() -> MultipleChoiceProposalEdit {
     }
 }
 
-/// The query rs-sdk reads the proposal `proposal_id` with.
 fn proposal_query(proposal_id: Identifier) -> DocumentQuery {
     DocumentQuery::new(
         proposals_contract(),
@@ -97,8 +93,6 @@ fn proposal_query(proposal_id: Identifier) -> DocumentQuery {
     .with_document_id(&proposal_id)
 }
 
-/// [`proposals_sdk`] answering a read of the proposal `proposal_id`
-/// with `stored`.
 async fn sdk_storing(proposal_id: Identifier, stored: Option<Document>) -> dash_sdk::Sdk {
     let mut sdk = proposals_sdk();
     sdk.mock()
@@ -108,7 +102,6 @@ async fn sdk_storing(proposal_id: Identifier, stored: Option<Document>) -> dash_
     sdk
 }
 
-/// Times the proposal `proposal_id` was read through `sdk`.
 async fn times_read(sdk: &mut dash_sdk::Sdk, proposal_id: Identifier) -> usize {
     let request: GetDocumentsRequest =
         Query::<GetDocumentsRequest>::query(&proposal_query(proposal_id), &sdk.query_settings())
@@ -116,8 +109,6 @@ async fn times_read(sdk: &mut dash_sdk::Sdk, proposal_id: Identifier) -> usize {
     sdk.mock().request_count(&request).await
 }
 
-/// The query the put of a choice for `proposal_id` counts the choices
-/// already entered with, to price the fund it states.
 fn contest_fund_query(proposal_id: Identifier) -> ContestedDocumentVotePollDriveQuery {
     ContestedDocumentVotePollDriveQuery {
         vote_poll: multiple_choice_proposal_vote_poll(proposal_id),
@@ -129,7 +120,6 @@ fn contest_fund_query(proposal_id: Identifier) -> ContestedDocumentVotePollDrive
     }
 }
 
-/// The owner's first key, the one the wallet signs with.
 fn owners_first_key() -> IdentityPublicKey {
     identity(
         Purpose::AUTHENTICATION,
@@ -217,9 +207,6 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
     std::assert_matches!(error, PlatformWalletError::Sdk(_));
     assert_eq!(times_read(&mut sdk, proposal_id).await, 1);
 
-    // The proposal as the read returned it: the mock answers with the
-    // document re-encoded, so its values come back as Platform returns
-    // them rather than as the builder made them.
     let returned = sdk
         .fetch_multiple_choice_proposal(proposal_id)
         .await
@@ -373,7 +360,6 @@ async fn should_read_the_contest_fund_before_putting_a_choice() {
         .enter_choice_with_signer(&owner(), &choice_input(), &FixedSignatureSigner)
         .await
         .unwrap_err();
-    // The put got as far as the broadcast, which the mock does not answer
     std::assert_matches!(error, PlatformWalletError::Sdk(_));
     assert!(format!("{error:?}").contains("BroadcastStateTransitionRequest"));
 

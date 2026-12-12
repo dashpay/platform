@@ -22,10 +22,7 @@ use crate::PlatformWalletManager;
 use dpp::identity::v0::IdentityV0;
 use dpp::prelude::Identifier;
 
-/// The identity the bound wallet manages, which paid for a private
-/// contact request to [`RECIPIENT`] in an earlier process.
 const SENDER: [u8; 32] = [0xB1; 32];
-/// The identity that private request is to.
 const RECIPIENT: [u8; 32] = [0xA1; 32];
 
 /// Two wallets, of which only `bound` has a persisted shielded viewing
@@ -85,8 +82,6 @@ impl PlatformWalletPersistence for ShieldedTracePersister {
     }
 }
 
-/// A manager over two wallets, only the first of which bound a shielded
-/// account before; with their ids.
 fn manager() -> (
     Arc<PlatformWalletManager<ShieldedTracePersister>>,
     WalletId,
@@ -113,8 +108,6 @@ fn manager() -> (
     (manager, bound_id, unbound_id)
 }
 
-/// Whether `wallet_id`'s public contact requests wait for its private
-/// payments to be restored.
 async fn held(
     manager: &PlatformWalletManager<ShieldedTracePersister>,
     wallet_id: WalletId,
@@ -126,10 +119,6 @@ async fn held(
         .private_payments_unrestored()
 }
 
-/// Save, in the shielded store at `path`, the bound wallet's payment for a
-/// private contact request from [`SENDER`] to [`RECIPIENT`] that may
-/// still execute, as an earlier process left it: its redrive record and
-/// its journal record.
 fn save_payment(path: &std::path::Path, bound: WalletId) {
     let mut store = FileBackedShieldedStore::open_path(path, 100).unwrap();
     store
@@ -157,8 +146,6 @@ fn save_payment(path: &std::path::Path, bound: WalletId) {
         .unwrap();
 }
 
-/// Whether `wallet_id`'s [`SENDER`] holds its pair with [`RECIPIENT`],
-/// which refuses every request to it, public or private.
 async fn pair_held(
     manager: &PlatformWalletManager<ShieldedTracePersister>,
     wallet_id: WalletId,

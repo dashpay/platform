@@ -42,7 +42,6 @@ fn id(byte: u8) -> Identifier {
 
 const OWNER: u8 = 0x0A;
 
-/// A contract of `OWNER` declaring `moderators`, or no moderation at all.
 fn contract_with(moderators: Option<ContractModerators>) -> DataContract {
     let mut contract = get_data_contract_fixture(
         Some(id(OWNER)),
@@ -75,7 +74,6 @@ fn elected(interim: InterimModerators) -> ContractModerators {
     }))
 }
 
-/// A seated team led by `leader` with the active `members`.
 fn seated(leader: u8, members: &[u8]) -> ModerationTeam {
     ModerationTeam {
         elected_charter_id: id(0xC1),
@@ -176,7 +174,6 @@ fn should_let_the_seated_leader_and_active_members_claim_and_not_the_interim_tea
         ModeratorsPotTeam::ElectedSeated
     );
     assert_eq!(eligibility.moderators_pot_claimants, ids(&[5, 6]));
-    // The owner pot stays the owner's whoever moderates
     assert_eq!(eligibility.owner_pot_claimants, ids(&[OWNER]));
 }
 
@@ -233,7 +230,6 @@ fn charters_contract() -> DataContract {
     .expect("the moderation charters contract loads")
 }
 
-/// An equality on `field` of `document_type_name`, as rs-sdk's charter readers build it.
 fn charters_index_query(
     charters: &DataContract,
     document_type_name: &str,
@@ -249,10 +245,6 @@ fn charters_index_query(
         })
 }
 
-/// A mock SDK for the eligibility of the elected `contract`: it answers the contract read,
-/// the moderation charters contract read and the seated charter read of the contract with
-/// `seated` (an `electedCharter` document, or nothing), and for a seated charter its
-/// additions and removals, of which there are none.
 async fn elected_contract_sdk(contract: &DataContract, seated: Option<Document>) -> dash_sdk::Sdk {
     let charters = charters_contract();
     let mut sdk = proposals_sdk();
@@ -342,7 +334,6 @@ async fn should_offer_the_moderators_pot_to_the_seated_team_member_the_wallet_ho
         eligibility.moderators_pot_claimants,
         BTreeSet::from([owner()])
     );
-    // The contract is `OWNER`'s, which the wallet does not hold
     assert!(eligibility.owner_pot_claimants.is_empty());
 }
 
@@ -442,10 +433,6 @@ async fn should_broadcast_the_claim_of_the_pot_signed_by_the_claimant() {
             .identity
             .clone()
     };
-    // rs-sdk signs a claim with the first CRITICAL authentication key without
-    // contract bounds that the signer holds (`FixedSignatureSigner` holds all).
-    // The expectation names that key by those properties, not by its place in
-    // the key map, so a fixture key added ahead of it does not move it.
     let signing_key_id = claimant
         .public_keys()
         .values()

@@ -5,8 +5,6 @@ use dashcore::{OutPoint, Transaction, TxIn, Txid};
 
 use super::{InBroadcastFences, InBroadcastProbe, WalletGeneration};
 
-/// A minimal transaction spending exactly the given outpoints — the only
-/// part of a transaction the pin machinery reads.
 fn spending(outpoints: &[OutPoint]) -> Transaction {
     Transaction {
         version: 2,
@@ -27,8 +25,6 @@ fn outpoint(byte: u8, vout: u32) -> OutPoint {
     OutPoint::new(Txid::from([byte; 32]), vout)
 }
 
-/// Settle a pin the way a dispatch that may have reached the network does:
-/// the broadcaster returned something other than a definitive rejection.
 fn settle_dispatched(generation: &Arc<WalletGeneration>, tx: &Transaction) {
     generation.pin_in_broadcast(tx).settle_pending_spend();
 }
@@ -76,12 +72,8 @@ fn a_recorded_release_verdict_survives_a_plain_drop() {
     let mut pin = generation.pin_in_broadcast(&tx);
     pin.settle_released_on_drop();
 
-    // The pin is still live: its dispatching hold keeps the fence raised
-    // across the cleanup the caller is awaiting.
     assert_eq!(generation.in_broadcast_conflict(&tx), Some(a));
 
-    // Cancellation strikes: the dispatch future is dropped mid-cleanup,
-    // so the pin drops without reaching its explicit settle call.
     drop(pin);
 
     assert_eq!(generation.in_broadcast_conflict(&tx), None);
@@ -95,9 +87,6 @@ fn a_pending_fence_is_immune_to_chain_progress() {
 
     settle_dispatched(&generation, &tx);
 
-    // Stand in for an arbitrarily long catch-up: every build during it
-    // consults the fence, and each consultation also reaps. None of them
-    // may retire this entry.
     for _ in 0..10_000 {
         assert_eq!(generation.in_broadcast_conflict(&tx), Some(a));
     }
@@ -125,8 +114,6 @@ fn a_competing_spend_also_clears_the_fence() {
 
     settle_dispatched(&generation, &ours);
 
-    // A different transaction spending the same outpoint — the wallet sees
-    // it and hands the outpoint over as spent.
     let competing = spending(&[a, outpoint(7, 0)]);
     generation.observe_spent(competing.input.iter().map(|i| i.previous_output));
 
@@ -176,7 +163,6 @@ fn the_pending_fence_outlives_any_elapsed_deadline() {
 
     assert_eq!(generation.in_broadcast_conflict(&tx), Some(a));
 
-    // Evidence — and only evidence — releases it.
     generation.observe_spent([a]);
     assert_eq!(generation.in_broadcast_conflict(&tx), None);
 }
@@ -222,7 +208,6 @@ fn a_second_settle_does_not_undo_the_first_fence() {
         Some((0, true, false))
     );
 
-    // A second, later dispatch of the same transaction.
     settle_dispatched(&generation, &tx);
     assert_eq!(
         generation.in_broadcast_fence_state(&a),
@@ -238,17 +223,12 @@ fn pins_cross_generations_of_the_same_wallet() {
     let a = outpoint(15, 0);
     let tx = spending(&[a]);
 
-    // A dispatch that reached the network: settled into the pending-spend
-    // phase, awaiting an observed spend that has not arrived.
     settle_dispatched(&first, &tx);
     assert_eq!(first.in_broadcast_conflict(&tx), Some(a));
 
-    // The wallet is removed and re-created under the same id.
     let second = Arc::new(WalletGeneration::with_fences(fences));
     assert_eq!(second.in_broadcast_conflict(&tx), Some(a));
 
-    // …and the inherited fence still answers only to EVIDENCE, observed
-    // through whichever generation is current.
     second.observe_spent([a]);
     assert_eq!(second.in_broadcast_conflict(&tx), None);
 }
@@ -276,8 +256,6 @@ fn cleared_fences_are_reaped_on_read_and_held_ones_are_not() {
     settle_dispatched(&generation, &tx);
     settle_dispatched(&generation, &held_tx);
 
-    // `a`'s spend is observed while a dispatching pin still holds it, so
-    // the row survives the observation and is reaped by the settle.
     let pin = generation.pin_in_broadcast(&tx);
     generation.observe_spent([a]);
     assert_eq!(
@@ -286,7 +264,6 @@ fn cleared_fences_are_reaped_on_read_and_held_ones_are_not() {
     );
     pin.settle_pending_spend();
 
-    // Reading about an UNRELATED transaction still reaps.
     assert_eq!(
         generation.in_broadcast_conflict(&spending(&[outpoint(17, 0)])),
         None
@@ -303,8 +280,6 @@ fn the_settle_handoff_is_never_observable_half_done() {
 
     let pin = generation.pin_in_broadcast(&tx);
 
-    // Hand the observer its own generation handle; it runs on another
-    // thread, woken exactly at the midpoint.
     let (at_midpoint_tx, at_midpoint_rx) = mpsc::channel::<()>();
     let (observed_tx, observed_rx) = mpsc::channel::<InBroadcastProbe>();
     let observer = std::thread::spawn({
@@ -328,8 +303,6 @@ fn the_settle_handoff_is_never_observable_half_done() {
     pin.settle_pending_spend();
     observer.join().unwrap();
 
-    // And the end state is a live fence, not merely an unobservable
-    // transition into nothing.
     assert_eq!(generation.in_broadcast_conflict(&tx), Some(a));
 }
 

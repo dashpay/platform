@@ -20,8 +20,6 @@ use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS;
 use crate::{PlatformWalletError, SignedCoreTransaction};
 
-/// Builds a testnet `CoreWallet` over the shared funded fixture and a
-/// 1_000_000-duff payment to a dummy recipient.
 async fn funded_core_wallet<B: TransactionBroadcaster>(
     account_type: StandardAccountType,
     broadcaster: Arc<B>,
@@ -37,10 +35,6 @@ async fn funded_core_wallet<B: TransactionBroadcaster>(
     (core, signer, outputs)
 }
 
-/// Build and sign a payment the way the split send path does: `build_signed`
-/// reserves the selected inputs in the funding account's `ReservationSet`,
-/// leaving the reservation held for the subsequent broadcast. Mirrors the
-/// FFI `core_wallet_tx_builder_*` sequence.
 async fn build_signed_tx<B: TransactionBroadcaster, S: Signer>(
     core: &CoreWallet<B>,
     account_type: StandardAccountType,
@@ -97,9 +91,6 @@ async fn build_signed_tx<B: TransactionBroadcaster, S: Signer>(
     Ok(tx)
 }
 
-/// Atomically fund + reserve + sign a `SignedCoreTransaction` the way the
-/// finalized-handle path (`core_wallet_tx_builder_finalize`) does, capturing
-/// the reservation's stamp height on the returned handle.
 async fn finalize_tx<B: TransactionBroadcaster>(
     core: &CoreWallet<B>,
     account_type: AccountTypePreference,
@@ -111,9 +102,6 @@ async fn finalize_tx<B: TransactionBroadcaster>(
         .unwrap()
 }
 
-/// Like [`finalize_tx`] but surfaces the build error instead of panicking —
-/// used to prove a *rebuild* fails when a still-held reservation keeps its
-/// inputs out of the selectable pool.
 async fn try_finalize_tx<B: TransactionBroadcaster>(
     core: &CoreWallet<B>,
     account_type: AccountTypePreference,
@@ -128,10 +116,6 @@ async fn try_finalize_tx<B: TransactionBroadcaster>(
         .await
 }
 
-/// Force the wallet's `last_processed_height` forward, simulating chain
-/// progress between `finalize` and a later broadcast of the pinned
-/// handle — the window in which key-wallet's `ReservationSet` TTL can sweep
-/// the funding reservation. Same clock the age guard reads.
 async fn advance_processed_height<B: TransactionBroadcaster>(core: &CoreWallet<B>, height: u32) {
     let mut wm = core.wallet_manager.write().await;
     let (_, info) = wm.get_wallet_and_info_mut(&core.wallet_id()).unwrap();
@@ -166,8 +150,6 @@ async fn aged_finalized_handle_refusal_releases_for_rebuild() {
         let stamped = core.last_processed_height().await.unwrap();
         let finalized = finalize_tx(&core, account_type, &outputs, &signer).await;
 
-        // Advance past the guard bound (stay below key-wallet's 24-block TTL,
-        // so the reservation is provably still held — only our guard tripped).
         advance_processed_height(&core, stamped + RESERVATION_MAX_AGE_BLOCKS + 2).await;
 
         let sent = core.broadcast_finalized_transaction(&finalized).await;
@@ -178,8 +160,6 @@ async fn aged_finalized_handle_refusal_releases_for_rebuild() {
              {account_type:?}, got {sent:?}"
         );
 
-        // The refusal released the still-owned reservation: an immediate
-        // rebuild reselects the single fixture UTXO without any abandon.
         let rebuilt = try_finalize_tx(&core, account_type, &outputs, &signer).await;
         let rebuilt = rebuilt.unwrap_or_else(|error| {
             panic!(
@@ -188,10 +168,6 @@ async fn aged_finalized_handle_refusal_releases_for_rebuild() {
             )
         });
 
-        // A late abandon of the stale original must be an owner-guarded
-        // no-op: ownership transferred to the rebuild, so the rebuild's
-        // reservation still holds the fixture's only UTXO and a competing
-        // finalize must fail.
         core.abandon_transaction(&finalized).await;
         let competing = try_finalize_tx(&core, account_type, &outputs, &signer).await;
         assert!(
@@ -214,15 +190,11 @@ async fn guarded_dispatch_rechecks_age_at_dispatch() {
     let stamped = core.last_processed_height().await.unwrap();
     let finalized = finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
 
-    // Fresh: the guarded dispatch reaches the broadcaster.
     let fresh = core
         .dispatch_unexpired(finalized.reservation_height(), finalized.transaction())
         .await;
     assert!(matches!(fresh, GuardedDispatch::Sent(Ok(_))));
 
-    // Catch-up advances the clock past the bound; the identical call now
-    // refuses inside the guard with the broadcaster never touched
-    // (`AlwaysOk` would have surfaced a leaked send as `Sent(Ok)`).
     advance_processed_height(&core, stamped + RESERVATION_MAX_AGE_BLOCKS + 2).await;
     let stale = core
         .dispatch_unexpired(finalized.reservation_height(), finalized.transaction())
@@ -243,13 +215,10 @@ async fn below_bound_finalized_handle_abandon_releases() {
         let stamped = core.last_processed_height().await.unwrap();
         let finalized = finalize_tx(&core, account_type, &outputs, &signer).await;
 
-        // Aged, but one shy of the guard bound: still below both the guard and
-        // the TTL, so the reservation is unambiguously ours to release.
         advance_processed_height(&core, stamped + RESERVATION_MAX_AGE_BLOCKS - 1).await;
 
         core.abandon_transaction(&finalized).await;
 
-        // The release freed the input: an immediate rebuild reselects it.
         let rebuilt = try_finalize_tx(&core, account_type, &outputs, &signer).await;
         assert!(
             rebuilt.is_ok(),
@@ -263,7 +232,6 @@ async fn below_bound_finalized_handle_abandon_releases() {
 #[tokio::test]
 async fn finalized_handle_age_guard_boundary_is_exact() {
     for account_type in [AccountTypePreference::BIP44, AccountTypePreference::BIP32] {
-        // One below the bound: still fresh enough to broadcast.
         let (below_core, below_signer, below_outputs) = funded_core_wallet(
             account_type_standard(account_type),
             Arc::new(AlwaysOkBroadcaster),
@@ -280,7 +248,6 @@ async fn finalized_handle_age_guard_boundary_is_exact() {
             "one block below the bound must still broadcast ({account_type:?})"
         );
 
-        // Exactly at the bound: refused.
         let (at_core, at_signer, at_outputs) = funded_core_wallet(
             account_type_standard(account_type),
             Arc::new(AlwaysOkBroadcaster),
@@ -297,8 +264,6 @@ async fn finalized_handle_age_guard_boundary_is_exact() {
     }
 }
 
-/// Map a builder `AccountTypePreference` (BIP44/BIP32 only in these tests)
-/// to the `StandardAccountType` the funded fixture is keyed by.
 fn account_type_standard(account_type: AccountTypePreference) -> StandardAccountType {
     match account_type {
         AccountTypePreference::BIP44 => StandardAccountType::BIP44Account,
@@ -331,10 +296,6 @@ impl TransactionBroadcaster for GatedBroadcaster {
     }
 }
 
-/// The `WalletEvent` the wallet emits when it observes `tx` — the real
-/// shape the spend-observation seam consumes. Shared fixture, so this
-/// module and the manager-level wiring test cannot drift onto different
-/// event shapes.
 fn spend_event<B: TransactionBroadcaster>(
     core: &CoreWallet<B>,
     tx: &Transaction,
@@ -342,11 +303,6 @@ fn spend_event<B: TransactionBroadcaster>(
     crate::test_support::observed_spend_event(core.wallet_id(), tx)
 }
 
-/// An `Arc<PlatformWallet>` sharing `core`'s manager, wallet id, and
-/// generation — the entry the production wallets map holds for this
-/// wallet, so the spend-observation tests can resolve the REAL registered
-/// generation through a real map. Its own `SpvBroadcaster` is inert: the
-/// spend-observation seam only ever reads `generation()` through it.
 fn platform_wallet_sharing<B: TransactionBroadcaster>(
     core: &CoreWallet<B>,
 ) -> Arc<crate::wallet::PlatformWallet> {
@@ -368,8 +324,6 @@ fn platform_wallet_sharing<B: TransactionBroadcaster>(
     ))
 }
 
-/// A wallets map — the production `BTreeMap<WalletId, Arc<PlatformWallet>>`
-/// behind its own `ArcSwap` — holding one entry per fixture wallet.
 fn wallets_map<B: TransactionBroadcaster>(
     cores: &[&CoreWallet<B>],
 ) -> Arc<arc_swap::ArcSwap<std::collections::BTreeMap<WalletId, Arc<crate::wallet::PlatformWallet>>>>
@@ -382,13 +336,6 @@ fn wallets_map<B: TransactionBroadcaster>(
     ))
 }
 
-/// Retire fences from `event` by driving the PRODUCTION spend-observation
-/// seam end to end: a real [`SpendObservationHandler`] over a real wallets
-/// map whose entry shares `core`'s registered generation. `on_wallet_event`
-/// therefore exercises the whole handler path — the variant gate
-/// (`observing_wallet`), the projection (`observed_spends`), the
-/// wallets-map `try_read`, the wallet-id lookup, and the selected
-/// generation's release — not a shortcut to `observe_spent`.
 fn observe_via_event_handler<B: TransactionBroadcaster>(
     core: &CoreWallet<B>,
     event: key_wallet_manager::WalletEvent,
@@ -398,12 +345,6 @@ fn observe_via_event_handler<B: TransactionBroadcaster>(
     dash_spv::EventHandler::on_wallet_event(&handler, &event);
 }
 
-/// Assert that `result` is the typed in-broadcast conflict, and return the
-/// outpoint it names.
-///
-/// Matching the typed `PlatformWalletError::InputMidBroadcast` variant,
-/// never `message.contains("mid-broadcast")`: substring-matching prose is
-/// exactly what the typed variant exists to make unnecessary.
 fn expect_mid_broadcast(
     result: Result<SignedCoreTransaction, PlatformWalletError>,
     context: &str,
@@ -430,8 +371,6 @@ async fn in_broadcast_pin_blocks_reselection_until_dispatch_returns() {
     let finalized = finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
     let fenced = finalized.transaction().input[0].previous_output;
 
-    // Dispatch at the oldest height the age guard admits, so the pin is
-    // taken and the broadcaster then parks pre-submission.
     advance_processed_height(&core, stamped + RESERVATION_MAX_AGE_BLOCKS - 1).await;
     let dispatcher = tokio::spawn({
         let core = core.clone();
@@ -439,8 +378,6 @@ async fn in_broadcast_pin_blocks_reselection_until_dispatch_returns() {
     });
     entered.wait().await;
 
-    // Catch-up well past key-wallet's reservation TTL while the dispatch is
-    // suspended: the reservation is swept, so only the pin holds the input.
     advance_processed_height(&core, stamped + RESERVATION_MAX_AGE_BLOCKS + 48).await;
     let racing = try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
     assert_eq!(
@@ -458,12 +395,6 @@ async fn in_broadcast_pin_blocks_reselection_until_dispatch_returns() {
         "the pinned dispatch itself must complete, got {sent:?}"
     );
 
-    // The dispatching pin has now lifted — and the input is STILL not
-    // selectable. Asserting that it is free again would be the bug, and a
-    // height-anchored bound would only defer it. The assertion holds
-    // regardless of the chain clock, because the fence is waiting for an
-    // observed spend that this mock manager — which runs no mempool
-    // pipeline, exactly like the `DapiBroadcaster` path — never produces.
     let still_fenced =
         try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
     expect_mid_broadcast(
@@ -489,11 +420,6 @@ async fn fence_survives_a_full_historical_catch_up_advance() {
         .await
         .is_ok());
 
-    // Historical catch-up. Not a few blocks past some bound — a whole
-    // month of blocks, all of them mined long before this transaction was
-    // submitted, applied in the instant between the dispatch returning and
-    // the next build. This is the ordinary mobile resync, and it consumes
-    // any height-anchored bound.
     let caught_up = stamped + 17_000;
     advance_processed_height(&core, caught_up).await;
 
@@ -507,15 +433,12 @@ async fn fence_survives_a_full_historical_catch_up_advance() {
         fenced,
     );
 
-    // And it is not merely slow to expire — no amount of further chain
-    // progress retires it either.
     advance_processed_height(&core, caught_up + 500_000).await;
     expect_mid_broadcast(
         try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await,
         "no quantity of elapsed height may retire the fence",
     );
 
-    // The ONLY thing that can: an observed spend.
     core.generation().observe_spent([fenced]);
     let after = try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
     let after = after
@@ -554,9 +477,6 @@ async fn observing_the_dispatched_transaction_releases_the_fence() {
         fenced,
     );
 
-    // The wallet sees its own transaction — mempool relay on the DAPI path,
-    // or the local pipeline on the SPV one. Either way this event is what
-    // arrives.
     observe_via_event_handler(&core, spend_event(&core, &sent_tx));
 
     let after = try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
@@ -582,16 +502,12 @@ async fn observing_a_competing_spend_releases_the_fence() {
         .await
         .is_ok());
 
-    // Sweep the funding reservation (see the sibling test above), so the
-    // fence is the only thing holding the input.
     advance_processed_height(&core, stamped + 17_000).await;
     expect_mid_broadcast(
         try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await,
         "the dispatched input must be fenced before any spend is observed",
     );
 
-    // A DIFFERENT transaction spending the same outpoint — a competing
-    // spend the wallet observes. Its txid differs from the dispatched one.
     let mut competing = finalized.transaction().clone();
     competing.lock_time = finalized.transaction().lock_time + 1;
     assert_ne!(competing.txid(), finalized.transaction().txid());
@@ -622,8 +538,6 @@ async fn a_wallets_map_write_in_flight_does_not_cost_a_spend_observation() {
         .await
         .is_ok());
 
-    // Sweep the funding reservation, so the pending-spend fence is the
-    // only thing holding the input (see the sibling release tests).
     advance_processed_height(&core, stamped + 17_000).await;
     expect_mid_broadcast(
         try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await,
@@ -633,9 +547,6 @@ async fn a_wallets_map_write_in_flight_does_not_cost_a_spend_observation() {
     let map = wallets_map(&[&core]);
     let handler = SpendObservationHandler::new(Arc::clone(&map));
 
-    // Park a lifecycle writer mid-publication: its `rcu` closure has read
-    // the current map but not yet committed the replacement. This is the
-    // window the lock-based map failed its `try_read` in.
     let (entered_tx, entered_rx) = std::sync::mpsc::channel::<()>();
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let map_for_writer = Arc::clone(&map);
@@ -662,7 +573,6 @@ async fn a_wallets_map_write_in_flight_does_not_cost_a_spend_observation() {
 
     dash_spv::EventHandler::on_wallet_event(&handler, &spend_event(&core, &sent_tx));
 
-    // Applied at delivery — before the parked writer commits.
     let after = try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
     let after = after.unwrap_or_else(|error| {
         panic!(
@@ -691,9 +601,6 @@ async fn spend_observation_releases_only_the_matching_registered_generation() {
     .await;
     assert_ne!(core_a.wallet_id(), core_b.wallet_id());
 
-    // Dispatch both wallets' single UTXO and sweep both funding
-    // reservations, so each fence is the only thing holding its input
-    // (see the sibling release tests).
     let mut sent = Vec::new();
     for (core, signer, outputs) in [
         (&core_a, &signer_a, &outputs_a),
@@ -715,8 +622,6 @@ async fn spend_observation_releases_only_the_matching_registered_generation() {
 
     let handler = SpendObservationHandler::new(wallets_map(&[&core_a, &core_b]));
 
-    // An event naming a wallet id registered NOWHERE: the lookup misses,
-    // nothing panics, and neither fence moves — the fail-safe direction.
     let mut foreign = spend_event(&core_a, &sent[0]);
     match &mut foreign {
         key_wallet_manager::WalletEvent::TransactionDetected { wallet_id, .. } => {
@@ -735,8 +640,6 @@ async fn spend_observation_releases_only_the_matching_registered_generation() {
         );
     }
 
-    // Wallet A's own spend event: A's registered generation releases,
-    // B's — same map, same handler, different wallet id — stands.
     dash_spv::EventHandler::on_wallet_event(&handler, &spend_event(&core_a, &sent[0]));
     let rebuilt = try_finalize_tx(&core_a, AccountTypePreference::BIP44, &outputs_a, &signer_a)
         .await
@@ -764,17 +667,12 @@ async fn an_elapsed_deadline_cannot_retire_the_fence_a_spend_still_needs() {
         .await
         .is_ok());
 
-    // Catch-up runs far past key-wallet's reservation TTL, so the funding
-    // reservation is swept and the input is selectable again as far as
-    // key-wallet is concerned. The fence is the only thing still holding it.
     advance_processed_height(&core, stamped + 17_000).await;
     expect_mid_broadcast(
         try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await,
         "chain progress must not retire the fence",
     );
 
-    // Now let every elapsed-time release the fence might carry come due —
-    // the hour of wall clock a monotonic backstop would wait out.
     assert!(core.generation().test_elapse_time_based_release(&fenced));
 
     assert_eq!(
@@ -787,7 +685,6 @@ async fn an_elapsed_deadline_cannot_retire_the_fence_a_spend_still_needs() {
         fenced,
     );
 
-    // The one release that carries evidence.
     core.generation().observe_spent([fenced]);
     let after = try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
     let after = after
@@ -815,14 +712,10 @@ async fn cancelled_dispatch_keeps_its_fence_across_catch_up() {
         let core = core.clone();
         async move { core.broadcast_finalized_transaction(&finalized).await }
     });
-    // Parked inside `broadcast`: pin held, guard dropped, nothing decided.
     entered.wait().await;
 
     advance_processed_height(&core, stamped + 17_000).await;
 
-    // Cancel mid-await, exactly as `timeout`/`select!` would. Awaiting the
-    // handle guarantees the future — and with it `InBroadcastPin::drop` —
-    // has actually run before the assertions below.
     dispatcher.abort();
     let cancelled = dispatcher.await;
     assert!(cancelled.is_err_and(|error| error.is_cancelled()));
@@ -836,9 +729,6 @@ async fn cancelled_dispatch_keeps_its_fence_across_catch_up() {
         fenced,
     );
 
-    // A cancelled dispatch's fence is released the same way every other one
-    // is — by evidence, and by nothing that merely elapses. Letting any
-    // timeout it might carry come due changes nothing.
     assert!(core.generation().test_elapse_time_based_release(&fenced));
     expect_mid_broadcast(
         try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await,
@@ -870,8 +760,6 @@ async fn definitively_rejected_dispatch_installs_no_fence() {
         "the fixture must reject the first send, got {sent:?}"
     );
 
-    // Rejection released the reservation AND installed no fence, so the
-    // rebuild succeeds at the very next height with no waiting.
     let rebuilt = try_finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
     let rebuilt = rebuilt.unwrap_or_else(|error| {
         panic!("a definitively rejected send must leave its inputs free, got {error:?}")
@@ -888,7 +776,6 @@ async fn broadcast_releases_reservation_on_rejection() {
         let broadcaster = Arc::new(RejectFirstBroadcaster::new());
         let (core, signer, outputs) = funded_core_wallet(account_type, broadcaster).await;
 
-        // First attempt: build + sign reserve the input, broadcast is rejected.
         let tx = build_signed_tx(&core, account_type, 0, &outputs, &signer)
             .await
             .unwrap();
@@ -901,9 +788,6 @@ async fn broadcast_releases_reservation_on_rejection() {
             "first broadcast should surface the rejection for {account_type:?}, got {first:?}"
         );
 
-        // Immediate retry: the build only succeeds if the failed broadcast
-        // released the reservation. With the leak, coin selection sees no
-        // spendable UTXO and the build fails.
         let retry_tx = build_signed_tx(&core, account_type, 0, &outputs, &signer).await;
         assert!(
             retry_tx.is_ok(),
@@ -942,8 +826,6 @@ async fn broadcast_keeps_reservation_on_ambiguous_failure() {
              {account_type:?}, got {first:?}"
         );
 
-        // Reservation kept: the retry cannot reselect the reserved input and
-        // fails while building, never reaching the broadcaster again.
         let second = build_signed_tx(&core, account_type, 0, &outputs, &signer).await;
         std::assert_matches!(
             second,

@@ -18,10 +18,6 @@ use crate::test_support::{funded_wallet_manager, AlwaysRejectedBroadcaster, Noop
 use crate::wallet::asset_lock::manager::AssetLockManager;
 use crate::wallet::persister::WalletPersister;
 
-/// Build a real asset-lock transaction through the production
-/// builder so its credit output pays a genuine address from the
-/// requested funding account's pool — exactly the shape a restore
-/// scan re-derives. Returns the manager Arc, wallet id, and tx.
 async fn wallet_with_built_asset_lock(
     funding_type: AssetLockFundingType,
     identity_index: u32,
@@ -147,11 +143,6 @@ async fn registration_lock_reconstructs_from_chainlocked_record() {
         entry.funding_type,
         AssetLockFundingType::IdentityRegistration
     );
-    // The destination identity index is NOT recoverable from chain
-    // for singleton funding accounts (the build passed 4; the
-    // credit-output address doesn't encode it) — reconstruction
-    // reports 0. Only `IdentityTopUp` recovers the real index (from
-    // the account key; covered below).
     assert_eq!(entry.identity_index, 0);
     match &entry.proof {
         Some(dpp::prelude::AssetLockProof::Chain(chain)) => {
@@ -259,7 +250,6 @@ async fn finalized_record_enriches_unproven_tracked_entry() {
         wallet_with_built_asset_lock(AssetLockFundingType::IdentityRegistration, 0).await;
     let out_point = OutPoint::new(tx.txid(), 0);
 
-    // First sighting: mempool → tracked at Broadcast, no proof.
     let mempool_record = record_for(
         &tx,
         AccountType::IdentityRegistration,
@@ -271,7 +261,6 @@ async fn finalized_record_enriches_unproven_tracked_entry() {
         AssetLockStatus::Broadcast
     );
 
-    // Later sighting: the same tx in a chain-locked block.
     let final_record = record_for(
         &tx,
         AccountType::IdentityRegistration,
@@ -305,8 +294,6 @@ async fn chain_lock_promotion_upgrades_pre_finality_reconstruction() {
         wallet_with_built_asset_lock(AssetLockFundingType::IdentityRegistration, 0).await;
     let out_point = OutPoint::new(tx.txid(), 0);
 
-    // Restore-scan sighting before the chainlock: tracked at
-    // Broadcast, no proof.
     let mempool_record = record_for(
         &tx,
         AccountType::IdentityRegistration,
@@ -318,8 +305,6 @@ async fn chain_lock_promotion_upgrades_pre_finality_reconstruction() {
         AssetLockStatus::Broadcast
     );
 
-    // The chainlock promotion names the txid under its funding
-    // account. No record is available — eviction already happened.
     let locked_transactions: BTreeMap<AccountType, Vec<dashcore::Txid>> =
         BTreeMap::from([(AccountType::IdentityRegistration, vec![tx.txid()])]);
 
@@ -409,8 +394,6 @@ async fn candidate_prefilter_rejects_non_funding_and_non_asset_lock() {
     let (_wm, _wallet_id, tx) =
         wallet_with_built_asset_lock(AssetLockFundingType::IdentityRegistration, 0).await;
 
-    // Asset-lock payload, but filed under a fund-bearing account —
-    // that's the UTXO-debit side of the tx, not the credit side.
     let standard = record_for(
         &tx,
         AccountType::Standard {
@@ -421,7 +404,6 @@ async fn candidate_prefilter_rejects_non_funding_and_non_asset_lock() {
     );
     assert!(!is_reconstruction_candidate(&standard));
 
-    // Funding account, but a plain payment transaction.
     let plain_tx = Transaction {
         version: 2,
         lock_time: 0,
@@ -522,8 +504,6 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
         wallet_with_built_asset_lock(AssetLockFundingType::IdentityRegistration, 0).await;
     let out_point = OutPoint::new(tx.txid(), 0);
 
-    // The live lock, stranded at proof-less Broadcast long enough
-    // for its block to chain-lock (IS lock never arrived).
     let mempool_record = record_for(
         &tx,
         AccountType::IdentityRegistration,
@@ -531,7 +511,6 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
     );
     let _ = reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&mempool_record]).await;
 
-    // The chainlock promotion races in first.
     let locked_transactions: BTreeMap<AccountType, Vec<dashcore::Txid>> =
         BTreeMap::from([(AccountType::IdentityRegistration, vec![tx.txid()])]);
     let cs = enrich_tracked_asset_locks_from_chain_lock(
@@ -546,9 +525,6 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
         AssetLockStatus::RecoveredFromChain
     );
 
-    // The live flow's proof then arrives and its pipeline advances
-    // the entry exactly as `build.rs` does — the recovery
-    // classification is overwritten, not merged around.
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         sdk,
@@ -579,7 +555,6 @@ async fn live_flow_advance_overwrites_chain_lock_recovery_classification() {
         );
     }
 
-    // And consumption still reaches its terminal.
     let _ = manager.consume_asset_lock(&out_point).await.unwrap();
     let wm = wallet_manager.read().await;
     assert_eq!(

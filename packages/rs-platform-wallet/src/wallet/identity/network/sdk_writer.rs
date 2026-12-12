@@ -1,20 +1,4 @@
 //! Concrete helper over the SDK's DashPay write/broadcast surface.
-//!
-//! The two operations `IdentityWallet` performs over the SDK —
-//! [`Sdk::sign_contact_request`](dash_sdk::Sdk::sign_contact_request)
-//! and a document put — cannot be expressed as plain method calls at
-//! the call sites: `sign_contact_request` is generic over **seven**
-//! type parameters (the signer plus three ECDH/xpub closure pairs) and
-//! the document put rides on the signer-generic
-//! [`PutDocument`](dash_sdk::platform::transition::put_document::PutDocument)
-//! trait. This module erases those generics behind two concrete
-//! methods that take by-value, already-derived inputs plus a borrowed
-//! `&dyn Signer<IdentityPublicKey>`.
-//!
-//! `IdentityWallet` keeps doing all of the derivation (key-index
-//! resolution, ECDH-key derivation, xpub derivation, document
-//! construction); this helper receives the already-derived
-//! primitives and performs the final SDK call.
 
 use super::IdentityWallet;
 use crate::broadcaster::TransactionBroadcaster;
@@ -35,22 +19,6 @@ use super::signing_key::SignerRef;
 use crate::error::PlatformWalletError;
 
 /// Pre-derived inputs for a single contact-request broadcast.
-///
-/// Every field is resolved by `IdentityWallet` before the helper is
-/// called: key indices come from the sender / recipient identities,
-/// `shared_secret` is the ECDH secret already derived against the
-/// recipient's encryption key, `xpub_bytes` is the DashPay
-/// receiving-account xpub to share, and `signing_public_key` is the
-/// HIGH/CRITICAL authentication key the document state transition is
-/// signed with. The helper only assembles the SDK `EcdhProvider` + xpub
-/// closure and dispatches.
-///
-/// The ECDH is performed by the caller (client-side), so the helper hands
-/// the SDK the finished shared secret via [`EcdhProvider::ClientSide`] —
-/// no private key crosses into the SDK. Carrying the precomputed secret
-/// (rather than a derivation closure) lets the caller source it from
-/// either the resident seed or the Keychain signer without the helper
-/// knowing which.
 pub(crate) struct SendContactRequestParams<'a> {
     /// Sender (owner) identity — already loaded from local state.
     pub sender_identity: Identity,
@@ -94,11 +62,6 @@ pub(crate) struct SendContactRequestParams<'a> {
 }
 
 /// Pre-built inputs for a single DashPay document put.
-///
-/// `IdentityWallet` builds the [`Document`] (contact info) and
-/// resolves the signing key + document type; the helper performs the
-/// `put_to_platform_and_wait_for_response_with_owner_balance_and_metadata`
-/// broadcast.
 pub(crate) struct PutDocumentParams<'a> {
     /// Fully-built document to broadcast.
     pub document: Document,
@@ -111,10 +74,6 @@ pub(crate) struct PutDocumentParams<'a> {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Build the ECDH provider + xpub closure from the pre-derived
-    /// inputs and sign the contact-request document's create transition,
-    /// which the caller broadcasts: it keeps the signed bytes, so a retry
-    /// broadcasts the same transition rather than signing a second request.
     pub(super) async fn sign_contact_request(
         &self,
         params: SendContactRequestParams<'_>,
@@ -152,13 +111,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             signer: SignerRef(signer),
         };
 
-        // Client-side ECDH: the caller already derived the shared secret
-        // against `expected_recipient_pubkey`; hand it back, guarding that
-        // the SDK asks for ECDH against that exact recipient key (the
-        // client-side equivalent of the old SdkSide key-id guard). The
-        // `F`/`Fut` (SdkSide) type params are unused here, so a never-called
-        // `fn` placeholder satisfies their bounds.
-        // Aliased so the annotation stays under the type-complexity lint.
         type UnusedSdkSideEcdh = fn(
             &IdentityPublicKey,
             u32,
@@ -192,10 +144,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             .map_err(PlatformWalletError::Sdk)
     }
 
-    /// Broadcast a pre-built DashPay document and wait for the
-    /// confirmation proof. Returns the confirmed document, the owner's
-    /// credit balance after the write when the proof carries it (from
-    /// protocol version 14) and the proof's verified response metadata.
     pub(super) async fn put_document(
         &self,
         params: PutDocumentParams<'_>,

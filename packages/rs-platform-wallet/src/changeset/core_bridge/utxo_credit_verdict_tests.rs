@@ -20,8 +20,6 @@ fn in_block(height: u32) -> TransactionContext {
     ))
 }
 
-/// A P2PKH script the wallet does not monitor (the secp256k1
-/// generator point), for counterparty outputs.
 fn foreign_script() -> ScriptBuf {
     const TEST_PUBKEY_G: [u8; 33] = [
         0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87,
@@ -54,9 +52,6 @@ fn spend_to(previous_output: OutPoint, script_pubkey: ScriptBuf, value: u64) -> 
     }
 }
 
-/// The rust-dashcore#992 shape: one input (the coin) and a sole
-/// zero-value `OP_RETURN` output — a CoinJoin collateral burn. It pays
-/// nothing back to the wallet, so its only tie to us is the input.
 fn collateral_burn(coin: OutPoint) -> Transaction {
     Transaction {
         version: 2,
@@ -83,7 +78,6 @@ fn funding_of(receive_script: ScriptBuf, seed: u8) -> Transaction {
     )
 }
 
-/// recognised, matches nothing, and is discarded — but the #649 map
 #[tokio::test]
 async fn collateral_burn_seen_before_its_funding_yields_observed_spent() {
     let TestWalletContext {
@@ -172,13 +166,11 @@ async fn doomed_mempool_record_yields_doomed() {
     managed_wallet
         .check_core_transaction(&fund_tx, in_block(100_000), &mut wallet, true, true)
         .await;
-    // The winner: a block spend of the coin to a stranger.
     let winner = spend_to(coin, foreign_script(), 19_000);
     let winner_result = managed_wallet
         .check_core_transaction(&winner, in_block(100_001), &mut wallet, true, true)
         .await;
     assert!(winner_result.is_relevant);
-    // The loser arrives afterwards from the mempool, paying us back.
     let loser = spend_to(coin, receive_address.script_pubkey(), 18_000);
     let loser_result = managed_wallet
         .check_core_transaction(&loser, TransactionContext::Mempool, &mut wallet, true, true)
@@ -256,13 +248,11 @@ async fn transaction_detected_judges_the_records_it_reads_not_the_stale_event_cl
         .await;
     let stale_clone = seen_in_mempool.new_records.first().unwrap().clone();
     std::assert_matches!(stale_clone.context, TransactionContext::Mempool);
-    // The funding confirms: its inputs enter the observed-spent map.
     assert!(
         ctx.check_transaction(&fund_tx, in_block(100_000))
             .await
             .is_relevant
     );
-    // A mempool child takes the coin.
     let child = spend_to(coin, foreign_script(), 19_000);
     assert!(
         ctx.check_transaction(&child, TransactionContext::Mempool)

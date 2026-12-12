@@ -55,7 +55,6 @@ fn should_reject_overflowing_in_memory_spendable_balance() {
     let error = store.spendable_balance(id).unwrap_err();
     assert!(error.to_string().contains("exceeds u64"));
 
-    // Reservations and spent notes are excluded before checked addition.
     store.mark_pending(id, &[2; 32]).unwrap();
     assert_eq!(store.spendable_balance(id).unwrap(), u64::MAX);
     assert_eq!(store.spendable_balance(test_id(1)).unwrap(), 0);
@@ -93,7 +92,6 @@ fn test_save_and_retrieve_notes() {
     assert_eq!(unspent[0].value, 1000);
     assert_eq!(unspent[0].position, 42);
 
-    // A different subwallet sees no notes.
     let other = test_id(1);
     assert!(store.get_unspent_notes(other).unwrap().is_empty());
 }
@@ -119,7 +117,6 @@ fn test_mark_spent() {
     let all = store.get_all_notes(id).unwrap();
     assert_eq!(all.len(), 1);
     assert!(all[0].is_spent);
-    // Marking again returns false (already spent).
     assert!(!store.mark_spent(id, &nullifier).unwrap());
 }
 
@@ -137,8 +134,6 @@ fn should_count_two_notes_sharing_a_nullifier_once() {
         value: 1_000,
         note_data: vec![0u8; 115],
     };
-    // The same note observed again at a later tree position: same commitment, same
-    // nullifier, different provenance.
     let twin = ShieldedNote {
         position: 11,
         block_height: 12,
@@ -151,7 +146,6 @@ fn should_count_two_notes_sharing_a_nullifier_once() {
     assert_eq!(store.get_all_notes(id).unwrap().len(), 1);
     assert_eq!(store.spendable_balance(id).unwrap(), 1_000);
 
-    // And the single entry really is the one note: spending it leaves nothing behind.
     assert!(store.mark_spent(id, &nullifier).unwrap());
     assert!(store.get_unspent_notes(id).unwrap().is_empty());
 }
@@ -183,14 +177,12 @@ fn resolving_a_nullifier_drops_the_redrive_record() {
         anchor_height: None,
     };
 
-    // Landing path: mark_spent on one nullifier drops the record.
     store.mark_pending(id, &n1).unwrap();
     store.arm_redrive(id, redrive.clone()).unwrap();
     assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
     assert!(store.mark_spent(id, &n1).unwrap());
     assert!(store.pending_redrives(id).unwrap().is_empty());
 
-    // Release path: clear_pending on a nullifier drops the record.
     store.mark_pending(id, &n2).unwrap();
     store.arm_redrive(id, redrive).unwrap();
     assert!(store.clear_pending(id, &n2).unwrap());
@@ -206,7 +198,6 @@ fn test_sync_state_per_subwallet() {
     assert_eq!(store.last_synced_note_index(a).unwrap(), 0);
     store.set_last_synced_note_index(a, 100).unwrap();
     assert_eq!(store.last_synced_note_index(a).unwrap(), 100);
-    // Different subwallet still at 0.
     assert_eq!(store.last_synced_note_index(b).unwrap(), 0);
 }
 
@@ -246,7 +237,6 @@ fn test_save_activity_upserts_and_paginates() {
     let mut store = InMemoryShieldedStore::new();
     let id = test_id(0);
 
-    // Two confirmed at different heights + one pending.
     store
         .save_activity(id, &entry(1, Some(10), ShieldedActivityStatus::Confirmed))
         .unwrap();
@@ -257,15 +247,12 @@ fn test_save_activity_upserts_and_paginates() {
         .save_activity(id, &entry(3, None, ShieldedActivityStatus::Pending))
         .unwrap();
 
-    // Display order: pending first, then height desc.
     let page = store.get_activity(id, 0, 10).unwrap();
     assert_eq!(page.len(), 3);
     assert_eq!(page[0].id, [3u8; 32]);
     assert_eq!(page[1].id, [2u8; 32]);
     assert_eq!(page[2].id, [1u8; 32]);
 
-    // Upsert by id: re-saving entry 1 as Pending replaces it in place
-    // (still 3 entries, but now 1 is pending and floats up).
     store
         .save_activity(id, &entry(1, None, ShieldedActivityStatus::Pending))
         .unwrap();
@@ -273,15 +260,12 @@ fn test_save_activity_upserts_and_paginates() {
     assert_eq!(page.len(), 3);
     assert_eq!(store.get_activity_ids(id).unwrap().len(), 3);
 
-    // Pagination: offset/limit slice the display-sorted list.
     let first_two = store.get_activity(id, 0, 2).unwrap();
     assert_eq!(first_two.len(), 2);
     let last_one = store.get_activity(id, 2, 10).unwrap();
     assert_eq!(last_one.len(), 1);
-    // limit 0 => empty page.
     assert!(store.get_activity(id, 0, 0).unwrap().is_empty());
 
-    // Lookup by entry id.
     assert!(store
         .get_activity_by_entry_id(id, &[2u8; 32])
         .unwrap()
@@ -303,12 +287,10 @@ fn test_reset_commitment_tree_empties_and_reappends_from_zero() {
     store.reset_commitment_tree().unwrap();
     assert_eq!(store.tree_size().unwrap(), 0);
 
-    // Re-append starts from position 0 again.
     store.append_commitment(&[3u8; 32], true).unwrap();
     assert_eq!(store.tree_size().unwrap(), 1);
 }
 
-/// Build a minimal unspent note carrying `nullifier`.
 fn note_with_nullifier(nullifier: [u8; 32]) -> ShieldedNote {
     ShieldedNote {
         position: 0,
@@ -344,7 +326,6 @@ fn pending_spend_with_recorded_anchor_is_retained() {
         vec![(nullifier, anchor, Some(activity_id), Some(10))]
     );
 
-    // Anchor IS still recorded → retain.
     let recorded: HashSet<[u8; 32]> = [anchor].into_iter().collect();
     for (n, a, _, _) in store.stale_pending_spends(id).unwrap() {
         if !recorded.contains(&a) {
@@ -421,7 +402,6 @@ fn should_keep_a_journal_record_s_entry_hash_and_position_across_its_bytes() {
         longer.push(0);
         assert_eq!(PrivatePaymentRecord::from_bytes(&longer), None);
     }
-    // Format 3: the fields up to the nullifiers.
     let mut format_3 = record(None, None).to_bytes().unwrap();
     format_3.truncate(format_3.len() - 2);
     format_3[0] = 3;
@@ -456,7 +436,6 @@ fn pending_spend_with_pruned_anchor_is_released() {
         .unwrap();
     assert!(store.get_unspent_notes(id).unwrap().is_empty());
 
-    // Anchor is ABSENT from the recorded set (pruned) → release.
     let recorded: HashSet<[u8; 32]> = [[0xEE; 32]].into_iter().collect();
     for (n, a, _, _) in store.stale_pending_spends(id).unwrap() {
         if !recorded.contains(&a) {

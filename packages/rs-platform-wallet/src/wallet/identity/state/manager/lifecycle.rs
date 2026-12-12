@@ -1,10 +1,4 @@
 //! Construction & lifecycle for [`IdentityManager`].
-//!
-//! Adds, removes, and looks up the HD index for managed identities.
-//! Every mutation here persists a corresponding
-//! [`IdentityChangeSet`](crate::changeset::IdentityChangeSet) via
-//! the supplied [`WalletPersister`], except
-//! [`IdentityManager::add_identity_unstored`], whose caller stores.
 
 use super::{IdentityLocation, IdentityManager};
 use crate::changeset::{IdentityChangeSet, IdentityEntry, PlatformWalletChangeSet};
@@ -30,9 +24,6 @@ impl IdentityManager {
     /// `identity_index` fields are denormalized from the bucket keys
     /// onto the value at insert time.
     ///
-    /// Errors if an identity with the same id already exists in either
-    /// bucket.
-    ///
     /// Persists the resulting changeset via `persister` and returns `()`.
     pub fn add_identity(
         &mut self,
@@ -48,9 +39,6 @@ impl IdentityManager {
             .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
 
         let entry = IdentityEntry::from_managed(managed_identity);
-        // No `key_storage` to snapshot here anymore — the field is
-        // dropped from `ManagedIdentity`. Public keys still arrive
-        // via the separate `IdentityKeysChangeSet` path.
         let keys_cs = managed_identity.keys_snapshot_changeset();
 
         let mut id_cs = IdentityChangeSet::default();
@@ -92,12 +80,7 @@ impl IdentityManager {
         }
 
         let mut managed_identity = ManagedIdentity::new(identity, identity_index);
-        // Denormalize the bucket keys onto the value so callers that
-        // iterate values know which wallet + slot they came from
-        // without re-threading the keys.
         managed_identity.wallet_id = Some(wallet_id);
-        // Held before anything can send or accept for it, when a persister
-        // kept its record marked.
         if self.retained_private_payment_markers.remove(&identity_id) {
             managed_identity.hold_for_retained_private_payment_marker();
         }
@@ -119,15 +102,6 @@ impl IdentityManager {
         Ok(())
     }
 
-    /// Hold every identity in `owners`, whose private contact request scan
-    /// state record a persister kept marked
-    /// (`PrivateContactRequestsPosition::private_payments_unresolved`), as a
-    /// load holds one loaded with its record marked
-    /// (`DashPayState::private_payments_unrestored`): one this manager holds
-    /// now at once, every other when it is added. Its private payment may
-    /// still execute, while the identity, added afresh, holds no reservation
-    /// or record of it. Only a restoration from the shielded store's journal
-    /// releases the hold.
     pub(crate) fn retain_private_payment_markers(
         &mut self,
         owners: impl IntoIterator<Item = Identifier>,
@@ -162,15 +136,9 @@ impl IdentityManager {
             return Ok(());
         }
 
-        // `identity_index` is meaningless for out-of-wallet identities
-        // (there's no wallet to derive against). The dedicated constructor
-        // sets it to `None` — the type then forces every signing /
-        // derivation caller downstream to handle the absence explicitly.
         let managed = ManagedIdentity::new_out_of_wallet(identity);
         let entry = IdentityEntry::from_managed(&managed);
         self.out_of_wallet_identities.insert(identity_id, managed);
-        // Side-index records the bucket discriminant — no placeholder
-        // index, no ambiguity with the `0`-registered case.
         self.location_index_insert(identity_id, IdentityLocation::OutOfWallet);
 
         let mut id_cs = IdentityChangeSet::default();
@@ -189,9 +157,6 @@ impl IdentityManager {
     /// landed in the out-of-wallet bucket (where `identity_index` is
     /// meaningless). O(log n) via the side-index.
     pub fn identity_index(&self, identity_id: &Identifier) -> Option<u32> {
-        // Only wallet-owned identities have a meaningful index — read
-        // the bucket discriminant straight off the side-index and bail
-        // out for the out-of-wallet case. Unknown ids miss cleanly.
         match self.location_index().get(identity_id).copied()? {
             IdentityLocation::InWallet {
                 registration_index, ..
@@ -204,31 +169,12 @@ impl IdentityManager {
     ///
     /// Persists the removal via `persister` and returns the removed
     /// [`Identity`]. O(log n) via the side-index.
-    ///
-    /// Removal is terminal in storage as well as in memory: the persister
-    /// deletes the identity and every row it owns, so re-adding the same
-    /// id later starts from a blank identity.
-    ///
-    /// Refused, with nothing removed, while the identity's private contact
-    /// request channel is held: a contact request in flight, private or
-    /// public, or a private payment that may still execute, whether its own
-    /// state or the wallet's journal holds it
-    /// ([`PlatformWalletError::PrivateContactRequestPending`]; a public one
-    /// whose outcome is unconfirmed is
-    /// [`PlatformWalletError::PublicContactRequestUnconfirmed`]), or one from an
-    /// earlier process not restored yet
-    /// ([`PlatformWalletError::PrivateContactPaymentsNotRestored`]). Removed
-    /// and loaded again, the identity would start with none of those holds,
-    /// and its persisted marker with it, so a public request could publish a
-    /// pair a private payment still keeps off chain.
     pub fn remove_identity(
         &mut self,
         identity_id: &Identifier,
         persister: &WalletPersister,
     ) -> Result<Identity, PlatformWalletError> {
         self.check_removable(identity_id, persister)?;
-        // Drop the side-index entry first; its value tells us which
-        // bucket the identity lives in so we can avoid a second scan.
         let location = self
             .location_index_remove(identity_id)
             .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
@@ -252,8 +198,6 @@ impl IdentityManager {
                 let managed = inner
                     .remove(&registration_index)
                     .expect("location_index agrees with wallet_identities inner map");
-                // Drop the empty inner map entirely so `highest_registration_index`
-                // returns `None` for an empty wallet bucket.
                 if inner.is_empty() {
                     self.wallet_identities.remove(&wallet_id);
                 }
@@ -308,6 +252,3 @@ impl IdentityManager {
         }
     }
 }
-
-// `dpp::identity::accessors::IdentityGettersV0` is referenced via the
-// `id()` calls above through the imports at the top.

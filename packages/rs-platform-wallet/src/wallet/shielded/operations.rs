@@ -1,29 +1,4 @@
 //! Shielded transaction operations (6 transition types), multi-account.
-//!
-//! Each operation is a free function taking the
-//! (sdk, store, persister, wallet_id, keys, account, …) tuple
-//! it needs explicitly. Phase 4d.3 lifted these out of
-//! `impl<S> ShieldedWallet<S>` so per-wallet shielded state on
-//! `PlatformWallet` can be just the keys map without a wrapper
-//! struct.
-//!
-//! Spends never cross account boundaries — note selection reads
-//! only the given account's unspent notes.
-//!
-//! The six transition types are:
-//! - **Shield** (Type 15): transparent platform addresses → shielded pool
-//! - **ShieldFromAssetLock** (Type 18): Core L1 asset lock → shielded pool
-//! - **Unshield** (Type 17): shielded pool → transparent platform address
-//! - **Transfer** (Type 16): shielded pool → shielded pool (private)
-//! - **Withdraw** (Type 19): shielded pool → Core L1 address
-//! - **IdentityCreateFromShieldedPool** (Type 20): shielded pool → a brand-new Platform identity
-//!   funded by a fixed denomination leaving the pool (any excess re-enters as a change note)
-//! - **TokenPurchaseFromShieldedPool** (Type 28): shielded pool → a token bought at its direct
-//!   purchase price, minted as a note to the wallet's own address in the token's shielded pool
-//! - **TokenShieldedTransferWithShieldedFee** (Type 26): the wallet's notes in a token's shielded
-//!   pool → an Orchard address in that pool, the fee paid from the credit pool
-//! - **TokenUnshieldWithShieldedFee** (Type 27): the wallet's notes in a token's shielded pool →
-//!   an identity's token balance, the fee paid from the credit pool
 
 use super::activity::{ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection};
 use super::activity_recorder::{
@@ -112,29 +87,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace, warn};
 
 /// Number of Orchard actions in a `Shield` (Type 15) bundle.
-///
-/// `build_shield_transition` builds an *output-only* bundle with a single
-/// output (`build_output_only_bundle`), configured as Orchard's
-/// `BundleType::Transactional { flags: SPENDS_DISABLED, bundle_required: false }`.
-/// For one output and zero spends, Orchard's `num_actions` is
-/// `max(max(0, 1), MIN_ACTIONS) == max(1, 2) == 2`, so the serialized bundle
-/// always carries exactly two actions. Consensus prices the flat shielded fee
-/// `F = compute_minimum_shielded_fee(actions.len())` from the on-wire action
-/// count, so the wallet's fee reservation must use the same count.
 const SHIELD_NUM_ACTIONS: usize = 2;
 
-/// Multiplier applied to the versioned minimum shield fee when sizing the
-/// planner's input-0 reserve.
-///
-/// Execution deducts the ACTUAL fee — the GroveDB-metered storage/processing
-/// of the note/nullifier writes plus `compute_shielded_verification_fee` —
-/// from input 0's post-reallocation residue, and rejects the shield when the
-/// residue can't cover it. `compute_minimum_shielded_fee` estimates that
-/// actual fee with a flat per-action storage term the client cannot meter
-/// itself, so the reserve keeps one extra fee of headroom for metering
-/// variance. The reserve is NOT what satisfies the structure gate
-/// (`Σ claims ≥ amount + fee`) — `reserve_shield_fee_on_input_0` loads the
-/// claimed fee for that — so it needs no allowance beyond metering variance.
 const SHIELD_FEE_RESERVE_MULTIPLIER: u64 = 2;
 
 /// Versioned balance the shield planner keeps unclaimed on the
@@ -158,10 +112,6 @@ pub fn shield_fee_reserve_credits(
         })
 }
 
-/// Try to extract a structured `AddressesNotEnoughFundsError` from
-/// a broadcast error so the shield path can format a diagnostic
-/// that includes Platform's actual per-input view (nonce + balance)
-/// rather than just the stringified message.
 fn addresses_not_enough_funds(
     e: &dash_sdk::Error,
 ) -> Option<&dpp::consensus::state::address_funds::AddressesNotEnoughFundsError> {
@@ -180,12 +130,6 @@ fn addresses_not_enough_funds(
     }
 }
 
-/// Try to extract the per-address `AddressNotEnoughFundsError` that the
-/// pre-flight `fetch_inputs_with_nonce` hard balance check raises when a
-/// single input is short. Mirrors [`addresses_not_enough_funds`] (the
-/// plural broadcast-side variant) so the pre-broadcast failure can carry
-/// the same structured `(address, balance, required)` info across the
-/// FFI instead of collapsing to an opaque stringified error.
 fn address_not_enough_funds(
     e: &dash_sdk::Error,
 ) -> Option<&dpp::consensus::state::address_funds::AddressNotEnoughFundsError> {
@@ -206,11 +150,6 @@ fn address_not_enough_funds(
 
 /// Promote the shield pre-broadcast hard balance check into the typed capacity
 /// error the FFI and Swift layers recognize.
-///
-/// The values are Platform's live per-input view, not the cached planner
-/// snapshot. Their `Display` rendering therefore preserves the actionable
-/// available/required diagnostic while the typed variant lets the host refresh
-/// preflight instead of retrying the stale amount unchanged.
 fn map_shield_input_fetch_error(e: &dash_sdk::Error) -> PlatformWalletError {
     match address_not_enough_funds(e) {
         Some(short) => PlatformWalletError::PlatformShieldCapacityExceeded {
@@ -221,9 +160,6 @@ fn map_shield_input_fetch_error(e: &dash_sdk::Error) -> PlatformWalletError {
     }
 }
 
-/// Format a one-line `addresses_with_info` summary for diagnostics —
-/// each entry rendered as `<bech32m_addr>=(nonce <n>, <c> credits)`,
-/// matching what the wallet UI shows.
 fn format_addresses_with_info(
     map: &std::collections::BTreeMap<
         dpp::address_funds::PlatformAddress,
@@ -242,9 +178,6 @@ fn format_addresses_with_info(
         .join(", ")
 }
 
-/// Queue a shielded changeset on the persister if one is
-/// attached. No-op if the changeset is empty or no persister
-/// was supplied.
 pub(super) fn queue_shielded_changeset(
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
@@ -272,12 +205,6 @@ pub(super) fn queue_shielded_changeset(
 /// Write an activity entry to the in-memory store, then queue it to the
 /// host persister. For callers outside this module (the Type 18
 /// orchestrator in `fund_from_asset_lock.rs`). Upserts by `entry.id`.
-///
-/// The in-memory `save_activity` MUST happen before the persister queue so
-/// the same-session scan deriver's dedupe (which reads the in-memory store)
-/// sees this live row and never re-derives a coarser entry over it. A store
-/// write failure is logged but does not fail the op — the persister still
-/// gets the entry, and the next sync reconciles the in-memory side.
 pub(super) async fn queue_shielded_activity<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -295,18 +222,7 @@ pub(super) async fn queue_shielded_activity<S: ShieldedStore>(
     queue_shielded_changeset(persister, wallet_id, changeset_for_entry(id, entry));
 }
 
-/// Extract the serialized Orchard actions a built shielded `StateTransition`
-/// leaves in the credit pool, for live activity-entry recording and for the
-/// note scan to tell a saved spend's own actions from another spend's
-/// (`sync::saved_spend_inputs`).
-///
-/// Returns `&[]` for any non-shielded variant (none reach the recorder).
-/// Each shielded variant's `actions()` comes from its own accessor /
-/// methods trait, so the relevant traits are imported locally.
 pub(super) fn shielded_actions(st: &StateTransition) -> &[dpp::shielded::SerializedAction] {
-    // `actions()` is on each type's accessor trait; Shield exposes `actions`
-    // only as a public field on its V0 struct, so match down to that
-    // variant for it.
     use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
     use dpp::state_transition::shield_transition::ShieldTransition;
     use dpp::state_transition::shielded_transfer_transition::accessors::ShieldedTransferTransitionAccessorsV0;
@@ -330,13 +246,7 @@ pub(super) fn shielded_actions(st: &StateTransition) -> &[dpp::shielded::Seriali
         StateTransition::ShieldFromIdentity(t) => t.actions(),
         StateTransition::IdentityTopUpFromShieldedPool(t) => t.actions(),
         StateTransition::PrivateDocumentCreateFromShieldedPool(t) => t.actions(),
-        // The credit pool fee bundle only: its change is what the credit pool scan, which
-        // confirms activity rows, sees. The token bundle's note sits in the token's shielded
-        // pool, which only the token pool scan reads, so counting it would key the entry by a
-        // commitment the confirming scan never finds.
         StateTransition::TokenPurchaseFromShieldedPool(t) => t.fee_actions(),
-        // The fee bundle only, as for the purchase: the scan that confirms the entry is the
-        // credit pool's, and the token bundle's notes are found by the token pool scan.
         StateTransition::TokenShieldedTransferWithShieldedFee(t) => t.fee_actions(),
         StateTransition::TokenUnshieldWithShieldedFee(t) => t.fee_actions(),
         _ => &[],
@@ -347,15 +257,6 @@ pub(super) fn shielded_actions(st: &StateTransition) -> &[dpp::shielded::Seriali
 /// to the in-memory `store` and then shipping it to the host persister.
 /// Returns the recorded entry so the caller can flip its status later (the
 /// status flip re-records by the same `entry.id`, an upsert).
-///
-/// The in-memory `save_activity` MUST land before the persister queue so
-/// the same-session scan deriver's dedupe (which reads the IN-MEMORY store
-/// — see `coordinator::derive_activity_into_changeset`) sees this live row
-/// and never re-derives a coarser entry that `save_activity` would upsert
-/// over it. See [`queue_shielded_activity`].
-///
-/// Returns `None` (and queues nothing) when the bundle exposes no
-/// wallet-visible output cmx — see [`build_pending_entry`].
 async fn record_pending_activity<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -366,10 +267,6 @@ async fn record_pending_activity<S: ShieldedStore>(
 ) -> Option<super::activity::ShieldedActivityEntry> {
     let kind = params.kind.clone();
     let Some(entry) = build_pending_entry(keys, params) else {
-        // Should be unreachable for bundles our own builders produced
-        // (they always carry at least one wallet-visible output) — but a
-        // silent skip here means the operation leaves no history, so
-        // make it loud.
         warn!(
             ?kind,
             "live activity entry skipped: no wallet-visible output cmx recovered from the bundle"
@@ -391,14 +288,6 @@ async fn record_pending_activity<S: ShieldedStore>(
 /// the persister, so a `Pending` row becomes `Confirmed` / `Failed` in
 /// place. No-op when `entry` is `None` (nothing was recorded for this
 /// operation).
-///
-/// The flip is applied to the CURRENT stored row (read under the same
-/// write lock as the save), not the captured pre-broadcast entry: a
-/// concurrent scan pass can upgrade the row to `Confirmed` at a real
-/// height between broadcast and the result-wait, and rewriting the stale
-/// capture would erase that scan-learned height. A row the scan already
-/// confirmed WITH a height is chain truth and is left untouched
-/// entirely — nothing the result-wait knows can improve on it.
 async fn record_activity_status<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -424,22 +313,6 @@ async fn record_activity_status<S: ShieldedStore>(
 /// Confirm the row of a spend whose result came back as an affected-state
 /// snapshot, unless it already reads `Failed`. Returns whether the row was
 /// left failed.
-///
-/// The snapshot shows the spend's nullifiers spent, not which transition
-/// spent them. A row that reads `Failed` by the time it arrives was failed on
-/// proof that this transition did not execute and never can: the note scan
-/// read another transition's action for one of its inputs
-/// (`sync::SavedSpendInput`), or its anchor was proven pruned with the scan
-/// covering it (`NetworkShieldedCoordinator::release_stranded_spends`). Those
-/// are the only writers that fail the row of a spend still waiting for its
-/// result, and the snapshot contradicts neither, so the failure stays. The
-/// row is read and written under one store guard, so a scan pass cannot fail
-/// it in between.
-///
-/// A row that does not read counts as not proved failed: the write is
-/// skipped and the snapshot is accepted, as before. Both writers above run
-/// only on the coordinator's file store, whose read of a row cannot fail, so
-/// a store whose read can fail never holds a failure this would pass over.
 async fn confirm_unless_proved_failed<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -460,8 +333,6 @@ async fn confirm_unless_proved_failed<S: ShieldedStore>(
     .await
 }
 
-/// [`record_activity_status`], which with `keep_failed` also leaves a stored
-/// row that reads `Failed` untouched. Returns whether it did.
 #[allow(clippy::too_many_arguments)]
 async fn write_activity_status<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -502,8 +373,6 @@ async fn write_activity_status<S: ShieldedStore>(
         if keep_failed && base.status == ShieldedActivityStatus::Failed {
             return true;
         }
-        // `with_status` keeps `base.block_height` when `block_height` is
-        // `None`, so a height the scan populated survives the flip.
         let next = with_status(base, status, block_height);
         if let Err(e) = store.save_activity(id, &next) {
             warn!(
@@ -518,11 +387,6 @@ async fn write_activity_status<S: ShieldedStore>(
     false
 }
 
-/// Flip the activity row identified by `entry_id` (if present) to
-/// `status`, reusing [`record_activity_status`]'s semantics — it re-reads
-/// the CURRENT stored row and leaves a scan-`Confirmed`-with-height row
-/// untouched. Used by the sync reconcile, which knows only the reservation's
-/// stored `activity_id`, not the whole entry. No-op if no such row exists.
 pub(super) async fn record_activity_status_by_id<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -545,21 +409,6 @@ pub(super) async fn record_activity_status_by_id<S: ShieldedStore>(
     record_activity_status(store, persister, wallet_id, id, &entry, status, None).await;
 }
 
-// -------------------------------------------------------------------------
-// Shield: platform addresses -> shielded pool (Type 15)
-// -------------------------------------------------------------------------
-
-/// Add the flat shielded fee `fee` to the smallest-key input's claim.
-///
-/// The Shield fee strategy is `DeductFromInput(0)`, where "input 0" is the
-/// BTreeMap-smallest address. Consensus requires the input claims to sum to at
-/// least `amount + fee`; the caller's selection claims exactly `amount` and
-/// reserves the fee headroom as *unclaimed* balance on input 0, so loading the
-/// fee onto that same input both satisfies the `Σ inputs >= amount + fee`
-/// structure check and keeps the fee-payer aligned with the fee strategy.
-///
-/// Errors if `inputs` is empty (no input to carry the fee) or the addition
-/// overflows.
 fn reserve_shield_fee_on_input_0(
     mut inputs: BTreeMap<PlatformAddress, Credits>,
     fee: Credits,
@@ -584,32 +433,12 @@ fn reserve_shield_fee_on_input_0(
 /// shield — see [`resolve_shield_recipient`].
 #[derive(Debug)]
 struct ShieldRecipient {
-    /// The address the note is built for.
     address: OrchardAddress,
-    /// Raw 43-byte recipient for the activity row (`Some` only for a
-    /// third-party recipient).
     counterparty: Option<Vec<u8>>,
     kind: ShieldedActivityKind,
     direction: ShieldedDirection,
 }
 
-/// Resolve a shield's Orchard output address and live-activity
-/// classification from the optional third-party `recipient`.
-///
-/// `None` is the internal shield-to-self: the note goes to the
-/// account's default address and the live entry is `Shield`/`In` with
-/// no counterparty. `Some` pays a THIRD-PARTY address: `Sent`/`Out`
-/// with the raw 43-byte address as counterparty — the exact
-/// classification the scan deriver produces for an OVK-recovered send
-/// to a non-own address, so a restore derives the same row.
-///
-/// A `Some` address the account's own IVK recognizes (default or any
-/// diversified index — the same `diversifier_index` test the scan's
-/// `AccountViewingKeys::is_own_recipient` uses) is rejected instead of classified:
-/// its note WOULD be spendable here, so it is not a send, and
-/// recording it live as `Sent`/`Out` while a restore scan-derives a
-/// self-pay row would fork the two histories. Self-shields take the
-/// `None` path.
 fn resolve_shield_recipient(
     keys: &AccountViewingKeys,
     recipient: Option<&PaymentAddress>,
@@ -703,37 +532,10 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     } = resolve_shield_recipient(keys, recipient)?;
     let id = SubwalletId::new(wallet_id, account);
 
-    // Reserve the flat shielded fee `F` on top of `amount` in the input
-    // claims. Consensus `validate_structure` (rs-dpp) now rejects a Shield
-    // unless `Σ inputs >= amount + F`, where
-    // `F = compute_minimum_shielded_fee(num_actions)` and `num_actions` is
-    // the serialized output-only bundle's action count. That bundle has a
-    // single output and spends disabled, so Orchard pads it to exactly
-    // SHIELD_NUM_ACTIONS == 2 actions (see the constant doc below). We
-    // mirror `note_selection.rs`'s spend-side fee math.
-    //
-    // The fee is loaded onto the smallest-key input — the `DeductFromInput(0)`
-    // fee-strategy payer (input 0 == BTreeMap-smallest address). The caller
-    // (`shielded_shield_from_account`) reserves `shield_fee_reserve_credits`
-    // (a small multiple of this same versioned fee) of unclaimed headroom on
-    // input 0 specifically for this, so `F` always fits within the reserve.
-    // Inflating the claim BEFORE the fetch lets the
-    // single hard balance check below validate the fee-inclusive claim
-    // against the on-chain balance in one shot — no second round-trip and
-    // no claim that outruns its balance check.
     let fee = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, sdk.version())
         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
     let inputs = reserve_shield_fee_on_input_0(inputs, fee)?;
 
-    // Reuse rs-sdk's canonical fetch + hard balance check rather than
-    // re-implementing the fetch-and-validate dance. Unlike the old
-    // warn-and-proceed path, `fetch_inputs_with_nonce` errors with
-    // `AddressNotEnoughFundsError` when any input is short, so we fail
-    // before paying the ~30 s Halo 2 proof for a transition drive-abci
-    // would reject. It returns the *current* on-chain nonces; we apply
-    // a checked increment (the canonical `nonce_inc` uses an unchecked
-    // `+ 1`, which would wrap an address at u32::MAX into a replay
-    // nonce — bail loudly here instead).
     use dash_sdk::platform::transition::fetch_inputs_with_nonce;
 
     let fetched = fetch_inputs_with_nonce(sdk, &inputs)
@@ -771,9 +573,6 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         0, // user_fee_increase
         prover,
         memo,
-        // Encrypt the output under the account's own OVK so the wallet's
-        // shielded sync can recover this send (recipient, value, memo)
-        // from chain data alone.
         Some(keys.outgoing_viewing_key.clone()),
         sdk.version(),
     )
@@ -783,12 +582,6 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     trace!("Shield credits: state transition built, broadcasting...");
     let network = sdk.network;
 
-    // Live activity. Kind / direction / counterparty were resolved
-    // alongside the recipient above (see `resolve_shield_recipient` for
-    // why the rows match what a restore's scan derives). Fee = the flat
-    // shielded fee reserved above. The visible output cmx is the
-    // recipient note (OVK-keyed either way), so the live and scan ids
-    // line up.
     let pending_entry = record_pending_activity(
         store,
         persister,
@@ -808,9 +601,6 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     )
     .await;
 
-    // What an endpoint's answer says, for the reason an unconfirmed shield
-    // reports. A funds shortfall names the claimed inputs beside what the
-    // endpoint says Platform sees.
     let describe = |e: &dash_sdk::Error| -> String {
         let Some(rich) = addresses_not_enough_funds(e) else {
             return e.to_string();
@@ -834,12 +624,6 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         )
     };
 
-    // Broadcast keeping what every dispatch proved, then wait for the
-    // verified snapshot of the input addresses (not just a relay ACK). A
-    // shield's proof authenticates those addresses as of its block, not this
-    // exact shield's execution, so the host sees success only once the
-    // snapshot reads every input at or past the nonce this shield signed, and
-    // the activity row stays pending until the scan observes the note.
     broadcast_shield(
         sdk,
         store,
@@ -860,9 +644,6 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     Ok(())
 }
 
-/// Broadcast the signed shield `state_transition`, keeping what every
-/// dispatch proved ([`broadcast_tracking_delivery`]), wait for its result and
-/// settle it ([`settle_shield`]).
 #[allow(clippy::too_many_arguments)]
 async fn broadcast_shield<S, D>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -879,8 +660,6 @@ where
     D: Fn(&dash_sdk::Error) -> String,
 {
     let delivery = broadcast_tracking_delivery(sdk, state_transition).await;
-    // A transition that names no input is no shield from addresses: its
-    // result then shows nothing spent, and it settles as unconfirmed.
     let no_inputs = BTreeMap::new();
     settle_shield(
         store,
@@ -901,33 +680,6 @@ where
 /// shield's activity row (`pending_entry`). `signed_inputs` are the shield's
 /// input addresses with the nonces it signed, and `describe` renders an
 /// endpoint's answer for the reason an unconfirmed shield reports.
-///
-/// Only a transition that never left the wallet
-/// ([`BroadcastDelivery::NeverDelivered`]: refused before anything was sent)
-/// is a failed shield
-/// ([`PlatformWalletError::ShieldedBroadcastFailed`]): nothing holds its bytes
-/// but the wallet, so it can never execute, its row reads failed and the host
-/// may retry. Once a dispatch may have reached a node, every outcome short
-/// of a verified result that reads its inputs spent
-/// ([`shield_inputs_read_spent`]) is
-/// [`PlatformWalletError::ShieldedSpendUnconfirmed`]: a wait that fails, a
-/// result that does not show the inputs spent, an endpoint's refusal of the
-/// broadcast and a consensus verdict on either call included. The endpoint
-/// that sends a verdict is unauthenticated, no proof or quorum signature
-/// backs it, and one that kept or forwarded the signed transition can answer
-/// with any verdict, while a retry signs a second shield with the inputs'
-/// next nonces, and a shield's note can be a recipient's ([`shield_to`]).
-///
-/// The row stays pending on every outcome but the failed one, a successful
-/// one included, as a shield from an identity's does: the result proves the
-/// input addresses as of its block, which does not bind this transition or
-/// its note. The scan confirms the row when the note commitment appears on
-/// chain.
-///
-/// The shield takes no note reservation and keeps no record of its signed
-/// transition. What shows that an unconfirmed one can no longer execute is
-/// its inputs' nonces (one of them used by another transition), which
-/// nothing reads for it: until then the row stays pending.
 #[allow(clippy::too_many_arguments)]
 async fn settle_shield<S, D, W, Fut>(
     store: &Arc<RwLock<S>>,
@@ -971,8 +723,6 @@ where
         }
     };
 
-    // Whatever the wait comes to, the activity row stays Pending: the scan's
-    // confirmation pass flips it when the shielded note lands on-chain.
     let unproved = match wait().await {
         Ok(snapshot) => match shield_inputs_read_spent(signed_inputs, &snapshot) {
             Ok(()) => return Ok(()),
@@ -1004,18 +754,6 @@ where
     })
 }
 
-/// Whether `snapshot`, the verified result a shield's wait returned, reads
-/// every input address of the shield at or past the nonce the shield signed
-/// it with (`signed_inputs`), or why it does not.
-///
-/// The proof behind a shield's result authenticates its input addresses as
-/// of the proof's block, not the shield's execution. An address's nonce
-/// advances only when a transition signed with that nonce executes, so
-/// inputs at or past their signed nonces show those nonces used. A result
-/// that is no address snapshot shows nothing of the shield, and one that
-/// leaves an input out, proves no state for it or reads it below its signed
-/// nonce shows the shield had not executed at that block, whatever the
-/// endpoint that returned it claims.
 fn shield_inputs_read_spent(
     signed_inputs: &BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
     snapshot: &StateTransitionProofResult,
@@ -1045,10 +783,6 @@ fn shield_inputs_read_spent(
     Ok(())
 }
 
-// -------------------------------------------------------------------------
-// ShieldFromIdentity: identity balance -> shielded pool (Type 21)
-// -------------------------------------------------------------------------
-
 /// Return whether this wallet already has an exact ShieldFromIdentity
 /// transition whose outcome is unresolved. These records are persisted by
 /// the file-backed store before broadcast, so a process restart cannot turn
@@ -1071,9 +805,6 @@ fn has_unresolved_identity_shield<S: ShieldedStore>(
             {
                 return Ok(true);
             }
-            // An empty-nullifier redrive is reserved for identity-funded
-            // shielding. If it is unreadable or decodes to another transition
-            // kind, fail closed because its identity cannot be recovered safely.
             Err(_) if redrive.nullifiers.is_empty() => return Ok(true),
             Ok(StateTransition::ShieldFromIdentity(_)) => {}
             Ok(_) if redrive.nullifiers.is_empty() => return Ok(true),
@@ -1083,10 +814,6 @@ fn has_unresolved_identity_shield<S: ShieldedStore>(
     Ok(false)
 }
 
-/// Persist the exact signed identity debit before any network request. It is
-/// safe to re-broadcast these bytes because their identity nonce is fixed; the
-/// same record also blocks the public API from building a second debit while
-/// the first outcome is unresolved.
 async fn arm_identity_shield_redrive<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
@@ -1134,38 +861,6 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
 /// Shield credits from a Platform identity's balance straight into the shielded
 /// pool, with the resulting note assigned to `account`'s default Orchard address
 /// (`recipient` `None`) or to a third-party Orchard address.
-///
-/// Unlike [`shield_to`] there are no transparent inputs, no fee strategy, and no
-/// address witnesses: the identity's TRANSFER key signs the whole transition and
-/// consensus debits `amount` plus the metered fee (note writes + identity writes)
-/// plus the shielded compute fee from the identity balance. `nonce` is fetched
-/// from Platform here, so the caller only supplies the identity.
-///
-/// The activity row records no fee: the exact fee is metered at execution and
-/// never returned to the wallet, and `ShieldedActivityEntry::fee` is an exact
-/// value (the FFI reports it as such), so the consensus floor must not stand in
-/// for it.
-///
-/// Before broadcast, the bundle must produce a wallet-visible activity entry
-/// and the exact signed transition must be persisted. Missing activity or a
-/// failed durable guard write aborts the call without broadcasting. Once
-/// submitted, remote failure verdicts never authorize building
-/// a replacement: an unused nonce can still execute later, and a consumed nonce
-/// may belong to this payment. The row stays pending until the scan observes its
-/// outputs. Proven nonce finality stops rebroadcasts while retaining the guard.
-/// Further calls for the same identity return
-/// [`PlatformWalletError::ShieldedIdentityDebitPending`] before building a proof.
-///
-/// Returns the identity's proven post-debit balance, which requires the
-/// identity's own `VerifiedPartialIdentity` proof carrying a balance (the SDK's
-/// `ShieldFromIdentity` check); a proof for another identity, one without a
-/// balance, or any other result reports `ShieldedSpendUnconfirmed`. That balance
-/// proof is an affected-state snapshot: it binds neither this transition nor the
-/// created note, so it does NOT confirm the activity row. The row stays `Pending`
-/// until the shielded scan observes the note commitments on-chain (the
-/// coordinator's confirmation pass), exactly like the ambiguous post-broadcast
-/// paths. The caller owns the managed identity and persists the balance
-/// (`PlatformWallet::shielded_shield_from_identity`).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet) async fn shield_from_identity_to<
     S: ShieldedStore,
@@ -1210,15 +905,9 @@ pub(in crate::wallet) async fn shield_from_identity_to<
         });
     }
 
-    // Nodes before the transition's activation reject it, and a rejected debit would
-    // stay saved for a retry that can never execute: establish that the network serves
-    // it before anything is proved or saved. After the pending-debit check, so a caller
-    // offline after a restart still learns about the debit that may execute.
     sdk.ensure_protocol_requirement(shield_from_identity_requirement())
         .await?;
 
-    // A self-shield funded by an identity is its own activity kind so the
-    // history shows which identity paid; a third-party recipient stays `Sent`.
     let kind = match kind {
         ShieldedActivityKind::Shield => ShieldedActivityKind::ShieldFromIdentity {
             identity_id: identity_id.to_buffer(),
@@ -1226,16 +915,10 @@ pub(in crate::wallet) async fn shield_from_identity_to<
         other => other,
     };
 
-    // Refuse before the redrive guard is armed or anything is broadcast: consensus
-    // refuses a debit the identity cannot cover (amount plus the admission floor)
-    // at CheckTx, and a guard armed for a debit that never executes can never be
-    // resolved by the scan. The caller's managed identity may be stale, so read the
-    // proved balance.
     let fee = compute_shielded_identity_balance_write_fee(2, sdk.version()).map_err(|e| {
         PlatformWalletError::ShieldedBuildError(format!("compute identity shield fee: {e}"))
     })?;
     let required = amount.saturating_add(fee);
-    // A failed read keeps its typed SDK cause; no balance at all is its own refusal.
     let available = IdentityBalance::fetch(sdk, identity_id)
         .await?
         .ok_or(PlatformWalletError::IdentityBalanceUnavailable(identity_id))?;
@@ -1290,7 +973,6 @@ pub(in crate::wallet) async fn shield_from_identity_to<
             kind,
             direction,
             amount,
-            // Exact fee unknown (metered at execution); see the function docs.
             fee: None,
             counterparty: external_counterparty,
             memo: non_zero_memo(&memo),
@@ -1306,7 +988,6 @@ pub(in crate::wallet) async fn shield_from_identity_to<
     match state_transition.broadcast(sdk, None).await {
         Ok(()) => {}
         Err(e) if broadcast_was_refused(&e) => {
-            // Unauthenticated verdict: settle it against the proven nonce.
             return Err(settle_identity_shield_failure(
                 sdk,
                 store,
@@ -1328,12 +1009,6 @@ pub(in crate::wallet) async fn shield_from_identity_to<
         }
     }
 
-    // The proof authenticates the identity's post-debit balance (an affected-state
-    // snapshot, not execution evidence). Remote rejection errors are not
-    // authenticated and therefore leave the debit unresolved.
-    // `wait_for_affected_state` only converts the proof generically, so the variant
-    // and the identity are enforced here: only this identity's balance proof is
-    // accepted as the post-debit balance.
     let proof_outcome: Result<(Credits, ResponseMetadata), String> = match state_transition
         .wait_for_affected_state_with_metadata::<StateTransitionProofResult>(sdk, None)
         .await
@@ -1355,8 +1030,6 @@ pub(in crate::wallet) async fn shield_from_identity_to<
         )),
         Err(wait_err) => {
             if carries_consensus_rejection(&wait_err) {
-                // The wait-side error envelope is unauthenticated too: settle it
-                // against the proven nonce before recording a failure.
                 return Err(settle_identity_shield_failure(
                     sdk,
                     store,
@@ -1387,9 +1060,6 @@ pub(in crate::wallet) async fn shield_from_identity_to<
         }
     };
 
-    // Not confirmed here: the balance proof does not bind this transition or its
-    // note, so the row stays `Pending` until the scan's confirmation pass observes
-    // the note commitments on-chain (see the function docs).
     info!(
         account,
         credits = amount,
@@ -1400,18 +1070,6 @@ pub(in crate::wallet) async fn shield_from_identity_to<
     Ok(new_balance)
 }
 
-/// Whether a proven identity nonce word still leaves `used` available to execute.
-/// This is a snapshot, not a promise of non-execution: a relayed transaction can
-/// consume an unused nonce after the proof was fetched.
-///
-/// Platform stores the identity nonce as the highest merged value (the low
-/// `IDENTITY_NONCE_VALUE_FILTER` bits) plus a bitmask of the up to
-/// `MAX_MISSING_IDENTITY_REVISIONS` values below it that were skipped (bit
-/// `position - 1 + IDENTITY_NONCE_VALUE_FILTER_MAX_BYTES` set means `tip - position`
-/// is still missing). `used` is proven unmerged when it lies above the tip, or when it
-/// lies within the window below the tip and its missing bit is set. A value older than
-/// the window can no longer be told apart from a merged one, so it is treated as
-/// possibly used.
 pub(crate) fn identity_nonce_proves_unused(stored: IdentityNonce, used: IdentityNonce) -> bool {
     let tip = stored & IDENTITY_NONCE_VALUE_FILTER;
     if used > tip {
@@ -1515,7 +1173,6 @@ mod identity_nonce_proves_unused_tests {
     #[test]
     fn window_below_tip_reads_the_missing_mask() {
         let tip = 10u64;
-        // nonce 8 is two below the tip: position 2.
         assert!(!identity_nonce_proves_unused(tip, 8));
         assert!(identity_nonce_proves_unused(tip | missing_bit(2), 8));
         assert!(!identity_nonce_proves_unused(tip | missing_bit(3), 8));
@@ -1535,13 +1192,6 @@ mod identity_nonce_proves_unused_tests {
     }
 }
 
-/// Map a `ShieldFromIdentity` builder failure. The builder signs with the
-/// identity signer, so a structured key-unavailable completion (the reserved
-/// marker at position 0 of a `ProtocolError::Generic` payload) can surface
-/// here; it is preserved verbatim under [`PlatformWalletError::Sdk`] so the
-/// FFI boundary restores code 31 (`ErrorSigningKeyUnavailable`) instead of
-/// flattening it into the generic build error. Every other failure keeps the
-/// protocol error's own rendering as a `ShieldedBuildError`.
 fn map_shield_from_identity_build_error(error: ProtocolError) -> PlatformWalletError {
     preserve_signer_key_unavailable_or(dash_sdk::Error::Protocol(error), |e| match e {
         dash_sdk::Error::Protocol(protocol_error) => {
@@ -1589,10 +1239,6 @@ mod shield_from_identity_build_error_tests {
         );
     }
 }
-
-// -------------------------------------------------------------------------
-// IdentityTopUpFromShieldedPool: shielded pool -> existing identity (Type 22)
-// -------------------------------------------------------------------------
 
 /// Top up an existing Platform identity's balance from `account`'s shielded
 /// notes. Mirrors [`unshield`]: notes are reserved for `amount + fee` under
@@ -1647,10 +1293,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     amount: u64,
     prover: &P,
 ) -> Result<(Option<Credits>, ResponseMetadata), PlatformWalletError> {
-    // A zero amount is refused before anything asks the network.
     ensure_positive_amount(amount)?;
-    // Nodes before the transition's activation reject it: establish that the network
-    // serves it before any note is reserved or anything is proved or saved.
     sdk.ensure_protocol_requirement(identity_top_up_from_shielded_pool_requirement())
         .await?;
     let (proof, metadata) = execute_payout(
@@ -1680,11 +1323,6 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     Ok((balance, metadata))
 }
 
-// -------------------------------------------------------------------------
-// TokenPurchaseFromShieldedPool: shielded pool -> a token's shielded pool (Type 28)
-// -------------------------------------------------------------------------
-
-/// The operation name a token purchase from the shielded pool reports and logs under.
 const TOKEN_PURCHASE_OPERATION: &str = "token purchase from shielded pool";
 
 /// How a token purchase from the shielded pool ([`token_purchase_from_pool`]) ended when it
@@ -1737,11 +1375,6 @@ pub async fn token_shielded_purchase_availability(
     }
 }
 
-/// Refuse a token without a shielded pool, from its configuration in a verified fetch of
-/// `data_contract_id`: [`PlatformWalletError::TokenShieldedPoolDisabled`] when the pool is off,
-/// [`PlatformWalletError::TokenConfigurationUnavailable`] when the configuration cannot be read.
-/// The fetched contract is registered with the SDK's context provider, as the identity-funded
-/// token paths do, so the result proof of a transition naming it can be verified.
 pub(super) async fn ensure_token_has_shielded_pool(
     sdk: &Arc<dash_sdk::Sdk>,
     data_contract_id: Identifier,
@@ -1775,9 +1408,6 @@ pub(super) async fn ensure_token_has_shielded_pool(
     Ok(())
 }
 
-/// Whether a token pool transition signed at `platform_version` binds its token bundle to its
-/// fee bundle (from protocol version 15), so it cannot land with another fee bundle. Kept on
-/// the spend's token note hold, which the token note sweep settles it by.
 pub(super) fn token_bundle_binds_fee_bundle(platform_version: &PlatformVersion) -> bool {
     platform_version
         .dpp
@@ -1786,13 +1416,6 @@ pub(super) fn token_bundle_binds_fee_bundle(platform_version: &PlatformVersion) 
         .is_some()
 }
 
-/// The protocol version a token pool transition paying from the credit pool is built and
-/// signed at: the network's, which a verified answer shows (`verified_network_version`). From
-/// protocol version 15 its token bundle binds the fee bundle's commitment and earlier versions
-/// do not, so a transition signed at one is refused at the other; an SDK whose version is not
-/// the network's is refused here, before anything is reserved or proved. Without a verified
-/// answer (only an SDK that enforces no protocol gate, a mock, gets here with none) the SDK's
-/// own version is taken.
 pub(crate) fn token_pool_paid_signing_version(
     sdk_version: &'static PlatformVersion,
     verified_network_version: Option<u32>,
@@ -1815,11 +1438,6 @@ pub(crate) fn token_pool_paid_signing_version(
 /// No identity is involved. `total_agreed_price` is the price the buyer agreed
 /// to: Drive refuses the purchase unless it covers the token's configured
 /// price for `token_count`. A zero price is allowed.
-///
-/// The bought tokens are minted as one note to the account's own default
-/// Orchard address in the token's shielded pool, encrypted to the account's
-/// keys. The scan of the token's pool finds it once the wallet watches that
-/// pool ([`super::token_pool`]), which the manager's purchaser arranges.
 ///
 /// Before any note is reserved it refuses: a token count basic structure
 /// refuses; a network or SDK that does not serve type 28 (protocol version
@@ -1853,13 +1471,9 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
     prover: &P,
 ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
     ensure_token_purchase_count(token_count)?;
-    // Nodes before the transition's activation reject it: establish that the network
-    // serves it, then build and sign at the network's version.
     sdk.ensure_protocol_requirement(token_purchase_from_shielded_pool_requirement())
         .await?;
     ensure_token_has_shielded_pool(sdk, data_contract_id, token_contract_position).await?;
-    // Read before the notes are chosen: a spend's anchor must be one of these,
-    // and nothing after the version check below may ask the network.
     let (recorded_anchors, anchors_height) = fetch_recorded_anchor_set(sdk).await?;
     let platform_version = token_pool_paid_signing_version(
         sdk.version(),
@@ -1869,8 +1483,6 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
         .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
 
     let views = keys.viewing_keys();
-    // The bought tokens and the change both go to the account's default
-    // address, under the same keys.
     let own_addr = default_orchard_address(&views)?;
     let id = SubwalletId::new(wallet_id, account);
     let token_id = Identifier::from(calculate_token_id(
@@ -1878,9 +1490,6 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
         token_contract_position,
     ));
 
-    // The price is what is selected for, the fee comes on top. The fee bundle
-    // spends the selected notes and always carries the change output, so it
-    // has `max(selected, 2)` actions, the count the builder prices it at.
     let (selected_notes, _total_input, exact_fee, mut reservation) =
         reserve_notes_covering_at_most(
             store,
@@ -1978,11 +1587,6 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
     .await
 }
 
-/// Record the pending activity row of the built token purchase
-/// `state_transition`, which spends `spent_notes`. The price leaves the wallet
-/// for the token, whose id is the counterparty. Only the fee bundle's outputs
-/// key the row (`shielded_actions`): its credit pool change, which the scan
-/// finds and confirms the row by, is the one output the wallet's scan sees.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn record_pending_token_purchase<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -2018,14 +1622,6 @@ pub(super) async fn record_pending_token_purchase<S: ShieldedStore>(
 
 /// Settle a token purchase from the shielded pool once its save, broadcast
 /// and result wait returned `result`.
-///
-/// An accepted purchase is left pending, never confirmed here: its result is a
-/// proof of the token pool's balance, which binds neither its notes nor its
-/// tokens ([`ShieldedTokenPurchaseOutcome::Submitted`]). Its notes were handed
-/// over when its record was saved ([`save_spend_then_broadcast`]), so they
-/// stay reserved, the record stays and the row stays pending, for the scan and
-/// the redrive pass to resolve as they resolve an unconfirmed spend. A failure
-/// is settled as every note-consuming spend's is ([`settle_failed_spend`]).
 #[allow(clippy::too_many_arguments)]
 async fn settle_token_purchase<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -2122,11 +1718,6 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
     .await
 }
 
-// -------------------------------------------------------------------------
-// Token pool spends paid from the credit pool: a token pool -> the same token pool (Type 26),
-// a token pool -> an identity's token balance (Type 27)
-// -------------------------------------------------------------------------
-
 /// Where a token pool spend paid from the credit pool sends its tokens.
 #[derive(Debug, Clone, Copy)]
 enum TokenPoolSpendTarget<'a> {
@@ -2144,7 +1735,6 @@ impl TokenPoolSpendTarget<'_> {
         }
     }
 
-    /// The operation name the spend reports and logs under.
     fn operation(&self) -> &'static str {
         match self {
             Self::ShieldedTransfer { .. } => "token shielded transfer",
@@ -2287,7 +1877,6 @@ where
     token_pool_spend_preview(store, id, token_id, kind, amount, platform_version).await
 }
 
-/// The anchors `token_id`'s shielded pool records, read with a proof.
 async fn fetch_token_pool_anchor_set(
     sdk: &Arc<dash_sdk::Sdk>,
     token_id: Identifier,
@@ -2324,10 +1913,6 @@ async fn fetch_token_pool_anchor_set(
 /// an anchor the token pool records; otherwise the spend is refused with
 /// [`PlatformWalletError::ShieldedNoRecordedAnchor`] and a shielded sync
 /// fixes it.
-///
-/// Waits for the transfer's affected state only: its proof shows its token
-/// nullifiers spent, which does not bind this transfer, so an accepted
-/// transfer stays pending ([`ShieldedTokenSpendOutcome::Submitted`]).
 #[allow(clippy::too_many_arguments)]
 pub async fn token_shielded_transfer<S, P>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -2413,8 +1998,6 @@ where
     .await
 }
 
-/// A token pool spend paid from the credit pool, to `target`: what
-/// [`token_shielded_transfer`] and [`token_unshield`] do.
 #[allow(clippy::too_many_arguments)]
 async fn token_pool_spend<S, P>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -2578,15 +2161,6 @@ where
             fee_used, exact_fee,
             "builder fee must match the reserved token pool spend fee"
         );
-        // Proving takes a while, and the network may have moved past the
-        // version this was signed at meanwhile; from protocol version 15 the
-        // token bundle must bind the fee bundle, so a transition signed at
-        // another version is refused before anything is recorded, saved or
-        // sent. The token pool's anchor set is read again first: a verified
-        // read, it brings the network version the SDK knows up to date, and
-        // it shows the spend's token anchor is still recorded. A version that
-        // changes in the moment between this read and the broadcast is
-        // refused by Platform at admission, unpaid.
         let token_anchors_now = fetch_token_pool_anchor_set(sdk, token_id).await?;
         if !token_anchors_now.contains(&token_anchor.to_bytes()) {
             return Err(PlatformWalletError::ShieldedNoRecordedAnchor(format!(
@@ -2595,8 +2169,6 @@ where
             ))
             .into());
         }
-        // The fee bundle's anchor too: a write to the credit pool during
-        // proving may have pruned it.
         let (credit_anchors_now, _) = fetch_recorded_anchor_set(sdk).await?;
         if !credit_anchors_now.contains(&fee_anchor.to_bytes()) {
             return Err(PlatformWalletError::ShieldedNoRecordedAnchor(
@@ -2626,8 +2198,6 @@ where
             &views,
             LiveEntryParams {
                 kind: target.activity_kind(),
-                // To one of this account's own addresses only the fee leaves
-                // the wallet; the tokens stay in its notes.
                 direction: match target {
                     TokenPoolSpendTarget::ShieldedTransfer { recipient }
                         if keys
@@ -2648,8 +2218,6 @@ where
             },
         )
         .await;
-        // The token notes are held under the record's id from here on, so
-        // once this spend has settled the record keeps them held.
         if let Some(entry) = &pending_entry {
             token_reservation.rekey(
                 &*store.read().await,
@@ -2698,14 +2266,6 @@ where
 
 /// Settle a token pool spend paid from the credit pool once its save,
 /// broadcast and result wait returned `result`.
-///
-/// An accepted spend is left pending, never confirmed here
-/// ([`ShieldedTokenSpendOutcome::Submitted`]): its fee notes and record stay
-/// for the scan and the redrive pass, and its token notes stay held under the
-/// record's id. A failure is settled as every note-consuming spend's is
-/// ([`settle_failed_spend`]); its token notes are released exactly when that
-/// releases the fee notes, that is unless the spend may still be on the
-/// network.
 #[allow(clippy::too_many_arguments)]
 async fn settle_token_pool_spend<S>(
     store: &Arc<RwLock<S>>,
@@ -2756,26 +2316,12 @@ where
     }
 }
 
-// -------------------------------------------------------------------------
-// PrivateDocumentCreateFromShieldedPool: shielded pool -> entries of a
-// private document type's store (Type 29)
-// -------------------------------------------------------------------------
-
 /// Append `entries` to the store of the private document type
 /// `document_type_name` of `data_contract_id` (`PrivateDocumentCreateFromShieldedPool`,
 /// type 29), paying the fee from `account`'s notes, the change going back to
 /// the account. Nothing but the fee leaves the pool. Every entry must take the
 /// type's `entrySize`, as `platform_encryption::seal_private_document_entry`
 /// builds them.
-///
-/// Waits for the spent nullifiers to be proven before marking the notes
-/// spent, and returns the metadata of that proof. `payment_started` is
-/// marked right before the transition is broadcast.
-///
-/// `purpose` says what the entries are for: it names the spend's activity row
-/// ([`record_pending_private_document_create`]) and, for a private contact
-/// request, the payment its journal records are kept for
-/// ([`PrivateDocumentPurpose::journaled_payment`]).
 #[allow(clippy::too_many_arguments)]
 pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     S: ShieldedStore,
@@ -2817,9 +2363,6 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
         "PrivateDocumentCreateFromShieldedPool"
     );
 
-    // The journal records of a private contact request payment, keyed by
-    // these commitments, are discharged here only when the transition never
-    // left the wallet.
     let journaled = private_contact.map(|_| {
         entries
             .iter()
@@ -2858,7 +2401,6 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     let (state_transition, fee_used, anchor_bytes, anchor_height) = match built {
         Ok(built) => built,
         Err(e) => {
-            // Nothing was saved or broadcast.
             reservation.cancel().await;
             return Err(e);
         }
@@ -2876,9 +2418,6 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
         &selected_notes,
     )
     .await;
-    // Type 29 proves its spent nullifiers as a snapshot, which a competing
-    // spend of the same notes shares, as type 22's does: the affected-state
-    // wait accepts it (see `identity_top_up_from_pool_with_metadata`).
     submit_private_document_payment(
         PrivateDocumentSubmission {
             store,
@@ -2919,21 +2458,13 @@ pub(in crate::wallet) enum PrivateDocumentPurpose {
     /// A DashPay private contact request from `sender` to `recipient`, or
     /// the private request sent back to accept one.
     ContactRequest {
-        /// The identity sending the request.
         sender: Identifier,
-        /// The identity it is to.
         recipient: Identifier,
-        /// The request's account reference, when the send handed it over:
-        /// with it the payment is journaled, so a restart restores the pair's
-        /// reservation without opening the entry.
         account_reference: Option<u32>,
     },
 }
 
 impl PrivateDocumentPurpose {
-    /// The payment a private contact request's journal records are kept for.
-    /// `None` for any other entry, and for a request whose send handed over
-    /// no account reference.
     fn journaled_payment(self) -> Option<PrivateContactPayment> {
         match self {
             Self::ContactRequest {
@@ -2949,9 +2480,6 @@ impl PrivateDocumentPurpose {
         }
     }
 
-    /// The kind and counterparty of the spend's activity row: a private
-    /// contact request to its recipient, or a private document entry of
-    /// `data_contract_id`.
     fn activity(self, data_contract_id: Identifier) -> (ShieldedActivityKind, Identifier) {
         match self {
             Self::ContactRequest { recipient, .. } => {
@@ -2965,16 +2493,6 @@ impl PrivateDocumentPurpose {
     }
 }
 
-/// Record the pending activity row of the built private document create
-/// `state_transition`, which spends `spent_notes` and pays `fee`.
-///
-/// The row names the operation by its `purpose`
-/// ([`PrivateDocumentPurpose::activity`]). It is recorded before the
-/// broadcast, as every spend's row is: a payment that is then refused keeps
-/// its row, as Failed, with its counterparty. Nothing but the fee leaves the
-/// pool, so the row's amount is the fee: a host that shows the amount of a
-/// row shows what the wallet paid, not zero. Its only outputs are change,
-/// which the credit pool scan finds and confirms the row by.
 #[allow(clippy::too_many_arguments)]
 pub(super) async fn record_pending_private_document_create<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -3016,32 +2534,17 @@ struct PrivateDocumentSubmission<'a, S: ShieldedStore> {
     persister: Option<&'a WalletPersister>,
     wallet_id: WalletId,
     id: SubwalletId,
-    /// The spend's activity entry, recorded pending; it keys its records.
     pending_entry: Option<super::activity::ShieldedActivityEntry>,
     selected_notes: &'a [ShieldedNote],
     reservation: NoteReservation<S>,
     state_transition: StateTransition,
     anchor: [u8; 32],
-    /// The proved height of the recorded-anchor set `anchor` was chosen from.
     anchor_height: u64,
     private_contact: Option<PrivateContactPayment>,
     journaled: Option<&'a [[u8; 32]]>,
     payment_started: &'a PaymentStarted,
 }
 
-/// Record, save and broadcast a built private document create, then settle
-/// its notes and saved record ([`settle_private_document_payment`]).
-/// `broadcast` sends the transition and waits for its result: the production
-/// flow passes the classified broadcast, a test intercepts it.
-///
-/// Saved before the broadcast, not after an unconfirmed wait: a process that
-/// exits once the node admitted the transition, before the wait returns,
-/// still leaves the record a restart restores the request's reservation from,
-/// and the redrive resolves. The payment is marked started once the record is
-/// saved, with nothing awaited in between, and the notes are handed over only
-/// then: a send dropped while the save waits for the store has saved and
-/// broadcast nothing, and its guard releases the notes. A save that fails
-/// stops the payment before the broadcast.
 async fn submit_private_document_payment<S, B, Fut>(
     submission: PrivateDocumentSubmission<'_, S>,
     broadcast: B,
@@ -3066,8 +2569,6 @@ where
         journaled,
         payment_started,
     } = submission;
-    // The wallet holds the pair before the payment is journaled, beyond its
-    // sender identity, until the journal records are discharged.
     let mut pair_hold = JournaledPairHold::note(persister, private_contact, journaled);
     let result = async {
         let anchored = arm_pending_release(
@@ -3094,7 +2595,6 @@ where
         .await?;
         pair_hold.saved();
         if anchored {
-            // Each reservation carries its anchor: a pruned anchor releases it.
             reservation.hand_over();
         }
         trace!("PrivateDocumentCreateFromShieldedPool: state transition saved, broadcasting...");
@@ -3130,9 +2630,6 @@ struct JournaledPairHold<'a> {
 }
 
 impl<'a> JournaledPairHold<'a> {
-    /// Hold `payment`'s pair for `commitments`, the entries it appends, on
-    /// `persister`. Holds nothing for a payment that is not for a private
-    /// contact request.
     fn note(
         persister: Option<&'a WalletPersister>,
         payment: Option<PrivateContactPayment>,
@@ -3162,8 +2659,6 @@ impl<'a> JournaledPairHold<'a> {
         }
     }
 
-    /// The journal records were saved: the hold stays until they are
-    /// discharged.
     fn saved(&mut self) {
         self.saved = true;
     }
@@ -3183,30 +2678,6 @@ impl Drop for JournaledPairHold<'_> {
 /// Settle a private document payment's notes and saved record once its
 /// broadcast and result wait returned `result`, as
 /// [`private_document_create_from_pool_with_metadata`] does.
-///
-/// A payment that executed marks its notes spent; one that may have executed
-/// (unconfirmed) keeps them reserved and its saved record, which the redrive
-/// pass resolves; one that did not execute releases them, and its record with
-/// them. The private payment journal's records of a private contact request
-/// payment (`journaled`, its entries' commitments) outlive all of that: they
-/// are discharged here only when the transition never left the wallet
-/// ([`SpendFailure::never_delivered`]), as nothing else can then execute it,
-/// and `payment_started` tells the caller so
-/// ([`PaymentStarted::note_never_delivered`]). Otherwise they stay until the
-/// entry is read back.
-///
-/// A transition that never left the wallet has its saved record, keyed by
-/// its activity entry's id (`pending_entry`), retired with the journal
-/// records in one durable write, under the store lock the redrive pass claims
-/// each re-broadcast under ([`NoteReservation::retire_undelivered`]). One
-/// whose record a redrive pass claimed a re-broadcast of meanwhile, or that
-/// cannot be retired, may leave the wallet after all: it is settled as
-/// unconfirmed, keeping its notes, record and journal records.
-///
-/// A retirement is published at once, with nothing awaited in between: the
-/// discharged commitments on `persister` and the never-delivered notice on
-/// `payment_started`. The activity row is updated after, so a settlement
-/// cancelled while it waits for the store still leaves the pair free.
 #[allow(clippy::too_many_arguments)]
 async fn settle_private_document_payment<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -3222,11 +2693,6 @@ async fn settle_private_document_payment<S: ShieldedStore>(
 ) -> Result<ResponseMetadata, PlatformWalletError> {
     match result {
         Ok(metadata) => {
-            // Its nullifiers read spent: the outcome owns the notes, which it
-            // marks spent. A payment the wallet already proved failed keeps
-            // its failed row and is reported as not executed; its journal
-            // records and the pair they hold stay, as for any payment that
-            // left the wallet.
             reservation.hand_over();
             settle_affected_state_spend(
                 store,
@@ -3248,7 +2714,6 @@ async fn settle_private_document_payment<S: ShieldedStore>(
             error: e @ PlatformWalletError::ShieldedSpendUnconfirmed { .. },
             ..
         }) => {
-            // It may have executed: the reservation stays, released by sync.
             reservation.hand_over();
             Err(e)
         }
@@ -3269,8 +2734,6 @@ async fn settle_private_document_payment<S: ShieldedStore>(
                 }
             };
             if !retired {
-                // It may leave the wallet after all: everything stays, as for
-                // an unconfirmed payment.
                 return Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                     operation: "private document create from shielded pool",
                     reason: format!(
@@ -3279,9 +2742,6 @@ async fn settle_private_document_payment<S: ShieldedStore>(
                     ),
                 });
             }
-            // Published before anything is awaited: retired, nothing can
-            // execute it, and a settlement dropped from here on must still
-            // leave its pair free.
             if journaled.is_some() {
                 if let Some(persister) = persister {
                     persister.note_discharged_private_entries(commitments.iter().copied());
@@ -3301,8 +2761,6 @@ async fn settle_private_document_payment<S: ShieldedStore>(
             Err(error)
         }
         Err(SpendFailure { error, .. }) => {
-            // It did not execute: the guard owns the notes until they are
-            // released, so a drop on the way still releases them.
             reservation.reclaim();
             record_activity_status(
                 store,
@@ -3324,9 +2782,7 @@ async fn settle_private_document_payment<S: ShieldedStore>(
 #[cfg(test)]
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum TestBroadcastOutcome {
-    /// Refused before anything was delivered.
     RefusedBeforeDelivery,
-    /// Delivered, its result wait timed out.
     Unconfirmed,
 }
 
@@ -3344,8 +2800,6 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
     payment_started: &PaymentStarted,
     outcome: TestBroadcastOutcome,
 ) -> Result<ResponseMetadata, PlatformWalletError> {
-    // Reserved and recorded pending, as the private flow does before it
-    // submits.
     let reservation = {
         let mut locked = store.write().await;
         locked
@@ -3393,15 +2847,6 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
     .await
 }
 
-// -------------------------------------------------------------------------
-// ShieldFromAssetLock: Core L1 asset lock -> shielded pool (Type 18)
-// (orchestrated entry point lives in `wallet/shielded/fund_from_asset_lock.rs`)
-// -------------------------------------------------------------------------
-
-// -------------------------------------------------------------------------
-// Unshield: shielded pool -> platform address (Type 17)
-// -------------------------------------------------------------------------
-
 /// Unshield funds from `account`'s shielded notes to a
 /// transparent platform address.
 #[allow(clippy::too_many_arguments)]
@@ -3430,10 +2875,6 @@ pub async fn unshield<S: ShieldedStore, P: OrchardProver>(
     .await
     .map(drop)
 }
-
-// -------------------------------------------------------------------------
-// Transfer: shielded pool -> shielded pool (Type 16)
-// -------------------------------------------------------------------------
 
 /// Transfer funds privately from `account`'s shielded notes to
 /// another Orchard payment address.
@@ -3466,15 +2907,6 @@ pub async fn transfer<S: ShieldedStore, P: OrchardProver>(
     .await
 }
 
-/// [`transfer`], with `once_claimed` run right after the notes are reserved
-/// and before anything is built, recorded or sent. The wait for the store
-/// that reserving takes can be as long as a scan, so a caller whose
-/// permission to spend the account can lapse meanwhile (a tip paid from an
-/// identity's account, [`PlatformWallet::send_shielded_tip`]) checks it
-/// here, with the notes already its own: an `Err` releases them and is
-/// returned, with nothing sent.
-///
-/// [`PlatformWallet::send_shielded_tip`]: crate::wallet::platform_wallet::PlatformWallet::send_shielded_tip
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -3512,10 +2944,6 @@ where
     .await
     .map(drop)
 }
-
-// -------------------------------------------------------------------------
-// Withdraw: shielded pool -> Core L1 address (Type 19)
-// -------------------------------------------------------------------------
 
 /// Withdraw funds from `account`'s shielded notes to a Core L1 address.
 #[allow(clippy::too_many_arguments)]
@@ -3805,23 +3233,7 @@ where
     Ok(receipt)
 }
 
-// -------------------------------------------------------------------------
-// IdentityCreateFromShieldedPool: shielded pool -> brand-new identity (Type 20)
-// -------------------------------------------------------------------------
-
 /// Create a brand-new Platform identity funded directly from `account`'s shielded notes.
-///
-/// Spends notes covering `denomination` (a member of the versioned exit-denomination set); the whole
-/// denomination leaves the pool (`value_balance == denomination` EXACTLY, the ShieldedTransfer
-/// exact-equality model) and the metered fee is taken FROM the denomination at execution, so the new
-/// identity is created holding `denomination - total_fee`. Any spent value above the denomination
-/// re-enters the pool as a single change note to `account`'s default Orchard address.
-///
-/// `public_keys` is the new identity's key set (each entry is the `IdentityPublicKey` and its
-/// `IdentityPublicKeyInCreation` form); `identity_signer` produces each key's proof-of-possession
-/// signature over the transition's signable bytes. Authorization is 100% the Orchard proof +
-/// per-action spend-auth signatures + binding signature (which commits the derived id + denomination
-/// + full key set) + the per-key PoP — there is NO platform identity signature.
 ///
 /// Returns the new identity's id (`double_sha256(sorted nullifiers)`, derived deterministically
 /// from the spent notes' nullifiers) together with the proof-verified [`Identity`] returned by the
@@ -3856,10 +3268,6 @@ where
     let id = SubwalletId::new(wallet_id, account);
     let num_keys = public_keys.len();
 
-    // Exact-equality model: reserve notes covering the denomination itself (NOT denomination + fee
-    // — the fee is metered FROM the denomination at execution). The reservation also gates on
-    // `denomination > predicted_fee` so the new identity can't be created with a non-positive
-    // balance. Orchard's BundleType::DEFAULT pads single-spend bundles to a 2-action floor.
     let (selected_notes, total_input, predicted_fee, mut reservation) =
         reserve_unspent_notes_for_denomination(sdk, store, id, denomination, 2, num_keys).await?;
 
@@ -3873,32 +3281,16 @@ where
         "IdentityCreateFromShieldedPool"
     );
 
-    // Snapshot the submitted `IdentityPublicKey` halves keyed by their `KeyID` BEFORE the build
-    // consumes `public_keys`. This is the canonical record of the key set the transition commits to
-    // (the binding signature covers it), so it's the defensive fallback if the proof-verified
-    // identity comes back with an empty `public_keys()` map — same pattern register_from_addresses
-    // uses for its address-funded `put_*` stub.
     let submitted_public_keys: BTreeMap<u32, IdentityPublicKey> = public_keys
         .iter()
         .map(|(key, _)| (key.id(), key.clone()))
         .collect();
 
-    // From here on an error before the create's record is saved releases the reservation taken
-    // above; once it is saved, only a transition that never left the wallet does
-    // (`settle_failed_spend`).
-    //
-    // `pending_entry` is recorded once the bundle is built (so we know the
-    // identity id + output cmxs) and flipped to Confirmed / Failed in the
-    // outer match; it lives here so the flip can see it. So does
-    // `derived_identity_id`, which an unconfirmed create reports.
     let mut pending_entry = None;
     let mut derived_identity_id = None;
     let result = async {
         let (spends, anchor, anchor_height) =
             extract_spends_and_recorded_anchor(sdk, store, &selected_notes).await?;
-        // Capture the recorded anchor before the builder consumes it, so a
-        // broadcast-accepted-but-unconfirmed create can be auto-released once
-        // this anchor is pruned from Platform's recorded set.
         let anchor_bytes = anchor.to_bytes();
 
         let build = build_identity_create_from_shielded_pool_transition(
@@ -3921,12 +3313,6 @@ where
         let identity_id = build.identity_id;
         derived_identity_id = Some(identity_id);
 
-        // Live activity: IdentityCreate carries the created identity id.
-        // The display amount is the denomination LESS the metered fee (the
-        // credits the new identity is created holding); the exact fee is the
-        // predicted fee reserved above (the builder meters the same value).
-        // The output cmxs are taken from the bundle the transition is built
-        // from (the change note re-entering the pool, if any).
         pending_entry = record_pending_activity(
             store,
             persister,
@@ -3948,10 +3334,6 @@ where
         )
         .await;
 
-        // The transition is built once from the PoP-signed keys + bundle params (preserving the
-        // per-key signatures); the binding signature already committed `identity_id`, the
-        // denomination, and the full key set. It is built before its record is saved, which
-        // keeps these exact bytes.
         let st = sdk
             .identity_create_from_shielded_pool_transition(
                 build.public_keys,
@@ -3981,7 +3363,6 @@ where
 
     match result {
         Ok((identity_id, identity)) => {
-            // It executed: the outcome owns the notes, which it marks spent.
             reservation.hand_over();
             record_activity_status(
                 store,
@@ -3993,10 +3374,6 @@ where
                 None,
             )
             .await;
-            // Best-effort post-broadcast bookkeeping (see `unshield`): mark the spent notes so the
-            // local balance reflects the exit immediately; any drift heals on the next nullifier
-            // sync. The on-chain nullifier set — not this local mark — is the authoritative
-            // no-reuse guarantee.
             if let Err(e) = finalize_pending(store, persister, wallet_id, id, &selected_notes).await
             {
                 warn!(
@@ -4014,9 +3391,6 @@ where
             );
             Ok((identity_id, identity))
         }
-        // A create that may have reached a node keeps its reservation, its saved record and its
-        // `Pending` activity row (see `unshield`'s outer match), and reports the derived id: the
-        // identity may already exist on chain, so the caller holds its registration slot.
         Err(failure) => {
             let error = settle_failed_spend(
                 store,
@@ -4053,10 +3427,6 @@ fn identity_create_failure(
     }
 }
 
-/// Save the built identity create `st`'s recovery record durably, then
-/// broadcast it and wait for its result ([`save_spend_then_broadcast`],
-/// [`broadcast_identity_create`]): the identity create's counterpart of
-/// [`broadcast_shielded_spend_with_redrive_with_metadata`].
 #[allow(clippy::too_many_arguments)]
 async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -4086,30 +3456,10 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
     .await
 }
 
-/// What an identity create is named in the errors its record's save and its
-/// settlement report.
 const IDENTITY_CREATE_OPERATION: &str = "identity create from shielded pool";
 
 /// Broadcast the built identity create `st`, whose record is already saved
 /// ([`save_spend_then_broadcast`]), and wait for its result.
-///
-/// The broadcast and the result wait are staged separately so the two failure shapes can be
-/// told apart:
-///   - a transition that never left the wallet ([`BroadcastDelivery::NeverDelivered`]: refused
-///     before anything was sent) can never execute, so its record is retired and its notes are
-///     released ([`SpendFailure::never_delivered`]);
-///   - every other failure may have delivered it. It falls through to the result wait, and a
-///     wait that fails falls back to fetching the identity by its pre-derived id before the
-///     create is reported unconfirmed ([`PlatformWalletError::ShieldedBroadcastUnconfirmed`]),
-///     its notes and record kept. That includes a `StateTransitionBroadcastError` with a
-///     consensus `cause`: the endpoint that reports it is unauthenticated, no proof or quorum
-///     signature backs it, and one that kept or forwarded the transition can answer with any
-///     verdict. It also includes cause-less ones, as DAPI encodes its own wait-side failures
-///     (timeouts, internal errors) that way.
-///
-/// Nothing here reports a failed create once a dispatch may have reached a node: a create
-/// reported failed while it may still execute is the orphaned-identity hazard this staging
-/// exists to avoid.
 async fn broadcast_identity_create(
     sdk: &Arc<dash_sdk::Sdk>,
     st: &StateTransition,
@@ -4141,9 +3491,6 @@ async fn broadcast_identity_create(
         }
     }
 
-    // An identity-create-from-shielded-pool proof authenticates the spent
-    // nullifiers and resulting identity as a snapshot; it cannot bind the
-    // complete Orchard request, so accept the affected-state outcome.
     let proof_result = match st
         .wait_for_affected_state::<StateTransitionProofResult>(sdk, None)
         .await
@@ -4156,12 +3503,6 @@ async fn broadcast_identity_create(
                 "IdentityCreateFromShieldedPool: broadcast accepted but result confirmation \
                  failed; falling back to fetching the identity by its derived id"
             );
-            // Fetch the identity directly. The id is committed in the sighash and derived
-            // deterministically from the spent nullifiers, so if the transition landed the row
-            // is queryable. A freshly-included identity can take a moment to index on the DAPI
-            // node we hit, so retry a few times with a short, fixed backoff before concluding
-            // it's truly absent: long enough to ride out routine indexing/replica lag, short
-            // enough not to wedge the caller's UI for minutes.
             return match fetch_identity_with_retries(sdk, identity_id).await {
                 Some(mut identity) => {
                     info!(
@@ -4169,34 +3510,21 @@ async fn broadcast_identity_create(
                         "IdentityCreateFromShieldedPool: result confirmation failed but the \
                          identity was found on chain by its derived id; treating as success"
                     );
-                    // Same defensive empty-`public_keys` fill as the proven-result path below,
-                    // so downstream auth-key checks see the committed key set immediately.
                     if identity.public_keys().is_empty() {
                         identity.set_public_keys(submitted_public_keys);
                     }
                     Ok((identity.id(), identity))
                 }
-                // The saved record resolves it: the sync-time pass re-checks the nullifiers,
-                // then re-broadcasts this byte-identical transition up to
-                // MAX_REDRIVE_ATTEMPTS times.
                 None => Err(unconfirmed(wait_err.to_string())),
             };
         }
     };
 
-    // Pull the verified `Identity` out of the proof result. The expected variant is
-    // `VerifiedIdentityWithShieldedNullifiers`; if drive-abci ever returns a different one the
-    // broadcast still SUCCEEDED, so we don't turn it into a failed create: we synthesize the
-    // identity from the derived id + submitted keys (the binding signature committed both) and
-    // warn, so the local row is still created.
     let identity = match proof_result {
         StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(
             mut identity,
             _nullifiers,
         ) => {
-            // The proof-verified id is authoritative: it's recomputed from the proven nullifier
-            // set, while `identity_id` was derived pre-broadcast. They should match (the derived
-            // id is committed in the sighash), but trust the verified one.
             if identity.id() != identity_id {
                 warn!(
                     derived_id = %identity_id,
@@ -4205,10 +3533,6 @@ async fn broadcast_identity_create(
                      using the proof-verified id"
                 );
             }
-            // Defensive: a proof result can hand back an identity whose `public_keys` map is
-            // empty. Fill it from the submitted set so downstream auth-key checks see the keys
-            // immediately without waiting for the next identity-fetch round (the transition
-            // committed exactly these keys, so id reproducibility is preserved).
             if identity.public_keys().is_empty() {
                 identity.set_public_keys(submitted_public_keys);
             }
@@ -4221,8 +3545,6 @@ async fn broadcast_identity_create(
                 "IdentityCreateFromShieldedPool: unexpected proof-result variant; synthesizing \
                  the identity from the derived id + submitted keys so the local row still lands"
             );
-            // The create executed. An identity that cannot be synthesized leaves it
-            // unconfirmed, its notes and record kept for the next sync, never failed.
             Identity::new_with_id_and_keys(identity_id, submitted_public_keys, sdk.version())
                 .map_err(|e| {
                     unconfirmed(format!(
@@ -4235,24 +3557,11 @@ async fn broadcast_identity_create(
     Ok((identity.id(), identity))
 }
 
-/// Number of times [`identity_create_from_shielded_pool`] re-fetches the new identity by its
-/// derived id after a post-broadcast result-confirmation failure, before declaring the broadcast
-/// unconfirmed.
 const IDENTITY_CREATE_FETCH_RETRIES: usize = 4;
 
-/// Fixed backoff between identity fetch attempts. Four attempts ~3 s apart (~9 s of fetch window
-/// total) is enough to ride out routine DAPI indexing / replica lag for a freshly-included identity
-/// without wedging the caller's UI for minutes.
 const IDENTITY_CREATE_FETCH_RETRY_DELAY: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Fetch an identity by id with a few fixed-interval retries.
-///
-/// Used only on the ambiguous post-broadcast path: the result-proof fetch failed, so we don't know
-/// whether the transition executed. The identity id is derived deterministically from the spent
-/// notes' nullifiers and committed in the transition sighash, so a successful fetch is positive
-/// proof the transition landed. Returns `Some(identity)` on the first hit, or `None` if every
-/// attempt comes back empty or errors (transport hiccup, not-yet-indexed, …) — the caller then
-/// surfaces `ShieldedBroadcastUnconfirmed` rather than a hard failure.
 async fn fetch_identity_with_retries(
     sdk: &Arc<dash_sdk::Sdk>,
     identity_id: Identifier,
@@ -4278,7 +3587,6 @@ async fn fetch_identity_with_retries(
                 );
             }
         }
-        // Skip the trailing sleep after the final attempt — nothing follows it.
         if attempt + 1 < IDENTITY_CREATE_FETCH_RETRIES {
             tokio::time::sleep(IDENTITY_CREATE_FETCH_RETRY_DELAY).await;
         }
@@ -4286,75 +3594,34 @@ async fn fetch_identity_with_retries(
     None
 }
 
-// -------------------------------------------------------------------------
-// Internal helpers (free fns)
-// -------------------------------------------------------------------------
-
-/// Convert `keys`'s default `PaymentAddress` to an `OrchardAddress`.
 fn default_orchard_address(
     keys: &AccountViewingKeys,
 ) -> Result<OrchardAddress, PlatformWalletError> {
     payment_address_to_orchard(&keys.default_address)
 }
 
-/// Checkpoint depths probed for a Platform-recorded anchor. Kept equal to the
-/// commitment tree's `max_checkpoints` retention (the store is opened with
-/// `100` — see `PlatformWalletManager`) so the probe reaches every checkpoint
-/// the tree still holds and no further: deeper checkpoints are pruned, so
-/// probing past this bound is wasted work. Coupled by convention — if that
-/// retention changes, update this in lockstep.
 const MAX_ANCHOR_PROBE_DEPTH: usize = 100;
 
 /// Extract `SpendableNote` structs with Merkle witnesses and an anchor
 /// Platform has recorded.
-///
-/// A shielded spend's proof is accepted only if its anchor is a
-/// commitment-tree root Platform recorded (`validate_anchor_exists`).
-/// Platform records one anchor per block, but an index-chunk sync routinely
-/// leaves the wallet's tree mid-block, so the depth-0 (current) root is
-/// frequently a value Platform never recorded — building against it
-/// unconditionally is what made such spends fail and never land.
-///
-/// This fetches Platform's recorded anchor set (outside the store lock), then
-/// selects the shallowest checkpoint depth whose root is in that set — depth 0
-/// being the fully-synced fast path — witnessing every note at that same depth
-/// so the anchor and the authentication paths agree (the builder derives the
-/// anchor from the witnesses via `MerklePath::root`, so a per-note disagreement
-/// would surface downstream as `AnchorMismatch`). When no probed depth has a
-/// recorded root it returns the retryable
-/// [`PlatformWalletError::ShieldedNoRecordedAnchor`] rather than broadcasting a
-/// spend Platform is guaranteed to reject.
-///
-/// Returns the proved height of the recorded anchor set the anchor was chosen
-/// from too: the anchor was in the set at that height, so a set proved at or
-/// above it that lacks the anchor shows it pruned rather than newer.
 async fn extract_spends_and_recorded_anchor<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     notes: &[ShieldedNote],
 ) -> Result<(Vec<SpendableNote>, Anchor, u64), PlatformWalletError> {
-    // Nothing selected — fail before the network round-trip.
     if notes.is_empty() {
         return Err(PlatformWalletError::ShieldedBuildError(
             "no spendable notes selected — anchor undefined".to_string(),
         ));
     }
 
-    // Fetch the recorded anchor set OUTSIDE the store lock so the network
-    // round-trip doesn't serialize with other store users, and so the lock is
-    // held only for the mutually-consistent depth/witness probe below.
     let (recorded, height) = fetch_recorded_anchor_set(sdk).await?;
 
-    // Hold a single read lock across the whole probe so the checkpoint depths
-    // and the per-note witnesses stay mutually consistent: a concurrent sync
-    // checkpointing mid-probe would otherwise shift the depth indices out from
-    // under us.
     let store = store.read().await;
     select_recorded_spends(&*store, notes, &recorded)
         .map(|(spends, anchor)| (spends, anchor, height))
 }
 
-/// Platform's recorded anchor set, with the proved height it was read at.
 async fn fetch_recorded_anchor_set(
     sdk: &Arc<dash_sdk::Sdk>,
 ) -> Result<(HashSet<[u8; 32]>, u64), PlatformWalletError> {
@@ -4363,16 +3630,6 @@ async fn fetch_recorded_anchor_set(
     Ok((recorded_anchors.into_iter().collect(), metadata.height))
 }
 
-/// Pick the shallowest checkpoint depth whose tree root is in `recorded`,
-/// witnessing every note at that depth. Pure (no SDK, no async), so the depth
-/// walk can be unit-tested against a real commitment tree.
-///
-/// Depth 0 is the current tree state (the fully-synced fast path). Deeper
-/// checkpoints are older and hold strictly fewer positions, so the probe stops
-/// as soon as a selected note is no longer witnessable at a depth — no deeper
-/// checkpoint could contain it. Returns
-/// [`PlatformWalletError::ShieldedNoRecordedAnchor`] when no probed depth has a
-/// recorded root (a clean, retryable outcome — nothing is broadcast).
 fn select_recorded_spends<S: ShieldedStore>(
     store: &S,
     notes: &[ShieldedNote],
@@ -4380,9 +3637,6 @@ fn select_recorded_spends<S: ShieldedStore>(
 ) -> Result<(Vec<SpendableNote>, Anchor), PlatformWalletError> {
     use grovedb_commitment_tree::ExtractedNoteCommitment;
 
-    // Deserialize each note and decode its commitment ONCE — both are
-    // independent of the checkpoint depth, so hoisting them out of the probe
-    // keeps the depth walk cheap (each probed depth only re-witnesses).
     let prepared: Vec<(u64, grovedb_commitment_tree::Note, ExtractedNoteCommitment)> = notes
         .iter()
         .map(|note| {
@@ -4404,19 +3658,6 @@ fn select_recorded_spends<S: ShieldedStore>(
         })
         .collect::<Result<_, PlatformWalletError>>()?;
 
-    // Build every selected note's `SpendableNote` plus the shared anchor at a
-    // single checkpoint `depth`.
-    //
-    // `strict` (depth 0 only): a missing/failed witness is a hard
-    // `ShieldedMerkleWitnessUnavailable` (the note is expected to be witnessable
-    // at the current tip). At depth > 0, `Ok(None)` means the note post-dates
-    // this older checkpoint, so the depth is unusable — return `Ok(None)` and
-    // let the caller stop probing deeper; a genuine store `Err` (poisoned mutex,
-    // IO, tree corruption) is logged — the probe would otherwise discard the
-    // message — and likewise treated as an unusable depth rather than aborting,
-    // so a transient read can't strand a spend a shallower depth already
-    // covered. An anchor disagreement across notes is always a hard error (the
-    // spend builder would reject it downstream).
     let build_at_depth = |depth: usize,
                           strict: bool|
      -> Result<Option<(Vec<SpendableNote>, Anchor)>, PlatformWalletError> {
@@ -4435,12 +3676,7 @@ fn select_recorded_spends<S: ShieldedStore>(
                         e.to_string(),
                     ));
                 }
-                // depth > 0: the note isn't witnessable at this older checkpoint
-                // (appended after it, or the depth doesn't exist).
                 Ok(None) => return Ok(None),
-                // depth > 0: a genuine store failure. Log it so the operator sees
-                // it (the anchor probe otherwise swallows the message), then treat
-                // the depth as unusable — never a mid-probe abort.
                 Err(e) => {
                     tracing::warn!(
                         position = *position,
@@ -4452,10 +3688,6 @@ fn select_recorded_spends<S: ShieldedStore>(
                 }
             };
 
-            // The anchor is derived from the witness path itself
-            // (`MerklePath::root(cmx)`); all selected notes must agree on it, or
-            // the store handed back witnesses from different checkpoints and the
-            // spend builder would reject the mismatch downstream.
             let witness_anchor = merkle_path.root(*cmx);
             match &anchor {
                 None => anchor = Some(witness_anchor),
@@ -4473,7 +3705,6 @@ fn select_recorded_spends<S: ShieldedStore>(
             });
         }
 
-        // `notes` is non-empty (the caller checked), so `anchor` is set.
         let anchor = anchor.ok_or_else(|| {
             PlatformWalletError::ShieldedBuildError(
                 "no spendable notes selected — anchor undefined".to_string(),
@@ -4482,7 +3713,6 @@ fn select_recorded_spends<S: ShieldedStore>(
         Ok(Some((spends, anchor)))
     };
 
-    // Fast path: a fully-synced wallet's depth-0 root is a recorded anchor.
     let (spends, anchor) = match build_at_depth(0, true)? {
         Some(pair) => pair,
         // Unreachable — a strict build returns `Some` or errors — but stay
@@ -4497,18 +3727,12 @@ fn select_recorded_spends<S: ShieldedStore>(
         return Ok((spends, anchor));
     }
 
-    // Otherwise walk older checkpoints newest→oldest for the shallowest
-    // recorded root.
     for depth in 1..MAX_ANCHOR_PROBE_DEPTH {
         match build_at_depth(depth, false)? {
             Some((spends, anchor)) if recorded.contains(&anchor.to_bytes()) => {
                 return Ok((spends, anchor));
             }
-            // A root exists at this depth but Platform didn't record it — try an
-            // older checkpoint.
             Some(_) => continue,
-            // A selected note isn't witnessable this deep; every deeper
-            // checkpoint is older still, so none can cover it either.
             None => break,
         }
     }
@@ -4518,13 +3742,6 @@ fn select_recorded_spends<S: ShieldedStore>(
     ))
 }
 
-/// Mark the selected notes as spent for `id`. Also queues a
-/// shielded changeset on the persister so the spent flag reaches
-/// durable storage immediately rather than waiting for the next
-/// note scan to rediscover the spend (scan-based spend detection).
-/// Also drops any matching pending reservation so the
-/// confirmed-spent state and the in-flight-spend state can't
-/// disagree.
 async fn mark_notes_spent<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -4550,22 +3767,6 @@ async fn mark_notes_spent<S: ShieldedStore>(
 
 /// Select unspent notes and reserve them against an in-flight
 /// spend in one write-locked critical section.
-///
-/// Combining selection and reservation under a single write lock
-/// is the only thing that prevents two overlapping spend calls
-/// from picking the same notes: with separate read-then-write
-/// phases, the second caller would observe the same
-/// `unspent_notes()` between the first caller's read and write
-/// and proceed to build a duplicate proof that's only rejected
-/// ~30 s later at broadcast time.
-///
-/// The reservation is held in memory until the spend saves its record
-/// ([`save_spend_then_broadcast`]), which restores it after a restart: see
-/// [`ShieldedStore::mark_pending`]. Callers must pair this with
-/// [`finalize_pending`] (on proven execution) or [`settle_failed_spend`]
-/// (on failure); until the notes are handed over
-/// ([`NoteReservation::hand_over`]), the returned guard releases them when
-/// the spend is dropped.
 async fn reserve_unspent_notes<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -4574,7 +3775,6 @@ async fn reserve_unspent_notes<S: ShieldedStore>(
     outputs: usize,
     fee_kind: ShieldedFeeKind,
 ) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
-    // All amount-based spends reject zero before waiting on a concurrent sync's store lock.
     ensure_positive_amount(amount)?;
     reserve_notes_covering(sdk, store, id, amount, outputs, fee_kind).await
 }
@@ -4605,11 +3805,6 @@ async fn reserve_notes_covering<S: ShieldedStore>(
     .await
 }
 
-/// [`reserve_notes_covering`] for a spend that can spend at most `max_notes`
-/// notes, its fee computed at `platform_version`: a selection needing more is
-/// refused with [`PlatformWalletError::ShieldedTooManyNotes`] before anything
-/// is reserved. The selection takes the largest notes first, so no smaller set
-/// covers the amount and fee when it needs more.
 async fn reserve_notes_covering_at_most<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
@@ -4635,9 +3830,6 @@ async fn reserve_notes_covering_at_most<S: ShieldedStore>(
     Ok((selected, total_input, exact_fee, reservation))
 }
 
-/// Mark `notes` pending under the held store lock, returning the guard that
-/// releases them unless handed over. A failure part way releases those
-/// already marked.
 pub(super) fn mark_notes_pending<S: ShieldedStore>(
     locked: &mut S,
     store: &Arc<RwLock<S>>,
@@ -4662,8 +3854,6 @@ pub(super) fn mark_notes_pending<S: ShieldedStore>(
     })
 }
 
-/// A spend attempt's reservation id, unique in the process: what its note
-/// reservations are owned by ([`ShieldedStore::mark_pending_by`]).
 fn next_note_reservation() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
     NEXT.fetch_add(1, AtomicOrdering::Relaxed)
@@ -4691,13 +3881,10 @@ pub(super) struct NoteReservation<S: ShieldedStore> {
 }
 
 impl<S: ShieldedStore> NoteReservation<S> {
-    /// The spend owns the reservation from now on.
     pub(super) fn hand_over(&mut self) {
         self.handed_over = true;
     }
 
-    /// Own the reservation again, for a spend now known not to have executed: dropped from
-    /// here on, the guard releases the notes, whatever owned them before.
     pub(super) fn reclaim(&mut self) {
         self.handed_over = false;
     }
@@ -4707,13 +3894,6 @@ impl<S: ShieldedStore> NoteReservation<S> {
     /// durable write ([`ShieldedStore::retire_undelivered_spend`]), and
     /// release the notes under the same store guard. Returns whether it was
     /// retired.
-    ///
-    /// When it was not (a redrive pass claimed a re-broadcast of the record,
-    /// the record is gone, or the write failed), nothing changed and the
-    /// notes stay reserved, handed over to the spend's resolution. So do they
-    /// when the call is dropped while it waits for the store: the record may
-    /// still be saved, and a note released under a saved transition could be
-    /// spent twice.
     pub(super) async fn retire_undelivered(
         mut self,
         activity_id: &[u8; 32],
@@ -4738,9 +3918,6 @@ impl<S: ShieldedStore> NoteReservation<S> {
         }
     }
 
-    /// Release the notes now, for a spend that did not execute.
-    /// The guard owns them until the release is done: a spend dropped while it waits for the
-    /// store lock still releases them on drop.
     pub(super) async fn cancel(mut self) {
         self.handed_over = false;
         let mut store = self.store.write().await;
@@ -4774,8 +3951,6 @@ impl<S: ShieldedStore> Drop for NoteReservation<S> {
     }
 }
 
-/// Clear the reservations of `nullifiers` the spend attempt `reservation`
-/// still holds ([`ShieldedStore::clear_pending_reserved_by`]).
 fn release_reserved_notes<S: ShieldedStore>(
     store: &mut S,
     id: SubwalletId,
@@ -4807,7 +3982,6 @@ async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
     min_actions: usize,
     num_keys: usize,
 ) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
-    // Reject zero or any other non-member before waiting on a concurrent sync's store lock.
     ensure_allowed_denomination(denomination, sdk.version())?;
 
     let mut guard = store.write().await;
@@ -4826,21 +4000,6 @@ async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
     Ok((selected, total_input, predicted_fee, reservation))
 }
 
-/// Settle the activity row and notes of a note spend whose result came back
-/// as an affected-state snapshot: an identity top-up (type 22) or a private
-/// document create (type 29), named by `operation`.
-///
-/// The snapshot proves every nullifier of the transition spent at its block
-/// (the verifier refuses one that does not), and not which transition spent
-/// them. Two things follow:
-///
-/// - The notes are spent on chain whichever transition spent them, so they
-///   are marked spent in every case.
-/// - The row is confirmed at once, without waiting for a scan, unless the
-///   wallet already holds proof that this transition did not execute
-///   ([`confirm_unless_proved_failed`]). Then the row stays failed and the
-///   spend is reported as [`PlatformWalletError::ShieldedSpendNotExecuted`]:
-///   the snapshot shows other transitions spent its notes.
 pub(super) async fn settle_affected_state_spend<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -4873,10 +4032,6 @@ pub(super) async fn settle_affected_state_spend<S: ShieldedStore>(
     Ok(())
 }
 
-/// Promote a successful broadcast: mark the notes spent (which
-/// also clears any matching pending reservation, see
-/// [`SubwalletState::mark_spent`]) and queue the changeset for
-/// the host persister.
 async fn finalize_pending<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     persister: Option<&WalletPersister>,
@@ -4892,20 +4047,6 @@ async fn finalize_pending<S: ShieldedStore>(
 /// spend that ends broadcast-accepted-but-unconfirmed can be released
 /// on a later sync once that anchor is pruned from Platform's recorded
 /// set (see `NetworkShieldedCoordinator::release_stranded_spends`).
-///
-/// No-op when no activity entry was recorded (an output-less bundle —
-/// unreachable for our own builders, which always carry a visible
-/// output). A success (`finalize_pending`) or a definite failure
-/// (`NoteReservation::cancel`) removes the entry, so only an ambiguous
-/// unconfirmed outcome leaves it carrying the anchor.
-///
-/// Returns whether every reservation now carries the anchor, with
-/// `anchor_height`, the proved height of the anchor set it was read from, so
-/// an anchor proven pruned releases each. A store write that fails stops the spend before it
-/// is broadcast ([`PlatformWalletError::ShieldedStoreError`]): the caller's
-/// reservation guard still owns the notes, so they are released, rather
-/// than a spend that may execute leaving reservations no pruned anchor
-/// frees.
 async fn arm_pending_release<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
@@ -4931,22 +4072,8 @@ async fn arm_pending_release<S: ShieldedStore>(
     Ok(true)
 }
 
-/// Maximum sync-time re-broadcast attempts for a spend whose outcome is
-/// not known before the re-drive stops and the anchor-prune release
-/// backstop owns the reservation.
 pub(super) const MAX_REDRIVE_ATTEMPTS: u32 = 3;
 
-/// Save a built shielded spend's recovery record ([`PendingRedrive`])
-/// durably, then broadcast it and wait for its result
-/// ([`save_spend_then_broadcast`], [`broadcast_shielded_spend_classified`]).
-///
-/// The record is what resolves a spend whose outcome is not known: the next
-/// scan detects a landing via the nullifiers; otherwise the byte-identical
-/// transition is re-broadcast up to [`MAX_REDRIVE_ATTEMPTS`] times
-/// (identical nullifiers cannot be spent twice); only if every attempt stays
-/// silent does the anchor-prune release backstop take over. Saved before the
-/// first dispatch, it also covers a process that exits during the dispatches
-/// or the result wait: a restart restores the notes' reservation from it.
 #[allow(clippy::too_many_arguments)]
 async fn broadcast_shielded_spend_with_redrive_with_metadata<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -4976,24 +4103,6 @@ async fn broadcast_shielded_spend_with_redrive_with_metadata<S: ShieldedStore>(
     .await
 }
 
-/// Save the recovery record of the built note-consuming spend
-/// `state_transition` durably, hand its notes over, and only then run
-/// `broadcast`, which sends it and waits for its result: the production flows
-/// pass their classified broadcast, a test intercepts it.
-///
-/// Each of `notes`' reservations first carries the spend's `anchor`
-/// ([`arm_pending_release`]), so a pruned anchor releases it; the record is
-/// then saved, keyed by `pending_entry` ([`arm_redrive_before_broadcast`]). A
-/// spend with no entry to key its record by, or whose record cannot be saved,
-/// is refused with nothing broadcast, and `reservation` still owns the notes:
-/// the caller releases them ([`settle_failed_spend`]), and so does a spend
-/// dropped while a save waits for the store.
-///
-/// Once the record is saved the notes are handed over, with nothing awaited
-/// in between: from then on they belong to the spend's resolution, whatever
-/// happens to this call. An exit or a drop during the dispatches or the
-/// result wait leaves the reservation and the record, which a restart
-/// restores and the redrive pass resolves.
 #[allow(clippy::too_many_arguments)]
 async fn save_spend_then_broadcast<S, B, Fut, T>(
     store: &Arc<RwLock<S>>,
@@ -5026,7 +4135,6 @@ where
         anchor_height,
     )
     .await?;
-    // Saved: the notes are the spend's resolution's from here on.
     reservation.hand_over();
     broadcast().await
 }
@@ -5034,22 +4142,6 @@ where
 /// Settle the notes, saved record and activity row of a note-consuming spend
 /// (transfer, unshield, withdrawal, identity top-up, identity create) that
 /// ended with `failure`, and return the error it reports.
-///
-/// - Its transition never left the wallet ([`SpendFailure::never_delivered`]:
-///   refused before anything was sent), so nothing can execute it: its record
-///   is retired and its notes are released under one store guard
-///   ([`NoteReservation::retire_undelivered`]), and the activity row reads
-///   failed. When the record cannot be retired (a redrive pass claimed a
-///   re-broadcast of it meanwhile, or the write failed), the transition may
-///   leave the wallet after all: everything stays and the spend reads as
-///   unconfirmed.
-/// - Its record was saved (`reservation` is handed over,
-///   [`save_spend_then_broadcast`]) and a dispatch may have reached a node:
-///   it may execute. The notes stay reserved and the record stays, for the
-///   scan and the redrive pass to resolve, and the activity row stays
-///   pending. It reads as unconfirmed, whatever error ended it.
-/// - It failed before its record was saved: nothing was broadcast. The notes
-///   are released and the activity row reads failed.
 #[allow(clippy::too_many_arguments)]
 async fn settle_failed_spend<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -5099,8 +4191,6 @@ async fn settle_failed_spend<S: ShieldedStore>(
             unconfirmed @ (PlatformWalletError::ShieldedSpendUnconfirmed { .. }
             | PlatformWalletError::ShieldedBroadcastUnconfirmed { .. }) => unconfirmed,
             other => {
-                // The reported error keeps the cause's text alone: its type
-                // goes to the log.
                 warn!(
                     account = id.account_index,
                     operation,
@@ -5114,8 +4204,6 @@ async fn settle_failed_spend<S: ShieldedStore>(
             }
         };
     }
-    // The guard owns the notes until they are released, so a drop on the
-    // way still releases them.
     record_activity_status(
         store,
         persister,
@@ -5130,22 +4218,6 @@ async fn settle_failed_spend<S: ShieldedStore>(
     error
 }
 
-/// Save the re-drivable record of a spend durably before it is broadcast,
-/// as identity-funded shields arm theirs: an exit after the node admitted
-/// the transition, before its result returns, leaves the record. The record
-/// is keyed by the spend's `activity_id` and carries its `nullifiers`, and
-/// the private contact request the spend pays for when it does. A spend
-/// paying for one is a private document create (type 29), and the private
-/// payment journal keeps a record of each entry it appends, read from the
-/// transition, in the same durable write ([`ShieldedStore::arm_private_contact_payment`]).
-/// A spend whose record cannot be saved, or whose entries do not read, is
-/// refused before anything is broadcast, as the unknown outcome could then
-/// not be recovered. `payment_started`, when given, is marked right after
-/// the record is saved, under the same store lock: dropped while it waits
-/// for the lock, the spend leaves neither a record nor a mark.
-/// `anchor_recorded_at` is the proved height of the recorded-anchor set the
-/// spend's anchor was chosen from, kept in the journal record: an expiry
-/// proof needs the anchor absent from a set proved at or above it.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
@@ -5219,10 +4291,6 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
     Ok(())
 }
 
-/// Discharge `wallet_id`'s journal records of the private contact request
-/// entries a private sync read back and recorded durably, as `persister`
-/// noted them (`WalletPersister::note_read_back_private_entries`). One whose
-/// discharge fails is noted again for the next call.
 pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
     store: &mut S,
     persister: &WalletPersister,
@@ -5249,8 +4317,6 @@ pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
     }
 }
 
-/// [`private_document_commitments`], each with the SHA-256 of its whole entry,
-/// as a private contact request payment's journal records keep them.
 pub(crate) fn private_document_entries(
     state_transition: &StateTransition,
 ) -> Option<Vec<PrivatePaymentEntry>> {
@@ -5273,10 +4339,6 @@ pub(crate) fn private_document_entries(
     )
 }
 
-/// The commitments of the entries the private document create (type 29)
-/// `state_transition` appends, each entry's first 32 bytes; `None` for
-/// another transition, one appending no entry, or an entry shorter than its
-/// commitment.
 pub(crate) fn private_document_commitments(
     state_transition: &StateTransition,
 ) -> Option<Vec<[u8; 32]>> {
@@ -5349,11 +4411,6 @@ fn classify_redrive_broadcast(result: &Result<(), dash_sdk::Error>) -> RedriveBr
     }
 }
 
-/// Bump a redrive attempt counter, logging (rather than discarding) a
-/// persistence failure. On `Err` the durable counter did not advance and
-/// the file store's persist-first ordering leaves memory untouched, so
-/// the same attempt slot is retried on the next pass — the log line is
-/// what makes that visible.
 async fn bump_redrive_attempts_logged<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
@@ -5434,9 +4491,6 @@ pub(super) async fn redrive_pending_identity_shields<S: ShieldedStore>(
         }
     };
     for (id, redrive) in redrives {
-        // A stop ends the pass between records: no new request starts
-        // once cancelled. A request already on the wire is left to
-        // finish on its own (its outcome is handled conservatively).
         if cancel.is_cancelled() {
             debug!("identity redrive: pass cancelled; remaining guards wait for the next pass");
             return;
@@ -5458,8 +4512,6 @@ pub(super) async fn redrive_pending_identity_shields<S: ShieldedStore>(
         let StateTransition::ShieldFromIdentity(identity_transition) = &state_transition else {
             continue;
         };
-        // The nonce read is the one wait here a stop can cut short: it
-        // is read-only, so dropping it mid-flight loses nothing.
         let Some(fetched) = cancel
             .run_until_cancelled(IdentityNonceFetcher::fetch(
                 sdk,
@@ -5533,15 +4585,10 @@ pub(super) async fn redrive_pending_identity_shields<S: ShieldedStore>(
         if !still_active {
             continue;
         }
-        // Last check before a broadcast starts; a broadcast already
-        // submitted cannot be cancelled by this check.
         if cancel.is_cancelled() {
             debug!("identity redrive: pass cancelled before the re-broadcast");
             return;
         }
-        // Unused or unverified state permits only the original signed bytes.
-        // Even an apparently definitive rejection cannot release the guard:
-        // this request, or an earlier relay, may deliver the debit afterward.
         if let Err(e) = state_transition.broadcast(sdk, None).await {
             debug!(error = %e, "identity redrive: original payment remains pending");
         }
@@ -5592,20 +4639,13 @@ pub(super) async fn redrive_pending_spends<S: ShieldedStore>(
         }
     };
     for redrive in redrives {
-        // A stop ends the pass between records: no new re-broadcast starts
-        // once cancelled. One already submitted is left to finish and is
-        // classified as usual — its outcome handling stays conservative.
         if cancel.is_cancelled() {
             debug!("redrive: pass cancelled; remaining records wait for the next pass");
             return;
         }
-        // Empty-nullifier identity debits are wallet-wide and are driven by
-        // `redrive_pending_identity_shields`, independently of spending anchors.
         if redrive.nullifiers.is_empty() {
             continue;
         }
-        // A pruned anchor is the release pass's call, not ours; an
-        // exhausted budget means we've said our three pieces.
         if !recorded.contains(&redrive.anchor) || redrive.attempts >= MAX_REDRIVE_ATTEMPTS {
             continue;
         }
@@ -5674,9 +4714,6 @@ pub(super) async fn redrive_pending_spends<S: ShieldedStore>(
                 );
             }
             RedriveBroadcastOutcome::Inconclusive => {
-                // `AlreadyExists` (still in a mempool after a lost-ACK
-                // retry) or transport noise: inconclusive; counts toward
-                // the cap.
                 debug!(
                     attempts,
                     max = MAX_REDRIVE_ATTEMPTS,
@@ -5766,10 +4803,6 @@ async fn broadcast_shielded_spend_classified(
         }
     }
 
-    // The verifier's classification of the family decides the wait: a
-    // proof-binding family rejects a snapshot outcome, an affected-state family
-    // accepts it. Either way the proven result is returned so callers that
-    // credit a known identity can apply its proof-attested balance.
     let waited = match wait {
         SpendResultWait::ExecutionProved => {
             state_transition
@@ -5799,17 +4832,6 @@ fn definite_broadcast_failure(e: &dash_sdk::Error) -> PlatformWalletError {
 /// Classify a `wait_for_response` failure for an already-broadcast
 /// shielded spend (see [`broadcast_shielded_spend_classified`]): unconfirmed, whatever
 /// it is, the notes staying reserved.
-///
-/// A consensus verdict on the wait ([`carries_consensus_rejection`]) is no
-/// proof either: the endpoint that sends it is unauthenticated, no proof or
-/// quorum signature backs it, and one that kept or forwarded the signed
-/// transition can answer with any verdict. DAPI also encodes its own
-/// wait-side failures (timeouts, internal errors; see
-/// `build_wait_for_state_transition_error_response` in rs-dapi) as
-/// `StateTransitionBroadcastError`s with EMPTY consensus data. A spend
-/// reported failed while it may still execute could be paid again with other
-/// notes; one that never executes is released by the redrive and prune
-/// passes once its anchor is pruned.
 fn classify_spend_wait_failure(
     operation: &'static str,
     wait_err: &dash_sdk::Error,
@@ -5840,7 +4862,6 @@ impl SelectionResultOwned for (Vec<&ShieldedNote>, u64, u64) {
     }
 }
 
-/// Convert a `PaymentAddress` to an `OrchardAddress` for the DPP builder.
 fn payment_address_to_orchard(
     addr: &PaymentAddress,
 ) -> Result<OrchardAddress, PlatformWalletError> {
@@ -5853,9 +4874,6 @@ fn payment_address_to_orchard(
 }
 
 /// Deserialize an Orchard Note from 115 bytes.
-///
-/// Format: `recipient(43) || value(8 LE) || rho(32) || rseed(32)`.
-/// Must be kept in sync with `serialize_note()` in sync.rs.
 fn deserialize_note(data: &[u8]) -> Option<grovedb_commitment_tree::Note> {
     use grovedb_commitment_tree::{Note, NoteValue, RandomSeed, Rho};
 
@@ -5925,8 +4943,6 @@ mod reserve_shield_fee_tests {
 
     #[test]
     fn loads_fee_onto_smallest_key_input() {
-        // Input 0 is the BTreeMap-smallest address (addr(1)); the fee must
-        // land there, matching the `DeductFromInput(0)` fee strategy.
         let mut inputs = BTreeMap::new();
         inputs.insert(addr(2), 5_000_000u64);
         inputs.insert(addr(1), 1_000_000u64);
@@ -5936,7 +4952,6 @@ mod reserve_shield_fee_tests {
 
         assert_eq!(out.get(&addr(1)), Some(&(1_000_000 + fee)));
         assert_eq!(out.get(&addr(2)), Some(&5_000_000));
-        // Σ claims grew by exactly `fee`, satisfying `Σ inputs >= amount + F`.
         assert_eq!(out.values().sum::<u64>(), 6_000_000 + fee);
     }
 
@@ -5976,21 +4991,12 @@ mod reserve_shield_fee_tests {
     }
 }
 
-/// A snapshot result that arrives after a spend was proved failed leaves
-/// its row failed.
 #[cfg(test)]
 mod affected_state_result_tests;
 
 #[cfg(test)]
 mod record_activity_status_tests;
 
-/// Unit tests for the pure anchor-selection probe ([`select_recorded_spends`])
-/// against a real SQLite-backed commitment tree — no SDK, no network.
-///
-/// These pin the fix for the shielded-withdrawal "never lands" root cause:
-/// the wallet must build a spend against a Platform-recorded anchor, not the
-/// bleeding-edge depth-0 root a mid-block index-chunk sync leaves behind. They
-/// reuse the block-boundary tree shape from the `file_store` reproduction test.
 #[cfg(test)]
 mod select_recorded_spends_tests;
 

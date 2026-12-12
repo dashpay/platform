@@ -156,14 +156,9 @@ pub enum PlatformWalletError {
     /// underlying failure is kept typed in `source` so a Rust caller can
     /// classify it instead of parsing the rendered message.
     IdentityDiscoveryIncomplete {
-        /// First index the scan probed.
         start_index: u32,
-        /// How many indices were probed before the gap limit stopped the scan.
         probed: u32,
-        /// How many of those probes failed to reach Platform.
         failed_probes: u32,
-        /// The last probe failure. Boxed to keep this variant from widening
-        /// the enum past the existing `Sdk` variant.
         #[source]
         source: Box<dash_sdk::Error>,
     },
@@ -899,11 +894,8 @@ pub enum PlatformWalletError {
          {proved_height}); retry later"
     )]
     BalanceHistoryInconsistentHeights {
-        /// How many times the page was asked for.
         attempts: usize,
-        /// The floor every reply had to reach.
         required_height: u64,
-        /// The height the last reply was proved at.
         proved_height: u64,
     },
 
@@ -932,25 +924,12 @@ pub enum PlatformWalletError {
          InputSelection::Explicit"
     )]
     OnlyOutputAddressesFunded {
-        /// Funded addresses dropped by the input-equals-output filter.
         funded_outputs: Vec<PlatformAddress>,
-        /// Number of additional addresses with a positive balance below
-        /// `min_input_amount`. Preserved even though the output-collision
-        /// signal is the typically-actionable fix, so a UI rotating to a
-        /// fresh receive address has the dust breadcrumb on the next try.
         sub_min_count: usize,
-        /// Aggregate of the sub-minimum balances counted in `sub_min_count`.
         sub_min_aggregate: Credits,
-        /// Per-input minimum from the active platform version.
         min_input_amount: Credits,
     },
 
-    // The `Display` text is surfaced verbatim to the user by the withdrawal
-    // preflight (the FFI carries `e.to_string()` as the can't-fund reason), so
-    // it is kept user-presentable: it explains the situation and the action
-    // ("consolidate funds onto fewer addresses") without naming an internal
-    // selection API. The numeric fields stay in the message as an actionable
-    // breadcrumb.
     #[error(
         "Every funded address holds less than the per-input minimum of \
          {min_input_amount} credits ({sub_min_count} addresses totaling \
@@ -958,11 +937,8 @@ pub enum PlatformWalletError {
          its own. Consolidate funds onto fewer addresses, then try again."
     )]
     OnlyDustInputs {
-        /// Number of addresses with a positive balance below `min_input_amount`.
         sub_min_count: usize,
-        /// Aggregate of those sub-minimum balances.
         sub_min_aggregate: Credits,
-        /// Per-input minimum from the active platform version.
         min_input_amount: Credits,
     },
 
@@ -972,10 +948,7 @@ pub enum PlatformWalletError {
          address so the residual would exceed the minimum"
     )]
     ChangeBelowMinimumOutput {
-        /// `Σ inputs − Σ user_outputs` — the residual that would have been
-        /// routed to the change output.
         change_amount: Credits,
-        /// Per-output minimum from the active platform version.
         min_output_amount: Credits,
     },
 
@@ -1000,10 +973,7 @@ pub enum PlatformWalletError {
     /// different seed than the one that owns the wallet (e.g. a mis-mapped
     /// Keychain slot). The operation is refused so a wrong seed can never sign
     /// for this wallet. Surfaced by [`crate::PlatformWallet::verify_seed_binds`].
-    SeedMismatch {
-        /// Hex of the wallet id whose binding check failed.
-        wallet_id: String,
-    },
+    SeedMismatch { wallet_id: String },
 
     #[error(
         "Seed-binding check for wallet {wallet_id} did not answer within the \
@@ -1017,10 +987,7 @@ pub enum PlatformWalletError {
     /// wrong seed: this one proves nothing either way, which is why it is
     /// refused just as firmly. The check derives nothing and commits nothing,
     /// so the queue survives for the next signer-present pass.
-    SeedBindingUnanswered {
-        /// Hex of the wallet id whose binding could not be established.
-        wallet_id: String,
-    },
+    SeedBindingUnanswered { wallet_id: String },
 
     #[error(
         "Contact-request sync reached none of the wallet's {identities} identities \
@@ -1035,10 +1002,7 @@ pub enum PlatformWalletError {
     /// outage returned `Ok(vec![])` and a startup sequence recorded a
     /// successful contact sync — then reported `Ready`, promising that every
     /// contact's DIP-15 addresses existed before Core SPV started.
-    ContactSyncUnreachable {
-        /// Identities the pass tried, and failed, to fetch for.
-        identities: usize,
-    },
+    ContactSyncUnreachable { identities: usize },
 
     #[error("SPV is already running — stop it before starting again")]
     SpvAlreadyRunning,
@@ -1059,9 +1023,7 @@ pub enum PlatformWalletError {
         hex::encode(quorum_hash)
     )]
     QuorumNotVerified {
-        /// The LLMQ type the lookup asked for.
         quorum_type: u32,
-        /// The quorum hash as Platform names it.
         quorum_hash: [u8; 32],
         /// dash-spv's verification status for the quorum. Never `Verified`
         /// or `Invalid`.
@@ -1089,7 +1051,6 @@ pub enum PlatformWalletError {
     /// Build it with [`Self::token_operation_failed`].
     #[error("Token operation failed: Token {operation} failed: {source}")]
     TokenOperationFailed {
-        /// The operation as it reads in the message: `claim`, `mint`, …
         operation: &'static str,
         #[source]
         source: dash_sdk::Error,
@@ -1110,7 +1071,6 @@ pub enum PlatformWalletError {
     #[error("Asset lock transaction not chain-locked, cannot fall back to CL proof: {0}")]
     AssetLockNotChainLocked(String),
 
-    // --- Shielded pool errors (feature-gated) ---
     #[error("No unspent shielded notes available")]
     ShieldedNoUnspentNotes,
 
@@ -1214,9 +1174,7 @@ pub enum PlatformWalletError {
          {expected}; this tip was not sent"
     )]
     ShieldedTipRecipientMismatch {
-        /// The identity the caller expected the name to belong to.
         expected: Identifier,
-        /// The identity the name resolves to.
         resolved: Identifier,
     },
 
@@ -1426,9 +1384,6 @@ pub enum PlatformWalletError {
     ShieldedOperationInProgress,
 }
 
-/// The SDK's invitation errors map onto the variants the wallet used before
-/// the invitation codec and claim moved into `dash-sdk`, so hosts see the same
-/// error codes and messages.
 impl From<InvitationError> for PlatformWalletError {
     fn from(error: InvitationError) -> Self {
         match error {
@@ -1442,12 +1397,6 @@ impl From<InvitationError> for PlatformWalletError {
     }
 }
 
-/// What the SDK refuses to seal as an entry of a private document type
-/// ([`PrivateDocumentSealError::is_refused_request`]: the type, a key or the
-/// properties asked for) is the caller's
-/// [`PlatformWalletError::InvalidParameter`]; a signer holding another key
-/// than the sender key, or an envelope that did not seal a checked request,
-/// is the provider's [`PlatformWalletError::InvalidIdentityData`].
 impl From<PrivateDocumentSealError> for PlatformWalletError {
     fn from(error: PrivateDocumentSealError) -> Self {
         if error.is_refused_request() {
@@ -1623,7 +1572,6 @@ pub fn as_address_invalid_nonce(error: &dash_sdk::Error) -> Option<&AddressInval
             broadcast_err.cause.as_ref()
         }
         dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(ce)) => Some(ce.as_ref()),
-        // Unwrap the dapi-client's exhausted-retry envelope.
         dash_sdk::Error::NoAvailableAddressesToRetry(inner) => {
             return as_address_invalid_nonce(inner)
         }
@@ -1838,8 +1786,6 @@ mod token_operation_failed_tests {
         ))
     }
 
-    /// The wait-stream shape a state rejection arrives in: the claim was
-    /// accepted by CheckTx and rejected at block execution.
     fn broadcast_rejection(cause: ConsensusError) -> dash_sdk::Error {
         dash_sdk::Error::StateTransitionBroadcastError(StateTransitionBroadcastError {
             code: cause.code(),
@@ -1879,7 +1825,6 @@ mod token_operation_failed_tests {
             let error = PlatformWalletError::token_operation_failed("claim", source);
             assert_eq!(error.consensus_error().map(|e| e.code()), Some(40722));
         }
-        // An SDK error propagated with `?` carries it too.
         let propagated = PlatformWalletError::from(broadcast_rejection(already_claimed()));
         assert_eq!(propagated.consensus_error().map(|e| e.code()), Some(40722));
     }
@@ -1902,8 +1847,6 @@ mod token_operation_failed_tests {
         );
         assert!(transport.consensus_error().is_none());
 
-        // A rejection that was rendered into a string is gone for good, however
-        // much its text looks like one.
         let stringified = PlatformWalletError::TokenError(already_claimed().to_string());
         assert!(stringified.consensus_error().is_none());
     }
@@ -1979,8 +1922,6 @@ mod identity_insufficient_balance_tests {
 
     const IDENTITY: [u8; 32] = [9u8; 32];
 
-    /// The refusal a Max identity withdrawal met on testnet: the amount plus
-    /// the 0.004 DASH minimum withdrawal fee against a balance 0.002 above it.
     fn insufficient_balance() -> ConsensusError {
         IdentityInsufficientBalanceError::new(
             Identifier::from(IDENTITY),
@@ -2140,7 +2081,6 @@ mod unconfirmed_submission_tests {
     #[test]
     fn should_preserve_unconfirmed_submission_before_recovery_or_stringification() {
         for kind in 0..4 {
-            // Definite refusals still reach their existing recovery paths.
             let definite = diagnostic(kind);
             assert!(definite.consensus_error().is_some());
             match kind {

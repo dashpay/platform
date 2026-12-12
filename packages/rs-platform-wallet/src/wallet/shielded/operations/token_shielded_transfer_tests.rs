@@ -90,8 +90,6 @@ fn token_contract() -> DataContract {
     })
 }
 
-/// A mock SDK answering the contract and both pools' anchor sets, with
-/// anchors no note here reaches.
 async fn pool_sdk() -> Arc<dash_sdk::Sdk> {
     let mut sdk = SdkBuilder::new_mock()
         .with_network(Network::Testnet)
@@ -183,8 +181,6 @@ async fn unshield(
     .await
 }
 
-/// Nothing is held: no credit or token note is reserved, and no record or
-/// activity row exists.
 async fn assert_nothing_held(store: &Arc<RwLock<FileBackedShieldedStore>>, credit: usize) {
     let store = store.read().await;
     assert_eq!(store.get_unspent_notes(subwallet()).unwrap().len(), credit);
@@ -265,11 +261,8 @@ async fn should_release_both_reservations_of_a_transfer_that_fails_before_its_br
     assert_nothing_held(&store, 1).await;
 }
 
-/// The operation a token shielded transfer reports and logs under.
 const TOKEN_SHIELDED_TRANSFER_OPERATION: &str = "token shielded transfer";
 
-/// A placeholder type 26 transition for a settlement test: only its
-/// bytes are saved.
 fn placeholder_transfer() -> StateTransition {
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::v0::TokenShieldedTransferWithShieldedFeeTransitionV0;
@@ -323,11 +316,6 @@ fn pending_transfer_entry(
     }
 }
 
-/// A transfer whose token note and fee note are reserved, its row
-/// recorded and its token notes held under the row's id, saved and
-/// broadcast with `outcome` and settled as [`token_shielded_transfer`]
-/// does from its record on: for tests that drive a settlement without a
-/// network or a prover.
 async fn transfer_with_outcome(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
     fee_note: &ShieldedNote,
@@ -379,8 +367,6 @@ async fn transfer_with_outcome(
     .await
 }
 
-/// What the settlement left: the row's status, whether the fee note is
-/// still reserved, the token note's holder, and the saved records.
 async fn settled_state(
     store: &Arc<RwLock<FileBackedShieldedStore>>,
 ) -> (ShieldedActivityStatus, bool, Option<[u8; 32]>, usize) {

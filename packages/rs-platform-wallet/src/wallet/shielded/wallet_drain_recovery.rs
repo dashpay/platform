@@ -1,12 +1,5 @@
 //! What a host does with the operation id it stored for a pooled Core to
 //! shielded drain ("Max").
-//!
-//! A host persists the operation id before it calls the drain, so that a
-//! restart can ask what became of it
-//! ([`PlatformWallet::shielded_wallet_drain_operation_status`](crate::wallet::PlatformWallet::shielded_wallet_drain_operation_status)).
-//! The rules for acting on the answer live here, so every host applies the
-//! same ones: the host gathers the facts it owns (whether one of its attempts
-//! is running, whether it holds a stored id) and does what these return.
 
 use dashcore::Network;
 use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
@@ -35,12 +28,6 @@ pub enum WalletDrainMarkerDecision {
 }
 
 /// Whether a host keeps the operation id it stored, given one status read.
-///
-/// `Completed` is done. `NotSent` from a successful durable read means
-/// nothing was dispatched, unless one of the host's attempts for this id ran
-/// or started while the read was in progress (`attempt_overlapped_read`): that
-/// attempt may have dispatched after the read. `Pending` and a failed read
-/// keep the id.
 pub fn wallet_drain_marker_decision(
     read: WalletDrainStatusRead,
     attempt_overlapped_read: bool,

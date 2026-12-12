@@ -1,10 +1,6 @@
 //! Snapshot returned by [`PlatformWalletPersistence::load`] so the platform
 //! wallet can boot without re-syncing from scratch.
 //!
-//! Kept intentionally minimal — only the fields wired up today. The
-//! rest of the sub-changesets (identities, contacts, token balances,
-//! etc.) are deferred until their restore paths land.
-//!
 //! [`PlatformWalletPersistence::load`]: crate::changeset::PlatformWalletPersistence::load
 
 use std::collections::BTreeMap;
@@ -21,10 +17,6 @@ use crate::wallet::platform_wallet::WalletId;
 /// Snapshot of everything a persister hands back on
 /// [`PlatformWalletPersistence::load`](crate::changeset::PlatformWalletPersistence::load)
 /// so the platform wallet can boot without re-syncing from scratch.
-///
-/// Only carries the fields with an active restore path today. As new
-/// areas gain persistence support (identities, contacts, token
-/// balances, DashPay overlays, …), they will be added back here.
 #[derive(Debug, Default)]
 pub struct ClientStartState {
     /// Restored platform-address provider state per wallet — each
@@ -49,12 +41,6 @@ pub struct ClientStartState {
     /// is set. A backend that removes a wallet keeps each such record until a
     /// record stored cleared for that wallet and owner replaces it, as a
     /// private payment it stands for may still execute.
-    ///
-    /// Only the marker is used: an identity added to a wallet registered or
-    /// loaded under that id is held, as one loaded with its record marked is,
-    /// in every build (`PlatformWalletError::PrivateContactPaymentsNotRestored`).
-    /// The read position is not, as the requests read before it went with the
-    /// wallet's other rows.
     pub retained_private_contact_scan_states:
         BTreeMap<WalletId, BTreeMap<Identifier, PrivateContactRequestsPosition>>,
 }

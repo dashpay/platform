@@ -25,18 +25,13 @@ use dpp::state_transition::batch_transition::document_base_transition::v0::v0_me
 use dpp::state_transition::batch_transition::document_create_transition::v0::v0_methods::DocumentCreateTransitionV0Methods;
 use dpp::state_transition::{StateTransition, StateTransitionOwned};
 
-/// A name that is not contested: its normalized form (`a11ce7`) holds a digit the contest
-/// pattern does not.
 const PLAIN_LABEL: &str = "Alice7";
-/// A contested name: its normalized form (`a11ce`) matches the contest pattern.
 const CONTESTED_LABEL: &str = "Alice";
-/// Another name the owner keeps.
 const KEPT_LABEL: &str = "Keeper77";
 
 const OWNER: [u8; 32] = [0xC1; 32];
 const DOCUMENT: [u8; 32] = [0xC2; 32];
 
-/// The `domain` document of `label`, held by `owner`.
 fn domain_document(label: &str, document_id: Identifier, owner: Identifier) -> Document {
     let properties = BTreeMap::from([
         ("label".to_string(), Value::Text(label.to_string())),
@@ -59,9 +54,6 @@ fn domain_document(label: &str, document_id: Identifier, owner: Identifier) -> D
     })
 }
 
-/// A mock SDK at the latest protocol version whose context provider resolves the bundled
-/// DPNS contract, as a host's does. It answers the fetch of that contract and the query for
-/// the domain of `label` with `domain`; any other request fails.
 async fn sdk_holding(label: &str, domain: Option<Document>) -> Sdk {
     let contract = Arc::new(
         load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap(),
@@ -92,12 +84,10 @@ async fn sdk_holding(label: &str, domain: Option<Document>) -> Sdk {
     sdk
 }
 
-/// A wallet over `sdk` whose identity [`OWNER`] holds `labels`, and its mirror.
 async fn wallet_holding(sdk: Sdk, labels: &[&str]) -> (IdentityWallet, Arc<MirrorPersister>) {
     wallet_holding_over(sdk, labels, MirrorPersister::hydrated(Vec::new())).await
 }
 
-/// [`wallet_holding`] over `mirror`, the durable storage the wallet loaded from.
 async fn wallet_holding_over(
     sdk: Sdk,
     labels: &[&str],
@@ -134,8 +124,6 @@ async fn wallet_holding_over(
     (wallet, mirror)
 }
 
-/// A wallet whose identity [`OWNER`] holds `label` and [`KEPT_LABEL`], on a network that
-/// holds the domain of `label` under `domain_owner`.
 async fn wallet_with_name(
     label: &str,
     domain_owner: Identifier,
@@ -182,7 +170,6 @@ fn should_clear_the_main_name_pick_only_for_the_name_given_up() {
     assert!(!give_up_clears_main_dpns_name("Keeper77", "Alice7"));
     assert!(!give_up_clears_main_dpns_name("Alice", "Alice7"));
     assert!(!give_up_clears_main_dpns_name("", "Alice7"));
-    // A pick whose label is empty names nothing, even against an empty given-up name
     assert!(!give_up_clears_main_dpns_name(".dash", ".DASH"));
     assert!(!give_up_clears_main_dpns_name("", ""));
 }
@@ -342,7 +329,6 @@ async fn should_keep_a_name_whose_give_up_was_not_accepted() {
     );
 }
 
-/// What [`IdentityWallet::dpns_give_up_target`] read for [`PLAIN_LABEL`], held by `owner`.
 fn plain_target(owner: Identifier) -> DpnsGiveUpTarget {
     DpnsGiveUpTarget {
         choices: DpnsNameGiveUpChoices {
@@ -361,7 +347,6 @@ fn plain_target(owner: Identifier) -> DpnsGiveUpTarget {
     }
 }
 
-/// An `Owned` marketplace row of `label` under `document_id`, held by `owner`.
 fn owned_row(document_id: Identifier, owner: Identifier, label: &str) -> DpnsNameStateEntry {
     let mut row = name_state_entry(document_id, owner, DpnsNameSaleStatus::Owned);
     row.label = label.to_string();
@@ -399,8 +384,6 @@ async fn should_forget_a_given_up_name_rows_first_and_keep_the_others() {
     );
     let stored = mirror.stored_dpns.lock().unwrap().clone();
     assert_eq!(stored.len(), stores_before + 1);
-    // The row removal is stored before the identity snapshot that drops the label: the label
-    // is what lets a later sync find a row whose removal failed
     assert_eq!(mirror.store_order()[order_before..], ["rows", "identity"]);
     assert_eq!(
         stored.last().unwrap().removed,
@@ -445,8 +428,6 @@ async fn should_keep_the_label_when_the_row_removal_is_not_stored() {
     );
 }
 
-/// A signer able to sign with every key: key selection passes and the give-up reaches the
-/// network. It is never asked to sign, as the mock SDK answers no nonce.
 fn signer_with_every_key() -> KeyFilter<impl Fn(&IdentityPublicKey) -> bool + Send + Sync> {
     KeyFilter(|_| true)
 }
@@ -488,7 +469,6 @@ async fn should_change_nothing_and_hold_nothing_when_a_give_up_stops_before_sign
             "{method:?}"
         );
         assert!(mirror.stored_dpns_removals().is_empty(), "{method:?}");
-        // Nothing left the wallet, so the give-up is not held as unresolved
         assert!(
             wallet.operations.dpns_operation_gate.holds_nothing(),
             "{method:?}"
@@ -683,7 +663,6 @@ async fn should_hold_a_give_up_only_once_it_is_signed() {
     }
 }
 
-/// The identity contract nonce the mock reports for [`OWNER`] on the DPNS contract.
 const STORED_NONCE: u64 = 4;
 
 #[tokio::test]
@@ -722,7 +701,6 @@ async fn should_send_the_delete_of_the_checked_document_only_for_a_delete() {
             .await
             .unwrap_err();
 
-        // The delete exactly as the wallet would build it from the domain it checked
         let checked = sdk
             .dpns_name_give_up_options(PLAIN_LABEL)
             .await
@@ -768,8 +746,6 @@ async fn should_send_the_delete_of_the_checked_document_only_for_a_delete() {
             }
             DpnsNameGiveUpMethod::Tombstone => {
                 assert_eq!(deletes_sent, 0);
-                // The tombstone's entropy is random, so its request can not be rebuilt; the
-                // mock's refusal prints the request it refused, which is read back here
                 let sent = refused_broadcast(&error.to_string());
                 let StateTransition::Batch(batch) = sent else {
                     panic!("a tombstone is a batch transition, got {sent:?}");
@@ -870,26 +846,20 @@ fn should_release_a_hold_only_for_the_attempt_a_read_saw() {
         convert_to_homograph_safe_chars(PLAIN_LABEL),
     );
 
-    // The read starts while nothing is held, then a give-up is signed
     let seen = gate.holder(&key);
     let later = gate.hold(key.clone());
     gate.release(&key, seen);
     assert_eq!(gate.holder(&key), Some(later));
 
-    // The read starts while `later` holds; a newer attempt takes over before it settles
     let seen = gate.holder(&key);
     let newer = gate.hold(key.clone());
     gate.release(&key, seen);
     assert_eq!(gate.holder(&key), Some(newer));
 
-    // A read that saw the current attempt settles it
     gate.release(&key, Some(newer));
     assert!(gate.holds_nothing());
 }
 
-/// The state transition a mock SDK refused to answer, read back from its refusal: the mock
-/// prints the refused `BroadcastStateTransitionRequest` with `{:?}`, whose
-/// `state_transition` bytes are the serialized transition.
 fn refused_broadcast(error: &str) -> StateTransition {
     let start = error
         .find("state_transition: [")

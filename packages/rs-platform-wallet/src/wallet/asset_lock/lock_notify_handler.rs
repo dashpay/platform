@@ -22,11 +22,6 @@ impl LockNotifyHandler {
 
 impl EventHandler for LockNotifyHandler {
     fn on_sync_event(&self, event: &SyncEvent) {
-        // Demoted to `debug!` — these events arrive at network
-        // frequency on a synced node (every 2.5min for CL on
-        // mainnet, plus per-tx IS events). Operator visibility into
-        // *what we did* with each event lives on the consumer side
-        // (`wait_for_proof`); this handler just wakes them.
         match event {
             SyncEvent::InstantLockReceived { .. } => {
                 tracing::debug!("LockNotifyHandler: InstantLockReceived — waking waiters");

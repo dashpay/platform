@@ -1,11 +1,4 @@
 //! Periodic platform-address balance sync coordinator.
-//!
-//! Runs [`PlatformAddressWallet::sync_balances`] for every registered
-//! wallet on a fixed cadence, and emits a summary event so UI and
-//! persistence layers can react.
-//!
-//! Not auto-started. Call [`PlatformAddressSyncManager::start`] once the
-//! wallets are registered and the SPV runtime is up.
 
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -96,11 +89,6 @@ pub struct PlatformAddressSyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     event_manager: Arc<PlatformEventManager>,
     control: SyncControl,
-    /// Shared config applied uniformly across wallets and accounts.
-    ///
-    /// `ArcSwapOption` instead of a mutex because writes are rare
-    /// (user changes sync config), reads fire every pass, and the
-    /// loop's async state machine dislikes holding a `MutexGuard`.
     config: ArcSwapOption<AddressSyncConfig>,
 }
 
@@ -151,22 +139,11 @@ impl PlatformAddressSyncManager {
 
     /// [`quiesce`](Self::quiesce) that **keeps sync admission shut** until
     /// the returned guard drops.
-    ///
-    /// `quiesce()` alone reopens the gate the instant it returns, so a
-    /// caller that then mutates state a pass touches (`reset_platform_address_sync_state`'s watermark + balance reset) runs its
-    /// mutation with admission already re-opened — a direct pass on a host
-    /// thread can snapshot pre-mutation state and re-persist it right
-    /// after. Holding the guard across the whole quiesce → mutate section
-    /// closes that window.
-    ///
-    /// `None` means the in-flight pass did not drain within
-    /// `COORDINATOR_DRAIN_BUDGET`; the caller must fail closed.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held(&self) -> Option<QuiesceGuard<'_>> {
         self.quiesce_held_within(COORDINATOR_DRAIN_BUDGET).await
     }
 
-    /// [`quiesce_held`](Self::quiesce_held) with an explicit drain budget.
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         self.control.drain(|| self.stop(), budget).await
     }
@@ -205,15 +182,6 @@ impl PlatformAddressSyncManager {
 
         summary.sync_unix_seconds = self.control.complete(0);
 
-        // Dispatch the completion event BEFORE clearing `is_syncing`.
-        // `quiesce()` drains on the falling edge of `is_syncing`, so if
-        // we cleared the flag first a shutdown caller could unblock and
-        // free the host event-handler context while this completion
-        // event (FFI callback → host handler) is still pending — a
-        // use-after-free. Holding the flag across the dispatch makes
-        // quiesce's barrier cover the host callback too (`_slot` drops —
-        // and clears the flag — only after this dispatch returns).
-        // Mirrors the ordering in `ShieldedSyncManager::sync_now`.
         self.event_manager
             .on_platform_address_sync_completed(&summary);
 
@@ -229,14 +197,6 @@ impl PlatformAddressSyncManager {
     }
 
     /// Sync a single wallet on demand.
-    ///
-    /// Goes through the same admission as [`sync_now`](Self::sync_now) —
-    /// claim the manager-wide `is_syncing` slot, then honor the quiescing
-    /// gate — so a per-wallet sync is covered by the drain barrier too.
-    /// Without that, a reset/teardown that only watched `is_syncing` could
-    /// conclude "nothing is running" while this call was about to take a
-    /// wallet's provider lock and persist a fresh watermark over the state
-    /// just cleared.
     ///
     /// Returns [`PlatformWalletError::AddressSync`] when another pass holds
     /// the slot or admission is shut (a reset/Clear is mutating, or the

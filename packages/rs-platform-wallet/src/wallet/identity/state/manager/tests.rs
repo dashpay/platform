@@ -70,12 +70,8 @@ fn out_of_wallet_identity_has_no_identity_index() {
 
     manager.add_out_of_wallet_identity(identity, &p).unwrap();
 
-    // The whole point of `Option<u32>` on `identity_index` — observed
-    // identities have no derivation context, and the type forces every
-    // signing/derivation path to handle that explicitly.
     let managed = manager.identity(&identity_id).unwrap();
     assert!(managed.identity_index.is_none());
-    // The manager-level helper agrees.
     assert_eq!(manager.identity_index(&identity_id), None);
 }
 
@@ -119,9 +115,6 @@ fn add_identity_updates_location_index() {
 
     manager.add_identity(identity, 7, wallet_id, &p).unwrap();
 
-    // The side-index records the bucket discriminant + inner key
-    // so the lookup can hop straight to the right slot in the
-    // wallet bucket.
     assert_eq!(
         manager.location_index().get(&identity_id).copied(),
         Some(IdentityLocation::InWallet {
@@ -129,7 +122,6 @@ fn add_identity_updates_location_index() {
             registration_index: 7,
         })
     );
-    // Cross-check the public lookup hits the same value.
     let managed = manager.identity(&identity_id).unwrap();
     assert_eq!(managed.identity_index, Some(7));
     assert_eq!(managed.wallet_id, Some(wallet_id));
@@ -144,9 +136,6 @@ fn add_out_of_wallet_identity_updates_location_index() {
 
     manager.add_out_of_wallet_identity(identity, &p).unwrap();
 
-    // Out-of-wallet entries record the `OutOfWallet` discriminant —
-    // no wallet, no derivation index. The enum makes the absence
-    // of those fields impossible to misread.
     assert_eq!(
         manager.location_index().get(&identity_id).copied(),
         Some(IdentityLocation::OutOfWallet)
@@ -159,9 +148,6 @@ fn remove_identity_drops_from_location_index() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [9u8; 32];
 
-    // Seed one entry in each bucket so removing one doesn't empty
-    // the manager and we can be sure the surviving entry is left
-    // alone.
     let wallet_owned_id = Identifier::from([1u8; 32]);
     let observed_id = Identifier::from([2u8; 32]);
     let p = noop_persister();
@@ -172,8 +158,6 @@ fn remove_identity_drops_from_location_index() {
         .add_out_of_wallet_identity(create_test_identity(observed_id), &p)
         .unwrap();
 
-    // Wallet-owned removal: index entry gone, lookup misses, the
-    // other identity still there.
     manager.remove_identity(&wallet_owned_id, &p).unwrap();
     assert!(manager.location_index().get(&wallet_owned_id).is_none());
     assert!(manager.identity(&wallet_owned_id).is_none());
@@ -238,7 +222,6 @@ fn a_clean_rescan_clears_an_earlier_partial_verdict() {
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 5, vec![1]));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
-    // Clearing takes coverage: this rescan walked index 1 and answered it.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::completed(0, 6));
     assert!(!manager.identity_scan_is_incomplete(&wallet));
 }
@@ -250,11 +233,9 @@ fn a_clean_suffix_scan_cannot_erase_an_unresolved_index() {
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
-    // Identities at 0 and 2, index 1 never answered.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 3, vec![1]));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
-    // A later default scan resumes at 3 and answers 3..9 cleanly.
     let recorded = manager.record_identity_scan(wallet, IdentityScanStateEntry::completed(3, 9));
 
     assert!(manager.identity_scan_is_incomplete(&wallet));
@@ -275,7 +256,6 @@ fn an_abandoned_scan_is_not_cleared_by_a_suffix_scan() {
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
-    // What the startup budget records when discovery is dropped mid-await.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 0, Vec::new()));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
@@ -293,19 +273,12 @@ fn an_abandoned_gap_survives_an_incomplete_suffix_scan() {
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
-    // What the startup budget records when discovery is dropped
-    // mid-await: no coverage, no named index, the gap could be anywhere.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 0, Vec::new()));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
-    // A suffix scan resumes at 3 and leaves index 4 unanswered. It says
-    // nothing about the indices below it, so the abandoned gap has to ride
-    // along — even though this fold now has a name of its own to carry.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(3, 5, vec![4]));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
-    // The next suffix scan covers index 4 and answers it. The named gap is
-    // legitimately gone; the unlocated one below index 3 is not.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::completed(4, 6));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
@@ -323,14 +296,9 @@ fn an_abandoned_gap_survives_an_incomplete_scan_from_index_zero() {
     let wallet: WalletId = [11u8; 32];
     let mut manager = IdentityManager::new();
 
-    // Discovery dropped mid-await: no coverage, no named index, the gap
-    // could be anywhere.
     manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 0, Vec::new()));
     assert!(manager.identity_scan_is_incomplete(&wallet));
 
-    // A rescan does start at the bottom, but is cut off at index 2 with
-    // index 1 unanswered. It covered 0..2 and nothing above, so the
-    // abandoned gap is exactly as unlocated as it was.
     let recorded =
         manager.record_identity_scan(wallet, IdentityScanStateEntry::incomplete(0, 2, vec![1]));
     assert!(recorded.unlocated_gap);
@@ -387,7 +355,6 @@ fn from_start_state_rebuilds_location_index() {
 
     let manager: IdentityManager = start.into();
 
-    // Each entry in the buckets has a matching side-index row…
     assert_eq!(
         manager.location_index().get(&owned_a0).copied(),
         Some(IdentityLocation::InWallet {
@@ -413,7 +380,6 @@ fn from_start_state_rebuilds_location_index() {
         manager.location_index().get(&observed).copied(),
         Some(IdentityLocation::OutOfWallet)
     );
-    // …and lookups round-trip through the index into the right bucket.
     assert!(manager.identity(&owned_a0).is_some());
     assert!(manager.identity(&owned_a3).is_some());
     assert!(manager.identity(&owned_b1).is_some());
@@ -436,28 +402,21 @@ fn lookup_by_id_finds_in_either_bucket() {
         .add_out_of_wallet_identity(create_test_identity(observed), &p)
         .unwrap();
 
-    // Wallet-owned hits the wallet bucket and pulls back the right
-    // denormalized fields.
     let owned_managed = manager.identity(&owned).unwrap();
     assert_eq!(owned_managed.wallet_id, Some(wallet_id));
     assert_eq!(owned_managed.identity_index, Some(5));
     assert_eq!(owned_managed.identity.id(), owned);
 
-    // Out-of-wallet hits the other bucket — no wallet attached.
     let observed_managed = manager.identity(&observed).unwrap();
     assert!(observed_managed.wallet_id.is_none());
     assert_eq!(observed_managed.identity.id(), observed);
 
-    // Wallet-scoped accessors are the signing/ownership boundary: they
-    // include the owned identity and categorically exclude an observed
-    // contact or an identity queried under another wallet id.
     assert!(manager.wallet_identity(&wallet_id, &owned).is_some());
     assert!(manager.wallet_identity(&wallet_id, &observed).is_none());
     assert!(manager.wallet_identity(&[43u8; 32], &owned).is_none());
     assert_eq!(manager.wallet_identity_ids(&wallet_id), vec![owned]);
     assert!(manager.wallet_identity_mut(&wallet_id, &observed).is_none());
 
-    // Unknown ids miss cleanly.
     let unknown = Identifier::from([0xFFu8; 32]);
     assert!(manager.identity(&unknown).is_none());
 }

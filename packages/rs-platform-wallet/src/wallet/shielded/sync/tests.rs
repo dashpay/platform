@@ -46,7 +46,6 @@ fn should_check_ordinary_balance_overflow() {
         balances: BTreeMap::from([(0, u64::MAX - 1), (identity_account, u64::MAX)]),
         ..ShieldedSyncSummary::default()
     };
-    // The identity account's balance does not count toward the overflow.
     assert_eq!(summary.ordinary_balance_total().unwrap(), u64::MAX - 1);
     summary.balances.insert(1, 2);
     std::assert_matches!(summary.ordinary_balance_total(),
@@ -77,7 +76,6 @@ fn sub(account: u32) -> SubwalletId {
     SubwalletId::new([0xCC; 32], account)
 }
 
-/// Build a received (unspent) note carrying `nullifier` at `position`.
 fn received_note(nullifier: [u8; 32], position: u64) -> ShieldedNote {
     ShieldedNote {
         position,
@@ -96,15 +94,9 @@ fn received_then_later_spent_note_is_marked_spent_via_scan() {
     let id = sub(0);
     let owned_nf = [0xAB; 32];
 
-    // Earlier chunk/pass: the note is received and persisted. (In the
-    // real loop this is the `save_note` of a trial-decrypted note,
-    // which must run before any nullifier replay.)
     store.save_note(id, &received_note(owned_nf, 5)).unwrap();
     assert_eq!(store.get_unspent_notes(id).unwrap().len(), 1);
 
-    // A LATER scanned chunk surfaces a batch of action nullifiers.
-    // One of them is `owned_nf` (this note's spend); the rest belong
-    // to dummy/padding actions or other wallets and must be no-ops.
     let scanned_nullifiers = vec![[0x01; 32], owned_nf, [0x02; 32]];
     let mut changeset = ShieldedChangeSet::default();
 
@@ -112,21 +104,15 @@ fn received_then_later_spent_note_is_marked_spent_via_scan() {
         apply_scanned_nullifier_spends(&mut store, &[id], &scanned_nullifiers, &mut changeset)
             .expect("scan-based spend detection should not error");
 
-    // The note is now spent — detected entirely via the scan path.
     assert_eq!(newly_spent.get(&id).copied(), Some(1));
     assert!(store.get_unspent_notes(id).unwrap().is_empty());
     let all = store.get_all_notes(id).unwrap();
     assert_eq!(all.len(), 1);
     assert!(all[0].is_spent);
 
-    // The spend is recorded on the changeset for the persister, and
-    // ONLY the owned nullifier (the dummies did not match).
     let recorded = changeset.nullifiers_spent.get(&id).unwrap();
     assert_eq!(recorded.as_slice(), &[owned_nf]);
 
-    // A re-scan that surfaces the same nullifier again is idempotent:
-    // `mark_spent` returns false for the already-spent note, so no new
-    // spend is reported.
     let mut changeset2 = ShieldedChangeSet::default();
     let again =
         apply_scanned_nullifier_spends(&mut store, &[id], &scanned_nullifiers, &mut changeset2)
@@ -141,11 +127,8 @@ fn note_received_and_spent_in_same_scan_is_marked_spent() {
     let id = sub(0);
     let owned_nf = [0xCD; 32];
 
-    // Receipt persisted first (mirrors the save-loop running before
-    // the replay within one `sync_notes_across` pass).
     store.save_note(id, &received_note(owned_nf, 0)).unwrap();
 
-    // The same pass's scanned actions include this note's spend.
     let scanned = vec![owned_nf];
     let mut changeset = ShieldedChangeSet::default();
     let newly_spent =
@@ -181,7 +164,6 @@ fn scan_spend_detection_is_per_subwallet() {
     store.save_note(a, &received_note(nf_a, 0)).unwrap();
     store.save_note(b, &received_note(nf_b, 1)).unwrap();
 
-    // Only subwallet A's nullifier is on-chain this scan.
     let scanned = vec![nf_a];
     let mut changeset = ShieldedChangeSet::default();
     let newly_spent =

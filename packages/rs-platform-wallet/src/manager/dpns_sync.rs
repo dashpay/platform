@@ -1,39 +1,4 @@
 //! Periodic DPNS username-marketplace sync coordinator.
-//!
-//! Folds the marketplace refresh — owned-name sale state (`$price`),
-//! newly acquired names, and names that LEFT an identity (sold /
-//! transferred away) — into the recurring background loop, alongside the
-//! platform-address, identity-token, DashPay, and shielded coordinators.
-//! Before this, DPNS state only refreshed when the host explicitly
-//! called an FFI sync entry point.
-//!
-//! **Wallet-driven, not registry-driven — by design.** A sibling of
-//! [`DashPaySyncManager`](super::dashpay_sync::DashPaySyncManager): it
-//! holds the same `wallets` map, snapshots the wallet `Arc`s from its
-//! wait-free map each sweep, and refreshes **every** wallet. It is a
-//! separate coordinator (not a seventh DashPay step) because the DashPay
-//! pass is contact/profile-scoped and runs at a 15s cadence, while
-//! marketplace state changes are rare — this loop defaults to 60s.
-//!
-//! The per-wallet refresh is one `IdentityWallet` domain operation,
-//! [`sync_dpns_marketplace`](crate::wallet::identity::IdentityWallet::sync_dpns_marketplace)
-//! (which also has a standalone on-demand FFI caller); the coordinator
-//! owns only the sweep, the log-and-continue policy, and the completion
-//! event dispatch.
-//!
-//! Each pass:
-//! 1. Snapshots the wallet map (short read lock, no await while held).
-//! 2. Runs `sync_dpns_marketplace()` per wallet (log-and-continue).
-//! 3. Stores the pass timestamp and dispatches
-//!    [`PlatformEventManager::on_dpns_marketplace_sync_completed`].
-//!
-//! `sync_now` is re-entrant-safe (an in-flight pass makes it return an
-//! empty summary immediately) and shutdown drains an in-flight pass via
-//! [`quiesce`](DpnsSyncManager::quiesce), exactly like the sibling
-//! coordinators.
-//!
-//! Not auto-started. Call [`DpnsSyncManager::start`] once the wallets
-//! are registered and the SDK is connected.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -51,12 +16,6 @@ use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
 /// Default cadence for the DPNS marketplace sync loop.
-///
-/// Marketplace state (listings, sales) changes far less often than
-/// DashPay contact state, and each pass costs one indexed document query
-/// per identity — 60s keeps sale/departure detection timely without
-/// multiplying DAPI traffic. Tunable at runtime via
-/// [`DpnsSyncManager::set_interval`].
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 60;
 
 /// Outcome of syncing a single wallet's marketplace state in a pass.
@@ -117,7 +76,6 @@ impl DpnsSyncPassSummary {
 pub struct DpnsSyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     control: SyncControl,
-    /// Dispatches `on_dpns_marketplace_sync_completed` after each pass.
     events: Arc<PlatformEventManager>,
 }
 
@@ -143,8 +101,6 @@ impl DpnsSyncManager {
         self.control.stop();
     }
 
-    /// Drain variant that keeps sync admission shut until the returned
-    /// guard drops.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         self.control.drain(|| self.stop(), budget).await

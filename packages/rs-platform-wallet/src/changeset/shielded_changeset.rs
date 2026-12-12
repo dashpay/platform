@@ -1,19 +1,4 @@
 //! Delta of shielded-wallet state for the persister callback.
-//!
-//! Buffered into [`PlatformWalletChangeSet::shielded`] from the
-//! `FileBackedShieldedStore` whenever a sync pass discovers a new
-//! note, marks one spent (via scan-based nullifier matching), or
-//! advances a per-subwallet sync watermark. The host persister
-//! flushes these to its durable store (SwiftData on iOS) so cold
-//! starts can rehydrate the in-memory `SubwalletState` without
-//! re-decrypting the chain from genesis.
-//!
-//! Scope:
-//! - **In** this changeset: per-subwallet decrypted notes, spent
-//!   marks, sync watermarks.
-//! - **Out** of this changeset: the commitment tree itself
-//!   (already persisted in `ClientPersistentCommitmentTree`'s
-//!   SQLite file at the host-supplied `db_path`).
 
 use std::collections::BTreeMap;
 
@@ -194,14 +179,9 @@ impl Merge for ShieldedChangeSet {
                 *entry = idx;
             }
         }
-        // Activity entries append; the persister upserts by `entry.id`,
-        // so a later flip/refinement of the same id (appended after the
-        // original) wins at persist time without needing to dedupe here.
         for (id, entries) in other.activity_entries {
             self.activity_entries.entry(id).or_default().extend(entries);
         }
-        // Viewing keys: last write wins (the FVK for a subwallet is
-        // stable on a given network, so any re-emit is identical).
         for (id, fvk) in other.viewing_keys {
             self.viewing_keys.insert(id, fvk);
         }
@@ -292,7 +272,6 @@ mod activity_changeset_tests {
         assert!(split[&wallet_b]
             .activity_entries
             .contains_key(&SubwalletId::new(wallet_b, 0)));
-        // No cross-leakage.
         assert!(!split[&wallet_a]
             .activity_entries
             .contains_key(&SubwalletId::new(wallet_b, 0)));

@@ -91,8 +91,6 @@ fn breadcrumb_decisions_leaves_non_reproducible_key_watch_only() {
 
     let kp0 =
         derive_ecdsa_identity_auth_keypair_from_master(&master, Network::Testnet, 0, 0).unwrap();
-    // A foreign pubkey for key_id 1 (derived at an unrelated slot) — the
-    // seed candidate at (0, 1) won't reproduce it.
     let kp_foreign =
         derive_ecdsa_identity_auth_keypair_from_master(&master, Network::Testnet, 9, 9).unwrap();
     let kp1_candidate =
@@ -142,13 +140,6 @@ fn breadcrumb_decisions_matches_hash160_key() {
     assert_eq!(decisions[0].breadcrumb, Some((wallet_id, 0, 0)));
 }
 
-/// Decide key ownership from the candidate's compressed PUBLIC key alone,
-/// reproducing `IdentityPublicKey::validate_private_key_bytes` without the
-/// secret scalar: an `ECDSA_SECP256K1` key matches when the on-chain data
-/// equals the 33-byte compressed pubkey; an `ECDSA_HASH160` key matches
-/// when `ripemd160_sha256` of that pubkey equals the on-chain 20-byte
-/// hash. Any other key type (BLS/EdDSA, or an uncompressed ECDSA key the
-/// wallet never derives) never matches.
 fn pubkey_reproduces(on_chain_key: &IdentityPublicKey, candidate_pubkey: &[u8; 33]) -> bool {
     use dpp::util::hash::ripemd160_sha256;
     match on_chain_key.key_type() {
@@ -170,8 +161,6 @@ fn pubkey_verify_matches_scalar_verify_for_every_key() {
     let network = Network::Testnet;
     let identity_index = 0u32;
 
-    // key_id 1 derives the pubkey behind the on-chain HASH160 key; key_id 9'/9
-    // is an unrelated slot standing in for a FOREIGN key the wallet can't own.
     let kp1 = derive_ecdsa_identity_auth_keypair_from_master(&master, network, 0, 1).unwrap();
     let kp_foreign =
         derive_ecdsa_identity_auth_keypair_from_master(&master, network, 9, 9).unwrap();
@@ -188,7 +177,6 @@ fn pubkey_verify_matches_scalar_verify_for_every_key() {
         disabled_at: None,
     });
 
-    // (on-chain key, the (0, key_id) slot whose candidate is checked, expected).
     let cases: Vec<(IdentityPublicKey, u32, bool)> = vec![
         (ecdsa_auth_key(0, kp0.public_key.to_vec()), 0, true),
         (hash160_key, 1, true),
@@ -224,18 +212,11 @@ fn probe_failure() -> dash_sdk::Error {
     dash_sdk::Error::Generic("dapi unreachable".to_string())
 }
 
-/// Drive a whole scan through the same `ScanTally` production uses, one
-/// probe outcome per element, stopping at the gap limit exactly as
-/// `discover_inner`'s loop does. `Some(())` is a sighting, `None` a
-/// confirmed miss, `Err` an unanswered probe.
 fn run_scan(
     gap_limit: u32,
     outcomes: impl IntoIterator<Item = Result<Option<()>, ()>>,
 ) -> ScanTally {
     let mut tally = ScanTally::default();
-    // Index-carrying like the production loop, which probes from
-    // `start_index` upward — the harness scans from 0, so the element
-    // position IS the index.
     for (index, outcome) in outcomes.into_iter().enumerate() {
         if !tally.should_continue(gap_limit) {
             break;
@@ -365,16 +346,9 @@ fn incomplete_error_carries_the_probe_failure_as_its_source() {
     assert!(error.to_string().contains("dapi unreachable"));
 }
 
-// -----------------------------------------------------------------------
-// Local faults: the scan aborted by something on THIS device rather than
-// by an unanswered probe.
-// -----------------------------------------------------------------------
-
 #[test]
 fn a_locally_aborted_scan_is_never_complete() {
     let mut tally = run_scan(5, [Ok(Some(())), Ok(None)]);
-    // Fault on the index the walk stopped at, exactly as `discover_inner`
-    // records it.
     tally.record_local_fault(2);
 
     let verdict = tally.verdict(0, 3);
@@ -412,8 +386,6 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
 
     assert!(!wallet.state().await.wallet().has_seed());
 
-    // The state the defect preserves: a wallet whose last scan answered
-    // everything, so the next launch takes the shortcut.
     {
         let mut wm = manager.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
@@ -462,12 +434,8 @@ async fn a_spent_enrichment_deadline_does_not_cut_the_scan() {
     let (manager, wallet_id) = crate::test_support::test_platform_wallet_manager().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
 
-    // Already in the past, so every enrichment iteration would stop on its
-    // first check. The scan must be untouched by it.
     let spent = std::time::Instant::now() - std::time::Duration::from_secs(1);
 
-    // The result itself is the mock's business — what matters is what the
-    // scan recorded on its way through.
     let _ = wallet
         .identity()
         .discover_until(

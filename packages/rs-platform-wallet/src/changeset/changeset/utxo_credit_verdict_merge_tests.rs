@@ -48,9 +48,6 @@ fn outpoint_at(byte: u8, vout: u32) -> OutPoint {
     }
 }
 
-/// One account slice of transaction `txid_byte`, classifying the given
-/// outputs `(vout, role)` — the shape `utxo_credit_verdicts_from_wallet`
-/// walks. `account_type` is the slice's owner.
 fn slice_for(
     txid_byte: u8,
     account_type: key_wallet::account::AccountType,
@@ -96,7 +93,6 @@ fn bip44() -> key_wallet::account::AccountType {
     }
 }
 
-/// A BIP44 slice whose output 0 is `Received`.
 fn record_for(txid_byte: u8) -> TransactionRecord {
     use key_wallet::managed_account::transaction_record::OutputRole;
     slice_for(txid_byte, bip44(), &[(0, OutputRole::Received)])
@@ -114,8 +110,6 @@ fn merge_drops_older_verdicts_of_records_the_newer_changeset_reprojects() {
         .utxo_credit_verdicts
         .insert(outpoint(2), UtxoCreditVerdict::ObservedSpent { height: 10 });
 
-    // The newer projection of record 1 carries no verdict for its
-    // output: the coin is credited now. Record 2 is not re-projected.
     let mut newer = CoreChangeSet::default();
     newer.records.push(record_for(1));
     older.merge(newer);

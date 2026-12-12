@@ -42,14 +42,6 @@ impl PlatformWallet {
     /// `coordinator`'s store at once, or, while the store is busy, on a task
     /// once it frees. It never waits for the store, which a running scan may
     /// hold for minutes while a host binds on its UI thread.
-    ///
-    /// A busy store holds the wallet's contact requests until the deferred
-    /// restoration succeeds, unless this generation already restored from that
-    /// store: then its reservations are in place and nothing is held or
-    /// queued. At most one deferred restoration per store is queued: a bind
-    /// while one waits queues none. The queue frees however its task ends,
-    /// a panic or an abort included (`DeferredFinish`). Returns the task of
-    /// the deferred restoration when one was queued.
     pub(crate) async fn restore_private_payments_or_defer(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -66,8 +58,6 @@ impl PlatformWallet {
                     "the shielded store is busy; private contact request payments are \
                      restored once it frees"
                 );
-                // Owned by the task's future from before it is first polled,
-                // so the queue frees even for a task dropped unpolled.
                 let restore = DeferredFinish(restore);
                 Some(tokio::spawn(async move {
                     if let Err(error) = restore.0.restore_and_release(true).await {
@@ -217,9 +207,6 @@ impl PlatformWallet {
                 signer,
                 crypto,
                 |entry, started| async move {
-                    // Resolving the payment and deriving the spend key come
-                    // first, before `started` is marked: a reply dropped
-                    // meanwhile releases its reservation.
                     let PrivateReplyPayment {
                         coordinator,
                         seed,
@@ -296,21 +283,6 @@ impl PlatformWallet {
     /// before the journal kept it, with its request, is added to the
     /// journal.
     ///
-    /// Run also by [`PlatformWalletManager::configure_shielded`] for the
-    /// wallets the manager holds, by the registration or load of a wallet once
-    /// the store is configured, and once by a contact request refused as not
-    /// restored: no keys are needed. Once it succeeds, the wallet's contact
-    /// requests go ahead, which are held
-    /// ([`PlatformWalletError::PrivateContactPaymentsNotRestored`]) for a wallet
-    /// published with no shielded store configured while its persister keeps
-    /// the private scan state, one loaded after binding a shielded account, one
-    /// whose last restoration failed or waits for a busy store, and an identity
-    /// whose position record, its own or one its persister kept after its
-    /// wallet's removal, marks a private payment that may be unresolved. A
-    /// payment whose request its sender does not track rewinds the sender's
-    /// read of the store to where it was when it paid, so the entry is read
-    /// again.
-    ///
     /// [`PlatformWalletManager::configure_shielded`]: crate::PlatformWalletManager::configure_shielded
     pub async fn restore_private_contact_payments(
         &self,
@@ -322,14 +294,6 @@ impl PlatformWallet {
             .map(Option::unwrap_or_default)
     }
 
-    /// The handles a restoration of this wallet's private contact request
-    /// payments runs on ([`Self::restore_private_contact_payments`]).
-    ///
-    /// Installs on the persister one more restoration from `coordinator`, for
-    /// the wallet's views to run, without waiting on the store, before a
-    /// contact request is refused as not restored
-    /// (`WalletPersister::retry_private_payment_restore`): a failed or
-    /// deferred restoration then lifts at the next send.
     fn private_payment_restore(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -379,8 +343,6 @@ impl PlatformWallet {
         }
     }
 
-    /// The entries of the private contact requests whose payment from this
-    /// wallet's notes `coordinator`'s store holds as unconfirmed.
     async fn unconfirmed_private_contact_requests(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -471,9 +433,6 @@ impl PlatformWallet {
         // the spend writes. The DashPay send that calls this holds none of
         // the locks taken here (see "Lock ordering" above).
         let _admission = self.admit_shielded_payment(coordinator).await?;
-        // An earlier payment of the pair the journal keeps may still execute,
-        // whether or not its redrive record reads: then nothing is paid. The
-        // journal is read strictly: a record that does not read refuses.
         let journaled: Vec<(u32, [u8; 32])> = {
             let mut store = coordinator.store().write().await;
             discharge_read_back_private_payments(&mut *store, self.persister(), self.wallet_id());
@@ -503,8 +462,6 @@ impl PlatformWallet {
             ));
         }
         let dashpay_id = dashpay_contract()?.id();
-        // The account reference is saved with the payment's record, so a
-        // restart restores the pair's reservation without opening the entry.
         let purpose = PrivateDocumentPurpose::ContactRequest {
             sender: *sender_identity_id,
             recipient: *recipient_identity_id,
@@ -551,11 +508,6 @@ impl PlatformWallet {
     /// The call takes the wallet generation's lifecycle gate and
     /// `coordinator`'s operation admission itself, so a caller must hold
     /// neither.
-    ///
-    /// Errors follow the other note spends: once the transition may have
-    /// reached a node and its result is not proved, the error says the
-    /// spend is unconfirmed, and the entry may already be in the store: do
-    /// not create it again.
     pub async fn create_private_document_entry<C, P>(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -571,9 +523,6 @@ impl PlatformWallet {
     {
         let removed =
             || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
-        // A stale handle is refused before the seal, which would read its
-        // wallet as not found, or a re-created one's identities; the check
-        // under the gate below is the one that holds for the spend.
         if !self.core().is_current_generation().await {
             return Err(removed());
         }
@@ -581,10 +530,6 @@ impl PlatformWallet {
             .identity()
             .seal_private_document_entry(crypto, new)
             .await?;
-        // Taken once the seal has returned, and held until the spend returns:
-        // the liveness check is made again under the gate, and a Clear is
-        // refused while the notes are reserved and the transition is saved,
-        // proved and broadcast.
         let _admission = self.admit_shielded_payment(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         private_document_create_from_pool_with_metadata(
@@ -609,14 +554,6 @@ impl PlatformWallet {
     }
 }
 
-/// The commitments of the entries a saved private contact request payment
-/// appends, read from its signed transition. Refused with
-/// [`PlatformWalletError::ShieldedRecoveryCorrupted`] when the transition does
-/// not decode, is not a private document create (type 29) appending to
-/// DashPay's `privateContactRequest` store (`dashpay_id` being DashPay's
-/// contract id), carries no entry, or carries one shorter than its 32-byte
-/// commitment: the payment's pair is restored from it, so a payment that does
-/// not read back fails the restoration rather than release the holds.
 fn associated_payment_commitments(
     redrive: &PendingRedrive,
     dashpay_id: Identifier,
@@ -710,26 +647,14 @@ impl Drop for DeferredFinish {
 /// a store dropped since is never taken for a new one at the same address.
 #[derive(Default)]
 pub(super) struct PrivatePaymentRestores {
-    /// The store a restoration last succeeded from.
     restored_from: std::sync::Weak<RwLock<FileBackedShieldedStore>>,
-    /// How many restorations succeeded. A restoration that found the store
-    /// busy, or failed, reads it when it learns that and raises the wallet's
-    /// hold only if it is unchanged by the time the raise may go ahead: one
-    /// that succeeded from the same store meanwhile is the newer answer
-    /// ([`PrivatePaymentRestore::raise_hold`]).
     restorations: u64,
-    /// The store a deferred restoration is queued for.
     queued_for: std::sync::Weak<RwLock<FileBackedShieldedStore>>,
-    /// How many deferred restorations were queued, for tests.
     #[cfg(test)]
     pub(super) queued: usize,
 }
 
 impl PrivatePaymentRestore {
-    /// Restore, and raise or release the wallet's hold as it went: released
-    /// once a restoration succeeds, raised when it fails, and when it cannot
-    /// run yet unless this generation already restored from this store.
-    /// `Ok(None)` when the store is busy and `wait` is false.
     async fn restore_and_release(
         &self,
         wait: bool,
@@ -738,9 +663,6 @@ impl PrivatePaymentRestore {
         match &restored {
             Ok(Some(_)) => {
                 self.persister.note_private_payment_restore(None);
-                // Released with the restorations locked, as a raise is made
-                // (`Self::raise_hold`): a raise that waited its turn either
-                // sees this restoration or comes wholly before it.
                 let mut restores = self.restores_lock();
                 restores.restored_from = Arc::downgrade(self.coordinator.store());
                 restores.restorations += 1;
@@ -757,19 +679,6 @@ impl PrivatePaymentRestore {
         restored
     }
 
-    /// Raise the wallet's hold for a restoration that just found the store
-    /// busy or failed, unless one from this store succeeds before the raise
-    /// may go ahead.
-    ///
-    /// Raising waits for a held request's repeat broadcast in flight
-    /// (`WalletPersister::hold_until_private_payments_restored`), and another
-    /// restoration may succeed and release the hold during that wait. What
-    /// this one learned is then the older answer: raising the hold after the
-    /// release would leave a restored wallet held until some later
-    /// restoration. So the count of restorations is read now, and the hold
-    /// is raised only if it is unchanged, or the one that succeeded since
-    /// was from another store, checked with the restorations locked as the
-    /// release is made.
     async fn raise_hold(&self) {
         let restorations = self.restores_lock().restorations;
         self.persister
@@ -785,13 +694,6 @@ impl PrivatePaymentRestore {
             .await;
     }
 
-    /// Whether the requests the wallet tracks are durable now
-    /// (`WalletPersister::flush_durably`): at once for a backend that commits
-    /// inline and keeps no buffer, as each was stored before it was tracked;
-    /// after a flush that succeeds otherwise, with no other flush in progress
-    /// and none that failed for good in this process. A flush that succeeds
-    /// right after one that failed for good wrote nothing of what that one
-    /// dropped.
     fn settled_requests_durable(&self) -> bool {
         match self.persister.flush_durably() {
             Ok(()) => true,
@@ -813,7 +715,6 @@ impl PrivatePaymentRestore {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Whether this generation already restored from this coordinator's store.
     fn restored_from_this_store(&self) -> bool {
         self.restores_lock()
             .restored_from
@@ -821,8 +722,6 @@ impl PrivatePaymentRestore {
             .is_some_and(|store| Arc::ptr_eq(&store, self.coordinator.store()))
     }
 
-    /// Queue a deferred restoration from this store, unless one is queued
-    /// already. Returns whether it was queued.
     fn queue_deferred(&self) -> bool {
         let mut restores = self.restores_lock();
         if restores
@@ -840,7 +739,6 @@ impl PrivatePaymentRestore {
         true
     }
 
-    /// The deferred restoration from this store ran: another may be queued.
     fn finish_deferred(&self) {
         let mut restores = self.restores_lock();
         if restores
@@ -854,16 +752,6 @@ impl PrivatePaymentRestore {
 
     /// The restoration [`PlatformWallet::restore_private_contact_payments`]
     /// documents, fenced against the wallet's replacement.
-    ///
-    /// It holds no lifecycle gate, so a removal never waits for its store
-    /// waits. The fence is the step that reserves the pairs
-    /// (`reserve_unresolved_private_payments`), which checks the wallet's
-    /// generation under the wallet manager's write lock, the one a removal
-    /// takes: a restoration of a wallet removed, or re-created under its id,
-    /// reserves nothing on the replacement and fails. What it does before
-    /// that holds whatever the generation: the journal's read-back
-    /// discharges and migrations are facts about the shared store, and the
-    /// holds it raises or releases are this generation's own.
     async fn restore(
         &self,
         wait: bool,
@@ -885,12 +773,7 @@ impl PrivatePaymentRestore {
                 self.wallet_id,
             )));
         }
-        // DashPay's published id, without loading the contract: the journal
-        // only compares ids, and the first load of the contract parses its
-        // schema, which takes about 1 MiB of stack in an unoptimized build.
         let dashpay_id = SystemDataContract::Dashpay.id();
-        // Read-backs whose flush failed transiently are noted once a flush
-        // succeeds now, so the journal read below discharges their records.
         self.persister
             .note_read_back_once_durable(std::iter::empty());
         let (payments, journal_authoritative) = {
@@ -913,19 +796,6 @@ impl PrivatePaymentRestore {
             journal_authoritative,
         )
         .await?;
-        // A record whose request the tracked one records or supersedes was
-        // read back by an earlier process, which ended before it discharged
-        // it: discharged now, so its store is not read for it on every launch.
-        // A busy store leaves it for the next restoration.
-        //
-        // Only once what records that request is durable, as a restart would
-        // otherwise find neither it nor the record. A backend that commits
-        // inline stored it before the wallet tracked it. Any other is flushed
-        // first, and a flush that fails leaves the records for a later
-        // restoration; so does a flush that failed for good earlier in this
-        // process, after which the tracked request may be in memory only. A
-        // record whose read-back still waits for its flush is left to that
-        // path, which discharges it once a flush succeeds.
         let settled: Vec<[u8; 32]> = settled
             .into_iter()
             .filter(|commitment| !self.persister.read_back_awaiting_flush(commitment))
@@ -957,10 +827,6 @@ impl PrivatePaymentRestore {
                 self.persister.note_discharged_private_entries(discharged);
             }
         }
-        // Opened only once a restoration succeeded: a restoration that failed
-        // closed over a deleted or replaced store fails the same way until a
-        // known-good store is back. One left closed here is opened by the
-        // next restoration, which no unresolved marker holds back now.
         if !journal_authoritative {
             let opened = if wait {
                 Some(self.coordinator.store().write().await)
@@ -980,15 +846,6 @@ impl PrivatePaymentRestore {
     }
 }
 
-/// Read `wallet_id`'s private payment journal for a restoration, as
-/// (sender, recipient, account reference, entry commitment), with whether it
-/// is authoritative (open: a restoration from it succeeded before). The
-/// read-back notices are discharged first. While the journal is new, a spend
-/// saved before it kept the wallet's payments is accounted for: one paying
-/// for a private contact request with its request saved is added to the
-/// journal, one with no request, or whose transition does not decode and
-/// that no record accounts for, fails the read
-/// ([`PlatformWalletError::ShieldedRecoveryCorrupted`]).
 fn read_private_payment_journal<S: ShieldedStore>(
     store: &mut S,
     persister: &WalletPersister,
@@ -1008,12 +865,6 @@ where
             account_index: Some(account_index),
             reason: reason.to_string(),
         };
-    // The private contact request payments saved before the journal kept
-    // them: type 29 spends to DashPay's store no record accounts for.
-    // While the journal is new only: once a restoration from it succeeded,
-    // every payment is journaled with its redrive record in one write, so a
-    // record no journal record accounts for paid for nothing, or was
-    // discharged.
     let mut unjournaled = Vec::new();
     let saved_before_the_journal = if journal_authoritative {
         Vec::new()
@@ -1021,7 +872,6 @@ where
         store.pending_redrives_for_wallet(wallet_id)?
     };
     for (id, redrive) in saved_before_the_journal {
-        // Identity debits are never private document payments.
         if redrive.nullifiers.is_empty() || accounted.contains(&redrive.activity_id) {
             continue;
         }
@@ -1042,10 +892,6 @@ where
             unjournaled.push((id, redrive));
         }
     }
-    // Read only when needed, so a damaged association of a payment the
-    // journal keeps holds nothing up: for an unjournaled payment, and for a
-    // new journal, which accounts for nothing saved before it, damaged
-    // records retained without being loaded included.
     let associations: BTreeMap<[u8; 32], PrivateContactPayment> = if journal_authoritative {
         BTreeMap::new()
     } else {
@@ -1070,16 +916,11 @@ where
                     account_index: id.account_index,
                     activity_id: redrive.activity_id,
                     anchor: redrive.anchor,
-                    // As the record keeps it: unknown for one saved before
-                    // heights were kept, whose expiry is then never proven,
-                    // so its pair stays held.
                     anchor_height: redrive.anchor_height,
                     commitment: entry.commitment,
                     payment: *payment,
                     nullifiers: redrive.nullifiers.clone(),
                     entry_hash: Some(entry.entry_hash),
-                    // Not kept with a record saved before the journal: its
-                    // expiry reads the store from its start.
                     store_position: None,
                 });
             }
@@ -1106,10 +947,6 @@ where
     ))
 }
 
-/// The entries of every private document create (type 29) among `redrives`
-/// that appends to DashPay's `privateContactRequest` store, `dashpay_id`
-/// being DashPay's contract id. A record whose transition does not decode
-/// is skipped.
 pub(super) fn private_contact_request_redrive_entries<'a>(
     redrives: impl IntoIterator<Item = &'a PendingRedrive>,
     dashpay_id: Identifier,

@@ -22,7 +22,6 @@ use crate::test_support::NoopTestEventHandler;
 use crate::wallet::platform_wallet::WalletId;
 use crate::PlatformWalletManager;
 
-// Canonical all-`abandon` BIP-39 test vector.
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
 
@@ -40,24 +39,16 @@ use crate::test_support::tracing_capture::{RecordedEvents, RecordingGuard};
 /// Registration and explicit discovery writes are counted separately.
 #[derive(Default)]
 struct FaultyPersister {
-    /// Stores of the registration changeset.
     registration_store_calls: AtomicUsize,
-    /// Stores of the verdict published by explicit identity discovery.
     scan_verdict_store_calls: AtomicUsize,
-    /// Never scripted to fail: a `store` failure is never retried through
-    /// it, so every assertion expects 0.
     flush_calls: AtomicUsize,
     load_calls: AtomicUsize,
     store_transient: bool,
     store_fatal: bool,
-    /// Leading scan-verdict `store` calls that fail transiently.
     scan_verdict_store_transient_failures: usize,
     scan_verdict_store_fatal: bool,
-    /// Leading `load` calls that fail transiently.
     load_transient_failures: usize,
     load_fatal: bool,
-    /// Model a buffering backend that keeps the failed changeset for its
-    /// own later retry, so re-issuing it would merge it twice.
     retains_failed_changeset: bool,
 }
 
@@ -71,9 +62,6 @@ impl PlatformWalletPersistence for FaultyPersister {
         _wallet_id: WalletId,
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
-        // `merge` can fold a registration write and a scan verdict into
-        // one round, so both counters increment; letting the first match
-        // win would reintroduce the batching dependency.
         let registration = changeset
             .wallet_metadata
             .is_some()
@@ -83,7 +71,6 @@ impl PlatformWalletPersistence for FaultyPersister {
             .is_some()
             .then(|| self.scan_verdict_store_calls.fetch_add(1, Ordering::SeqCst));
 
-        // Registration faults take precedence in a combined changeset.
         if registration.is_some() {
             if self.store_fatal {
                 return Err(fatal());
@@ -130,7 +117,6 @@ fn seed_bytes() -> Zeroizing<[u8; 64]> {
     Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("")
 }
 
-/// `Some(0)` skips the SPV-tip birth-height lookup.
 async fn register(
     manager: &PlatformWalletManager<FaultyPersister>,
 ) -> Result<(), PlatformWalletError> {
@@ -265,8 +251,6 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
         wallet_manager: OnceLock<Weak<RwLock<WalletManager<PlatformWalletInfo>>>>,
         store_calls: AtomicUsize,
         wallet_visible_during_load: AtomicBool,
-        /// Flipped for the second phase: the backend recovers and the
-        /// caller's retry must go through.
         healthy: AtomicBool,
     }
 
@@ -296,8 +280,6 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
                     Some(wallet_id) => {
                         self.wallet_visible_during_load
                             .store(true, Ordering::SeqCst);
-                        // What a committed filter batch does to a wallet
-                        // that was behind the chain.
                         wallet_manager.update_wallet_synced_height(&wallet_id, 1_000);
                         true
                     }
@@ -305,9 +287,6 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
                 }
             };
 
-            // Guard released above: give the write this read provoked time
-            // to actually land, so the assertions below observe a
-            // committed store rather than a lost race.
             if emitted {
                 let deadline = std::time::Instant::now() + Duration::from_secs(5);
                 while self.store_calls.load(Ordering::SeqCst) == 0
@@ -344,8 +323,6 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
             Network::Testnet,
             &seed,
             WalletAccountCreationOptions::Default,
-            // `Some(0)` skips the SPV-tip lookup: the birth height is not
-            // what puts the wallet behind the chain here, the probe is.
             Some(0),
         )
         .await
@@ -358,9 +335,6 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
     assert_eq!(persister.store_calls.load(Ordering::SeqCst), 0);
     assert!(!persister.wallet_visible_during_load.load(Ordering::SeqCst));
 
-    // The caller takes the retry the error invited. It can only succeed if
-    // the aborted attempt left no wallet behind — a registration that
-    // returned before publishing one has nothing to collide with.
     persister.healthy.store(true, Ordering::SeqCst);
     manager.seeded_wallet(Network::Testnet, &seed).await;
     assert!(!persister.wallet_visible_during_load.load(Ordering::SeqCst));
@@ -384,14 +358,12 @@ async fn a_transient_load_failure_leaves_the_registration_unwritten() {
     assert_eq!(persister.load_calls.load(Ordering::SeqCst), 1);
     assert_eq!(persister.registration_store_calls.load(Ordering::SeqCst), 0);
 
-    // The caller takes that invitation.
     register(&manager)
         .await
         .expect("the retry a transient load failure invites must succeed");
     assert_eq!(persister.registration_store_calls.load(Ordering::SeqCst), 1);
 }
 
-/// A seedless scan fails locally, publishes its verdict, and never queries Platform.
 async fn discover_without_resident_seed(manager: &PlatformWalletManager<FaultyPersister>) {
     let wallet = manager.seeded_wallet(Network::Testnet, &seed_bytes()).await;
     assert!(!wallet.state().await.wallet().has_seed());
@@ -487,8 +459,6 @@ fn typed_variants_preserve_classification_matching_and_source() {
     }
     assert!(store_err.source().is_some());
 
-    // The narrowing keeps the chain: a caller that downcasts for detail
-    // still gets it, it is only told not to re-issue.
     let retaining = FaultyPersister {
         retains_failed_changeset: true,
         ..Default::default()
@@ -507,7 +477,6 @@ fn typed_variants_preserve_classification_matching_and_source() {
     }
     assert!(load_err.source().is_some());
 
-    // Structural matching must recover the concrete inner variant.
     let restore_err = PlatformWalletError::from_restore_failure(PlatformWalletError::WalletLocked);
     assert!(restore_err.source().is_some());
     match restore_err {
@@ -517,8 +486,6 @@ fn typed_variants_preserve_classification_matching_and_source() {
         other => panic!("expected PersisterRestore, got {other:?}"),
     }
 
-    // Both take the SAME input type, so only the call site distinguishes
-    // them and a mix-up is silent.
     std::assert_matches!(
         PlatformWalletError::from_store_failure(&attesting, fatal()),
         PlatformWalletError::PersisterStore(_)

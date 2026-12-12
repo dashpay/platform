@@ -239,8 +239,6 @@ fn in_block(height: u32) -> TransactionContext {
     ))
 }
 
-/// A transaction spending `previous_output` to an address that is not
-/// the wallet's.
 fn spend_of(previous_output: OutPoint) -> Transaction {
     Transaction {
         version: 2,
@@ -259,11 +257,6 @@ fn spend_of(previous_output: OutPoint) -> Transaction {
     }
 }
 
-// The delegations dash-spv reaches only through `WalletManager`, driven
-// through that manager so a missing or wrong forward shows up as the
-// behaviour it breaks.
-
-/// A manager holding `ctx`'s wallet as a `PlatformWalletInfo`.
 fn manager_holding(ctx: TestWalletContext) -> (WalletManager<PlatformWalletInfo>, WalletId) {
     let mut info = PlatformWalletInfo::from_wallet(&ctx.wallet, 0);
     info.core_wallet = ctx.managed_wallet;

@@ -1,14 +1,9 @@
 //! Platform wallet with identity management
 
-// The crate's error enum wraps several large variants (SDK errors, DPP
-// consensus errors, etc.). Shrinking it (e.g. boxing variants) would be a
-// broader refactor; allow the lints for now.
 #![allow(clippy::result_large_err)]
 #![allow(clippy::large_enum_variant)]
-// Test-code-heavy lints used intentionally across this crate's unit tests.
 #![cfg_attr(test, allow(clippy::bool_assert_comparison))]
 #![cfg_attr(test, allow(clippy::field_reassign_with_default))]
-// Doc list formatting nits from our Markdown-style bullet lists in rustdoc.
 #![allow(clippy::doc_lazy_continuation)]
 #![allow(clippy::doc_overindented_list_items)]
 
@@ -29,20 +24,14 @@ pub mod wallet;
 #[cfg(feature = "spv-context")]
 pub mod spv_context_provider;
 
-pub use error::PlatformWalletError;
-pub use events::{PlatformEventHandler, PlatformEventManager};
-pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
-// Surface the upstream `DerivedAddress` event payload through this
-// crate so downstream FFI consumers (rs-platform-wallet-ffi) can
-// project `CoreChangeSet.addresses_derived` without taking an extra
-// direct dependency on `key-wallet-manager`.
-pub use key_wallet_manager::DerivedAddress;
-// Re-export the path-rendering helpers so FFI shims and other
-// consumers can render `DerivedAddress.derivation_path` without
-// reimplementing the layout rules.
 pub use address_paths::{
     derivation_path_for_derived_address, derivation_path_string_for_derived_address,
 };
+pub use dash_sdk::platform::private_document_seal::PrivateDocumentSenderAuth;
+pub use error::PlatformWalletError;
+pub use events::{PlatformEventHandler, PlatformEventManager};
+pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
+pub use key_wallet_manager::DerivedAddress;
 #[cfg(feature = "spv-context")]
 pub use manager::claim_spv_quorum_lease;
 pub use manager::dashpay_sync::{
@@ -59,6 +48,10 @@ pub use manager::platform_address_sync::{
     DEFAULT_SYNC_INTERVAL_SECS,
 };
 pub use manager::PlatformWalletManager;
+pub use masternode::{
+    aggregate_masternodes, ListMembership, MasternodeKeyRole, MasternodeRecord, MasternodeSource,
+    MasternodeStatus, TrackedMasternode, TrackedMasternodeSnapshot, WalletMasternodes,
+};
 pub use spv::{SpvQuorumPublicKey, SpvRuntime};
 pub use wallet::asset_lock::manager::AssetLockManager;
 pub use wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -67,17 +60,6 @@ pub use wallet::core::WalletBalance;
 pub use wallet::core::{
     decode_transaction, CoreWallet, DecodedTransaction, DecodedTxInput, DecodedTxOutput,
     SignedCoreTransaction, ASSET_LOCK_FUNDING_SOURCES, SEND_FUNDING_SOURCES,
-};
-pub use wallet::signed_payment_registry::{
-    RegisterWrongGeneration, ReservationToken, SignedPaymentError, SignedPaymentRegistry,
-};
-// DashPay types + crypto helpers re-exported through the identity
-// domain (they live under `identity::types::dashpay::*` and
-// `identity::crypto::*` internally).
-pub use dash_sdk::platform::private_document_seal::PrivateDocumentSenderAuth;
-pub use masternode::{
-    aggregate_masternodes, ListMembership, MasternodeKeyRole, MasternodeRecord, MasternodeSource,
-    MasternodeStatus, TrackedMasternode, TrackedMasternodeSnapshot, WalletMasternodes,
 };
 pub use wallet::core_address_key::{CoreAddressKeyError, CoreAddressPrivateKey};
 pub use wallet::identity::network::TokenConfigUpdateOutcome;
@@ -124,10 +106,12 @@ pub use wallet::platform_wallet::{PrivateReplyPayment, ShieldedShieldPreflight};
 pub use wallet::provider_key_at_index::{ProviderDerivedKey, ProviderKeyKind};
 #[cfg(feature = "shielded")]
 pub use wallet::shielded::operations::shield_fee_reserve_credits;
+pub use wallet::signed_payment_registry::{
+    RegisterWrongGeneration, ReservationToken, SignedPaymentError, SignedPaymentRegistry,
+};
 pub use wallet::PlatformAddressTag;
 pub use wallet::PlatformWallet;
 
-// Re-export changeset types for caller-level staging.
 pub use changeset::Merge;
 pub use changeset::{
     AssetLockChangeSet, AssetLockEntry, ClientStartState, ClientWalletStartState, ContactChangeSet,
@@ -139,9 +123,6 @@ pub use changeset::{PersistenceCapabilities, PERSISTENCE_CAPABILITIES_VERSION};
 
 pub use key_wallet_manager;
 
-// Re-export the per-wallet persistence handle so callers outside
-// the crate can pass it to `ManagedIdentity` mutation methods
-// (`set_dashpay_profile`, `record_dashpay_payment`, `add_identity`, …).
 pub use wallet::persister::WalletPersister;
 
 pub use wallet::identity::types::dashpay::payment_address::{

@@ -1,43 +1,5 @@
 //! Classifying the outcome of a state-transition broadcast / result wait.
-//!
-//! Shared by every Platform money-moving path that must keep "never left the
-//! wallet, safe to retry" apart from "may have reached a node, may still
-//! execute, do not retry". Shielded spends that consume notes, shields from
-//! Platform addresses and masternode credit withdrawals broadcast through
-//! [`broadcast_tracking_delivery`], which keeps every dispatch's outcome so an
-//! earlier dispatch that may have been delivered is never hidden by a later
-//! refusal: only a refusal before anything was sent reads as failed. The
-//! shield from an identity keeps the SDK's own broadcast and reads its final
-//! error with [`broadcast_was_refused`], which is no proof and only decides
-//! whether it waits for a result: it reports unconfirmed either way. The
-//! shapes are SDK-transport facts, not operation-specific, so they live here
-//! rather than behind the `shielded` feature.
 
-/// Whether an SDK error carries Platform's own consensus verdict on the
-/// transition. Two shapes qualify:
-///
-/// - `Error::Protocol(ProtocolError::ConsensusError(_))` — DAPI attached the
-///   serialized consensus error as gRPC metadata
-///   (`dash-serialized-consensus-error-bin`), which the dapi-client decodes
-///   on any failed request. This is how a CheckTx rejection of the
-///   transition surfaces from `broadcast()` (rs-dapi's
-///   `map_broadcast_error` decodes the consensus error from Tenderdash's
-///   `info` field and `TenderdashStatus` re-attaches it as metadata);
-/// - a `StateTransitionBroadcastError` whose `cause` deserialized from
-///   non-empty consensus `data` — the wait-stream error envelope for a
-///   transition Platform executed and rejected on its merits.
-///
-/// Recurses through a `NoAvailableAddressesToRetry` envelope, mirroring
-/// [`crate::error::as_address_invalid_nonce`], and not through the SDK's
-/// unconfirmed-outcome envelope (`StateTransitionResultUnconfirmed`): a
-/// verdict under it follows an attempt that may have been delivered, so it
-/// shows no refusal.
-///
-/// Only these prove the transition was evaluated and REJECTED. Everything
-/// else — transport errors, timeouts, `AlreadyExists` (which proves the
-/// opposite: the transition is already in the mempool or on chain),
-/// DAPI-internal failures, cause-less broadcast envelopes (the shape DAPI
-/// uses for its own wait-side timeouts) — leaves the outcome unknown.
 pub(crate) fn carries_consensus_rejection(err: &dash_sdk::Error) -> bool {
     match err {
         dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(_)) => true,
@@ -140,9 +102,6 @@ pub(crate) enum BroadcastDelivery {
     NeverDelivered(dash_sdk::Error),
 }
 
-/// How many single dispatches [`broadcast_tracking_delivery`] makes at most
-/// on `sdk`: its configured overall budget, one dispatch and its effective
-/// retries, so a client configured with no retries dispatches once.
 pub(crate) fn spend_broadcast_dispatches(sdk: &dash_sdk::Sdk) -> usize {
     sdk.query_settings()
         .request_settings
@@ -151,32 +110,6 @@ pub(crate) fn spend_broadcast_dispatches(sdk: &dash_sdk::Sdk) -> usize {
         .saturating_add(1)
 }
 
-/// Broadcast `state_transition` (a shielded spend, a shield from Platform
-/// addresses, a masternode credit withdrawal) in single dispatches (no
-/// SDK retry inside a dispatch), at most the SDK's configured budget
-/// ([`spend_broadcast_dispatches`]), keeping what every dispatch proved: the
-/// SDK's own retry loop returns only its last error, which cannot show that
-/// an earlier attempt was delivered with its response lost. Centralizing that
-/// evidence in the SDK is dashpay/platform#5556; what it means for a payment's
-/// notes, journal and contact stays with its caller.
-///
-/// Any dispatch that reached an endpoint, or failed in a way that allows it
-/// (every transport error, whatever its gRPC code, a timeout, a cause-less
-/// broadcast envelope, an unknown error), makes the whole broadcast
-/// [`BroadcastDelivery::MaybeDelivered`]. So does a consensus verdict: an
-/// endpoint's answer is unauthenticated, and one that kept or forwarded the
-/// signed transition can answer with any verdict. Only a refusal before
-/// anything was sent is [`BroadcastDelivery::NeverDelivered`].
-///
-/// A verdict ends the dispatches, with one exception
-/// ([`is_address_nonce_ahead`]): a node that reads an input address's nonce
-/// as ahead of its own state is behind the node the nonce was read from, so
-/// the same signed bytes go to the next dispatch's node. The SDK's own
-/// broadcast ends on every concrete refusal; these single dispatches go on
-/// after this one, and they do not step off the answering node, so a later
-/// dispatch can reach that node again and spend one of the budget's
-/// dispatches on the same answer. The broadcast is maybe delivered either
-/// way.
 pub(crate) async fn broadcast_tracking_delivery(
     sdk: &dash_sdk::Sdk,
     state_transition: &dpp::state_transition::StateTransition,
@@ -198,9 +131,6 @@ pub(crate) async fn broadcast_tracking_delivery(
     .await
 }
 
-/// The classification [`broadcast_tracking_delivery`] makes of
-/// `state_transition`'s broadcast, over the outcomes `dispatch` returns, one
-/// call per single dispatch, at most `dispatches` of them.
 async fn track_delivery<F, Fut>(
     state_transition: &dpp::state_transition::StateTransition,
     dispatches: usize,
@@ -219,8 +149,6 @@ where
             Err(error) if node_holds_transition(&error) => return BroadcastDelivery::Admitted,
             Err(error) => error,
         };
-        // Refused before anything was sent: no address, or the SDK's own
-        // refusal of a kind the network does not serve yet.
         let never_sent = matches!(
             error,
             dash_sdk::Error::DapiClientError(DapiClientError::NoAvailableAddresses)
@@ -239,9 +167,6 @@ where
                 None => BroadcastDelivery::NeverDelivered(error),
             };
         }
-        // An endpoint's verdict ends the dispatches, and proves nothing. The
-        // verdict of a node that is behind does not end them: the same bytes
-        // go to the next dispatch's node.
         if carries_consensus_rejection(&error) && !is_address_nonce_ahead(state_transition, &error)
         {
             return BroadcastDelivery::MaybeDelivered(error);
@@ -250,17 +175,12 @@ where
     }
     match maybe_delivered {
         Some(error) => BroadcastDelivery::MaybeDelivered(error),
-        // Unreachable: every pass sets it or returns.
         None => BroadcastDelivery::MaybeDelivered(dash_sdk::Error::Generic(
             "no broadcast dispatch was made".to_string(),
         )),
     }
 }
 
-/// Whether `error` says a node already holds the transition
-/// (`AlreadyExists`): bare, or under the SDK's unconfirmed-outcome envelope
-/// (`StateTransitionResultUnconfirmed`), which the SDK puts a duplicate
-/// answer under as it may follow a delivery, or under its retry envelope.
 fn node_holds_transition(error: &dash_sdk::Error) -> bool {
     match error {
         dash_sdk::Error::AlreadyExists(_) => true,
@@ -270,11 +190,6 @@ fn node_holds_transition(error: &dash_sdk::Error) -> bool {
     }
 }
 
-/// Whether `error` is a node refusing `transition` because one of its input
-/// addresses' nonces is ahead of what that node has: the answer of a node
-/// that is behind the one the nonce was read from, which another node may
-/// admit. A nonce the node already passed, one of an address the transition
-/// does not spend from, or one other than the transition's, is not.
 fn is_address_nonce_ahead(
     transition: &dpp::state_transition::StateTransition,
     error: &dash_sdk::Error,
@@ -293,8 +208,6 @@ fn is_address_nonce_ahead(
     )
 }
 
-/// Network SDKs for the tests of the flows that broadcast through
-/// [`broadcast_tracking_delivery`].
 #[cfg(test)]
 pub(crate) mod test_sdks {
     use dash_sdk::dpp::dashcore::Network;
@@ -351,8 +264,6 @@ pub(crate) mod test_sdks {
             .unwrap()
     }
 
-    /// A network SDK with no address to send to: every dispatch is refused
-    /// before anything is sent.
     pub(crate) fn sdk_without_addresses() -> dash_sdk::Sdk {
         sdk(AddressList::new())
     }
@@ -363,9 +274,6 @@ pub(crate) mod test_sdks {
         _bound: tokio::net::TcpSocket,
     }
 
-    /// A network SDK whose only node refuses the connection, and the port
-    /// that does so while it is held: every dispatch fails in transport, the
-    /// way an offline attempt does.
     pub(crate) fn sdk_refusing_connections() -> (dash_sdk::Sdk, RefusingPort) {
         let bound = tokio::net::TcpSocket::new_v4().unwrap();
         bound

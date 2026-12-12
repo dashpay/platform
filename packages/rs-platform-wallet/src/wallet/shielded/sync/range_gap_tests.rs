@@ -1,13 +1,5 @@
 //! A note scan stops at a gap between fetched ranges
 //! (dashpay/platform#6109).
-//!
-//! Adjacent ranges are fetched concurrently and each is proved at its own
-//! height. A range answered a block earlier comes back short of the next
-//! range's start, while the next one, answered after the tree grew, is not
-//! empty. Feeds `sync_notes_from_stream` that pair of batches: the pass must
-//! keep the commitments it read without a gap, publish nothing, and leave
-//! every watermark where it was, and the next pass must find every note,
-//! those at the positions the first one skipped included.
 
 use std::sync::Arc;
 
@@ -23,13 +15,9 @@ use crate::wallet::shielded::file_store::FileBackedShieldedStore;
 use crate::wallet::shielded::keys::{AccountViewingKeys, OrchardKeySet};
 use crate::wallet::shielded::store::{ShieldedStore, SubwalletId};
 
-/// How many positions one fetched range spans here.
 const RANGE: u64 = 4;
-/// The height the pool held its first two notes at, and the next one.
 const EARLIER: u64 = 1_000;
 const LATER: u64 = 1_001;
-/// The value of the note received before the gap, which the action past it
-/// spends.
 const KEPT_VALUE: u64 = 100;
 const SKIPPED_VALUE: u64 = 500;
 
@@ -60,8 +48,6 @@ fn subwallet() -> (SubwalletId, AccountViewingKeys) {
     subwallet_of(0)
 }
 
-/// The range starting at `start_index` as the SDK stream hands it over:
-/// `notes`, proved at `block_height`, with the driver's notes decrypted.
 fn range(
     views: &AccountViewingKeys,
     start_index: u64,
@@ -122,13 +108,6 @@ async fn unspent_values(store: &Store, id: SubwalletId) -> Vec<u64> {
     values
 }
 
-/// The pool as it reads at [`LATER`], six notes:
-///
-/// - 0: a note the wallet received, there since [`EARLIER`];
-/// - 1: someone else's, there since [`EARLIER`];
-/// - 2: a note the wallet received, appended after [`EARLIER`];
-/// - 3, 4: someone else's;
-/// - 5: the action that spends note 0.
 fn pool(views: &AccountViewingKeys) -> Vec<ShieldedEncryptedNote> {
     let kept = note_to(views.default_address, KEPT_VALUE);
     let (kept_note, _) = try_decrypt_note(&views.prepared_ivk, &kept).unwrap();
@@ -149,12 +128,6 @@ fn pool(views: &AccountViewingKeys) -> Vec<ShieldedEncryptedNote> {
     ]
 }
 
-/// The pool as the two answers of a pass that meets the gap give it: the
-/// first range answered at [`EARLIER`], when the pool held two notes, and
-/// the second at [`LATER`], after it grew to six. Positions 2 and 3 are in
-/// neither. `count_seen_first` is the pool's note count the first range
-/// carries: 2 when its answer was handed over before the later one arrived,
-/// 6 when the later answer had already arrived.
 fn gapped(
     views: &AccountViewingKeys,
     pool: &[ShieldedEncryptedNote],
@@ -166,7 +139,6 @@ fn gapped(
     ]
 }
 
-/// The same pool with every range answered at [`LATER`].
 fn whole(views: &AccountViewingKeys, pool: &[ShieldedEncryptedNote]) -> Vec<ShieldedChunkBatch> {
     vec![
         range(views, 0, &pool[..4], 6, LATER),
@@ -174,8 +146,6 @@ fn whole(views: &AccountViewingKeys, pool: &[ShieldedEncryptedNote]) -> Vec<Shie
     ]
 }
 
-/// A pass that stopped at a gap says so, and hands back no result: no note,
-/// spent mark, watermark or covered height leaves it.
 fn assert_stopped_at_gap(scan: &NoteScan, case: &str) {
     std::assert_matches!(scan, NoteScan::StoppedAtGap, "{case}: {scan:?}");
 }
@@ -229,7 +199,6 @@ async fn should_publish_nothing_at_a_gap_between_ranges_and_find_every_note_next
             "{case}"
         );
 
-        // A store that never met the gap ends with the same tree.
         let (reference, reference_path) = open("reference");
         scan(&reference, &subwallets, whole(views, &pool)).await;
         {
@@ -264,11 +233,9 @@ async fn should_show_a_late_bound_account_nothing_from_a_pass_that_stops_at_a_ga
     let first_bound = subwallet_of(0);
     let late_bound = subwallet_of(1);
     let (late_id, late_views) = (late_bound.0, late_bound.1.clone());
-    // The pool's notes belong to the account bound late.
     let pool = pool(&late_views);
     let (store, path) = open("late_bound");
 
-    // The first account scans the whole pool: the shared tree is caught up.
     let caught_up = [first_bound.clone()];
     scan(&store, &caught_up, whole(&caught_up[0].1, &pool)).await;
     assert_eq!(store.read().await.tree_size().unwrap(), 6);

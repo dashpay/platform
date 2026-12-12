@@ -26,16 +26,6 @@ use key_wallet::transaction_checking::wallet_checker::WalletTransactionChecker;
 
 use super::{run_blocking_load, PlatformWalletManager};
 
-/// How long the load-time re-dispatch waits for the SPV transport before
-/// giving up for this launch. Readiness means the client started AND at
-/// least one peer is connected; zero peers turns a send into a definitive
-/// rejection rather than a retry, so waiting is the cheaper mistake.
-///
-/// Generous on purpose: a simulator reaches readiness in seconds, but a
-/// cold device on a slow network can take far longer, and giving up early
-/// silently defers the send to the next launch — the very delay this whole
-/// path exists to remove. Nothing is blocked on the wait; it runs on a
-/// detached task.
 const RESEND_TRANSPORT_READY_WAIT: Duration = Duration::from_secs(90);
 
 impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
@@ -81,8 +71,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let start_state = match run_blocking_load(move || persister.load()).await {
             Ok(state) => state,
             Err(e) => {
-                // Debug, not Display: it carries the real cause (e.g. a
-                // bincode decode failure) rather than flattening the chain.
                 tracing::debug!(error = ?e, "persister load failed during rehydration");
                 return Err(PlatformWalletError::from_load_failure(e));
             }
@@ -94,12 +82,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             shielded,
             retained_private_contact_scan_states,
         } = start_state;
-        // Shielded restore happens lazily on `bind_shielded`, not here: only
-        // which wallets bound a shielded account is kept from the snapshot.
-        // A bind persists the account's viewing key before anything is
-        // installed, and refuses when it cannot, so a wallet with no persisted
-        // viewing key never bound one, and its shielded store holds no private
-        // contact request payment of its. A Clear deletes both together.
         #[cfg(feature = "shielded")]
         let bound_shielded: BTreeSet<WalletId> = shielded
             .viewing_keys
@@ -107,9 +89,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .map(|id| id.wallet_id)
             .collect();
 
-        // Tracked (wallet-independent) masternodes ride the same startup
-        // hydration; a failure logs and starts empty rather than failing
-        // wallet restore.
         self.load_tracked_masternodes_from_persistence();
 
         // Track every wallet successfully inserted into
@@ -124,8 +103,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // boundary with no Swift-side reset path, so transactional
         // semantics matter for this hydration API.
         let mut inserted_in_manager: Vec<WalletId> = Vec::new();
-        // Re-dispatches owed by this load, held until the rollback point has
-        // passed. See the push site for why they cannot be spawned inline.
         #[allow(clippy::type_complexity)]
         let mut pending_resends: Vec<(
             WalletId,
@@ -133,23 +110,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc<crate::broadcaster::SpvBroadcaster>,
             Vec<dashcore::Transaction>,
         )> = Vec::new();
-        // The generation travels with the id: a rollback may only remove the
-        // registration THIS call published (see the rollback block below).
         let mut inserted_in_wallets: Vec<(WalletId, Arc<crate::wallet::core::WalletGeneration>)> =
             Vec::new();
         let mut load_error: Option<PlatformWalletError> = None;
 
-        // Each wallet's start state, and whether it was re-read under the
-        // durable-cursor lock that `held` still holds (see the publication
-        // step below).
         let mut pending: std::collections::VecDeque<(WalletId, ClientWalletStartState, bool)> =
             wallets
                 .into_iter()
                 .map(|(wallet_id, state)| (wallet_id, state, false))
                 .collect();
-        // The durable-cursor lock, kept from a re-read to the publication of
-        // the wallet processed from it. Nothing between the two takes the
-        // lock, and it is released before the rollback below.
         let mut held = None;
 
         'load: while let Some((expected_wallet_id, wallet_state, reread)) = pending.pop_front() {
@@ -162,32 +131,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 dashpay_backfill,
             } = wallet_state;
 
-            // Replay the sends the host still holds as unconfirmed, before
-            // anything reads the restored balance.
-            //
-            // Their spend effect is never persisted: `isSpent` stays `false`
-            // on the input row until the spending transaction reaches a
-            // block, because a mempool-only sighting is reversible by
-            // eviction. So the UTXO restore above has just handed those
-            // inputs back as spendable. A live process was still correct —
-            // it held the effect in memory — and until now a restart
-            // recovered it only by re-observing the transaction on the
-            // network. A transaction that never reached the network cannot
-            // be re-observed, so its input stayed spendable for good and the
-            // balance re-counted the coin.
-            //
-            // Routing each record through the ordinary mempool check (rather
-            // than inserting it into `transactions_mut()` raw, the way the
-            // asset-lock record restore does) is the whole point: it runs
-            // `update_utxos`, which drops the input from `utxos` and records
-            // it in `spent_outpoints`, reproducing exactly the state the
-            // live process held. A raw insert would leave `spent_outpoints`
-            // empty AND make every later re-dispatch a no-op, because
-            // `has_transaction` would then report the record as not new.
-            //
-            // `update_state` and `update_balance` are both on: the balance
-            // this produces is what `generation.set(..)` mirrors a few lines
-            // below, and the UI reads that.
             if !unconfirmed_outgoing_txs.is_empty() {
                 let mut replayed = 0usize;
                 for tx in &unconfirmed_outgoing_txs {
@@ -212,28 +155,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 );
             }
 
-            // Flatten the (account → outpoint → lock) map into the flat
-            // OutPoint → TrackedAssetLock map that `PlatformWalletInfo`
-            // holds today.
             let mut tracked_asset_locks = BTreeMap::new();
             for (_account_index, account_locks) in unused_asset_locks {
                 tracked_asset_locks.extend(account_locks);
             }
 
-            // Canonical id recomputed from the wallet's own key material.
-            // Computed up front — before `insert_wallet` consumes `wallet` —
-            // so we can both validate it against the persisted map key
-            // (below) and key this generation's in-broadcast fence map by it.
             let wallet_id = wallet.compute_wallet_id();
 
-            // The fence map is per WALLET, not per generation. On a first load
-            // the registry is empty and this is a fresh map; a re-load — or a
-            // load that follows a removal — inherits whatever pending spends the
-            // previous generation under this id left standing, rather than
-            // handing the restored UTXOs back unprotected.
-            //
-            // A fresh PROCESS still starts empty: this registry is not durable.
-            // See `InBroadcastFences` for what closing that half requires.
             let generation = Arc::new(WalletGeneration::with_fences(
                 self.in_broadcast_fences_for(&wallet_id),
             ));
@@ -255,10 +183,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             );
             let mut platform_info = PlatformWalletInfo {
                 identity_manager: {
-                    // A backend that does not attest the private contact
-                    // request scan state, with the atomic changesets it needs,
-                    // keeps no current copy of it: the store is read from its
-                    // start.
                     if !self
                         .persister
                         .persistence_capabilities()
@@ -267,10 +191,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         identity_manager.forget_private_contact_scan_state();
                     }
                     let mut identity_manager = IdentityManager::from(identity_manager);
-                    // Records the host kept marked for this id after an
-                    // earlier wallet under it was removed hold their
-                    // identities, those loaded now and those added later, as
-                    // a record of their own marked would.
                     identity_manager.retain_private_payment_markers(
                         retained_private_contact_scan_states
                             .get(&expected_wallet_id)
@@ -324,16 +244,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     );
                 }
             }
-            // Seed the double-spend screen's session memory from the
-            // freshly restored state: it closes the race where SPV's
-            // chainlock dispatcher promotion-evicts a restored spender
-            // before the first catch-up resume ever reads it.
             crate::wallet::asset_lock::sync::recovery::seed_observed_input_conflicts(
                 &platform_info,
             );
 
-            // The cursor the host just handed back is the durable one; it
-            // seeds the shared record of it as the wallet is published below.
             let loaded_cursor = platform_info.core_wallet.metadata.synced_height;
 
             if wallet_id != expected_wallet_id {
@@ -524,13 +438,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             // selectable again and this wallet could sign a conflicting
             // transaction. That is why the two halves ship together.
             if !unconfirmed_outgoing_txs.is_empty() {
-                // Queued, not spawned: a later iteration can still fail and
-                // roll this registration back, and a task already waiting on
-                // transport readiness would outlive it and rebroadcast for a
-                // wallet that no longer exists. Spawned after the rollback
-                // point instead, with the generation carried along so the
-                // task can tell whether the registration it was created for
-                // is still the live one.
                 pending_resends.push((
                     wallet_id,
                     generation,
@@ -539,19 +446,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 ));
             }
 
-            // Initialize the platform-address provider. If the snapshot
-            // carried a slice for this wallet, restore it directly;
-            // otherwise do a fresh scan from the live wallet manager.
-            // Failures break to the rollback path below.
             if let Some(persisted) = platform_addresses.remove(&wallet_id) {
                 if let Err(e) = platform_wallet
                     .platform()
                     .initialize_from_persisted(persisted)
                     .await
                 {
-                    // Wrap the already-typed error rather than stringify it, so
-                    // its concrete variant and source chain survive — the same
-                    // shape `register_wallet` returns for this same failure.
                     load_error = Some(PlatformWalletError::from_restore_failure(e));
                     break 'load;
                 }
@@ -559,15 +459,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 platform_wallet.platform().initialize().await;
             }
 
-            // Before the wallet is published: a public contact request it
-            // sends or accepts waits until the reservations of its unconfirmed
-            // private payments from an earlier process are restored from the
-            // shielded store, which only a configured store can show.
-            // So does one whose persister keeps the private scan state: only it
-            // lets a private payment be paid, so only its wallet can have one
-            // the journal keeps that no marker shows. Restored below once the
-            // load is published when a store is configured, by
-            // `configure_shielded` otherwise.
             #[cfg(feature = "shielded")]
             if bound_shielded.contains(&wallet_id)
                 || platform_wallet
@@ -625,20 +516,9 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         drop(held);
 
         if let Some(err) = load_error {
-            // Walk back every wallet committed in this call so the
-            // manager state matches what it was before. Order:
-            // remove from `self.wallets` first (UI surface), then
-            // from the inner `wallet_manager`.
-            // Generation-checked, exactly like `remove_wallet`'s own removal:
-            // a concurrent removal frees an id and a registration can publish
-            // a DIFFERENT generation under it before this rollback runs.
-            // Removing by id alone would delete that live wallet — one this
-            // call never created and whose owner is still using it.
             let rolled_back = std::cell::RefCell::new(Vec::<WalletId>::new());
             if !inserted_in_wallets.is_empty() {
                 self.wallets.rcu(|wallets| {
-                    // `rcu` may retry, so this is rebuilt per attempt rather
-                    // than accumulated across them.
                     let ours = rollback_targets(&inserted_in_wallets, wallets);
                     let mut next = std::collections::BTreeMap::clone(wallets);
                     for id in &ours {
@@ -649,28 +529,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 });
             }
             let rolled_back = rolled_back.into_inner();
-            // Wait-free, purely for the diagnostics below: an id still in the
-            // map after the rollback is one a same-id re-registration owns.
             let still_mapped = self.wallets.load();
             if !inserted_in_manager.is_empty() {
                 let mut wm = self.wallet_manager.write().await;
                 for id in &inserted_in_manager {
-                    // A published id whose generation is no longer ours belongs
-                    // to a newer registration; taking it out of the inner
-                    // manager would strip a live wallet of its backing. An id
-                    // that never reached `self.wallets` (this call failed
-                    // between the two inserts) has no such owner and is unwound
-                    // as before.
                     let published = inserted_in_wallets.iter().any(|(w, _)| w == id);
                     if published && !rolled_back.contains(id) {
-                        // Two distinct states reach here, and saying the wrong
-                        // one sends whoever reads this after a
-                        // wallet-disappeared report chasing the wrong
-                        // generation: either something else already removed
-                        // the entry (a completed concurrent `remove_wallet`),
-                        // or a same-id re-registration published a generation
-                        // that is not ours. Only the second leaves anything in
-                        // place.
                         if still_mapped.contains_key(id) {
                             tracing::warn!(
                                 wallet_id = %hex::encode(id),
@@ -686,8 +550,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         }
                         continue;
                     }
-                    // As `remove_wallet` does, while this load's wallet
-                    // still holds the id.
                     self.forget_txo_reconcile(id);
                     if let Err(e) = self.remove_from_wallet_manager(&mut wm, id) {
                         tracing::warn!(
@@ -701,27 +563,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             return Err(err);
         }
 
-        // Past the rollback point. A store configured before this load
-        // restores the held wallets' private payments now, with no keys and
-        // without waiting on the store, which a scan may hold; otherwise
-        // `configure_shielded` does.
         #[cfg(feature = "shielded")]
         if let Some(coordinator) = self.shielded_coordinator().await {
             self.restore_private_payments_without_waiting(&coordinator, true)
                 .await;
         }
 
-        // Every registration here is one this load
-        // actually committed, so the transactions now have a wallet to belong
-        // to for as long as it stays registered.
-        //
-        // Detached on purpose — nothing may block the load on transport
-        // readiness — which is why each task re-checks that its wallet is
-        // still the live registration before putting anything on the wire. A
-        // wallet removed while the task waits leaves the generation pointer
-        // pointing at nothing the map holds any more, and the re-dispatch is
-        // abandoned rather than broadcasting on behalf of a wallet that is
-        // gone.
         for (wallet_id, generation, broadcaster, txs) in pending_resends {
             let wallet_manager = Arc::clone(&self.wallet_manager);
             tokio::spawn(async move {
@@ -747,10 +594,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     )
                     .await;
 
-                    // Peers can go away between the readiness gate and the
-                    // send. Nothing owns a transaction that never left, so
-                    // wait for the transport once more and try again rather
-                    // than deferring it to the next launch.
                     if outcome == ResendOutcome::NotSent
                         && broadcaster
                             .wait_until_ready(RESEND_TRANSPORT_READY_WAIT)
@@ -769,11 +612,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     match outcome {
                         ResendOutcome::Dispatched => {}
                         ResendOutcome::Abandoned => return,
-                        // Stop the batch. A later transaction may spend this
-                        // one's change, and dispatching it against an output
-                        // the network has never seen would put a transaction
-                        // on the wire that cannot be accepted. The remainder
-                        // is offered again at the next launch.
                         ResendOutcome::NotSent => {
                             tracing::warn!(
                                 wallet_id = %hex::encode(wallet_id),
@@ -812,21 +650,6 @@ pub(super) enum ResendOutcome {
 }
 
 /// Re-dispatch one unconfirmed send, under the wallet's lifecycle gate.
-///
-/// Split out of the spawn loop so the part that has to be right can be tested
-/// directly: the gate is held across BOTH the liveness check and the network
-/// step, which is the whole contract of
-/// [`WalletGeneration::payment_guard`](crate::wallet::core::WalletGeneration::payment_guard).
-/// A bare `Arc::ptr_eq` is a point-in-time observation, and teardown can take
-/// the exclusive side between it and the broadcast, so a removed wallet's
-/// transaction would still go out.
-///
-/// Taken per transaction rather than once around a batch: each broadcast waits
-/// for an acceptance signal, and holding the gate across a whole batch would
-/// stall a removal for as long as the batch takes.
-///
-/// Lock order is the one the gate documents — gate first, wallet-manager read
-/// lock second, never the reverse.
 pub(super) async fn resend_one(
     wallet_id: &WalletId,
     generation: &Arc<WalletGeneration>,
@@ -853,17 +676,12 @@ pub(super) async fn resend_one(
     let txid = tx.txid();
     match broadcaster.broadcast(tx).await {
         Ok(_) => tracing::info!(%txid, "load: re-dispatched unconfirmed send, accepted"),
-        // Expected for the orphaned case: sent, no acceptance signal, now
-        // owned by the rebroadcast timer.
         Err(BroadcastError::MaybeSent { reason }) => tracing::info!(
             %txid,
             %reason,
             "load: re-dispatched unconfirmed send, no acceptance signal yet — \
              handed to the rebroadcast timer"
         ),
-        // Provably never sent, so the timer never took ownership. Matched by
-        // name rather than as a catch-all: a variant added later should make
-        // this a compile error, not silently inherit "nothing was sent".
         Err(e @ BroadcastError::Rejected { .. }) => {
             tracing::warn!(%txid, error = ?e, "load: re-dispatch was not sent");
             return ResendOutcome::NotSent;
@@ -875,15 +693,6 @@ pub(super) async fn resend_one(
 /// Of the registrations this load published, the ones a rollback may still
 /// take back: those whose map entry is *still the same generation* this call
 /// inserted.
-///
-/// A concurrent `remove_wallet` frees an id, and a registration can publish a
-/// different generation under it before a later iteration's failure reaches
-/// the rollback. Removing by id alone would delete that live wallet — one this
-/// call never created and whose owner is still using it. Same rule
-/// `remove_wallet` applies to its own removal.
-///
-/// Pure so the invariant is unit-testable without racing a real load against a
-/// real re-registration.
 fn rollback_targets(
     published: &[(WalletId, Arc<WalletGeneration>)],
     current: &BTreeMap<WalletId, Arc<PlatformWallet>>,
@@ -902,11 +711,6 @@ fn rollback_targets(
 #[cfg(test)]
 mod idempotent_load_tests;
 
-/// Clear the outbound-account marker of every established contact whose
-/// restored DashPay external pool holds an address the account's current
-/// xpub (on `wallet`) does not derive at that index, so the contact sweep
-/// rebuilds the account instead of trusting the pool. Returns how many
-/// markers were cleared.
 fn distrust_markers_of_foreign_external_pools(
     wallet: &key_wallet::Wallet,
     info: &mut PlatformWalletInfo,
@@ -916,8 +720,6 @@ fn distrust_markers_of_foreign_external_pools(
         .accounts
         .dashpay_external_accounts
         .iter()
-        // Only a marker can be distrusted, so a relationship without one
-        // costs no derivation.
         .filter(|(key, _)| {
             info.identity_manager
                 .managed_identity(&Identifier::from(key.user_identity_id))
@@ -962,8 +764,6 @@ fn distrust_markers_of_foreign_external_pools(
 
 #[cfg(test)]
 thread_local! {
-    /// How many restored pools [`pool_derives_from`] validated on this
-    /// thread, so a test can show a load did no derivation it did not need.
     static POOL_VALIDATIONS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
@@ -972,8 +772,6 @@ pub(crate) fn pool_validations_on_this_thread() -> usize {
     POOL_VALIDATIONS.with(std::cell::Cell::get)
 }
 
-/// Clear every restored outbound-account marker on `info`. Returns how many
-/// were set.
 fn clear_restored_outbound_markers(info: &mut PlatformWalletInfo) -> usize {
     let mut cleared = 0;
     for owner in info.identity_manager.identity_ids() {
@@ -998,15 +796,6 @@ fn clear_restored_outbound_markers(info: &mut PlatformWalletInfo) -> usize {
 }
 
 /// Whether every address in `pool` is the one `account` derives at its index.
-///
-/// Each restored index is derived on its own through key-wallet's
-/// [`AccountDerivation::derive_address_at`] — the derivation that generates
-/// the pool — so the cost follows the restored rows (a sparse row at a huge
-/// index costs one derivation) and the check cannot drift from address
-/// generation. The comparison is by script, which is what the pool watches
-/// and pays to, so an address encoded for another network still matches its
-/// key. A failed derivation counts as a mismatch, and a hardened pool never
-/// matches: its children cannot be derived from a public key.
 fn pool_derives_from(pool: &AddressPool, account: &key_wallet::Account) -> bool {
     #[cfg(test)]
     POOL_VALIDATIONS.with(|count| count.set(count.get() + 1));

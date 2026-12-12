@@ -147,9 +147,6 @@ fn should_cache_a_profile_without_an_untrusted_avatar_url() {
     assert_eq!(cacheable_profile(&BTreeMap::new()), None);
 }
 
-// --- contact-profile sync helpers ---
-
-/// Only bounded `https://` avatar URLs are cached — `http:`, scheme
 #[test]
 fn avatar_url_validation_allows_only_bounded_https() {
     assert!(is_valid_avatar_url("https://example.com/a.png"));
@@ -190,7 +187,6 @@ fn apply_fetched_profile_full_replace_and_change_detection() {
         ..Default::default()
     };
 
-    // First write changes; checked_at recorded.
     assert!(apply_fetched_profile(
         &mut cache,
         id,
@@ -199,7 +195,6 @@ fn apply_fetched_profile_full_replace_and_change_detection() {
     ));
     assert_eq!(cache[&id].checked_at_ms, 100);
 
-    // Identical profile again: no change, but the timestamp advances.
     assert!(!apply_fetched_profile(
         &mut cache,
         id,
@@ -208,8 +203,6 @@ fn apply_fetched_profile_full_replace_and_change_detection() {
     ));
     assert_eq!(cache[&id].checked_at_ms, 200);
 
-    // Contact removed their avatar: full-replace drops it (a merge would
-    // have kept it) — this is a change.
     let no_avatar = DashPayProfile {
         display_name: Some("Bob".into()),
         avatar_url: None,
@@ -218,7 +211,6 @@ fn apply_fetched_profile_full_replace_and_change_detection() {
     assert!(apply_fetched_profile(&mut cache, id, Some(no_avatar), 300));
     assert_eq!(cache[&id].profile.as_ref().unwrap().avatar_url, None);
 
-    // Present -> confirmed-absent is a change and caches the negative.
     assert!(apply_fetched_profile(&mut cache, id, None, 400));
     assert!(cache[&id].profile.is_none());
 }

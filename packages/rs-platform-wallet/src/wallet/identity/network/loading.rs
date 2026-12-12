@@ -19,22 +19,6 @@ use super::*;
 /// differ *only* in this: everything else (Platform unique-hash lookup,
 /// identity folding, DPNS enrichment) is shared in
 /// [`IdentityWallet::load_identity_by_index_inner`].
-///
-/// This mirrors the discovery scan's `KeyHashSource` (in `discovery.rs`)
-/// but is kept loading-local on purpose: that enum is module-private and
-/// the two-variant shape is small enough that duplicating it beats
-/// widening its visibility just to share it.
-///
-/// - [`LoadKeyHashSource::ResidentWallet`] derives from the in-process
-///   `Wallet` key material (the historical path). Only valid for wallets
-///   that actually hold a private key in memory
-///   (`WalletType::Mnemonic` / `Seed` / `ExtendedPrivKey`).
-/// - [`LoadKeyHashSource::Master`] derives from a master
-///   `ExtendedPrivKey` the caller resolved from the wallet's mnemonic on
-///   demand. This is the path the iOS Keychain-backed
-///   `WalletType::ExternalSignable` shape uses: its seed lives outside
-///   the in-process wallet manager, so the resident-wallet derive would
-///   fail with `External signable wallet has no private key`.
 enum LoadKeyHashSource<'a> {
     /// Derive the probe hash from the in-memory wallet under a read lock
     /// on the shared `WalletManager`.
@@ -49,29 +33,11 @@ enum LoadKeyHashSource<'a> {
 /// `IdentityWallet`-free core of the key-hash-source selection so it can
 /// be exercised by a real unit test (the surrounding async Platform
 /// fetch obviously cannot run in one).
-///
-/// - [`ResolvedLoadKeyHashSource::ResidentWallet`] carries the in-memory
-///   `Wallet`; the derive reads its resident key material and fails for
-///   `WalletType::ExternalSignable` with
-///   `External signable wallet has no private key`.
-/// - [`ResolvedLoadKeyHashSource::Master`] carries a resolved master
-///   xpriv; the derive is a pure secp256k1 pass that works for
-///   `ExternalSignable` wallets too.
 enum ResolvedLoadKeyHashSource<'a> {
     ResidentWallet(&'a key_wallet::wallet::Wallet),
     Master(&'a ExtendedPrivKey),
 }
 
-/// Derive the 20-byte MASTER auth pubkey hash that probes
-/// `identity_index` at [`MASTER_KEY_INDEX`] on `network`, picking the
-/// derive path from `source`.
-///
-/// Factored out of [`IdentityWallet::load_identity_by_index_inner`] so
-/// the resident-wallet-vs-master branch is a single pure function: the
-/// inner method resolves the read lock + network, then calls this; the
-/// unit tests call it directly. The resident path fails for
-/// `WalletType::ExternalSignable` (the seed lives outside the in-process
-/// wallet — iOS Keychain), which is the exact bug the master path fixes.
 fn derive_load_probe_hash(
     source: ResolvedLoadKeyHashSource<'_>,
     network: key_wallet::Network,
@@ -94,20 +60,8 @@ fn derive_load_probe_hash(
     }
 }
 
-// ---------------------------------------------------------------------------
-// Identity loading & refresh
-// ---------------------------------------------------------------------------
-
 impl IdentityWallet {
     /// Load a single identity by its BIP-9 HD identity index.
-    ///
-    /// Derives the MASTER authentication key hash at the given
-    /// `identity_index` (key_index [`MASTER_KEY_INDEX`]) from the
-    /// in-process wallet and queries Platform for an identity registered
-    /// with that key. If found the identity is added to the local
-    /// [`IdentityManager`] with its derivation-path key storage, status
-    /// set to `Active`, DPNS names queried, and wallet seed hash
-    /// recorded.
     ///
     /// Returns the identity if one was found, or `None` if no identity is
     /// registered at that index.
@@ -157,14 +111,6 @@ impl IdentityWallet {
             .await
     }
 
-    /// Shared body for [`Self::load_identity_by_index`] and
-    /// [`Self::load_identity_by_index_from_master`]. The only thing the
-    /// two callers vary is `source`, which decides how the probe's
-    /// MASTER auth pubkey hash is derived (in-memory wallet under a read
-    /// lock, vs. a resolved master xpriv). Everything downstream — the
-    /// Platform unique-hash lookup, identity folding, derivation
-    /// breadcrumb, and DPNS enrichment — is identical, so it lives here
-    /// once.
     async fn load_identity_by_index_inner(
         &self,
         identity_index: u32,
@@ -176,14 +122,6 @@ impl IdentityWallet {
 
         let wallet_id = self.core.wallet_id;
 
-        // Derive the MASTER auth pubkey hash for this identity index from
-        // whichever source the caller picked. The read lock is only
-        // needed for the wallet-internal derive (it reads the resident
-        // key material); the master derive is a pure, lock-free
-        // secp256k1 pass. The actual branch lives in the pure,
-        // unit-testable `derive_load_probe_hash` helper, which probes
-        // `MASTER_KEY_INDEX` (not a hardcoded `0`) so loading and the
-        // discovery scan visibly target the same slot.
         let (key_hash_array, network) = {
             let wm = self.core.wallet_manager.read().await;
             let wallet = wm.get_wallet(&self.core.wallet_id).ok_or_else(|| {
@@ -192,11 +130,6 @@ impl IdentityWallet {
                 )
             })?;
             let network = wallet.network;
-            // For the resident-wallet path the derive borrows `wallet`'s
-            // key material; for the master path the `wallet` borrow is
-            // only used to read the (non-secret) network tag above and
-            // the resolved master does the work. Both run under the same
-            // read lock — no extra lock juggling.
             let resolved = match source {
                 LoadKeyHashSource::ResidentWallet => {
                     ResolvedLoadKeyHashSource::ResidentWallet(wallet)
@@ -209,7 +142,6 @@ impl IdentityWallet {
             )
         };
 
-        // Query Platform for an identity registered with this key hash.
         let (mut identity, block_time) = match Identity::fetch_with_metadata(
             &self.core.sdk,
             PublicKeyHash(key_hash_array),
@@ -229,9 +161,6 @@ impl IdentityWallet {
 
         let identity_id = identity.id();
 
-        // Derive + verify a candidate for EVERY on-chain key (shared with
-        // the discovery scan) so the imported identity can sign with all its
-        // re-derivable keys, not just MASTER. Runs before the write lock.
         let key_decisions = self
             .derive_key_breadcrumbs(
                 &identity,
@@ -244,7 +173,6 @@ impl IdentityWallet {
             )
             .await?;
 
-        // Add the identity to the manager and enrich it.
         {
             let mut wm = self.core.wallet_manager.write().await;
             let info = wm
@@ -255,7 +183,6 @@ impl IdentityWallet {
                     )
                 })?;
             if info.identity_manager.identity(&identity_id).is_none() {
-                // Stored below, with its verified keys, as one changeset.
                 info.identity_manager.add_identity_unstored(
                     identity.clone(),
                     identity_index,
@@ -277,9 +204,6 @@ impl IdentityWallet {
                 // snapshot reach the store together.
                 managed.status = IdentityStatus::Active;
                 managed.wallet_id = Some(wallet_id);
-                // Breadcrumbs for every re-derivable key (was MASTER-only). A
-                // failed persist would silently leave the identity watch-only
-                // after restart, so surface it rather than swallow.
                 managed
                     .store_fetched_identity_keys(
                         &identity,
@@ -292,12 +216,10 @@ impl IdentityWallet {
                             "identity keys not persisted during load: {e}"
                         ))
                     })?;
-                // The cache as folded.
                 identity = managed.identity.clone();
             }
         }
 
-        // Query DPNS names for the discovered identity.
         match self.fetch_owned_dpns_names(identity_id, None).await {
             Ok((names, fetch)) => {
                 let mut wm = self.core.wallet_manager.write().await;
@@ -391,16 +313,7 @@ impl IdentityWallet {
     }
 
     /// Refresh DPNS names for all identities in the manager.
-    ///
-    /// Iterates every identity in the [`IdentityManager`], queries Platform
-    /// for its current DPNS usernames, and reconciles the stored
-    /// `dpns_names` list with them, persisting at most one snapshot per
-    /// identity: for an identity the wallet only watches, a complete result
-    /// replaces the list (departed names drop out); wallet-owned identities
-    /// and a possibly truncated result only add — see
-    /// `ManagedIdentity::apply_fetched_dpns_names`.
     pub async fn refresh_dpns_names(&self) -> Result<(), PlatformWalletError> {
-        // Collect identity IDs so we don't hold the lock during network calls.
         let identity_ids: Vec<Identifier> = {
             let wm = self.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
@@ -446,12 +359,6 @@ impl IdentityWallet {
 
     /// Load an identity by resolving a DPNS name.
     ///
-    /// Resolves the given `name` to an identity identifier via
-    /// [`resolve_name`](Self::resolve_name), fetches the identity from
-    /// Platform, and adds it to the **watched** identities collection (since
-    /// the wallet derivation index is unknown for externally-resolved names
-    /// and we cannot sign on their behalf).
-    ///
     /// Returns the identity if the name resolves successfully, or `None` if
     /// the name does not exist.
     pub async fn load_identity_by_dpns_name(
@@ -460,13 +367,11 @@ impl IdentityWallet {
     ) -> Result<Option<Identity>, PlatformWalletError> {
         use dash_sdk::platform::Fetch;
 
-        // Resolve the DPNS name to an identity ID.
         let identity_id = match self.resolve_name(name).await? {
             Some(id) => id,
             None => return Ok(None),
         };
 
-        // Fetch the identity from Platform.
         let identity = Identity::fetch(&self.core.sdk, identity_id)
             .await
             .map_err(|e| {
@@ -482,8 +387,6 @@ impl IdentityWallet {
                 ))
             })?;
 
-        // Add to the out-of-wallet bucket (observed read-only — we
-        // don't know the wallet index and cannot sign).
         {
             let mut wm = self.core.wallet_manager.write().await;
             let info = wm
@@ -513,8 +416,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         identity_id: &Identifier,
     ) -> Result<(Identity, u64), PlatformWalletError> {
-        // Verify identity exists in this handle's wallet generation, before any query goes
-        // out: a wallet removed and imported again under the same id is another generation.
         {
             let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
@@ -523,7 +424,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             }
         }
 
-        // Fetch the latest state from Platform.
         let (identity, metadata) =
             Identity::fetch_with_metadata(&self.core.sdk, *identity_id, None).await?;
         let mut identity = identity.ok_or_else(|| {
@@ -535,12 +435,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         let proved_at = metadata.height;
         let block_time = BlockTime::from(metadata);
 
-        // Update the managed identity.
         {
             let mut wm = self.core.wallet_manager.write().await;
             let info = self.current_wallet_info_mut(&mut wm)?;
-            // Removed from the wallet while the fetch was in flight: say so rather than
-            // report a refresh that folded nothing.
             let managed = info
                 .identity_manager
                 .managed_identity_mut(identity_id)
@@ -549,7 +446,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             if let Err(e) = managed.store_fetched_identity(&identity, block_time, &self.persister) {
                 tracing::error!("Failed to persist changeset: {}", e);
             }
-            // The cache as folded.
             identity = managed.identity.clone();
         }
 

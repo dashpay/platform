@@ -1,17 +1,4 @@
 //! Shielded sub-wallet state restored from storage.
-//!
-//! Returned as part of [`ClientStartState`] by
-//! [`PlatformWalletPersistence::load`] so a freshly-bound
-//! [`ShieldedWallet`] can rehydrate per-subwallet decrypted notes
-//! and sync watermarks without re-decrypting the chain.
-//!
-//! Keyed by [`SubwalletId`] so a single `BTreeMap` covers every
-//! `(wallet_id, account_index)` combination on the network.
-//!
-//! [`ClientStartState`]: crate::changeset::ClientStartState
-//! [`PlatformWalletPersistence::load`]: crate::changeset::PlatformWalletPersistence::load
-//! [`ShieldedWallet`]: crate::wallet::shielded::ShieldedWallet
-//! [`SubwalletId`]: crate::wallet::shielded::SubwalletId
 
 use crate::wallet::shielded::{
     ShieldedActivityEntry, ShieldedNote, ShieldedOutgoingNote, SubwalletId,
@@ -48,12 +35,6 @@ pub struct ShieldedSubwalletStartState {
 }
 
 /// Whole-client shielded restore state, keyed by `SubwalletId`.
-///
-/// Lives on [`ClientStartState`] alongside platform-address state.
-/// On wallet bind, `PlatformWallet::bind_shielded` consumes the
-/// entries that match `(self.wallet_id, account)` for each
-/// requested account and hands them back to the in-memory store
-/// before kicking off the first sync pass.
 #[derive(Debug, Default)]
 pub struct ShieldedSyncStartState {
     pub per_subwallet: BTreeMap<SubwalletId, ShieldedSubwalletStartState>,

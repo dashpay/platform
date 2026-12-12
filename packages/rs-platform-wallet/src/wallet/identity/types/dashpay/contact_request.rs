@@ -1,7 +1,4 @@
 //! Contact request between identities in DashPay
-//!
-//! This module provides the `ContactRequest` struct representing a one-way relationship
-//! between a sender identity and a recipient identity.
 
 use dpp::identity::TimestampMillis;
 use dpp::prelude::{CoreBlockHeight, Identifier};

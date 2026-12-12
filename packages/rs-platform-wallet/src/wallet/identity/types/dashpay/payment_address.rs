@@ -1,12 +1,5 @@
 //! The public payment addresses a DashPay profile publishes, between the
 //! address strings people read and paste and the bytes the profile stores.
-//!
-//! The profile stores a Core or Platform address as its storage type byte
-//! (0x00 P2PKH, 0x01 P2SH) followed by the 20-byte HASH160, and a shielded
-//! address as the raw 43-byte Orchard address. People see a Core address as
-//! Base58Check and a Platform or shielded address as bech32m, each with the
-//! prefix of its network. A string of another network is refused, so a
-//! testnet profile cannot publish a mainnet address by mistake.
 
 use std::str::FromStr;
 
@@ -19,9 +12,7 @@ use dpp::address_funds::PlatformAddress;
 use super::profile::{valid_transparent_payment_address, validated_shielded_address};
 use crate::error::PlatformWalletError;
 
-/// Storage type byte of a pay-to-public-key-hash address.
 const STORAGE_P2PKH: u8 = 0x00;
-/// Storage type byte of a pay-to-script-hash address.
 const STORAGE_P2SH: u8 = 0x01;
 
 /// Which of the three profile payment addresses a value belongs to.
@@ -162,8 +153,6 @@ fn storage_bytes(type_byte: u8, hash: &[u8]) -> Vec<u8> {
     bytes
 }
 
-/// Refuse a bech32m address whose prefix belongs to another network. The
-/// decoders accept both prefixes, so the network is checked here.
 fn ensure_bech32m_network(text: &str, network: Network) -> Result<(), String> {
     let mainnet = PlatformAddress::is_mainnet_bech32m(text).map_err(|e| e.to_string())?;
     if mainnet == (network == Network::Mainnet) {
@@ -208,7 +197,6 @@ fn shielded_to_string(bytes: &[u8], network: Network) -> Option<String> {
 
 #[cfg(not(feature = "shielded"))]
 fn shielded_to_string(bytes: &[u8], _network: Network) -> Option<String> {
-    // Validated so the two builds agree on which bytes are an address.
     validated_shielded_address(bytes)?;
     None
 }

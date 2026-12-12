@@ -10,9 +10,6 @@ use crate::events::PlatformEventHandler;
 use crate::manager::WalletWorker;
 use crate::test_support::NoopTestEventHandler;
 
-/// Strong `Arc<P>` clones a freshly built [`PlatformWalletManager`] holds:
-/// its `persister` field, the `DashPayPaymentHandler`, and the
-/// `IdentitySyncManager` — the wallet-event adapter deliberately excluded.
 const MANAGER_PERSISTER_HOLDERS: usize = 3;
 
 /// Persister whose `load()` always fails.
@@ -107,7 +104,6 @@ async fn adapter_holds_no_strong_persister_reference() {
     );
 }
 
-/// sync or persist again (#4133).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn manager_stays_usable_after_a_failed_load() {
     let manager = make_manager(Arc::new(FatalOnceLoadPersister::default()));
@@ -126,8 +122,6 @@ async fn manager_stays_usable_after_a_failed_load() {
 
     assert!(!manager.identity_sync_manager.sync_admission_closed());
 
-    // The adapter's receiver is taken exactly once, so a joined adapter
-    // cannot be respawned: `Ok` means the reused manager still persists.
     let report = manager.shutdown().await;
     assert_eq!(
         report.per_worker.get(&WalletWorker::EventAdapter),
@@ -137,7 +131,6 @@ async fn manager_stays_usable_after_a_failed_load() {
     );
 }
 
-/// `WalletStorageError::AlreadyOpen` masking the real error (#4133).
 // TODO: cover the composed open -> failed load -> reopen from
 // platform-wallet-storage; neither side asserts it today.
 // Multi-thread: dropping the manager runs upstream's `Drop`, whose
@@ -167,13 +160,11 @@ async fn dropping_manager_releases_persister_synchronously_when_adapter_idle() {
     let manager = make_manager(persister);
     assert_eq!(Arc::strong_count(&probe), MANAGER_PERSISTER_HOLDERS + 1);
 
-    // Dirty drop: `shutdown` is never called, so nothing joins the adapter.
     drop(manager);
 
     assert_eq!(Arc::strong_count(&probe), 1);
 }
 
-/// (dashpay/platform#4302 review).
 #[test]
 fn restored_address_validation_is_proportional_to_the_restored_rows() {
     use key_wallet::account::derivation::AccountDerivation;

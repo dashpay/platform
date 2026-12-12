@@ -21,20 +21,11 @@ use crate::broadcaster::TransactionBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
 
-/// How many times the contract is fetched after an applied configuration
-/// update before giving up on a node that has not seen the update's block.
 const CONFIG_UPDATE_REFRESH_ATTEMPTS: u32 = 3;
 
-/// Wait between those fetches.
 const CONFIG_UPDATE_REFRESH_DELAY: Duration = Duration::from_secs(2);
 
 /// What a token configuration update did, with the contract it produced.
-///
-/// Platform applies the change to the contract and raises its version, but
-/// the update's proof covers only the token history document (or the group
-/// action), not the contract. So after an applied update the contract is
-/// fetched again, refusing an answer from a block before the one that
-/// confirmed the update.
 #[derive(Debug, Clone)]
 pub enum TokenConfigUpdateOutcome {
     /// A group action still waiting for signatures: the contract is unchanged.
@@ -55,9 +46,6 @@ pub enum TokenConfigUpdateOutcome {
     },
 }
 
-/// Whether the proven result of a configuration update means the change took
-/// effect. A plain update always does; a group action does once its signing
-/// power closes it, which is when Drive writes the history document.
 fn config_update_applied(result: &ConfigUpdateResult) -> bool {
     match result {
         ConfigUpdateResult::Document(_) => true,
@@ -76,15 +64,6 @@ enum RefetchFailure {
     Terminal(String),
 }
 
-/// Fetch through `fetch` until it answers from block `confirmed_height` or
-/// later with a contract at `minimum_version` or later, trying `attempts`
-/// times with `delay` between tries. Only a lagging answer or a retriable SDK
-/// error is tried again.
-///
-/// The height is what makes the answer include the update: the update does
-/// not bind the revision it applies to, so another edit of the same contract
-/// in between can make a revision that meets `minimum_version` but predates
-/// the update. The version check stays as a second guard.
 async fn refetch_at_or_after<F, Fut>(
     confirmed_height: u64,
     minimum_version: u32,
@@ -164,9 +143,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         .map(|(result, _)| result)
     }
 
-    /// [`token_update_config_with_signer`](Self::token_update_config_with_signer),
-    /// also returning the metadata of the response that proved the result:
-    /// its `height` is the block that confirmed the update.
     #[allow(clippy::too_many_arguments)]
     async fn token_update_config_with_metadata<S: Signer<IdentityPublicKey>>(
         &self,
@@ -238,20 +214,11 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             None,
         )
         .await
-        // Keeps the SDK error, so a consensus rejection reaches the FFI
-        // boundary with its code instead of as rendered text.
         .map_err(|e| PlatformWalletError::token_operation_failed("config update", e))
     }
 
     /// Update config with an external signer, then report what the update
     /// did and, when it was applied, the contract it produced.
-    ///
-    /// After an applied update the contract is fetched again, refusing an
-    /// answer from a block before the one that confirmed the update, and a
-    /// version below the one fetched to build the update plus one
-    /// ([`refetch_at_or_after`]). The refreshed contract is registered with
-    /// the SDK's context provider, as every token write path does with the
-    /// contract it fetches.
     #[allow(clippy::too_many_arguments)]
     pub async fn token_update_config_and_refresh_with_external_signer<
         S: Signer<IdentityPublicKey>,
@@ -377,9 +344,6 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn should_refuse_a_newer_revision_proved_before_the_update() {
-        // Another edit made revision 3 at block 99; the update made revision 4
-        // at block 100. Revision 3 meets the version floor (fetched 2, plus
-        // one) but predates the update, so only its block height gives it away.
         let calls = AtomicU32::new(0);
         let failure = refetch_at_or_after(100, 3, 3, Duration::from_secs(2), || {
             calls.fetch_add(1, Ordering::SeqCst);

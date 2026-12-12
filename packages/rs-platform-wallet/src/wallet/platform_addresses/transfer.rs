@@ -50,14 +50,6 @@ pub enum FeeStrategyResolveError {
     IndexOverflow { kind: &'static str, index: usize },
 }
 
-// INTENTIONAL(CMT-004): FeeStrategyResolveError variants flatten into
-// PlatformWalletError::AddressOperation(String) rather than being promoted
-// to typed PlatformWalletError variants. Rationale: fee-strategy resolution
-// errors are caller-input errors (caller named an address not in the
-// inputs/outputs map they themselves supplied) distinct from wallet-state
-// errors like ChangeBelowMinimumOutput / InputSumOverflow /
-// OnlyOutputAddressesFunded. Keeping the wallet error enum lean by
-// flattening caller-input mistakes into a string is the deliberate trade-off.
 impl From<FeeStrategyResolveError> for PlatformWalletError {
     fn from(e: FeeStrategyResolveError) -> Self {
         PlatformWalletError::AddressOperation(e.to_string())
@@ -202,24 +194,8 @@ impl PlatformAddressWallet {
             ));
         }
 
-        // Single source of truth for the planning version: when the caller
-        // pins an explicit `Some(v)` we honor it, but the default is the
-        // wallet's SDK version (`self.sdk.version()`) — NOT
-        // `LATEST_PLATFORM_VERSION`. This is the same network-floored,
-        // protocol-version-tracking accessor that the UI preflight and the
-        // `min_input_amount` / `min_output_amount` getters read, so the submit
-        // gate and this spend path size every version-keyed value
-        // (`min_input_amount`, `max_address_inputs`, and `estimate_min_fee`)
-        // against the SAME version. Defaulting to LATEST here would let the
-        // gate and the spend path diverge on a non-latest-pinned SDK.
         let version = platform_version.unwrap_or_else(|| self.core().sdk.version());
 
-        // `proof_height` is the broadcast proof's committed block — the
-        // height pin for the reconciled absolutes below. Transfer outputs
-        // are recorded on-chain as `AddBalanceToAddress` DELTAS at that
-        // height (a same-wallet output — e.g. a change address — is the
-        // ADDR-09 double-count shape); the pin is what stops the sync from
-        // re-applying them. See `reconcile_address_infos`.
         let (address_infos, proof_height) = match input_selection {
             InputSelection::Explicit(inputs) => {
                 if inputs.is_empty() {
@@ -252,8 +228,6 @@ impl PlatformAddressWallet {
                     .map_err(promote_address_nonce_error_or_sdk)?
             }
             InputSelection::Auto => {
-                // Auto-select supports `[DeductFromInput(0)]` and `[ReduceOutput(0)]`;
-                // any other shape must use `Explicit`.
                 if !matches!(
                     fee_strategy.as_slice(),
                     [AddressFundsFeeStrategyStep::DeductFromInput(0)]
@@ -276,13 +250,6 @@ impl PlatformAddressWallet {
             }
         };
 
-        // `transfer_address_funds` returns address info for the full
-        // `inputs ∪ outputs` set, including external recipients the wallet
-        // does not own — the shared seam filters those out, applies the
-        // proof-attested balances pinned at `proof_height`, updates the
-        // sync seed, and persists. The pin lets the next BLAST pass drop
-        // the on-chain credit delta instead of re-applying it on top of
-        // the absolute seed (ADDR-09).
         Ok(self
             .reconcile_address_infos(&address_infos, proof_height, "address transfer")
             .await)
@@ -352,10 +319,6 @@ impl PlatformAddressWallet {
             ));
         }
 
-        // Auto is incompatible with this wrapper: the auto-selector trims
-        // inputs to satisfy `Σ inputs == Σ outputs`, leaving no residual to
-        // route to a change address; address-keyed fee resolution also
-        // needs the inputs map known up-front.
         let inputs_for_resolve: BTreeMap<PlatformAddress, Credits> = match &input_selection {
             InputSelection::Explicit(inputs) => inputs.clone(),
             InputSelection::ExplicitWithNonces(inputs) => inputs
@@ -374,17 +337,6 @@ impl PlatformAddressWallet {
             }
         };
 
-        // Default to the wallet's SDK version (`self.sdk.version()`) — the
-        // same network-floored, protocol-version-tracking accessor that
-        // `transfer()` uses — rather than `LATEST_PLATFORM_VERSION`. This
-        // wrapper rejects `InputSelection::Auto`, so the production Auto UI
-        // never reaches it, but defaulting to LATEST here would still let the
-        // change-augmentation / fee-headroom math size version-keyed values
-        // (`min_output_amount`, `estimate_min_fee`) against a different
-        // version than the submit gate on a non-latest-pinned SDK. Defending
-        // in depth keeps both `transfer` entry points sizing every
-        // version-keyed value against the SAME version. An explicit `Some(v)`
-        // is honored as given.
         let version = platform_version.unwrap_or_else(|| self.core().sdk.version());
 
         let final_outputs = match output_change_address {
@@ -396,16 +348,8 @@ impl PlatformAddressWallet {
             None => user_outputs,
         };
 
-        // Lower fee_strategy AFTER augmentation so indexes resolve against
-        // the FINAL outputs map. Lowering before would cause the
-        // misrouting this wrapper exists to prevent.
         let indexed_fee_strategy = fee_strategy.to_indexed(&inputs_for_resolve, &final_outputs)?;
 
-        // Replicate the Auto path's ReduceOutput fee-headroom guard so callers
-        // get a typed wallet-side rejection (and 3x safety-band warning)
-        // instead of a generic chain-time `fee_fully_covered = false`. Covers
-        // ALL `ReduceOutput(i)` steps since `to_indexed` can produce non-zero
-        // indices; mirrors the Auto path's choice to guard outputs only.
         for step in indexed_fee_strategy.iter() {
             if let AddressFundsFeeStrategyStep::ReduceOutput(idx) = step {
                 let target = final_outputs
@@ -460,9 +404,6 @@ impl PlatformAddressWallet {
         .await
     }
 
-    /// Dispatch to the strategy-specific selector. Returned map values are the
-    /// **consumed amount per address**; protocol enforces `Σ inputs == Σ outputs`.
-    /// Supported strategies: `[DeductFromInput(0)]`, `[ReduceOutput(0)]`.
     async fn auto_select_inputs(
         &self,
         account_index: u32,
@@ -478,25 +419,8 @@ impl PlatformAddressWallet {
             .address_funds
             .min_input_amount;
 
-        // Candidate SET only — every candidate's BALANCE is read fresh from the
-        // chain below, NOT from the account cache. Sizing auto-selection from
-        // the cache was a past transfer bug: a freshly-loaded wallet whose
-        // in-memory account was never hydrated with per-address credit balances
-        // reports 0 for every address, so auto-selection found no candidates and
-        // failed with "available 0 credits" — even though the same addresses
-        // were on-chain funded (and withdrew fine, because `plan_withdrawal`
-        // already sources balances from the chain). Reading the authoritative
-        // on-chain balance here — the SAME `AddressInfo::fetch_many` proof query
-        // the transfer spend path re-fetches and hard-checks — keeps the submit
-        // gate and the spend path in lockstep and immune to a stale/zero cache.
         let candidate_addresses = self.candidate_address_set(account_index).await?;
 
-        // Read the authoritative on-chain balance for each candidate. An
-        // address the proof reports as absent / missing (`None`) has no on-chain
-        // balance and maps to 0, which the dust filter then drops. Skip the
-        // fetch entirely for an account with no derived addresses so an empty
-        // query never hits the network — the empty balances fall through to the
-        // same generic insufficient-balance error as before.
         let address_balances: Vec<(PlatformAddress, Credits)> = if candidate_addresses.is_empty() {
             Vec::new()
         } else {
@@ -513,7 +437,6 @@ impl PlatformAddressWallet {
             min_input_amount,
         );
 
-        // Classify empty-candidates failure into a typed diagnostic.
         if candidates.is_empty() {
             if let Some(err) = detect_no_selectable_inputs(
                 address_balances.iter().copied(),
@@ -548,11 +471,6 @@ impl PlatformAddressWallet {
             }
         };
 
-        // Gate the FINAL selected set against the DPP per-transition input cap.
-        // This is the single chokepoint reached after BOTH the
-        // `[DeductFromInput(0)]` and `[ReduceOutput(0)]` selectors, where
-        // `selected.len()` equals the input count `transfer` will sign — so the
-        // cap is enforced for every Auto fee-strategy shape.
         enforce_max_address_inputs(&selected, platform_version)?;
 
         Ok(selected)
@@ -598,11 +516,6 @@ impl PlatformAddressWallet {
     }
 }
 
-/// Build the auto-selection candidate list: keep only addresses whose balance
-/// reaches `min_input_amount`, drop any address that is also a destination
-/// output (the protocol forbids the same address being both input and output),
-/// then sort balance-descending so the selector picks the smallest covering
-/// prefix.
 fn build_auto_select_candidates<I>(
     address_balances: I,
     outputs: &BTreeMap<PlatformAddress, Credits>,
@@ -619,22 +532,6 @@ where
     candidates
 }
 
-/// Enforce DPP's per-transition input cap on the FINAL Auto-selected input set.
-///
-/// DPP's `AddressFundsTransferTransition` v0 validator rejects the whole
-/// transition when `inputs.len() > max_address_inputs` (16 on v2/v3) with
-/// `TransitionOverMaxInputsError` — see `validate_structure` in
-/// `address_funds/address_funds_transfer_transition/v0/state_transition_validation.rs`.
-/// The Auto path produces exactly one input per selected address (the same map
-/// `transfer` then signs), so an account whose covering prefix exceeds
-/// `max_address_inputs` funded (≥ min_input) addresses would otherwise pass the
-/// submit gate, sign, then deterministically fail structure validation.
-///
-/// We ERROR rather than auto-cap: capping would change the "cover the requested
-/// output" contract (it would silently fund less than the caller asked for) and
-/// is a product decision out of scope. The typed `AddressOperation` carries
-/// consolidate/smaller-amount guidance, mirroring the withdrawal planner's
-/// `reserve_withdrawal_fee_on_largest_input` input-count cap.
 fn enforce_max_address_inputs(
     selected: &BTreeMap<PlatformAddress, Credits>,
     platform_version: &PlatformVersion,
@@ -652,11 +549,6 @@ fn enforce_max_address_inputs(
     Ok(())
 }
 
-/// Classify why no candidate survived the filter. Returns `None` when no
-/// funded address exists at all (caller falls through to generic
-/// insufficient-balance); otherwise returns the dominant failure shape.
-/// When both apply, `OnlyOutputAddressesFunded` wins — rotating the receive
-/// address is the typically more actionable fix.
 fn detect_no_selectable_inputs<I>(
     address_balances: I,
     outputs: &BTreeMap<PlatformAddress, Credits>,
@@ -700,26 +592,6 @@ where
 /// balance-descending before growing the covering prefix, so test and
 /// future direct callers can pass any order without silently picking a
 /// larger-than-needed prefix.
-///
-/// Produces an inputs map satisfying:
-/// 1. `Σ selected.values() == total_output`.
-/// 2. The `DeductFromInput(0)` fee target — the lex-smallest entry, which is
-///    the `BTreeMap` index-0 — must keep `balance − consumed ≥ estimated_fee`
-///    so drive can deduct the fee from its remaining balance (otherwise
-///    `fee_fully_covered = false` and the transition is rejected).
-///
-/// Algorithm:
-/// 1. Grow the prefix until `Σ balances ≥ total_output + estimated_fee`.
-/// 2. Within that prefix, the lex-smallest entry is the fee target.
-/// 3. Solve for `fee_target_consumed` in
-///    `[max(min_input_amount, total_output − other_total),
-///       fee_target_balance − estimated_fee]`. If the range is empty, extend
-///    the prefix and retry; error out only when candidates are exhausted.
-/// 4. Insert the fee target at its minimum consumption, then distribute the
-///    remainder of `total_output` across the other prefix entries. Tail
-///    consumptions below `min_input_amount` get folded back into the fee
-///    target rather than producing a sub-minimum input.
-/// 5. Defensive invariant checks.
 fn select_inputs_deduct_from_input(
     mut candidates: Vec<(PlatformAddress, Credits)>,
     outputs: &BTreeMap<PlatformAddress, Credits>,
@@ -727,10 +599,6 @@ fn select_inputs_deduct_from_input(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     platform_version: &PlatformVersion,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
-    // Defensive sort: the prefix-grow loop assumes balance-descending order so
-    // we pick the smallest covering prefix. Production callers pre-sort via
-    // `build_auto_select_candidates`; this keeps direct test / future callers
-    // from silently picking a worse prefix.
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     if !matches!(
         fee_strategy,
@@ -752,7 +620,6 @@ fn select_inputs_deduct_from_input(
         .address_funds
         .min_input_amount;
 
-    // Unsatisfiable: every input must be ≥ min_input_amount.
     if total_output < min_input_amount {
         return Err(PlatformWalletError::AddressOperation(format!(
             "Transfer amount {} is below the protocol minimum input amount {}; \
@@ -792,7 +659,6 @@ fn select_inputs_deduct_from_input(
             .expect("prefix is non-empty: we just pushed");
 
         let fee_target_max = fee_target_balance.saturating_sub(estimated_fee);
-        // `accumulated` is the prefix Σ; subtracting the fee target gives Σ of peers.
         let other_total: Credits = accumulated.saturating_sub(fee_target_balance);
         let fee_target_min =
             std::cmp::max(min_input_amount, total_output.saturating_sub(other_total));
@@ -827,10 +693,6 @@ fn select_inputs_deduct_from_input(
         )));
     };
 
-    // Sub-minimum tail consumptions fold back into the fee target; the
-    // post-Phase-4 recompute below resolves the final fee target consumption
-    // against the *actual* selected input count (QA-004). The Phase-1
-    // `estimated_fee` is intentionally shadowed below.
     let _ = estimated_fee;
     let mut selected: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
 
@@ -914,30 +776,6 @@ fn select_inputs_deduct_from_input(
 
 /// `[ReduceOutput(0)]` selector. Output 0 absorbs the fee at chain time, so
 /// inputs only need to sum to `total_output` — no fee headroom on inputs.
-///
-/// Production callers feed candidates from `build_auto_select_candidates`,
-/// which already drops sub-`min_input_amount` balances; the helper also
-/// guards against direct test/future-caller invocations that skip the
-/// pre-filter and would otherwise produce a sub-minimum prefix entry.
-///
-/// **Order invariant**: the trim logic assumes balance-descending order
-/// so the smallest balance lands at the end of the prefix. The selector
-/// defensively re-sorts the input — test and future direct callers can
-/// pass candidates in any order without silently miscomputing the
-/// donor-lift in Phase 3.
-///
-/// Algorithm:
-/// 1. Grow the prefix until `Σ balances ≥ total_output`.
-/// 2. Trim the last prefix entry by `surplus = Σ − total_output` so
-///    `Σ inputs == Σ outputs`. Earlier entries stay at full balance.
-/// 3. If the trim drops the last entry below `min_input_amount`, shift
-///    consumption from a peer in **balance-descending donor order** (largest
-///    peer first) to lift it back up while keeping the donor ≥
-///    `min_input_amount`. Error out if no peer has the headroom.
-/// 4. Estimate the fee for the chosen input count and verify
-///    `output[0] ≥ estimated_fee`; otherwise the chain-time deduction would
-///    leave the fee uncovered.
-/// 5. Defensive invariant checks.
 fn select_inputs_reduce_output(
     mut candidates: Vec<(PlatformAddress, Credits)>,
     outputs: &BTreeMap<PlatformAddress, Credits>,
@@ -945,10 +783,6 @@ fn select_inputs_reduce_output(
     fee_strategy: &[AddressFundsFeeStrategyStep],
     platform_version: &PlatformVersion,
 ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
-    // Defensive sort: the Phase-2 trim and Phase-3 donor-lift both rely on
-    // balance-descending order so the smallest balance lands last. Production
-    // callers already pre-sort via `build_auto_select_candidates`, but direct
-    // test / future callers would otherwise silently misbehave.
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     if !matches!(fee_strategy, [AddressFundsFeeStrategyStep::ReduceOutput(0)]) {
         return Err(PlatformWalletError::AddressOperation(
@@ -994,8 +828,6 @@ fn select_inputs_reduce_output(
         )));
     }
 
-    // Module-internal guard for direct test/future-caller invocations;
-    // production callers pre-filter via `build_auto_select_candidates`.
     if let Some((bad_addr, bad_balance)) = prefix
         .iter()
         .find(|(_, balance)| *balance < min_input_amount)
@@ -1007,8 +839,6 @@ fn select_inputs_reduce_output(
         )));
     }
 
-    // Phase 2: every prefix entry consumes its full balance except the last,
-    // which absorbs the surplus.
     let mut selected: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
     let surplus = accumulated - total_output;
     let last_index = prefix.len() - 1;
@@ -1100,11 +930,6 @@ fn select_inputs_reduce_output(
     Ok(selected)
 }
 
-/// Reject `change_addr` collisions before the chain does: the protocol
-/// errors deterministically when a transition has the same address as
-/// both input and output, and silently merging into a caller-declared
-/// output would mask a destination amount. Called at every
-/// `transfer_with_change_address` entry that has the inputs map in scope.
 fn validate_change_address<'a, I>(
     change_addr: &PlatformAddress,
     user_outputs: &BTreeMap<PlatformAddress, Credits>,

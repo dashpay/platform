@@ -4,13 +4,6 @@
 //! CRITICAL / ECDSA_SECP256K1 signing key on the actor identity,
 //! so those steps live here rather than being copy-pasted across each
 //! action file.
-//!
-//! `CRITICAL` is non-negotiable: rs-dpp's
-//! `combined_security_level_requirement` collapses the allowed key
-//! set for *any* batch containing a token transition to
-//! `[SecurityLevel::CRITICAL]` only — MASTER, HIGH, and MEDIUM are
-//! all rejected by Drive. See
-//! `state_transitions/document/batch_transition/methods/v0/mod.rs:133-138`.
 
 use super::super::signing_key::AvailableSigningKey;
 use std::sync::Arc;
@@ -25,16 +18,6 @@ use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::IdentityWallet;
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// Resolve the AUTHENTICATION signing key for token state
-    /// transitions — used by the `_with_external_signer` variants
-    /// where the caller brings the `Signer` and we just need to pick
-    /// which on-chain key id to sign with.
-    ///
-    /// Key selection is a fixed canonical policy:
-    /// `Purpose::AUTHENTICATION` × `SecurityLevel::CRITICAL` × `ECDSA_SECP256K1`.
-    /// Callers that pass a `signing_key_id` over FFI are advisory —
-    /// this Rust path is authoritative and Drive validates the chosen
-    /// key matches what the state transition needs.
     pub(super) async fn token_resolve_signing_key(
         &self,
         identity_id: &Identifier,
@@ -73,7 +56,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(signing_key)
     }
 
-    /// Fetch a data contract by id from Platform.
     pub(super) async fn token_fetch_data_contract(
         &self,
         contract_id: Identifier,

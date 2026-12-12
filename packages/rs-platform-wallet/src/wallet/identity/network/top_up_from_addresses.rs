@@ -19,10 +19,6 @@ use crate::error::{
 
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Top-up from platform addresses
-// ---------------------------------------------------------------------------
-
 impl IdentityWallet {
     /// Top up an identity by spending platform address balances.
     ///
@@ -77,15 +73,10 @@ impl IdentityWallet {
 
         let proof_height = metadata.height;
 
-        // Reconcile the verified identity snapshot; failed cache writes remain pending.
         let new_balance = self
             .record_credit_balance(identity_id, new_balance, metadata)
             .await?;
 
-        // The spent platform-address balances are reconciled by the
-        // composite `PlatformWallet::top_up_from_addresses`, which routes
-        // the returned `AddressInfos` through the platform-address wallet's
-        // shared reconciliation seam.
         Ok((address_infos, new_balance, proof_height))
     }
 }

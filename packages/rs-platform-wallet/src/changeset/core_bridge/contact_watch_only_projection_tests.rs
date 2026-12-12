@@ -2,12 +2,6 @@
 //! belonging to a contact's watch-only `DashpayExternalAccount`
 //! (dashpay/rust-dashcore#926's policy at the persistence seam —
 //! see [`is_contact_watch_only`]).
-//!
-//! Upstream emits one record per matched account, so these tests
-//! build the record pair a real payment-to-a-contact produces and
-//! assert on what [`build_core_changeset`] hands the persister:
-//! the funding account's outgoing/negative row, and no wallet TXO
-//! for the coin that landed on the contact's chain.
 
 use super::*;
 use dashcore::bls_sig_utils::BLSSignature;
@@ -29,10 +23,6 @@ use key_wallet_manager::WalletManager;
 
 const WALLET_ID: WalletId = [9u8; 32];
 
-/// Duffs, matching the testnet capture that surfaced this bug:
-/// 1.0 DASH funded, 0.69998912 paid to the contact, 0.3 back as
-/// change, 1088 duffs of fee. The wallet's true net is therefore
-/// `-70_000_000`; the store held `+69_998_912`.
 const FUNDING: u64 = 100_000_000;
 const PAID_TO_CONTACT: u64 = 69_998_912;
 const CHANGE: u64 = 30_000_000;
@@ -45,8 +35,6 @@ fn our_receive_address() -> DashAddress {
     DashAddress::dummy(Network::Testnet, 2)
 }
 
-/// An address on the contact's watch-only chain — derived from the
-/// *contact's* xpub in production, so we can see it but never sign.
 fn contact_address() -> DashAddress {
     DashAddress::dummy(Network::Testnet, 3)
 }
@@ -96,7 +84,6 @@ fn funding_outpoint() -> OutPoint {
     }
 }
 
-/// One input (our funding coin) and the given outputs, in order.
 fn tx_with(outputs: &[(&DashAddress, u64)]) -> Transaction {
     Transaction {
         version: 2,
@@ -118,8 +105,6 @@ fn tx_with(outputs: &[(&DashAddress, u64)]) -> Transaction {
     }
 }
 
-/// The input detail upstream builds when the spent outpoint was one
-/// of the account's own UTXOs.
 fn our_input() -> InputDetail {
     InputDetail {
         index: 0,
@@ -158,8 +143,6 @@ fn record(
     )
 }
 
-/// [`record`] with caller-chosen context and transaction type, for
-/// the lifecycle-coalescing and direction-preservation tests.
 #[allow(clippy::too_many_arguments)]
 fn record_with(
     tx: &Transaction,
@@ -183,12 +166,6 @@ fn record_with(
     )
 }
 
-/// The record pair a payment to a contact really produces: the
-/// funding account sees `Outgoing` with a negative net, and the
-/// contact's watch-only chain independently sees `Incoming` with a
-/// positive net for the very same txid.
-///
-/// Output 0 pays the contact, output 1 is our change.
 fn contact_payment_records() -> (Transaction, TransactionRecord, TransactionRecord) {
     let tx = tx_with(&[
         (&contact_address(), PAID_TO_CONTACT),
@@ -200,7 +177,6 @@ fn contact_payment_records() -> (Transaction, TransactionRecord, TransactionReco
         TransactionDirection::Outgoing,
         vec![our_input()],
         vec![
-            // Not ours as far as the funding account is concerned.
             output(0, OutputRole::Sent, &contact_address(), PAID_TO_CONTACT),
             output(1, OutputRole::Change, &our_change_address(), CHANGE),
         ],
@@ -210,7 +186,6 @@ fn contact_payment_records() -> (Transaction, TransactionRecord, TransactionReco
         &tx,
         contact_external_account(),
         TransactionDirection::Incoming,
-        // No inputs: this account owns none of the coins spent.
         Vec::new(),
         vec![output(
             0,
@@ -255,9 +230,6 @@ fn transaction_detected(record: TransactionRecord) -> WalletEvent {
 
 #[tokio::test]
 async fn multi_account_spend_folds_to_one_wallet_level_record() {
-    // Destination the sweep pays; both spending accounts see it as
-    // `Sent` (upstream marks every non-own output `Sent` whenever
-    // the account owns an input).
     let dest = DashAddress::dummy(Network::Testnet, 7);
     let tx = tx_with(&[(&dest, 261_493_912), (&our_change_address(), 500_000)]);
     let bip44_slice = record(
@@ -271,8 +243,6 @@ async fn multi_account_spend_folds_to_one_wallet_level_record() {
         }],
         vec![
             output(0, OutputRole::Sent, &dest, 261_493_912),
-            // The sibling account's change is not this account's
-            // address either — account-locally it reads `Sent`.
             output(1, OutputRole::Sent, &our_change_address(), 500_000),
         ],
         -200_000_000,
@@ -347,7 +317,6 @@ async fn distinct_txids_stay_separate_records() {
 #[tokio::test]
 async fn contact_directed_payment_persists_as_outgoing_and_negative() {
     let (tx, funding, watch_only) = contact_payment_records();
-    // Upstream ordering: standard account first, DashPay last.
     let cs =
         build_core_changeset(&test_manager(), &block_processed(vec![funding, watch_only])).await;
 
@@ -398,7 +367,6 @@ async fn genuine_receive_still_persists_incoming_and_positive() {
         &tx,
         bip44_account_0(),
         TransactionDirection::Incoming,
-        // Someone else's coins funded it.
         Vec::new(),
         vec![output(
             0,
@@ -418,7 +386,6 @@ async fn genuine_receive_still_persists_incoming_and_positive() {
     assert_eq!(cs.new_utxos[0].txout.value, PAID_TO_CONTACT);
 }
 
-/// This is the boundary #926 drew and this change must not blur.
 #[tokio::test]
 async fn dashpay_receival_account_receive_is_unaffected() {
     let tx = tx_with(&[(&our_receive_address(), PAID_TO_CONTACT)]);
@@ -508,8 +475,6 @@ async fn fold_prefers_owned_output_role_on_index_collision() {
         (&contact_address(), PAID_TO_CONTACT),
         (&our_change_address(), CHANGE_BACK),
     ]);
-    // Funding account's slice: knows the input; sees BOTH outputs as
-    // counterparty payments.
     let funding_slice = record(
         &tx,
         AccountType::CoinJoin { index: 0 },
@@ -521,7 +486,6 @@ async fn fold_prefers_owned_output_role_on_index_collision() {
         ],
         -(FUNDING as i64),
     );
-    // Change account's slice: no inputs of its own; owns output 1.
     let change_slice = record(
         &tx,
         bip44_account_0(),
@@ -612,8 +576,6 @@ async fn cross_account_transfer_folds_to_internal_direction() {
         AccountType::CoinJoin { index: 0 },
         TransactionDirection::Outgoing,
         vec![our_input()],
-        // The sibling account's address is not this account's —
-        // account-locally the output reads `Sent`.
         vec![output(0, OutputRole::Sent, &our_receive_address(), MOVED)],
         -(FUNDING as i64),
     );
@@ -720,18 +682,10 @@ async fn fold_lands_at_the_groups_first_position() {
     assert_eq!(records[1].txid, unrelated_tx.txid());
 }
 
-/// A wallet funded on two standard accounts and one mempool transaction
-/// spending both accounts' coins, so the wallet holds one slice of it per
-/// account. Mirrors `test_support::funded_wallet_manager_dual_standard`;
-/// separate because the spend must be checked before the managed wallet
-/// moves into a manager.
 async fn dual_account_mempool_spend() -> (TestWalletContext, Transaction) {
     dual_account_mempool_spend_with_change(0).await
 }
 
-/// [`dual_account_mempool_spend`] with `change` duffs back to the BIP44
-/// account when not zero. That account then matches the transaction by
-/// its output too, which the spend-only BIP32 account does not.
 async fn dual_account_mempool_spend_with_change(change: u64) -> (TestWalletContext, Transaction) {
     let mut ctx = TestWalletContext::new_random();
     let bip44_address = ctx.receive_address.clone();
@@ -765,8 +719,6 @@ async fn dual_account_mempool_spend_with_change(change: u64) -> (TestWalletConte
         assert!(result.is_relevant);
     }
 
-    // One transaction spending BOTH accounts' coins — the manager
-    // records one slice per account for it.
     let spend = Transaction {
         version: 2,
         lock_time: 0,
@@ -805,8 +757,6 @@ async fn dual_account_mempool_spend_with_change(change: u64) -> (TestWalletConte
     (ctx, spend)
 }
 
-/// A wallet whose BIP44 account holds one chain-locked coin of
-/// [`FUNDING`], and the transaction that paid it.
 async fn single_coin_wallet() -> (TestWalletContext, Transaction) {
     let mut ctx = TestWalletContext::new_random();
     let funding = Transaction::dummy(&ctx.receive_address.clone(), 0..1, &[FUNDING]);
@@ -824,7 +774,6 @@ async fn single_coin_wallet() -> (TestWalletContext, Transaction) {
     (ctx, funding)
 }
 
-/// A transaction spending `funding`'s coin into `output`.
 fn spend_of(funding: &Transaction, output: Vec<TxOut>) -> Transaction {
     Transaction {
         version: 2,
@@ -843,7 +792,6 @@ fn spend_of(funding: &Transaction, output: Vec<TxOut>) -> Transaction {
     }
 }
 
-/// One output of `value` to an address that is not the wallet's.
 fn paid_away(value: u64) -> TxOut {
     TxOut {
         value,
@@ -851,13 +799,10 @@ fn paid_away(value: u64) -> TxOut {
     }
 }
 
-/// The wallet's `PlatformWalletInfo`, as a manager holds it.
 fn platform_info(core_wallet: ManagedWalletInfo) -> PlatformWalletInfo {
     PlatformWalletInfo::fixture(core_wallet)
 }
 
-/// The changeset of `lock` arriving for `txid`, projected against a
-/// manager that holds `wallet` with `info`.
 async fn lock_changeset(
     wallet: Wallet,
     info: PlatformWalletInfo,
@@ -884,7 +829,6 @@ fn chain_lock_at(block_height: u32) -> ChainLock {
     }
 }
 
-/// Set the context of the slice `account_type` holds of `txid`.
 fn set_slice_context(
     info: &mut PlatformWalletInfo,
     account_type: AccountType,
@@ -900,7 +844,6 @@ fn set_slice_context(
     }
 }
 
-/// The context of each slice the wallet holds of `txid`, by account.
 fn slice_contexts(
     info: &PlatformWalletInfo,
     txid: &Txid,
@@ -934,7 +877,6 @@ async fn mempool_slice_event_rebuilds_the_full_fold_from_the_manager() {
         .clone();
     assert_eq!(lone_slice.net_amount, -100_000_000);
 
-    // The event delivers ONE slice — as live mempool matching does.
     let lone_event = WalletEvent::TransactionDetected {
         wallet_id,
         record: Box::new(lone_slice),
@@ -952,8 +894,6 @@ async fn mempool_slice_event_rebuilds_the_full_fold_from_the_manager() {
 #[tokio::test]
 async fn should_re_emit_the_locked_record_on_an_instant_lock() {
     let (mut ctx, funding) = single_coin_wallet().await;
-    // A send of the whole coin to a foreign address: no change, so
-    // no output of ours for the lock to mark — only the context moves.
     let spend = spend_of(&funding, vec![paid_away(99_999_000)]);
     let sent = ctx
         .check_transaction(&spend, TransactionContext::Mempool)
@@ -1000,7 +940,6 @@ async fn should_keep_the_stored_block_when_a_lock_follows_the_block() {
         .await;
 
     let mut info = platform_info(ctx.managed_wallet);
-    // The lock arrives the way the manager applies it.
     let lock = InstantLock::default();
     info.mark_instant_send_utxos(&spend.txid(), &lock);
 
@@ -1153,7 +1092,6 @@ async fn should_not_re_emit_the_unconfirmed_sibling_of_a_chain_locked_slice() {
     let (ctx, spend) = dual_account_mempool_spend().await;
     let txid = spend.txid();
     let mut info = platform_info(ctx.managed_wallet);
-    // The block reached one account's slice only, then its chain lock.
     set_slice_context(&mut info, bip44_account_0(), &txid, in_block(2));
     info.apply_chain_lock(chain_lock_at(2));
     let lock = InstantLock::default();
@@ -1217,7 +1155,6 @@ async fn should_re_emit_own_slices_beside_a_chain_locked_contact_slice() {
                 .insert(txid, contact_slice.clone());
         }
     }
-    // The block reached the contact's slice only, then its chain lock.
     info.apply_chain_lock(chain_lock_at(2));
     assert!(info
         .core_wallet

@@ -8,7 +8,6 @@ fn sub() -> SubwalletId {
     SubwalletId::new([0xCC; 32], 0)
 }
 
-/// The Pending entry a live recorder captures before broadcast.
 fn captured_pending() -> ShieldedActivityEntry {
     ShieldedActivityEntry {
         id: [0xAA; 32],

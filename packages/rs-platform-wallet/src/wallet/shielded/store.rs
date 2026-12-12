@@ -1,27 +1,4 @@
 //! Storage abstraction for shielded wallet state.
-//!
-//! The `ShieldedStore` trait decouples `ShieldedWallet` from any
-//! particular persistence backend. Consumers provide their own
-//! implementation (e.g. SwiftData via the host persister) while
-//! tests can use [`InMemoryShieldedStore`].
-//!
-//! # Multi-tenant scoping
-//!
-//! Decrypted notes, nullifier bookkeeping, and per-account sync
-//! watermarks are scoped by [`SubwalletId`] (a `(wallet_id,
-//! account_index)` tuple) so a single store can host every wallet
-//! and every shielded account on the same network. The Orchard
-//! commitment tree itself is **not** scoped — the on-chain
-//! commitment stream is identical for every consumer on a given
-//! network, so one tree backs them all.
-//!
-//! # Note format
-//!
-//! `ShieldedNote::note_data` is a serialized `orchard::Note` (115
-//! bytes). The witness path returned by [`ShieldedStore::witness`]
-//! is the typed `grovedb_commitment_tree::MerklePath` because that
-//! type doesn't implement serde — a bytes contract would force
-//! every caller through a serializer that doesn't exist.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
@@ -90,13 +67,6 @@ pub struct ShieldedNote {
 /// A note this subwallet **sent**, recovered during the note scan via
 /// the wallet's Outgoing Viewing Key (the Zcash outgoing-transaction-
 /// history mechanism).
-///
-/// Unlike [`ShieldedNote`] (which is a note the wallet *received* and
-/// can later spend), this is a minimal record of an *outgoing*
-/// payment — who the wallet paid, how much, and with what memo —
-/// kept purely for send-history display. It carries no spend
-/// bookkeeping (no nullifier / position / witness) because the wallet
-/// cannot spend a note it sent to someone else.
 ///
 /// Keyed by `cmx` (the recovered output note's commitment), which is
 /// globally unique on-chain, so recording the same recovered note
@@ -205,8 +175,6 @@ pub struct PrivateContactPayment {
 }
 
 impl PrivateContactPayment {
-    /// The bytes the file store keeps it as: sender, recipient, then the
-    /// account reference little-endian.
     pub(super) fn to_bytes(self) -> [u8; 68] {
         let mut bytes = [0u8; 68];
         bytes[..32].copy_from_slice(&self.sender);
@@ -215,7 +183,6 @@ impl PrivateContactPayment {
         bytes
     }
 
-    /// The payment [`Self::to_bytes`] wrote, or `None` for other bytes.
     pub(super) fn from_bytes(bytes: &[u8]) -> Option<Self> {
         if bytes.len() != 68 {
             return None;
@@ -298,30 +265,12 @@ impl PrivatePaymentEntry {
 }
 
 impl PrivatePaymentRecord {
-    /// How an unknown [`Self::anchor_height`] is kept in the record's bytes:
-    /// no proved height reaches it.
     const UNKNOWN_ANCHOR_HEIGHT: u64 = u64::MAX;
 
-    /// The format version [`Self::to_bytes`] writes. Versions 1 and 2, written
-    /// before the anchor and its height were kept, do not read back: their
-    /// wallet's holds stay. Version 3, written before the entry's hash and the
-    /// store position were kept, reads back with neither.
     const FORMAT_VERSION: u8 = 4;
-    /// The version before [`Self::FORMAT_VERSION`], still read.
     const FORMAT_VERSION_WITHOUT_ENTRY_HASH: u8 = 3;
-    /// The bytes before the nullifiers: version, account index, activity id,
-    /// anchor, anchor height, commitment, sender, recipient, account reference
-    /// and nullifier count.
     const HEADER_LEN: usize = 1 + 4 + 32 + 32 + 8 + 32 + 32 + 32 + 4 + 2;
 
-    /// The bytes the file store keeps it as: [`Self::FORMAT_VERSION`], the
-    /// account index little-endian, the activity id, the anchor, the anchor
-    /// height little-endian, the commitment, the sender, the recipient, the
-    /// account reference little-endian, the nullifier count as a
-    /// little-endian `u16`, the nullifiers, then the entry's hash and the
-    /// store position, each a presence byte (0 or 1) and, when present, the
-    /// 32 bytes or the position little-endian. `None` when it has no
-    /// nullifier or more than a `u16` counts.
     pub(super) fn to_bytes(&self) -> Option<Vec<u8>> {
         let count = u16::try_from(self.nullifiers.len()).ok()?;
         if count == 0 {
@@ -363,9 +312,6 @@ impl PrivatePaymentRecord {
         Some(bytes)
     }
 
-    /// The record [`Self::to_bytes`] wrote, or one of version 3, or `None`
-    /// for any other bytes: another version, a length that does not match the
-    /// count, or no nullifier.
     pub(super) fn from_bytes(bytes: &[u8]) -> Option<Self> {
         let (&version, rest) = bytes.split_first()?;
         if version != Self::FORMAT_VERSION && version != Self::FORMAT_VERSION_WITHOUT_ENTRY_HASH {
@@ -459,13 +405,6 @@ pub struct IdentityDebitRecoveryRecord {
 }
 
 /// The result of [`SubwalletState::mark_spent`].
-///
-/// `newly_spent` preserves the historical `bool` return (the
-/// unspent→spent transition, which the durable store keys its
-/// note-row write on). `dropped_redrives` carries the activity ids of
-/// any redrive records resolved by this nullifier so the durable store
-/// can mirror the SQLite deletion — even on the already-spent path,
-/// where the in-memory drop happens but `newly_spent` is false.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct MarkSpentOutcome {
     pub newly_spent: bool,
@@ -473,21 +412,9 @@ pub(super) struct MarkSpentOutcome {
 }
 
 /// Storage abstraction for shielded wallet state.
-///
-/// Consumers implement this for their persistence layer. The
-/// trait is object-safe (no generics on method signatures) so it
-/// can be stored behind `Arc<RwLock<dyn ShieldedStore>>`.
-///
-/// All mutating methods take `&mut self` so implementations can
-/// batch writes without interior mutability.
-///
-/// A store is `'static`: a spend dropped before it hands its notes over
-/// releases their reservation on a spawned task when the store is locked.
 pub trait ShieldedStore: Send + Sync + 'static {
     /// The error type returned by storage operations.
     type Error: StdError + Send + Sync + 'static;
-
-    // ── Notes (per-subwallet) ──────────────────────────────────────────
 
     /// Persist a newly decrypted note for `id`.
     fn save_note(&mut self, id: SubwalletId, note: &ShieldedNote) -> Result<(), Self::Error>;
@@ -522,18 +449,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// spend so concurrent callers can't pick the same note.
     /// Returns `true` if the nullifier was newly added to the
     /// pending set, `false` if it was already pending.
-    ///
-    /// The reservation itself is held in memory. A spend saves a redrive
-    /// record before its first dispatch ([`Self::arm_redrive`]), which
-    /// carries its nullifiers: a store that persists records restores the
-    /// reservation from it on reopen, so a process that exits during a
-    /// broadcast keeps the notes reserved. A reservation with no saved
-    /// record (its spend exited before saving one, so before anything was
-    /// dispatched) does not survive a restart.
-    ///
-    /// `unspent_notes` skips notes whose nullifier is in the
-    /// pending set, so a successful `mark_pending` immediately
-    /// removes the note from selection candidates.
     fn mark_pending(&mut self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error>;
 
     /// Release the reservation taken by [`Self::mark_pending`].
@@ -620,8 +535,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// anchor is pruned — the spend can then never execute.
     fn stale_pending_spends(&self, id: SubwalletId) -> Result<Vec<StalePendingSpend>, Self::Error>;
 
-    // ── Re-drivable unconfirmed spends (per-subwallet) ─────────────────
-
     /// Persist the re-drivable record of a spend, saved before its first
     /// dispatch. Keyed by `redrive.activity_id`;
     /// re-arming the same id overwrites. Unlike the bare `mark_pending`
@@ -660,8 +573,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
         &self,
         wallet_id: WalletId,
     ) -> Result<Vec<(PendingRedrive, PrivateContactPayment)>, Self::Error>;
-
-    // ── Private payment journal (per-wallet) ───────────────────────────
 
     /// Whether `wallet_id`'s private payment journal is open
     /// ([`Self::open_private_payment_journal`]): then it is authoritative for
@@ -751,8 +662,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     fn clear_redrive(&mut self, id: SubwalletId, activity_id: &[u8; 32])
         -> Result<(), Self::Error>;
 
-    // ── Outgoing history (per-subwallet) ───────────────────────────────
-
     /// Record an outgoing (sent) note recovered via OVK for `id`.
     ///
     /// Idempotent by `note.cmx`: re-recording a note already on file
@@ -771,17 +680,9 @@ pub trait ShieldedStore: Send + Sync + 'static {
     fn get_outgoing_notes(&self, id: SubwalletId)
         -> Result<Vec<ShieldedOutgoingNote>, Self::Error>;
 
-    // ── Derived activity log (per-subwallet) ───────────────────────────
-
     /// Upsert a derived [`ShieldedActivityEntry`] for `id`, keyed by
     /// `entry.id` (the sha256 of the visible output cmxs — see
     /// [`crate::wallet::shielded::activity`]).
-    ///
-    /// Re-saving an entry with the same `entry.id` overwrites the
-    /// existing one in place. This is what lets a coarse scan-derived
-    /// `ShieldedSpend` be upgraded to a specific kind when a later live
-    /// entry (or correlation pass) re-emits the same id, and what lets a
-    /// `Pending` entry flip to `Confirmed`/`Failed`.
     fn save_activity(
         &mut self,
         id: SubwalletId,
@@ -811,21 +712,7 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// the scan deriver to skip clusters a live entry already owns.
     fn get_activity_ids(&self, id: SubwalletId) -> Result<BTreeSet<[u8; 32]>, Self::Error>;
 
-    // ── Commitment tree (network-shared) ───────────────────────────────
-
     /// Append a note commitment to the shared tree.
-    ///
-    /// `marked` controls whether shardtree retains the
-    /// authentication path for this position (Marked) or prunes it
-    /// (Ephemeral). The sync path passes `true` for **every**
-    /// position: the tree is a chain-wide structure shared by all
-    /// wallets, and wallets bind at different times, so deciding
-    /// retention from "is this position owned right now" loses the
-    /// ability to witness a note whose owner binds later
-    /// (shardtree can't retroactively mark). Per-wallet ownership
-    /// is tracked separately in the per-`SubwalletId` note store.
-    /// The `marked` parameter is kept for store-level flexibility
-    /// and tests.
     fn append_commitment(&mut self, cmx: &[u8; 32], marked: bool) -> Result<(), Self::Error>;
 
     /// Create a tree checkpoint at the given identifier.
@@ -878,8 +765,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// found in the recorded anchors tree" at spend time).
     fn tree_size(&self) -> Result<u64, Self::Error>;
 
-    // ── Sync state (per-subwallet) ─────────────────────────────────────
-
     /// Sync watermark for `id`: the count of note positions already
     /// scanned, i.e. the next global commitment-tree index to scan.
     /// `0` means nothing scanned yet; `N` means positions `0..N` are
@@ -897,8 +782,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
         index: u64,
     ) -> Result<(), Self::Error>;
 
-    // ── Per-subwallet lifecycle ────────────────────────────────────────
-
     /// Drop ALL in-memory per-subwallet state (decrypted notes,
     /// spent marks, `last_synced_note_index`, nullifier
     /// checkpoints, pending reservations) for every subwallet
@@ -913,13 +796,6 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// one subwallet, leaving every other subwallet and the shared commitment
     /// tree intact. Empty-nullifier identity-debit guards are wallet-wide and
     /// survive until authenticated resolution or an explicit wallet purge.
-    ///
-    /// The account-scoped sibling of [`Self::purge_wallet`]. Used by
-    /// the coordinator when a re-bind changes a wallet's account set:
-    /// only the accounts that were dropped (or whose viewing key
-    /// changed — their stored notes belong to the old key) are
-    /// purged, so the accounts that remain bound keep their fresh
-    /// in-memory notes and watermarks across the re-bind.
     fn purge_subwallet(&mut self, id: SubwalletId) -> Result<(), Self::Error>;
 
     /// Drop ALL in-memory per-subwallet state for every subwallet
@@ -935,31 +811,10 @@ pub trait ShieldedStore: Send + Sync + 'static {
     /// are *not* touched here — callers that want a cold rebuild
     /// pair this with [`Self::purge_all_subwallets`] so the
     /// re-download watermark and the tree reset together.
-    ///
-    /// Used by `NetworkShieldedCoordinator::clear()` so the host's
-    /// "Clear" action is a true cold reset rather than a watermark
-    /// rewind into an already-full tree. Without it, Clear leaves
-    /// the tree at its full size while the watermark drops to 0, so
-    /// every re-fetched position is gate-skipped (`global_pos <
-    /// tree_size`) and the "Checked" progress bar stays pinned at
-    /// the stale leaf count while "Downloaded" climbs from 0.
     fn reset_commitment_tree(&mut self) -> Result<(), Self::Error>;
 }
 
-// ── Per-subwallet bookkeeping ──────────────────────────────────────────
-
 /// In-flight-spend bookkeeping for a single reserved nullifier.
-///
-/// A reservation starts life bare (both fields `None`) the moment
-/// [`SubwalletState::mark_pending`] excludes the note from selection.
-/// Once the spend is actually built, [`SubwalletState::set_pending_spend`]
-/// records the Platform-**recorded** anchor it was built against and the
-/// linked activity-log entry, so the sync reconcile can later detect a
-/// stranded (broadcast-accepted-but-never-landed) spend: once that anchor
-/// is pruned from Platform's recorded set the spend can never execute, and
-/// with the nullifier still unspent the reservation is provably dead and
-/// its note can be freed. Held in memory: a restart keeps the reservations
-/// a saved [`PendingRedrive`] restores, and drops the others.
 #[derive(Debug, Clone, Default)]
 pub(super) struct PendingSpend {
     /// The recorded anchor the spend was built against, once known.
@@ -1024,12 +879,6 @@ pub(super) struct SubwalletState {
 }
 
 impl SubwalletState {
-    /// Save (or overwrite-by-nullifier) a note.
-    ///
-    /// Re-saving a note with a known nullifier overwrites the
-    /// existing entry instead of appending a duplicate — Orchard
-    /// nullifiers are globally unique, so a re-scan of the same
-    /// chunk shouldn't double-count.
     pub(super) fn save_note(&mut self, note: &ShieldedNote) {
         if let Some(&existing_idx) = self.nullifier_index.get(&note.nullifier) {
             self.notes[existing_idx] = note.clone();
@@ -1040,7 +889,6 @@ impl SubwalletState {
         self.notes.push(note.clone());
     }
 
-    /// Borrow the selectable notes so balance reads do not clone note payloads.
     fn unspent_notes_iter(&self) -> impl Iterator<Item = &ShieldedNote> {
         self.notes
             .iter()
@@ -1051,8 +899,6 @@ impl SubwalletState {
         self.unspent_notes_iter().cloned().collect()
     }
 
-    /// Both stores use the same borrowed, reservation-aware checked sum.
-    /// Each caller maps overflow into its own storage error.
     pub(super) fn spendable_balance(&self) -> Option<u64> {
         self.unspent_notes_iter()
             .try_fold(0u64, |total, note| total.checked_add(note.value))
@@ -1068,17 +914,6 @@ impl SubwalletState {
         };
         let newly_spent = !self.notes[idx].is_spent;
         self.notes[idx].is_spent = true;
-        // Resolve the reservation + redrive record whenever the
-        // nullifier is KNOWN, not only on the first unspent→spent
-        // transition. A note restored from disk already `is_spent`
-        // (its owning transition landed in a prior session) paired with
-        // a rehydrated redrive row would otherwise keep a ghost
-        // reservation alive and re-broadcast a transition that already
-        // executed. Removing a pending reservation on a spent note is
-        // always safe — a spent note can't be re-spent. `dropped` is
-        // returned so the durable store can mirror the deletion even
-        // when `newly_spent` is false (the in-memory drop still
-        // happened here).
         self.pending_nullifiers.remove(nullifier);
         let dropped = self.drop_redrives_containing(nullifier);
         MarkSpentOutcome {
@@ -1087,10 +922,6 @@ impl SubwalletState {
         }
     }
 
-    /// Drop every redrive record that carries `nullifier`, returning
-    /// the dropped activity ids (the file store mirrors the deletions
-    /// to SQLite). A transition lands or dies atomically for all of
-    /// its nullifiers, so resolving one resolves the record.
     pub(super) fn drop_redrives_containing(&mut self, nullifier: &[u8; 32]) -> Vec<[u8; 32]> {
         let dropped: Vec<[u8; 32]> = self
             .redrives
@@ -1104,13 +935,6 @@ impl SubwalletState {
         dropped
     }
 
-    /// Reserve `nullifier` against an in-flight spend. Returns
-    /// `true` if newly added, `false` if it was already reserved.
-    /// Re-reserving is a true no-op: an already-armed entry keeps its
-    /// anchor/activity link (selection excludes pending nullifiers, so
-    /// this shouldn't happen — but a plain `insert` would silently
-    /// wipe the release pass's only handle on a stranded spend if it
-    /// ever did).
     pub(super) fn mark_pending(&mut self, nullifier: &[u8; 32]) -> bool {
         match self.pending_nullifiers.entry(*nullifier) {
             std::collections::btree_map::Entry::Vacant(e) => {
@@ -1121,8 +945,6 @@ impl SubwalletState {
         }
     }
 
-    /// [`Self::mark_pending`] for the spend attempt `reservation`, which owns
-    /// the reservation from now on.
     pub(super) fn mark_pending_by(&mut self, nullifier: &[u8; 32], reservation: u64) -> bool {
         match self.pending_nullifiers.entry(*nullifier) {
             std::collections::btree_map::Entry::Vacant(e) => {
@@ -1136,11 +958,6 @@ impl SubwalletState {
         }
     }
 
-    /// Release the reservation of `nullifier` only while the spend attempt
-    /// `reservation` holds it ([`Self::mark_pending_by`]), with the redrive
-    /// records it carries, as [`Self::clear_pending`] does. Returns whether
-    /// it was released: another attempt's reservation, or one restored from
-    /// a redrive record, stays.
     pub(super) fn clear_pending_reserved_by(
         &mut self,
         nullifier: &[u8; 32],
@@ -1157,10 +974,6 @@ impl SubwalletState {
         }
     }
 
-    /// Attach the built spend's recorded `anchor` and linked
-    /// `activity_id` to an existing reservation for `nullifier`.
-    /// No-op if the nullifier is no longer pending (e.g. the
-    /// reservation was already cleared by a concurrent finalize).
     pub(super) fn set_pending_spend(
         &mut self,
         nullifier: &[u8; 32],
@@ -1175,10 +988,6 @@ impl SubwalletState {
         }
     }
 
-    /// Give `height` to each reservation built on `anchor`, and each record
-    /// on it, that carries no anchor height
-    /// ([`ShieldedStore::note_anchor_recorded`]). Returns the activity ids of
-    /// the records given it.
     pub(super) fn note_anchor_recorded(&mut self, anchor: &[u8; 32], height: u64) -> Vec<[u8; 32]> {
         for pending in self.pending_nullifiers.values_mut() {
             if pending.anchor == Some(*anchor) && pending.anchor_height.is_none() {
@@ -1195,8 +1004,6 @@ impl SubwalletState {
         noted
     }
 
-    /// The activity ids of the records built on `anchor` that carry no anchor
-    /// height.
     pub(super) fn redrives_without_anchor_height(&self, anchor: &[u8; 32]) -> Vec<[u8; 32]> {
         self.redrives
             .values()
@@ -1205,12 +1012,6 @@ impl SubwalletState {
             .collect()
     }
 
-    /// Reservations that carry a recorded anchor — i.e. built,
-    /// broadcast-but-unconfirmed spends. Returns `(nullifier,
-    /// anchor, activity_id)` per such entry; reservations still
-    /// awaiting a built spend (`anchor: None`) are skipped. The
-    /// sync reconcile checks each anchor against Platform's recorded
-    /// set and releases the reservation when the anchor is pruned.
     pub(super) fn stale_pending_spends(&self) -> Vec<StalePendingSpend> {
         self.pending_nullifiers
             .iter()
@@ -1222,21 +1023,14 @@ impl SubwalletState {
             .collect()
     }
 
-    /// Release a reservation previously taken via `mark_pending`.
-    /// Returns `true` if a matching reservation was actually
-    /// removed.
     pub(super) fn clear_pending(&mut self, nullifier: &[u8; 32]) -> bool {
         let removed = self.pending_nullifiers.remove(nullifier).is_some();
         if removed {
-            // Releasing a reservation resolves its spend for good
-            // (definitive rejection or prune backstop) — the redrive
-            // record goes with it.
             self.drop_redrives_containing(nullifier);
         }
         removed
     }
 
-    /// Arm (or overwrite by activity id) a re-drivable record.
     pub(super) fn arm_redrive(&mut self, redrive: PendingRedrive) {
         self.redrives.insert(redrive.activity_id, redrive);
     }
@@ -1253,12 +1047,10 @@ impl SubwalletState {
             .collect()
     }
 
-    /// Current attempt count for `activity_id`'s redrive, if armed.
     pub(super) fn redrive_attempts(&self, activity_id: &[u8; 32]) -> Option<u32> {
         self.redrives.get(activity_id).map(|r| r.attempts)
     }
 
-    /// Bump the attempt counter; `0` when no such record exists.
     pub(super) fn bump_redrive_attempts(&mut self, activity_id: &[u8; 32]) -> u32 {
         self.redrives
             .get_mut(activity_id)
@@ -1288,12 +1080,10 @@ impl SubwalletState {
         self.outgoing_notes.clone()
     }
 
-    /// Upsert a derived activity entry by `entry.id`.
     pub(super) fn save_activity(&mut self, entry: &super::activity::ShieldedActivityEntry) {
         self.activity.insert(entry.id, entry.clone());
     }
 
-    /// Display-sorted page of activity entries.
     pub(super) fn activity_page(
         &self,
         offset: usize,
@@ -1320,8 +1110,6 @@ impl SubwalletState {
     }
 }
 
-// ── InMemoryShieldedStore ──────────────────────────────────────────────
-
 /// Trivial error type for the in-memory store (infallible in practice).
 #[derive(Debug, Clone)]
 pub struct InMemoryStoreError(String);
@@ -1341,22 +1129,13 @@ impl StdError for InMemoryStoreError {}
 /// store for spends).
 #[derive(Debug, Default)]
 pub struct InMemoryShieldedStore {
-    /// Per-subwallet notes + sync state.
     subwallets: BTreeMap<SubwalletId, SubwalletState>,
-    /// Flat list of commitments appended to the tree.
     commitments: Vec<[u8; 32]>,
-    /// Mark flag per position.
     marked_positions: Vec<bool>,
-    /// Checkpoint ids in order.
     checkpoints: Vec<u32>,
-    /// Placeholder anchor; production stores compute the real Sinsemilla root.
     anchor: [u8; 32],
-    /// The private contact request each armed record pays for, by subwallet
-    /// and activity id, read joined with the live records.
     private_contact_payments: BTreeMap<(SubwalletId, [u8; 32]), PrivateContactPayment>,
-    /// The private payment journal's records, by wallet and commitment.
     private_payment_journal: BTreeMap<(WalletId, [u8; 32]), PrivatePaymentRecord>,
-    /// The wallets whose private payment journal is open.
     private_payment_journals: BTreeSet<WalletId>,
 }
 
@@ -1399,9 +1178,6 @@ impl ShieldedStore for InMemoryShieldedStore {
     }
 
     fn mark_spent(&mut self, id: SubwalletId, nullifier: &[u8; 32]) -> Result<bool, Self::Error> {
-        // In-memory store: the redrive map lives in the same
-        // `SubwalletState`, so `mark_spent` already dropped any resolved
-        // redrives — nothing durable to mirror. Surface `newly_spent`.
         Ok(self
             .subwallets
             .get_mut(&id)
@@ -1785,8 +1561,6 @@ impl ShieldedStore for InMemoryShieldedStore {
     }
 
     fn purge_wallet(&mut self, wallet_id: WalletId) -> Result<(), Self::Error> {
-        // The private payment journal outlives the purge: the payments it
-        // keeps may still execute.
         self.subwallets.retain(|id, _| id.wallet_id != wallet_id);
         self.private_contact_payments
             .retain(|(id, _), _| id.wallet_id != wallet_id);
@@ -1816,10 +1590,6 @@ impl ShieldedStore for InMemoryShieldedStore {
     }
 
     fn reset_commitment_tree(&mut self) -> Result<(), Self::Error> {
-        // Flat-list backing: clearing the commitment / mark /
-        // checkpoint vectors drops `tree_size()` to 0 and makes the
-        // next append start at position 0, matching the file-backed
-        // store's reset contract.
         self.commitments.clear();
         self.marked_positions.clear();
         self.checkpoints.clear();

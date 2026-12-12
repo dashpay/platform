@@ -1,7 +1,4 @@
 //! Pure cryptographic helpers used across the identity domain.
-//!
-//! No state, no network — just deterministic functions over keys,
-//! paths, and bytes.
 
 pub mod auto_accept;
 pub mod contact_info;

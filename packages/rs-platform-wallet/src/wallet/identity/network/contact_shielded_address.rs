@@ -30,8 +30,6 @@ use key_wallet::bip32::KeyDerivationType;
 #[cfg(feature = "shielded")]
 use key_wallet_manager::WalletManager;
 
-/// Log why `owner_id`'s contact request goes without a shielded address. The
-/// request is still sent, so this is the only trace of the reason.
 #[cfg(feature = "shielded")]
 fn without_address(owner_id: &Identifier, reason: &str) {
     tracing::debug!(
@@ -54,10 +52,7 @@ struct IdentityShieldedAccount {
 /// from, which the send checks is still the account's bound key right before the
 /// request leaves the wallet ([`IdentityWallet::check_contact_shielded_address`]).
 pub(crate) struct ContactShieldedAddress {
-    /// The raw 43-byte Orchard payment address.
     pub(crate) address: [u8; 43],
-    /// The account and key the address was derived from. `None` for an address the
-    /// wallet did not derive (a test's own), which the check lets through.
     #[cfg(feature = "shielded")]
     derived_from: Option<ContactAddressKey>,
 }
@@ -76,55 +71,6 @@ struct ContactAddressKey {
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// The shielded payment address `owner_id` gives `to_user_id` in the contact request
     /// it sends under `account_reference`, or `None` when the request goes without one.
-    ///
-    /// The address is the one the identity's shielded account derives for this request
-    /// alone (`AccountViewingKeys::contact_address`), so every contact gets a different
-    /// one and a payment that arrives on it is attributed to that contact. It is `None`
-    /// unless all of these hold:
-    ///
-    /// - the wallet holds the identity and records the slot (identity index) it was
-    ///   created at, which selects its shielded account
-    ///   (`shielded_identity_account_index`);
-    /// - that account's viewing keys are bound;
-    /// - the connected network's contact requests have the property that carries the
-    ///   address. A bundled schema does not show the network has activated it;
-    /// - the identity carries the ECDSA MASTER authentication key that `crypto` derives
-    ///   from the wallet's seed at that slot. A recorded slot alone is not proof of the
-    ///   account: hosts restore an identity at a placeholder slot, and discovery can
-    ///   move one. The key proves the slot, so only the account of a proved slot derives
-    ///   an address that is given away. A disabled key still proves it: rotating the
-    ///   master key does not change the slot the identity was created at.
-    ///
-    /// The send proves the slot itself, through `crypto`; nothing has to be prepared
-    /// beforehand. When `crypto` cannot derive the key, the request goes without an
-    /// address rather than failing. The network is asked only once the slot is proved.
-    ///
-    /// The send is refused when the address would be one this identity has given
-    /// another contact. That takes a collision in 87 bits of a keyed hash. The check
-    /// runs only once the network is found to carry the address, so a send that goes
-    /// without one is never refused for it.
-    ///
-    /// The address is derived from the account's keys as they are bound when it is
-    /// derived, never from keys read before the provider was asked. A coordinator Clear
-    /// leaves those keys in memory, so an address is still given from them after one,
-    /// until the wallet is bound again. The address comes back with the key it was
-    /// derived from, and the send checks, right before the request leaves the wallet,
-    /// that the account is still bound to that key
-    /// ([`Self::check_contact_shielded_address`]): a Clear and a bind with another seed
-    /// while the request is signed refuse the send rather than publish an address the
-    /// wallet no longer scans.
-    ///
-    /// The key is derived for the slot the identity holds when this is called, and the
-    /// slot is checked again with the key as the address is derived: an identity
-    /// recorded at another slot by then gets no address, never the address of another
-    /// account.
-    ///
-    /// The identity the address is derived for is the one that sends the request. The
-    /// public send calls this with the pair claimed (`DashPayView::claim_public_pair`)
-    /// and keeps the claim until the request is recorded, and an identity with a claim
-    /// held is not removed (`IdentityManager::remove_identity`), so it is not replaced
-    /// under its id while the request is signed and broadcast. A refresh from Platform
-    /// adds keys or disables them, and a disabled key still proves the slot.
     pub(crate) async fn contact_shielded_address<C>(
         &self,
         owner_id: &Identifier,
@@ -150,7 +96,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
         #[cfg(feature = "shielded")]
         {
-            // The slot the identity holds now, and the account it selects.
             let held = {
                 let wm = self.core.wallet_manager.read().await;
                 let Some((held, _)) = self.held_identity_account(&wm, owner_id) else {
@@ -158,8 +103,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 };
                 held
             };
-            // Only whether the account is bound, so an unbound wallet asks the provider
-            // for nothing. The keys are read again where the address is derived.
             if self
                 .operations
                 .contact_shielded_addresses
@@ -175,8 +118,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             else {
                 return Ok(None);
             };
-            // Checked before the network is asked, so a send whose identity does not
-            // prove its slot reads nothing from it.
             {
                 let wm = self.core.wallet_manager.read().await;
                 if self
@@ -224,12 +165,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                 );
                 return Ok(None);
             };
-            // Compared with the requests sent or held so far. A send to another contact
-            // in flight at this moment is not among them: for the two to share an
-            // address takes the same 87-bit collision between two requests signed at
-            // once, and a payment to it would still reach this identity's account. The
-            // wallet-manager lock is held for the proof and this copy only; the hashing
-            // below needs neither.
             let others = {
                 let wm = self.core.wallet_manager.read().await;
                 let Some(managed) = self.proved_identity(&wm, owner_id, held, &master_key_hash)
@@ -264,16 +199,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
     }
 
-    /// `Ok(())` while the shielded account `address` was derived from is still bound to
-    /// the key it was derived from, or when the wallet did not derive it. Otherwise the
-    /// contact request is refused: nothing was sent, and it can be sent again, with the
-    /// address of the keys bound then.
-    ///
-    /// The sends call this right before the request leaves the wallet. It is a check,
-    /// not a fence: the account can be bound to other keys after it returns, while the
-    /// request is broadcast or paid for. That takes a Clear and a bind with another
-    /// seed in that window, and no lock can be held across it, as the private send's
-    /// payment reads the key map itself.
     pub(crate) async fn check_contact_shielded_address(
         &self,
         address: &ContactShieldedAddress,
@@ -307,9 +232,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
     }
 
-    /// The slot `owner_id` holds and the shielded account it selects, with the identity,
-    /// when `wm` holds the identity for this wallet with a slot recorded. `None`
-    /// otherwise, with the reason logged. The slot is not proved here.
     #[cfg(feature = "shielded")]
     fn held_identity_account<'a>(
         &self,
@@ -335,10 +257,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Some((held, managed))
     }
 
-    /// The identity `owner_id` as `wm` holds it, when it still holds the slot and
-    /// account of `proved` and carries the MASTER key whose hash is `master_key_hash`
-    /// (`carries_master_key`), the key the seed derives at that slot. `None` otherwise,
-    /// with the reason logged.
     #[cfg(feature = "shielded")]
     fn proved_identity<'a>(
         &self,
@@ -366,11 +284,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Some(managed)
     }
 
-    /// The hash of the ECDSA MASTER authentication key `crypto` derives at `slot`, the
-    /// key an identity created at that slot carries (as
-    /// `derive_identity_auth_key_hash_from_master` derives it from the seed). `None`
-    /// when `crypto` does not derive it, with the reason logged: a contact request does
-    /// not fail because its address cannot be proved.
     #[cfg(feature = "shielded")]
     pub(crate) async fn seed_master_key_hash<C>(
         &self,
@@ -404,12 +317,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         }
     }
 
-    /// Whether the connected network's DashPay contract gives contact requests the
-    /// property that carries a shielded address, which it does from DashPay v3 at
-    /// protocol version 15. The contract is read from the network: the bundled schema
-    /// is the latest one, and an SDK seeded at the latest version resolves it before
-    /// the network has activated it. What the property is, the SDK alone says
-    /// (`dashpay_contact_requests_carry_shielded_address`).
     #[cfg(feature = "shielded")]
     async fn contact_requests_carry_shielded_address(&self) -> Result<bool, PlatformWalletError> {
         let contract = DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
@@ -423,10 +330,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 }
 
-/// A test's own answer to [`IdentityWallet::contact_shielded_address`], for tests of how
-/// an address a request carries is read, stored and forgotten. They need a request that
-/// carries a known address and not the wallet state the derivation takes it from, which
-/// `shielded/contact_address_tests.rs` covers.
 #[cfg(test)]
 pub(crate) mod test_hooks {
     use std::cell::Cell;
@@ -440,7 +343,6 @@ pub(crate) mod test_hooks {
     #[must_use = "the address is given only while the guard lives"]
     pub(crate) struct GivenAddress(Option<[u8; 43]>);
 
-    /// Have every contact request this thread sends carry `address`.
     pub(crate) fn give_every_contact(address: [u8; 43]) -> GivenAddress {
         GivenAddress(GIVEN.replace(Some(address)))
     }

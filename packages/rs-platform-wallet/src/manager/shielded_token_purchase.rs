@@ -65,10 +65,6 @@ impl ShieldedTokenPurchaser {
         total_agreed_price: Credits,
         prover: P,
     ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
-        // The bought tokens land in the token's pool: watch it first, so the
-        // sync that looks for the purchase also finds them. A watch that
-        // cannot be recorded refuses the purchase before anything is sent,
-        // rather than leaving bought tokens no scan reads.
         let watch = ShieldedTokenPoolWatch {
             token_id: Identifier::from(calculate_token_id(
                 &data_contract_id.to_buffer(),
@@ -262,10 +258,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-/// Whether a token purchase that ended as `result` may be on the network
-/// without being confirmed, so a shielded sync should look for it: accepted
-/// (its proof does not show it executed) or unconfirmed. A refusal before
-/// anything was sent needs none.
 fn purchase_needs_shielded_sync(
     result: &Result<ShieldedTokenPurchaseOutcome, PlatformWalletError>,
 ) -> bool {
@@ -277,9 +269,6 @@ fn purchase_needs_shielded_sync(
     )
 }
 
-/// Whether a token pool spend that ended as `result` may be on the network
-/// without being confirmed, as [`purchase_needs_shielded_sync`] tells for a
-/// purchase.
 fn spend_needs_shielded_sync(
     result: &Result<ShieldedTokenSpendOutcome, PlatformWalletError>,
 ) -> bool {
@@ -291,9 +280,6 @@ fn spend_needs_shielded_sync(
     )
 }
 
-/// Start one shielded sync pass on `sync` without waiting for it. A pass
-/// already in flight takes its place, and outside a runtime nothing starts:
-/// a later scheduled pass looks for the purchase.
 fn request_shielded_sync(sync: &Arc<ShieldedSyncManager>) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         debug!("shielded token purchase: no runtime to start a sync on; a later pass looks for it");

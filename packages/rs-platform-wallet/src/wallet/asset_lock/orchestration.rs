@@ -1,34 +1,6 @@
 //! Submission-side orchestration shared across asset-lock-funded
 //! flows (identity registration, identity top-up, platform-address
 //! funding, and shielded funding).
-//!
-//! The asset-lock acquisition pipeline (build tx → wait IS/CL) lives
-//! in [`crate::wallet::asset_lock::build`] /
-//! [`crate::wallet::asset_lock::sync`]. This module holds the *next*
-//! layer: turning a funding-source choice into a usable
-//! `(AssetLockProof, DerivationPath, OutPoint)` triple, and the
-//! Platform-side retry policy applied to whatever ST consumes that
-//! triple.
-//!
-//! Two pieces here:
-//!
-//! - [`submit_with_cl_height_retry`] — re-exported from
-//!   `dash_sdk::platform::transition::asset_lock_submission`: the
-//!   retry-on-10506 wrapper that bumps `user_fee_increase` between
-//!   attempts so Tenderdash's invalid-tx hash cache (24h on
-//!   mainnet/testnet) can't silently drop resubmits.
-//! - [`AssetLockManager::resolve_funding_with_is_timeout_fallback`] —
-//!   maps an [`AssetLockFunding`] choice to a [`FundingResolution`]
-//!   that the caller can drive into an IS→CL retry when the IS-lock
-//!   timed out.
-//!
-//! Both are funding-target-agnostic: the caller passes the
-//! `AssetLockFundingType` + destination index (identity_index for
-//! identity flows, address index for address-funding flows) into
-//! the resolver, and supplies its own ST submission closure to the
-//! retry helper. The constants here pin the same timeouts across
-//! every flow so register / top-up / address-fund can't drift apart
-//! on their CL fallback or retry-budget windows.
 
 use std::future::Future;
 use std::sync::Arc;
@@ -52,91 +24,24 @@ use crate::wallet::asset_lock::AssetLockOperationContext;
 
 use super::build::{AssetLockBuildAmount, AssetLockBuiltObserver};
 
-// ---------------------------------------------------------------------------
-// Timeout policy
-// ---------------------------------------------------------------------------
-
 /// Bounded ChainLock wait used *only* by the shielded seed pool, where a
 /// `FinalityTimeout` is a deliberate pacing signal — rapid back-to-back
 /// batches chain unconfirmed L1 change outputs, and around core's
 /// unconfirmed-ancestor depth limit IS/CL proofs stop arriving until a
 /// block lands; the seed pool catches the timeout, pauses, and resumes
 /// the tracked lock (see `shielded/seed_pool.rs`).
-///
-/// The user-facing funding flows (identity registration / top-up,
-/// platform-address top-up, and user-initiated shielded funding) do NOT
-/// use this: they wait for a ChainLock **indefinitely**
-/// (`upgrade_to_chain_lock_proof(None)`), because a ChainLock is
-/// deterministic finality that will eventually cover any broadcast
-/// asset-lock tx — so a broadcast lock is *pending*, never *failed*.
-/// That wait does not hinge on the funding record being promoted: for a
-/// record without a height it looks the transaction's block up and checks it
-/// against the SPV header chain on every lock event and periodic re-check
-/// (see `sync::locate`), so it ends once the transaction is locatable.
-///
-/// Only the shielded seed pool consumes this, so it is `shielded`-gated
-/// to avoid a dead-code warning in builds without that feature.
 #[cfg(feature = "shielded")]
 pub(crate) const CL_FALLBACK_TIMEOUT: Duration = Duration::from_secs(180);
 
 /// Bounded ChainLock wait for the **already-consumed reconciliation** path
 /// ([`AssetLockManager::reconcile_asset_lock_submit_result`]).
-///
-/// Reconciliation is not a funding flow, so the "a ChainLock always
-/// eventually arrives, therefore wait forever" reasoning behind
-/// `upgrade_to_chain_lock_proof(None)` does not transfer to it. The
-/// operation Platform was asked to perform has already terminated with an
-/// unauthenticated `already consumed` report; the ChainLock is wanted only
-/// as *evidence to durably record alongside that report*, and the caller is
-/// blocked the whole time it is being fetched.
-///
-/// Every production call site reaches this through an FFI entry point that
-/// drives the future with `runtime().block_on(...)`, so an unbounded wait
-/// here does not merely delay a result — it pins the host thread that made
-/// the call. The realistic trigger is routine: an IS-locked lock consumed
-/// seconds after broadcast reports `already consumed` while its ChainLock
-/// is still ~2.5 minutes out, and never arrives at all when the device is
-/// offline or SPV is not connected.
-///
-/// On expiry the reconciliation still returns the typed
-/// [`PlatformWalletError::AssetLockAlreadyConsumed`] — the code-24 signal
-/// hosts branch on — having simply failed to attach the chain proof. The
-/// typed error is what matters to the host; the proof is retained only
-/// when the ChainLock is reachable inside the bound.
 pub(crate) const RECONCILIATION_CHAIN_LOCK_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// Bounded proof wait applied after a resume re-broadcast came back
-/// `MaybeSent` (see `sync::recovery::resume_asset_lock`).
-///
-/// The unbounded `wait_for_proof(None)` used by the funding flows is
-/// justified by the transaction being *known* broadcast — finality is then
-/// only a matter of time. A `MaybeSent` verdict does not establish that:
-/// `DapiBroadcaster` classifies every failure as `MaybeSent`, and the SPV
-/// broadcaster reports `Rejected` only for `NotConnected`, so a genuinely
-/// rejected transaction is indistinguishable from an accepted one. Waiting
-/// without a bound on that signal converts a ~30s broadcast failure into a
-/// permanent hang at the `resume_asset_lock(.., None)` call sites.
-///
-/// Sized to comfortably cover a ChainLock (~2.5 min) so a transaction that
-/// really was accepted still resolves inside the bound; on expiry the
-/// caller gets `TransactionBroadcastUnconfirmed`, the same verdict an
-/// immediate give-up would report.
 pub(crate) const UNCONFIRMED_BROADCAST_PROOF_TIMEOUT: Duration = Duration::from_secs(180);
-
-// ---------------------------------------------------------------------------
-// Funding choice
-// ---------------------------------------------------------------------------
 
 /// How to source the asset lock funding for an asset-lock-funded
 /// Platform operation (identity registration, identity top-up,
 /// platform-address funding).
-///
-/// Resolved by [`AssetLockManager::resolve_funding_with_is_timeout_fallback`]
-/// into an `(AssetLockProof, DerivationPath, OutPoint)` triple that
-/// the `_with_signer` SDK methods can consume. The `OutPoint` is
-/// retained for cleanup (so the tracked-asset-lock row can be removed
-/// on success) and for IS→CL fallback (so the consumed lock can be
-/// looked up by outpoint when the IS proof times out or is rejected).
 ///
 /// Every variant produces a lock tracked by this wallet's
 /// [`AssetLockManager`]. The IS→CL fallback paths (300s IS-timeout in
@@ -175,11 +80,7 @@ pub enum AssetLockFunding {
     /// [`AssetLockFunding::DrainAccountBalance`] form (those accounts
     /// also have no change semantics).
     FromWalletBalance {
-        /// Amount to lock (in duffs).
         amount_duffs: u64,
-        /// Index addressing the standard (BIP44/BIP32) families of the
-        /// pooled source set. DashPay contact-receiving accounts span
-        /// their own indices and are pooled in regardless.
         account_index: u32,
     },
 
@@ -201,15 +102,8 @@ pub enum AssetLockFunding {
     /// address. A `Bip44` account is also accepted for a whole-balance
     /// BIP44 lock.
     DrainAccountBalance {
-        /// The account family + index to drain.
         account:
             key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount,
-        /// Floor on the drained lock value, enforced against the BUILT
-        /// payload before tracking/broadcast (see
-        /// [`AssetLockBuildAmount::DrainAll`]); an undersized build is
-        /// abandoned with nothing on the wire. `None` skips the check.
-        ///
-        /// [`AssetLockBuildAmount::DrainAll`]: super::build::AssetLockBuildAmount::DrainAll
         minimum_lock_duffs: Option<u64>,
     },
 
@@ -224,7 +118,6 @@ pub enum AssetLockFunding {
     /// the same signer when constructing the consuming state
     /// transition.
     FromExistingAssetLock {
-        /// The outpoint identifying the tracked asset lock (txid + output index).
         out_point: OutPoint,
         /// Explicit authorization to consume an
         /// [`AssetLockFundingType::IdentityInvitation`]-typed lock — a
@@ -238,24 +131,8 @@ pub enum AssetLockFunding {
     },
 }
 
-// ---------------------------------------------------------------------------
-// Funding resolution outcome
-// ---------------------------------------------------------------------------
-
 /// Outcome of resolving an [`AssetLockFunding`] to a concrete
 /// asset-lock proof + derivation path.
-///
-/// `tracked_out_point` is always `Some` — every `AssetLockFunding`
-/// variant produces a lock tracked by this wallet's `AssetLockManager`
-/// (the now-removed `UseAssetLock` variant was the only one that set
-/// it to `None`, and its absence broke both the IS-timeout and the
-/// IS-rejection fallback paths because they need the tracked entry to
-/// drive `upgrade_to_chain_lock_proof`). The outpoint drives IS→CL
-/// fallback (look up the lock by outpoint) and cleanup (remove the
-/// lock on Platform success). Kept as `Option<OutPoint>` for now so
-/// future variants without lifecycle tracking can be added without
-/// reshaping `FundingResolution`; today every code path that
-/// constructs it passes `Some`.
 pub(crate) struct ResolvedFunding {
     pub(crate) proof: AssetLockProof,
     pub(crate) path: DerivationPath,
@@ -277,19 +154,6 @@ pub(crate) enum FundingResolution {
     },
 }
 
-// ---------------------------------------------------------------------------
-// Free helpers
-// ---------------------------------------------------------------------------
-
-/// Extract the outpoint from an asset lock proof. Total over the
-/// `AssetLockProof` enum — neither variant can fail to produce an
-/// outpoint (Instant: derived from embedded tx + output index;
-/// Chain: carried directly as `out_point`).
-///
-/// Free function (not an `AssetLockManager` method) because it has
-/// no dependency on the manager's state and the manager is generic
-/// over its broadcaster `B`, which would force callers into explicit
-/// turbofish.
 pub(crate) fn out_point_from_proof(proof: &AssetLockProof) -> OutPoint {
     match proof {
         AssetLockProof::Instant(instant) => {
@@ -299,33 +163,7 @@ pub(crate) fn out_point_from_proof(proof: &AssetLockProof) -> OutPoint {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Resolver on AssetLockManager
-// ---------------------------------------------------------------------------
-
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    /// Normalize the final result of an asset-lock-funded Platform submit.
-    ///
-    /// A matching `already consumed` consensus response is not authenticated,
-    /// so it cannot prove that the requested operation completed. Promote the
-    /// lock to an SPV-backed ChainLock proof, durably retain it as
-    /// consumption-unknown, and preserve the typed host signal. Successful and
-    /// unrelated results pass through unchanged.
-    ///
-    /// `chain_lock_timeout` bounds the IS→CL promotion. `None` does **not**
-    /// mean "wait forever" here: it selects
-    /// [`RECONCILIATION_CHAIN_LOCK_TIMEOUT`]. Reconciliation always
-    /// terminates, because the promotion is a best-effort attempt to attach
-    /// evidence to an operation that has *already* finished, and every
-    /// production caller reaches it under an FFI `block_on` that would
-    /// otherwise pin the host thread for as long as the ChainLock is
-    /// missing (offline / unconnected SPV: forever).
-    ///
-    /// Failing to obtain the proof therefore degrades rather than
-    /// propagates: the lock keeps its current status and the typed
-    /// [`PlatformWalletError::AssetLockAlreadyConsumed`] is still returned,
-    /// so the host's code-24 branch is reached either way and the caller
-    /// may retry to pick the proof up later.
     pub(crate) async fn reconcile_asset_lock_submit_result<T>(
         &self,
         result: Result<T, dash_sdk::Error>,
@@ -347,26 +185,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let bounded = chain_lock_timeout.or(Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT));
                 match self.upgrade_to_chain_lock_proof(out_point, bounded).await {
                     Ok(proof) => Some(proof),
-                    // Bounded, so this arm is reachable in normal operation
-                    // (an IS-locked lock consumed seconds after broadcast has
-                    // no ChainLock yet). Record nothing, keep the code-24
-                    // signal, let the caller retry.
-                    //
-                    // Deliberately a catch-all, not `FinalityTimeout`-only.
-                    // The code-24 classification above came from Platform's
-                    // outpoint-matched consensus error, not from this local
-                    // lookup, so a `WalletNotFound` / `AssetLockProofWait`
-                    // (lock untracked after a restore, persister failure)
-                    // does not invalidate it — the
-                    // promotion is best-effort evidence-attachment either
-                    // way. Propagating those errors instead would swap the
-                    // host's actionable already-consumed branch for a
-                    // generic local error in exactly the degraded-state
-                    // scenarios where that branch is the only path that can
-                    // still resolve the operation from Platform-side
-                    // evidence. Failures on the RECORDING path below do
-                    // propagate (`mark_asset_lock_consumption_unknown` keeps
-                    // its `?`).
                     Err(e) => {
                         tracing::warn!(
                             outpoint = %out_point,
@@ -397,19 +215,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Submit `proof` through `submit` with the IS → ChainLock fallback every
     /// funding flow shares, returning the submit's result and the proof it
     /// carried.
-    ///
-    /// Each submission is wrapped in [`submit_with_cl_height_retry`]. When the
-    /// first one fails with an unusable InstantSend proof
-    /// ([`needs_chain_lock_proof`]: a stale islock, a transition too large
-    /// with it, or a funding transaction over the input cap), the ChainLock
-    /// proof for the same outpoint is built and attached to the tracked row
-    /// ([`upgrade_to_persisted_chain_lock_proof`](Self::upgrade_to_persisted_chain_lock_proof)),
-    /// waiting up to `cl_wait` (`None`: without a bound), and submitted
-    /// instead. If the submit that ends the call fails, a ChainLock proof
-    /// Platform places the transaction outside of comes off the row
-    /// ([`invalidate_rejected_chain_proof`](Self::invalidate_rejected_chain_proof)).
-    ///
-    /// `flow` names the operation in the log.
     pub(crate) async fn submit_with_chain_lock_fallback<F, Fut, R>(
         &self,
         proof: AssetLockProof,
@@ -453,19 +258,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Rebuild a ChainLock proof for a lock whose IS-lock never propagated,
     /// **persist it**, and hand back the proof with the derivation path the
     /// caller needs to sign.
-    ///
-    /// The persist is the point. Without it the row stays `Broadcast` with no
-    /// proof, and the next resume of the same lock re-enters the proof wait
-    /// that timed out in the first place: with `cl_wait = None` that wait can
-    /// run its full bound and the operation end in
-    /// `TransactionBroadcastUnconfirmed` instead of using the proof this call
-    /// already established.
-    ///
-    /// The upgrade and the row update are the IS→CL fallback's own
-    /// ([`upgrade_to_persisted_chain_lock_proof`](Self::upgrade_to_persisted_chain_lock_proof));
-    /// this adds the resume that recovers the credit-output path.
-    ///
-    /// Every funding flow's IS-timeout fallback goes through this.
     pub(crate) async fn resolve_chain_proof_after_is_timeout(
         &self,
         out_point: &OutPoint,
@@ -475,8 +267,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
             .await?;
 
-        // The row now carries the proof, so this resume takes the
-        // already-final arm rather than waiting for one.
         let (_, path) = self.resume_asset_lock(out_point, cl_wait).await?;
         Ok((chain_proof, path))
     }
@@ -484,30 +274,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Resolve an [`AssetLockFunding`] to a concrete proof + path +
     /// (optional) tracked outpoint, capturing the IS-lock timeout case
     /// as a structured outcome so the caller can drive a CL retry.
-    ///
-    /// `funding_type` selects the BIP44 account the `FromWalletBalance`
-    /// variant pulls UTXOs from (`IdentityRegistration` for register,
-    /// `IdentityTopUp` for top up, `AssetLockAddressTopUp` for
-    /// platform-address funding). The other variants ignore it — they
-    /// don't build new asset locks.
-    ///
-    /// `destination_index` is the within-family HD index — the
-    /// identity index for identity flows, the address index for
-    /// platform-address funding flows. Routed straight through to
-    /// [`Self::create_funded_asset_lock_proof`].
-    ///
-    /// # IS-lock timeout handling
-    ///
-    /// For the two variants that internally invoke `wait_for_proof`
-    /// (`FromWalletBalance` and `FromExistingAssetLock`), an IS-lock
-    /// that never propagates within the 300s window surfaces as
-    /// `PlatformWalletError::FinalityTimeout(out_point)`. The variant
-    /// carries the *exact* outpoint that timed out (no
-    /// `find_tracked_unproven_lock` BTreeMap walk needed), so the
-    /// `IsTimeout` outcome is built directly from the error payload.
-    ///
-    /// `on_built` receives the outpoint of a newly built lock; see
-    /// [`AssetLockBuiltObserver`].
     pub(crate) async fn resolve_funding_with_is_timeout_fallback<AS>(
         &self,
         funding: AssetLockFunding,
@@ -545,10 +311,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         }))
                     }
                     Err(PlatformWalletError::FinalityTimeout(out_point)) => {
-                        // The exact outpoint that timed out comes from
-                        // the error payload — no `find_tracked_unproven_lock`
-                        // walk needed (which would pick BTreeMap-first
-                        // on multiple unproven locks for the same key).
                         Ok(FundingResolution::IsTimeout { out_point })
                     }
                     Err(e) => Err(e),
@@ -594,8 +356,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 account,
                 minimum_lock_duffs,
             } => {
-                // Same pipeline as `FromWalletBalance`, with drain amount
-                // semantics and the caller-picked funding account family.
                 match self
                     .create_funded_asset_lock_proof_with_funding_observed(
                         AssetLockBuildAmount::DrainAll { minimum_lock_duffs },
@@ -632,12 +392,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 if status.is_consumed() {
                     return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
                 }
-                // Invitation vouchers are bearer instruments: the credit
-                // output's private key was exported into a shared link, so
-                // consuming the lock through a generic resume/top-up would
-                // both misdirect the funds into a local identity and kill
-                // the invitee's claim. Refuse unless the caller carries the
-                // reclaim flow's explicit authorization.
                 let invitation_reclaim = authorized_invitation_reclaim(
                     actual_funding_type,
                     funding_type,
@@ -652,10 +406,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         actual_identity_index,
                     )?;
                 }
-                // 300s is a window for the record or a mined-height lookup to
-                // prove the lock, not a finality timeout: on expiry the caller
-                // falls back to an unbounded ChainLock wait, so a resumed
-                // broadcast lock never fails just because IS was slow.
                 match self
                     .resume_asset_lock(&out_point, Some(Duration::from_secs(300)))
                     .await
@@ -666,10 +416,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         tracked_out_point: Some(out_point),
                     })),
                     Err(PlatformWalletError::FinalityTimeout(timed_out)) => {
-                        // Outpoint from the error (which equals
-                        // `out_point` from the variant in practice —
-                        // but we use the error payload for parity
-                        // with the FromWalletBalance arm).
                         Ok(FundingResolution::IsTimeout {
                             out_point: timed_out,
                         })
@@ -681,8 +427,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 }
 
-/// The two dedicated invitation-reclaim destinations. Explicit authority is
-/// still mandatory; generic registration/top-up recovery always passes false.
 fn authorized_invitation_reclaim(
     actual_funding_type: AssetLockFundingType,
     expected_funding_type: AssetLockFundingType,
@@ -732,10 +476,6 @@ fn validate_existing_asset_lock_role(
         })
     }
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests;

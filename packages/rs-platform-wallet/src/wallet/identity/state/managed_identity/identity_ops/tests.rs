@@ -83,11 +83,6 @@ fn should_take_a_fetched_identity_whole_only_when_it_is_not_older() {
             revision,
         })
     }
-    // The cache took an update at 6 that disabled key 3, and holds a
-    // balance proved at block 9; the fetch at 5 still shows key 3 live,
-    // a lower budget and key 4, which the cache never saw. Budgets only
-    // rise, so the lower one is older, and the fetch's balance is no
-    // newer than the cache's proof.
     let cache = at(6, 10, vec![limited(3, 100, Some(9))]);
     let older = at(5, 20, vec![limited(3, 50, None), limited(4, 1, None)]);
     let mut managed = ManagedIdentity::new(cache.clone(), 0);
@@ -96,23 +91,15 @@ fn should_take_a_fetched_identity_whole_only_when_it_is_not_older() {
         assert!(!managed.take_fetched_identity(&older, block(height)));
         assert_eq!(managed.identity, cache);
     }
-    // A balance proved at a later block is taken whatever the revision.
     assert!(!managed.take_fetched_identity(&older, block(10)));
     assert_eq!(managed.identity, at(6, 20, vec![limited(3, 100, Some(9))]));
     assert_eq!(managed.last_updated_balance_block_time, Some(block(10)));
 
-    // An identity update's disable is permanent: one the older fetch
-    // shows sticks even when the cache's copy is live. A higher budget
-    // it shows is a raise the cache missed (a limits update claims no
-    // revision).
     let mut live = ManagedIdentity::new(at(6, 10, vec![limited(3, 100, None)]), 0);
     live.last_updated_balance_block_time = Some(block(9));
     let disabling = at(5, 20, vec![limited(3, 500, Some(4))]);
     assert!(!live.take_fetched_identity(&disabling, block(9)));
     assert_eq!(live.identity, at(6, 10, vec![limited(3, 500, Some(4))]));
-    // Both disabled: the cache's timestamp is at least as new (a later
-    // update may have disabled the key again), so an older answer, or a
-    // second one like it, never rewrites it.
     let mut stamped = ManagedIdentity::new(at(6, 10, vec![limited(3, 100, Some(99))]), 0);
     for _ in 0..2 {
         assert!(
@@ -121,7 +108,6 @@ fn should_take_a_fetched_identity_whole_only_when_it_is_not_older() {
         assert_eq!(stamped.identity, at(6, 10, vec![limited(3, 100, Some(99))]));
     }
 
-    // An answer at the cache's revision or above is taken whole...
     let same = at(6, 30, vec![limited(3, 600, Some(7)), limited(4, 1, None)]);
     assert!(managed.take_fetched_identity(&same, block(11)));
     assert_eq!(managed.identity, same);
@@ -130,10 +116,6 @@ fn should_take_a_fetched_identity_whole_only_when_it_is_not_older() {
     assert!(managed.take_fetched_identity(&newer, block(12)));
     assert_eq!(managed.identity, newer);
 
-    // ...key states included (Core re-enables a masternode identity's
-    // key at revision 0), except for a balance its proof does not order
-    // after the cache's and a budget the cache holds higher: a delayed
-    // answer cannot take a raise back.
     let delayed = at(7, 35, vec![limited(3, 550, None)]);
     for height in [11, 12] {
         assert!(managed.take_fetched_identity(&delayed, block(height)));
@@ -268,7 +250,6 @@ fn should_store_the_keys_a_refresh_adds_or_changes() {
             .all(|row| row.derivation_indices.is_none() && row.wallet_id.is_none()));
     }
 
-    // An answer from before the cache's revision changes no key.
     persister.stores.lock().unwrap().clear();
     managed
         .store_fetched_identity(&identity(6, vec![key(1), key(2)]), block(2), &p)
@@ -460,7 +441,6 @@ fn add_keys_emits_breadcrumbs_per_key() {
     let persister = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new(wallet_id, std::sync::Arc::clone(&persister) as _);
 
-    // Key 0 is re-derivable (breadcrumb), key 1 is watch-only (None).
     managed
         .add_keys(
             vec![
@@ -477,7 +457,6 @@ fn add_keys_emits_breadcrumbs_per_key() {
         )
         .unwrap();
 
-    // Both keys landed in the DPP identity.
     assert_eq!(managed.identity.public_keys().len(), 2);
 
     let stores = persister.stores.lock().unwrap();
@@ -517,7 +496,6 @@ fn replace_key_carries_no_breadcrumb() {
     let persister = std::sync::Arc::new(CapturingPersister::default());
     let p = WalletPersister::new(wallet_id, std::sync::Arc::clone(&persister) as _);
 
-    // Key 1 came from outside the wallet: no breadcrumb.
     managed
         .add_keys(
             vec![crate::changeset::KeyWithBreadcrumb {
@@ -615,8 +593,6 @@ fn record_dashpay_payment_emits_single_row_overlay() {
     let stores = capturing.stores.lock().unwrap();
     assert_eq!(stores.len(), 2);
 
-    // Second store: the snapshot map has both rows, the overlay only
-    // the newly recorded one.
     let cs = &stores[1];
     let snapshot = cs
         .identities
@@ -636,7 +612,6 @@ fn record_dashpay_payment_emits_single_row_overlay() {
     let row = overlay.get("tx2").unwrap();
     assert_eq!(row.amount_duffs, 250);
 
-    // A status flip re-emits the same single (owner, txid) row.
     let mut confirmed = PaymentEntry::new_sent(alice, 100, Some("rent".into()));
     confirmed.status = crate::wallet::identity::PaymentStatus::Confirmed;
     drop(stores);
@@ -687,13 +662,11 @@ fn record_dashpay_payment_restores_previous_on_failed_overwrite() {
     let p = WalletPersister::new([0xAB; 32], std::sync::Arc::new(FailingPersister) as _);
     let alice = Identifier::from([0xAA; 32]);
 
-    // Pre-existing (persisted) entry.
     managed
         .dashpay
         .payments
         .insert("tx1".into(), PaymentEntry::new_sent(alice, 100, None));
 
-    // Overwrite attempt fails to persist → previous must survive intact.
     let result = managed.record_dashpay_payment(
         "tx1".into(),
         PaymentEntry::new_sent(alice, 999, Some("changed".into())),

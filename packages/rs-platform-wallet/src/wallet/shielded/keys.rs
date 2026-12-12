@@ -1,14 +1,4 @@
 //! Orchard key management for the shielded wallet.
-//!
-//! Provides [`OrchardKeySet`] which derives the full ZIP-32 key hierarchy
-//! from a wallet seed. The derivation path follows the Zcash Orchard spec:
-//!
-//!   `m / 32' / coin_type' / account'`
-//!
-//! where `coin_type` is 5 for Dash mainnet and 1 for testnet (BIP-44).
-//!
-//! All key types are re-exported from `grovedb_commitment_tree` which
-//! wraps the upstream `orchard` crate.
 
 use dashcore::Network;
 use grovedb_commitment_tree::{
@@ -23,7 +13,6 @@ use zip32::{AccountId, DiversifierIndex};
 
 use crate::error::PlatformWalletError;
 
-/// Dash coin types per BIP-44.
 const DASH_COIN_TYPE_MAINNET: u32 = 5;
 const DASH_COIN_TYPE_TESTNET: u32 = 1;
 
@@ -44,7 +33,6 @@ const DASH_COIN_TYPE_TESTNET: u32 = 1;
 pub struct OrchardKeySet {
     /// Full viewing key derived from the spending key.
     pub full_viewing_key: FullViewingKey,
-    /// Spend authorization key for signing spends. Crate-private.
     pub(crate) spend_auth_key: SpendAuthorizingKey,
     /// Incoming viewing key for trial decryption.
     pub incoming_viewing_key: IncomingViewingKey,
@@ -100,13 +88,6 @@ impl OrchardKeySet {
         let ivk = fvk.to_ivk(Scope::External);
         let ovk = fvk.to_ovk(Scope::External);
         let default_address = fvk.address_at(0u32, Scope::External);
-        // `sk` falls out of scope here. The FVK / ASK / IVK / OVK
-        // already capture every quantity the wallet needs; spend
-        // authorization is re-derived transiently from the wallet
-        // seed via the host signer at sign time. (Orchard
-        // `SpendingKey` is `Copy`, so explicit zeroization of this
-        // local would require wrapping in `Zeroizing`; revisit when
-        // the spend signer lands.)
 
         Ok(Self {
             full_viewing_key: fvk,
@@ -159,11 +140,6 @@ impl OrchardKeySet {
 /// `SpendAuthorizingKey`. Spend operations re-derive the full
 /// [`OrchardKeySet`] (ASK included) from the wallet seed for the
 /// duration of that call only.
-///
-/// The whole struct is a pure function of the 96-byte raw FVK
-/// encoding ([`Self::to_fvk_bytes`] / [`Self::from_fvk_bytes`]),
-/// which is what hosts persist so a later launch can rebind the
-/// shielded sub-wallet without touching the wallet seed.
 #[derive(Clone)]
 pub struct AccountViewingKeys {
     pub full_viewing_key: FullViewingKey,
@@ -233,8 +209,6 @@ impl AccountViewingKeys {
         self.fresh_address_from(&mut dpp::secp256k1::rand::rngs::OsRng)
     }
 
-    /// [`Self::fresh_address`] with the index drawn from `rng`, so tests can
-    /// script the redraws and a randomness failure.
     fn fresh_address_from<R: dpp::secp256k1::rand::TryRngCore>(
         &self,
         rng: &mut R,
@@ -252,12 +226,6 @@ impl AccountViewingKeys {
             .address_at(zip32::DiversifierIndex::from(index), Scope::External))
     }
 
-    /// Whether a 43-byte raw Orchard `recipient` is one of this account's
-    /// own addresses, at any diversifier index. Orchard addresses are
-    /// diversified, so this can't be a fixed-address comparison; it tests
-    /// the recipient against the IVK via `diversifier_index`. A malformed
-    /// recipient (wrong length / off-curve) returns `false` (treated as
-    /// external) so a corrupt row can't silently mask a real send.
     pub(crate) fn is_own_recipient(&self, recipient: &[u8]) -> bool {
         let raw: [u8; 43] = match recipient.try_into() {
             Ok(b) => b,

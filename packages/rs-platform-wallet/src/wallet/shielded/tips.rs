@@ -1,12 +1,5 @@
 //! Dedicated DashPay identity shielded accounts. Account selection is wallet policy, not
 //! consensus: external Orchard addresses remain valid profile values.
-//!
-//! Reserve the upper half of the ZIP-32 account space for identities. A wallet-owned
-//! identity at index i uses account 0x40000000 + i. Ordinary accounts use the
-//! lower half. This mapping never depends on a username, the current profile,
-//! or local allocation history: identity discovery followed by shielded bind
-//! reconstructs it even after publication was removed. Address rotation uses
-//! another diversifier in the same account, so all old addresses remain covered.
 
 use super::NetworkShieldedCoordinator;
 use crate::wallet::identity::types::dashpay::profile::parse_shielded_address;
@@ -24,19 +17,14 @@ pub(crate) struct PreparedTipAccount {
     account: u32,
     coordinator: Weak<NetworkShieldedCoordinator>,
     clear_generation: u64,
-    /// The hash of the MASTER authentication key the seed derives at the
-    /// account's slot, which the identity carried when it was prepared.
     master_key_hash: [u8; 20],
 }
 
 impl PreparedTipAccount {
-    /// The coordinator the account was prepared on, while it is alive.
     pub(crate) fn coordinator(&self) -> Option<Arc<NetworkShieldedCoordinator>> {
         self.coordinator.upgrade()
     }
 
-    /// The prepared account, while the preparation stands: its coordinator is alive
-    /// and has not been cleared since.
     pub(crate) fn standing_account(&self) -> Option<u32> {
         self.coordinator
             .upgrade()
@@ -44,23 +32,12 @@ impl PreparedTipAccount {
             .then_some(self.account)
     }
 
-    /// [`Self::standing_account`], while `identity` still carries the key
-    /// the seed proved. The preparation is recorded by identity id, and an
-    /// identity removed and added back is another record under the same id:
-    /// it is prepared only if it carries that key too, which is what the
-    /// seed proof would find for it.
     pub(crate) fn standing_account_of(&self, identity: &dpp::identity::Identity) -> Option<u32> {
         self.standing_account()
             .filter(|_| carries_master_key(identity, &self.master_key_hash))
     }
 }
 
-/// Whether `identity` carries `key_hash` on an ECDSA MASTER authentication
-/// key. The hash alone proves nothing: a hash-only key (`ECDSA_HASH160`) or
-/// a key of another purpose or level can carry it on an identity whose
-/// master key is another wallet's or another index's. A disabled key still
-/// counts: rotating the master key does not change the index the identity
-/// was created at.
 pub(crate) fn carries_master_key(identity: &dpp::identity::Identity, key_hash: &[u8; 20]) -> bool {
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
     use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
@@ -154,11 +131,6 @@ impl PlatformWallet {
     /// computed from the seed's root public key, with or without the network. A wallet
     /// restored watch-only or externally signed keeps the id it was created with, so
     /// the same seed passes for it.
-    ///
-    /// A shielded bind derives the wallet's viewing keys from the seed it is given, and
-    /// a first bind has no persisted key against which to detect a wrong one. Keys of
-    /// another seed would give out addresses, a contact address among them, that a
-    /// restore from this wallet's own seed never finds.
     pub(crate) fn ensure_seed_of_this_wallet(
         &self,
         seed: &[u8],
@@ -189,16 +161,8 @@ impl PlatformWallet {
         identity_id: &Identifier,
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) -> Result<[u8; 43], PlatformWalletError> {
-        // The account's keys are derived for this wallet's network. Bound to
-        // a coordinator of another network they would scan the wrong chain,
-        // while the address was handed out and recorded as prepared.
         coordinator.ensure_network(self.sdk().network)?;
-        // Sampled before the first wait. A Clear that runs while this waits
-        // for admission below has bumped it by the time this is admitted, and
-        // the host wipes its own rows only after that Clear returns: the bind
-        // here would load them and restore the notes the Clear removed.
         let clear_generation = coordinator.clear_generation();
-        // Refused before any wait, as the bind below refuses it too.
         self.ensure_seed_of_this_wallet(seed)?;
         let _lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
@@ -211,15 +175,7 @@ impl PlatformWallet {
             return Err(PlatformWalletError::ShieldedNotBound);
         }
         let (account, master_key_hash) = self.verified_tip_account(seed, identity_id).await?;
-        // Read the bound set and bind the augmented copy as one step: a bind
-        // replaces the registration, so another bind landing in between
-        // would have its ordinary accounts dropped by this stale snapshot.
         let _config = self.shielded().config.lock().await;
-        // The keys this handle holds outlive a Clear, which drops the
-        // registration without touching them. Preparing from them would bind
-        // the wallet again on its own, and restore whatever rows the host has
-        // not wiped yet. The wallet must have been bound on this coordinator
-        // with no Clear since.
         self.ensure_shielded_bound_on(coordinator)?;
         let mut accounts = self.shielded_account_indices().await;
         if accounts.is_empty() {
@@ -240,12 +196,6 @@ impl PlatformWallet {
         if coordinator.clear_generation() != clear_generation {
             return Err(PlatformWalletError::ShieldedNotBound);
         }
-        // The wallet-manager lock was released after the proof above, so the
-        // identity can have been removed and added back at another slot while
-        // the account was bound. Prove its slot again and record under that
-        // lock, which every change of a slot takes for writing: what is
-        // recorded is the account of the slot the identity holds as it is
-        // recorded.
         let wm = self.wallet_manager().read().await;
         if self.verified_tip_account_in(&wm, seed, identity_id)?.0 != account {
             return Err(PlatformWalletError::InvalidIdentityData(
@@ -279,11 +229,6 @@ impl PlatformWallet {
     /// there. `None` otherwise. A recorded identity index alone is not proof
     /// of the account, so this is what tells a caller that the seed proved
     /// it.
-    ///
-    /// An identity removed and added back at another slot after its
-    /// preparation has another account: the preparation of the old one no
-    /// longer stands, and the identity is prepared again. Added back at the
-    /// same slot, it is prepared only if it carries the proved key.
     pub async fn prepared_shielded_identity_account(
         &self,
         identity_id: &Identifier,
@@ -316,19 +261,6 @@ impl PlatformWallet {
     /// address would tie the wallet's own funds to the identity, another
     /// identity's account would tie the two identities together, and another
     /// address of the identity's own account is one it gives to a contact.
-    ///
-    /// The wallet tells its own addresses by the viewing keys of its bound
-    /// shielded accounts. Before the first bind it holds none and could not
-    /// tell, so it refuses with [`PlatformWalletError::ShieldedNotBound`]
-    /// instead of letting one of its own through. An account of the same
-    /// seed that is not bound (never bound, or left out of the last bind)
-    /// is not recognised: the wallet holds no key of it, and its address
-    /// passes as another wallet's would.
-    ///
-    /// The caller holds the admission of the coordinator the identity's
-    /// account was prepared on ([`Self::prepared_tip_coordinator`]) from
-    /// before this check until the profile is written, so a Clear cannot
-    /// end the preparation in between.
     pub(crate) async fn check_shielded_address_publication(
         &self,
         identity_id: &Identifier,
@@ -366,9 +298,6 @@ impl PlatformWallet {
                     .to_string(),
             ));
         }
-        // The account's other external addresses are the ones it hands to
-        // contacts, one each. Published in the profile, such an address
-        // would no longer tell its contact apart.
         if !is_default_address {
             return Err(PlatformWalletError::InvalidIdentityData(
                 "Only the default address of the identity's shielded account can be \
@@ -416,8 +345,6 @@ impl PlatformWallet {
         self.verified_tip_account_in(&wm, seed, identity_id)
     }
 
-    /// The shielded account of the slot the seed proves `identity_id` holds
-    /// now ([`Self::verified_tip_account`]), for a spend from it.
     pub(crate) async fn verified_identity_account(
         &self,
         seed: &[u8],
@@ -428,8 +355,6 @@ impl PlatformWallet {
             .map(|(account, _)| account)
     }
 
-    /// [`Self::verified_tip_account`] under a wallet-manager lock the caller
-    /// holds.
     fn verified_tip_account_in(
         &self,
         wm: &WalletManager<PlatformWalletInfo>,
@@ -457,10 +382,6 @@ impl PlatformWallet {
     }
 }
 
-/// Test-only pause points (between tip preparation's account snapshot and
-/// its bind, and before and after a profile write's publication check),
-/// keyed by wallet instance (shared by its clones) so parallel
-/// tests built from the same mnemonic do not interfere.
 #[cfg(test)]
 pub(crate) mod test_hooks {
     use super::PlatformWallet;
@@ -517,8 +438,6 @@ pub(crate) mod test_hooks {
         reach(wallet, Stage::Snapshot).await;
     }
 
-    /// Pause a profile write right after it chose the coordinator admission
-    /// to hold, before its shielded publication check.
     pub(crate) fn pause_before_publication_check(
         wallet: &PlatformWallet,
     ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
@@ -529,8 +448,6 @@ pub(crate) mod test_hooks {
         reach(wallet, Stage::PublicationAdmitted).await;
     }
 
-    /// Pause a profile write right after its shielded publication check,
-    /// before the profile is submitted.
     pub(crate) fn pause_after_publication_check(
         wallet: &PlatformWallet,
     ) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {

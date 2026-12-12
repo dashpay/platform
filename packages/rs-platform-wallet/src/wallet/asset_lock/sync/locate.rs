@@ -1,16 +1,5 @@
 //! Locating the block a funding transaction was mined in when the wallet's
 //! own record cannot say.
-//!
-//! A ChainLock asset-lock proof needs only the outpoint and a chain-locked
-//! height at or above the transaction's block. The wallet normally reads that
-//! height off its transaction record, but a record can be left without one —
-//! an `InstantSend` context carries the lock and no `BlockInfo` — and ChainLock
-//! promotion only ever advances `InBlock` records, so waiting for the record
-//! to change can wait forever. This module asks DAPI where the transaction was
-//! mined and accepts the answer only when the SPV header chain has the same
-//! block at that height and that block — fetched by the SPV header's hash and
-//! checked against its merkle root — actually contains the transaction. DAPI
-//! is only a data source: nothing it says is used unverified.
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,10 +9,6 @@ use dash_sdk::RequestSettings;
 use dashcore::{Block, BlockHash, Txid};
 
 /// What a header store answered for one height.
-///
-/// "No header there" and "the store could not be read" are different facts:
-/// the first says the chain has nothing at that height, the second says
-/// nothing at all. Only the first may be treated as evidence.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum HeaderLookup {
     /// The store holds this header at that height.
@@ -48,13 +33,7 @@ pub(crate) trait BlockHeaderSource: Send + Sync {
 pub(crate) enum Located {
     /// The SPV header chain holds a block at `height`, and that block's
     /// transactions — checked against its merkle root — include this one.
-    Mined {
-        /// Height of the block.
-        height: u32,
-        /// Hash of the SPV header the inclusion was verified against;
-        /// re-checked before every use.
-        block_hash: BlockHash,
-    },
+    Mined { height: u32, block_hash: BlockHash },
     /// DAPI knows the transaction but reports no block for it.
     NotMined,
     /// DAPI does not know the transaction.
@@ -97,10 +76,6 @@ impl MinedHeightLocator for NoMinedHeightLocator {
     }
 }
 
-/// Request settings for one placement lookup: a short per-request timeout and a
-/// single retry, instead of the SDK defaults (several retries at a longer
-/// timeout). The ChainLock wait caps each attempt as well; these keep the
-/// transport from spending that whole budget on one node.
 const LOCATE_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     connect_timeout: None,
     timeout: Some(Duration::from_secs(5)),
@@ -110,9 +85,6 @@ const LOCATE_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     max_decoding_message_size: None,
 };
 
-/// Request settings for one block fetch: blocks are larger than a transaction
-/// reply, so a longer timeout and a decoding limit sized for a full block, but
-/// still a single retry.
 const BLOCK_REQUEST_SETTINGS: RequestSettings = RequestSettings {
     connect_timeout: None,
     timeout: Some(Duration::from_secs(10)),
@@ -125,9 +97,7 @@ const BLOCK_REQUEST_SETTINGS: RequestSettings = RequestSettings {
 /// What DAPI reports about the block a transaction is in.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ReportedPlacement {
-    /// Height of the block (0 if unconfirmed).
     pub(crate) height: u32,
-    /// Hash of the block, if DAPI reported a well-formed one.
     pub(crate) block_hash: Option<BlockHash>,
 }
 
@@ -147,7 +117,6 @@ struct SdkCoreBlockSource(Arc<dash_sdk::Sdk>);
 #[async_trait]
 impl CoreBlockSource for SdkCoreBlockSource {
     async fn placement(&self, txid: &Txid) -> Result<Option<ReportedPlacement>, String> {
-        // Core's RPC takes the display-order hex that `Txid` formats to.
         self.0
             .get_transaction_placement(&txid.to_string(), LOCATE_REQUEST_SETTINGS)
             .await
@@ -176,8 +145,6 @@ pub(crate) struct DapiSpvLocator {
 }
 
 impl DapiSpvLocator {
-    /// A locator asking `sdk` for placements and blocks and checking them
-    /// against `headers`.
     pub(crate) fn new(sdk: Arc<dash_sdk::Sdk>, headers: Arc<dyn BlockHeaderSource>) -> Self {
         Self {
             core: Arc::new(SdkCoreBlockSource(sdk)),
@@ -206,8 +173,6 @@ impl MinedHeightLocator for DapiSpvLocator {
             match self.headers.header_hash_at(placement.height).await {
                 HeaderLookup::Found(hash) => Some(hash),
                 HeaderLookup::Absent => None,
-                // Nothing was established, so nothing may be concluded about
-                // DAPI's placement — and no block is worth fetching for it.
                 HeaderLookup::Unreadable(reason) => {
                     return Located::Unavailable(format!("SPV header read failed: {reason}"))
                 }
@@ -224,8 +189,6 @@ impl MinedHeightLocator for DapiSpvLocator {
                 PlacementCheck::Rejected(located) => return located,
             };
 
-        // Fetch by the SPV header's hash, not DAPI's: the block has to be the
-        // one the verified header chain holds.
         let block = match self.core.block(&spv_hash).await {
             Ok(Some(block)) => block,
             Ok(None) => {
@@ -280,9 +243,6 @@ pub(crate) enum Inclusion {
     MerkleRootMismatch,
 }
 
-/// Check that `block` is the SPV-verified block `spv_hash`, that its
-/// transactions are the ones its header commits to, and that `txid` is among
-/// them.
 pub(crate) fn verify_inclusion(block: &Block, spv_hash: BlockHash, txid: &Txid) -> Inclusion {
     if block.block_hash() != spv_hash {
         return Inclusion::BlockHashMismatch;
@@ -297,12 +257,6 @@ pub(crate) fn verify_inclusion(block: &Block, spv_hash: BlockHash, txid: &Txid) 
     }
 }
 
-/// Classify DAPI's placement against the SPV header at the same height.
-///
-/// The hash is compared in both byte orders: the orientation of the reported
-/// bytes is a DAPI serialization detail, and a reversed 32-byte match binds the
-/// block just as well. Getting it wrong the other way would turn every lookup
-/// into a mismatch and leave the wait unresolvable.
 pub(crate) fn classify_reported_block(
     reported_height: u32,
     reported_hash: Option<BlockHash>,
@@ -330,9 +284,6 @@ pub(crate) fn classify_reported_block(
     }
 }
 
-/// The ChainLock proof height a lookup supports, if any: the transaction is
-/// verifiably mined, the wallet's own BLS-verified ChainLock already covers
-/// its block, and that ChainLock belongs to the SDK's network.
 pub(crate) fn chain_proof_height_from_lookup(
     located: &Located,
     wallet_chain_lock_height: Option<u32>,

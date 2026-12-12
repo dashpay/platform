@@ -1,20 +1,4 @@
 //! DashPay profile models.
-//!
-//! Two structs:
-//!
-//! - [`DashPayProfile`] — the persisted/displayed profile. Stored on
-//!   [`ManagedIdentity`](crate::wallet::identity::ManagedIdentity),
-//!   emitted through [`IdentityEntry`](crate::changeset::IdentityEntry)
-//!   for round-trip via the persister. No raw avatar bytes — only
-//!   the computed hashes survive after document creation.
-//!
-//! - [`ProfileUpdate`] — input for
-//!   [`IdentityWallet::create_profile`](crate::wallet::identity::IdentityWallet)
-//!   / [`IdentityWallet::update_profile`](crate::wallet::identity::IdentityWallet).
-//!   Carries the user-provided fields plus raw avatar bytes
-//!   (pre-downloaded by the app layer). Platform-wallet computes
-//!   SHA-256 hash + DHash fingerprint from the bytes, includes them in
-//!   the document, then drops the bytes.
 
 use orchard::Address as OrchardRawAddress;
 use sha2::{Digest, Sha256};
@@ -124,11 +108,6 @@ pub struct ProfileUpdate {
     pub shielded_address: PaymentAddressUpdate,
 }
 
-/// The Orchard address `bytes` encode, if they are the raw 43 bytes of one.
-/// The one definition of a valid `shieldedAddress`: reading a profile and
-/// the shielded publication check both go through it. Independent of
-/// spending support, so a wallet without the `shielded` feature reads other
-/// identities' shielded addresses too.
 pub(crate) fn parse_shielded_address(bytes: &[u8]) -> Option<OrchardRawAddress> {
     let raw: [u8; 43] = bytes.try_into().ok()?;
     OrchardRawAddress::from_raw_address_bytes(&raw).into()

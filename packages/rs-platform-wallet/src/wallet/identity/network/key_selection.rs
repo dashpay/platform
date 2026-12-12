@@ -12,19 +12,6 @@ use dpp::prelude::Identifier;
 use super::signing_key::first_available;
 use crate::util::now_ms;
 
-/// The first AUTHENTICATION key of `identity` at one of `security_levels`, of one of
-/// `key_types`, that can sign a `document_type_name` document of `contract_id` now
-/// AND that `signer` reports it can sign with.
-///
-/// A key bound to another contract, or to another document type of this contract, cannot
-/// authorize the write and is skipped. A key without limits is preferred: a key with a budget
-/// or an expiry is an application key, taken only when no unlimited key qualifies. A disabled
-/// key is skipped, and so is a key whose expiry has passed the wall clock (the block time
-/// trails it by seconds at most). What is left of a budget is not known offline; a spent key
-/// is refused by Platform.
-///
-/// `Ok(None)` means no key is eligible at all; `Err` means at least one eligible key exists
-/// but the signer cannot reach any of them.
 pub(crate) fn usable_authentication_key<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -69,11 +56,6 @@ pub(crate) fn usable_authentication_key_for_types<'a>(
     first_available(unlimited.chain(limited), signer)
 }
 
-/// [`usable_authentication_key_for_types`] with `key_types` read as a preference order inside
-/// each tier: among keys without limits, every key of the first type (in key-id order) comes
-/// before any key of the next type, and the same again among limited keys, which all come
-/// after the unlimited ones. An unlimited key of any listed type is therefore still taken
-/// before a limited one, whose budget may be spent.
 pub(crate) fn usable_authentication_key_preferring_types<'a>(
     identity: &'a Identity,
     signer: &impl Signer<IdentityPublicKey>,
@@ -96,8 +78,6 @@ pub(crate) fn usable_authentication_key_preferring_types<'a>(
     first_available(candidates, signer)
 }
 
-/// Whether `key` may sign a document of every one of `document_type_names` of `contract_id`
-/// at one of `security_levels` at time `now`, leaving its key type aside.
 fn eligible(
     key: &IdentityPublicKey,
     contract_id: Identifier,
@@ -115,10 +95,6 @@ fn eligible(
 }
 
 /// Whether a key carrying `bounds` may sign a `document_type_name` document of `contract_id`.
-///
-/// A contract group bound is answered by group membership, state the wallet does not hold,
-/// so a group-bound key is never chosen here. Callers use an unbound key or one
-/// bound to the target contract or document type.
 fn bounds_cover(
     bounds: Option<&ContractBounds>,
     contract_id: Identifier,

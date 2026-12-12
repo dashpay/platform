@@ -424,10 +424,6 @@ pub fn txo_heal_page(
     (rows, has_more)
 }
 
-/// The cursor after one heal page, or `None` when it is the heal pass's
-/// last. An empty page is the last whatever the walk reported: it moves no
-/// cursor, so another read would return it again. The page's `has_more`
-/// is whether this is `Some`, so a host can stop at an empty page.
 fn heal_page_next(
     rows: &[(WalletUtxoRow, TxoHealVerdict)],
     has_more: bool,
@@ -470,36 +466,17 @@ pub fn txo_reconcile_retry_stale_page(stale_in_a_row: u32) -> bool {
 /// the runs in flight and each wallet's last run.
 #[derive(Debug, Default)]
 pub struct TxoReconcileSchedule {
-    /// The SPV run session steady state was last seen in; `None` while the
-    /// client is not steady. A new session is a new steady state even when
-    /// no non-steady read was seen in between (a stop and restart quicker
-    /// than the host's poll).
     steady_session: Option<u64>,
     in_flight: BTreeMap<WalletId, ReconcileClaim>,
     last_run: BTreeMap<WalletId, Instant>,
-    /// Where each wallet's next run picks up. A run that used its budget
-    /// with the cycle unfinished leaves the wallet due ([`Self::finish`]),
-    /// so the cycle continues on the next poll and finishes within seconds
-    /// of consecutive runs, not one budget per cadence. In memory: a fresh
-    /// process starts a new cycle and finishes it the same way, so even a
-    /// session shorter than the cadence completes one.
     checkpoints: BTreeMap<WalletId, Checkpoint>,
-    /// The id the next claim gets.
     next_claim: u64,
 }
 
-/// The read side of the wallet manager's lock, owned so it can outlive the
-/// call that took it — see [`TxoReconciler::classify_held`].
 type EngineReadGuard = OwnedRwLockReadGuard<WalletManager<PlatformWalletInfo>>;
 
-/// Where one page's engine guard lives: shared by the run's claim, which
-/// empties it on [`TxoReconcileSchedule::finish`] and at shutdown once SPV
-/// has stopped ([`release_txo_holds_after_stop`]), and the
-/// host's [`TxoReconcileHeldVerdicts`], which empties it on drop. Whichever
-/// comes first releases the guard; the other finds the slot empty.
 type HeldSlot = Arc<Mutex<Option<EngineReadGuard>>>;
 
-/// Empty `slot`, releasing the guard outside its mutex.
 fn release_slot(slot: &HeldSlot) {
     let guard = slot.lock().unwrap_or_else(PoisonError::into_inner).take();
     drop(guard);
@@ -531,25 +508,11 @@ impl Drop for TxoReconcileHeldVerdicts {
 /// One run in flight.
 #[derive(Default)]
 struct ReconcileClaim {
-    /// Tells this claim from a later one for the same wallet, so a
-    /// classification that waited across a finish and a new begin does not
-    /// hand its guard to the new run.
     id: u64,
-    /// The scan tip the run's start gate measured, set when
-    /// [`TxoReconciler::begin`] hands the claim over (0 until then). Every
-    /// heal page of the run is measured against it
-    /// ([`txo_heal_reference_height`]).
     tip: u32,
-    /// Pages the run may still read ([`TXO_RECONCILE_PAGE_BUDGET`]).
     pages_left: u32,
-    /// Where the run's next heal page starts: `None` at the first page.
     heal_after: Option<WalletUtxoCursor>,
-    /// The page last read, until the host reports it applied.
     pending: Option<PendingPage>,
-    /// The wallet was removed while the run was in flight
-    /// ([`TxoReconcileSchedule::forget`]). The run still holds the wallet
-    /// until it finishes, but its finish records nothing: the cadence it
-    /// would restart belongs to a wallet that no longer exists.
     forgotten: bool,
     /// The slot of the guard the run's last classification is held under
     /// until its host has applied the verdicts. Emptied by
@@ -594,10 +557,6 @@ impl TxoReconcileSchedule {
             return Vec::new();
         }
         if self.steady_session != Some(spv_session) {
-            // A new steady state: every wallet is due until a claim stamps
-            // it, so one the host skips on this poll is reported again on
-            // the next. A run in flight across the edge stamps its own
-            // finish if it went ahead.
             self.last_run.clear();
             self.steady_session = Some(spv_session);
         }
@@ -681,8 +640,6 @@ impl TxoReconcileSchedule {
     }
 }
 
-/// Lock the schedule, recovering from poisoning: every method leaves it
-/// consistent at each step, so a panicking holder cannot tear it.
 fn lock_schedule(schedule: &Mutex<TxoReconcileSchedule>) -> MutexGuard<'_, TxoReconcileSchedule> {
     schedule.lock().unwrap_or_else(PoisonError::into_inner)
 }
@@ -702,14 +659,11 @@ struct ProvisionalClaim<'a> {
 }
 
 impl<'a> ProvisionalClaim<'a> {
-    /// Claim `wallet_id`; `None` when a run is already in flight.
     fn take(
         schedule: &'a Mutex<TxoReconcileSchedule>,
         wallet_id: WalletId,
         now: Instant,
     ) -> Option<Self> {
-        // Built only once the claim is taken: an armed value dropped on the
-        // refusal would release the claim of the run already in flight.
         let mut locked = lock_schedule(schedule);
         if !locked.try_begin(wallet_id, now) {
             return None;
@@ -723,9 +677,6 @@ impl<'a> ProvisionalClaim<'a> {
         })
     }
 
-    /// The caller now holds the claim, measured against `tip` and starting
-    /// where the wallet's checkpoint says, and releases it with
-    /// [`TxoReconciler::finish`].
     fn hand_over(mut self, tip: u32) -> TxoReconcileRun {
         self.armed = false;
         let mut schedule = lock_schedule(self.schedule);
@@ -751,8 +702,6 @@ impl<'a> ProvisionalClaim<'a> {
 }
 
 impl ProvisionalClaim<'_> {
-    /// Release the claim, if still armed, as a run that ended as `outcome`
-    /// says.
     fn release(&mut self, outcome: TxoReconcileFinish) {
         if !self.armed {
             return;
@@ -793,11 +742,6 @@ impl TxoReconciler {
     /// edge. Call on every progress poll, running or not.
     pub async fn due_wallets(&self) -> Vec<WalletId> {
         let steady = self.scan_progress().await.is_some_and(|p| p.is_steady());
-        // Read after the steady-state read, never before: a restart between
-        // the two then pairs the new session with the steady read and costs
-        // at most one extra (idempotent) run, where the other order would
-        // pair the old session with the new client's steady state and miss
-        // its rising edge until the cadence came round.
         let session = self.spv.run_session();
         let wallets: Vec<WalletId> = self.wallets.load().keys().copied().collect();
         lock_schedule(&self.schedule).due_wallets(steady, session, wallets, Instant::now())
@@ -823,9 +767,6 @@ impl TxoReconciler {
         self.claim_across(wallet_id, self.gate(wallet_id)).await
     }
 
-    /// Claim `wallet_id`, then await `gate` holding the claim provisionally:
-    /// it passes to the caller only with `gate`'s `Ok`. `gate` is not
-    /// polled before the claim is taken.
     async fn claim_across(
         &self,
         wallet_id: &WalletId,
@@ -834,14 +775,6 @@ impl TxoReconciler {
         let mut claim = ProvisionalClaim::take(&self.schedule, *wallet_id, Instant::now())
             .ok_or(TxoReconcileSkip::AlreadyRunning)?;
         let tip = gate.await.inspect_err(|skip| {
-            // Not steady yet, or the wallet is not (or no longer) loaded: no
-            // stamp, so the wallet is due as soon as it is steady and loaded.
-            // A late begin for a wallet removal forgot would otherwise leave
-            // a fresh stamp that a same-id wallet re-added in this steady
-            // session inherits. Neither can loop: due_wallets reports
-            // nothing while not steady, and lists only loaded wallets, so it
-            // never reports an unknown one. Every other refusal keeps the
-            // claim's stamp when it drops.
             if matches!(
                 skip,
                 TxoReconcileSkip::NotSteadyState | TxoReconcileSkip::WalletUnknown
@@ -883,16 +816,6 @@ impl TxoReconciler {
     /// while holding it. A run holds one guard at a time: the host drops a
     /// page's before it asks about the next, and one it failed to drop is
     /// released here before this waits.
-    ///
-    /// Each call is one page of the run's budget, an empty one too: the
-    /// host classifies every store page it reads, so the page can be
-    /// reported applied ([`Self::classify_page_applied`]). A run that has
-    /// used its budget gets [`TxoReconcileRead::BudgetSpent`] and reads
-    /// nothing.
-    ///
-    /// `None` — nothing classified, nothing held — when the wallet holds no
-    /// run claim, or its claim was released while this waited (a new claim
-    /// taken meanwhile does not get this guard).
     pub async fn classify_held(
         &self,
         wallet_id: &WalletId,
@@ -915,20 +838,6 @@ impl TxoReconciler {
     /// engine no longer owns — the classify pass answers `Unknown` for it
     /// and leaves it, and the next launch restores it as spendable. The
     /// same lock order and one-guard-per-run rule apply.
-    ///
-    /// Confirmations are counted to [`txo_heal_reference_height`] for the
-    /// claim's tip, read under the page's own guard, so each page is
-    /// measured against the engine it was read from. The host passes no
-    /// height, and no cursor either: the page starts where the run's last
-    /// applied heal page ended ([`Self::heal_page_applied`]), or where the
-    /// wallet's checkpoint left an earlier run. A page read again before it
-    /// is reported applied is the same page. Each call is one page of the
-    /// run's budget; a run that has used it gets
-    /// [`TxoReconcileRead::BudgetSpent`]. The page's `bool` is whether
-    /// another heal page follows; it is false on an empty page.
-    ///
-    /// `None` — nothing read, nothing held — when the wallet holds no run
-    /// claim, or its claim was released while this waited.
     pub async fn heal_page_held(
         &self,
         wallet_id: &WalletId,
@@ -981,8 +890,6 @@ impl TxoReconciler {
         })
     }
 
-    /// The body of the two `*_page_applied` calls: `advance` turns the
-    /// claim's pending page into a [`CheckpointMove`] for the wallet.
     fn page_applied(
         &self,
         wallet_id: &WalletId,
@@ -1008,13 +915,6 @@ impl TxoReconciler {
         may_continue
     }
 
-    /// Answer `read` under a read guard on the wallet manager that is kept
-    /// when this returns, attached to `wallet_id`'s run claim — the body of
-    /// [`Self::classify_held`] and [`Self::heal_page_held`]. `read` gets
-    /// the claim's [`RunView`] and names the page it read, which the claim
-    /// keeps until the host reports it applied. A guard the run still holds
-    /// is released before this waits for the new one. The page is taken
-    /// from the run's budget before the wait.
     async fn hold_engine<T>(
         &self,
         wallet_id: &WalletId,
@@ -1084,7 +984,6 @@ impl TxoReconciler {
         Ok(tip)
     }
 
-    /// The client's progress, or `None` when it is not running.
     async fn scan_progress(&self) -> Option<ScanProgress> {
         if !self.spv.is_running() {
             return None;
@@ -1108,16 +1007,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
     }
 
-    /// Drop a removed wallet's reconcile cadence. A run still applying
-    /// keeps its engine guard: the removal waits for that one page.
     pub(super) fn forget_txo_reconcile(&self, wallet_id: &WalletId) {
         lock_schedule(&self.txo_reconcile_schedule).forget(wallet_id);
     }
 
-    /// Stop SPV, then release every engine guard a reconcile run still
-    /// holds — only if the stop succeeded. Returns the stop's outcome.
-    ///
-    /// See [`release_txo_holds_after_stop`] for why the order matters.
     pub(super) async fn stop_spv_then_release_txo_reconcile_holds(
         &self,
     ) -> Result<(), PlatformWalletError> {
@@ -1128,27 +1021,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 /// Run `stop_event_source` (the SPV stop), then, only once it has returned
 /// `Ok`, release every engine guard a reconcile run in `schedule` still
 /// holds. Returns the stop's outcome.
-///
-/// The guard of a held page is what keeps a fork out of the engine while the
-/// host writes that page; the host may still be writing it when teardown
-/// starts (its store step passed its stop check before shutdown began). So a
-/// guard is never revoked while anything that can apply a fork — SPV, the
-/// only writer that truncates the engine — may still run:
-///
-/// - **Before the stop**, nothing is released. An SPV writer that queues
-///   behind a held guard waits for the host to finish its write and drop
-///   the guard; the stop's own deadline bounds that wait, so a stalled host
-///   becomes a non-clean stop, not a hang.
-/// - **After an `Ok` stop**, SPV's run loop and its fork recovery have been
-///   joined, so no fork can land under a released guard. A guard released
-///   here is one the host failed to drop, and must not hold the teardown's
-///   later writers off.
-/// - **After a failed or timed-out stop**, nothing is released: SPV work is
-///   still live and could apply a fork the moment the guard went. The slot
-///   is shared with the host's [`TxoReconcileHeldVerdicts`], so the guard
-///   lives until the host drops that (or forever, if it leaked it). That
-///   fails closed; the stop's error already makes the shutdown non-clean,
-///   and a later shutdown whose stop succeeds releases it.
 pub(super) async fn release_txo_holds_after_stop<E>(
     schedule: &Mutex<TxoReconcileSchedule>,
     stop_event_source: impl Future<Output = Result<(), E>>,

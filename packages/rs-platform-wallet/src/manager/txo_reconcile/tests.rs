@@ -38,7 +38,6 @@ fn syncing() -> ScanProgress {
     progress(SyncState::Syncing, Some((199_999, TIP)), TIP)
 }
 
-/// What a client that is not running reports.
 fn not_running() -> ScanProgress {
     ScanProgress {
         state: SyncState::WaitForEvents,
@@ -105,7 +104,6 @@ fn the_scan_gate_checks_steady_state_then_the_tip_then_the_fault() {
 
 #[test]
 fn the_wallet_gate_uses_the_engines_watermark_within_the_tip_margin() {
-    // `synced_height + margin >= tip`.
     assert_eq!(
         txo_reconcile_wallet_gate(Some(1_565_211), 1_565_211),
         Ok(())
@@ -242,8 +240,6 @@ fn a_stale_page_is_retried_five_times_in_a_row_then_the_run_stops() {
 const A: WalletId = [0xA1; 32];
 const B: WalletId = [0xB2; 32];
 
-/// What a host does with the wallets it is told are due: claims each at
-/// `at` and finishes it there.
 fn run(schedule: &mut TxoReconcileSchedule, due: &[WalletId], at: Instant) {
     for wallet_id in due {
         assert!(schedule.try_begin(*wallet_id, at));
@@ -270,8 +266,6 @@ fn a_steady_client_runs_each_wallet_again_on_its_own_cadence() {
     let half = TXO_RECONCILE_CADENCE / 2;
     assert_eq!(schedule.due_wallets(true, 1, [A], t0), vec![A]);
     run(&mut schedule, &[A], t0);
-    // A wallet loaded while steady never ran: it is due at once, on its
-    // own clock.
     assert_eq!(schedule.due_wallets(true, 1, [A, B], t0 + half), vec![B]);
     run(&mut schedule, &[B], t0 + half);
     assert_eq!(
@@ -284,7 +278,6 @@ fn a_steady_client_runs_each_wallet_again_on_its_own_cadence() {
         vec![B]
     );
     run(&mut schedule, &[B], t0 + half + TXO_RECONCILE_CADENCE);
-    // A finished run restarts that wallet's cadence from its finish.
     let a_ran = t0 + TXO_RECONCILE_CADENCE + half + half / 2;
     assert!(schedule.try_begin(A, a_ran - Duration::from_secs(60)));
     schedule.finish(&A, TxoReconcileFinish::Ran, a_ran);
@@ -310,9 +303,6 @@ fn a_wallet_with_a_run_in_flight_is_never_scheduled_or_started_again() {
 
 #[test]
 fn a_wallet_the_host_skips_is_due_again_on_the_next_poll() {
-    // The host learns of a wallet the engine already holds before it
-    // can run it (its own wrapper is still being built), and skips it.
-    // Being reported spent none of its cadence.
     let mut schedule = TxoReconcileSchedule::default();
     let t0 = Instant::now();
     let second = Duration::from_secs(1);
@@ -358,8 +348,6 @@ fn a_run_in_flight_across_a_new_steady_state_stamps_its_own_finish() {
     assert!(schedule
         .due_wallets(true, 2, [A, B], t0 + second)
         .is_empty());
-    // A went ahead and restarts its cadence; B's gate refused it in the
-    // old session, so it never ran in the new one.
     schedule.finish(&A, TxoReconcileFinish::Ran, t0 + 2 * second);
     schedule.finish(&B, TxoReconcileFinish::NotRun, Instant::now());
     assert_eq!(
@@ -370,8 +358,6 @@ fn a_run_in_flight_across_a_new_steady_state_stamps_its_own_finish() {
 
 #[test]
 fn a_claim_the_gate_refuses_still_restarts_the_cadence() {
-    // A refused run is not retried on every poll: the claim itself
-    // restarts the cadence.
     let mut schedule = TxoReconcileSchedule::default();
     let t0 = Instant::now();
     assert_eq!(schedule.due_wallets(true, 1, [A], t0), vec![A]);
@@ -403,8 +389,6 @@ fn leaving_steady_state_arms_the_next_rising_edge() {
 
 #[test]
 fn a_restart_between_two_polls_is_a_new_steady_state() {
-    // SPV stops and restarts straight into steady state between two
-    // polls: no poll saw it stopped, but the run session moved.
     let mut schedule = TxoReconcileSchedule::default();
     let t0 = Instant::now();
     assert_eq!(schedule.due_wallets(true, 1, [A, B], t0), vec![A, B]);
@@ -574,12 +558,10 @@ async fn a_run_reads_at_most_its_page_budget() {
     reconciler.finish(&A, TxoReconcileFinish::Ran);
 }
 
-/// A wallet whose engine holds three coins.
 async fn wallet_with_three_coins() -> (WalletManager<PlatformWalletInfo>, WalletId) {
     wallet_with_coins(3).await
 }
 
-/// A wallet whose engine holds `count` coins.
 async fn wallet_with_coins(count: u8) -> (WalletManager<PlatformWalletInfo>, WalletId) {
     let mut ctx = TestWalletContext::new_random();
     let script = ctx.receive_address.script_pubkey();
@@ -593,8 +575,6 @@ async fn wallet_with_coins(count: u8) -> (WalletManager<PlatformWalletInfo>, Wal
     manager_with(ctx)
 }
 
-/// One heal page of one row, held; the row's outpoint and whether more
-/// follow.
 async fn heal_one(reconciler: &TxoReconciler, wallet_id: &WalletId) -> (OutPoint, bool) {
     let ((rows, has_more), held) = page(reconciler.heal_page_held(wallet_id, 1).await);
     drop(held);
@@ -658,8 +638,6 @@ async fn the_next_run_resumes_after_the_last_applied_page() {
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 }
 
-/// Whether the steady poll at `now` reports `wallet_id` due. The first
-/// call is the rising edge into steady state.
 fn due_at(reconciler: &TxoReconciler, wallet_id: &WalletId, now: Instant) -> bool {
     lock_schedule(&reconciler.schedule)
         .due_wallets(true, 1, [*wallet_id], now)
@@ -670,11 +648,6 @@ fn due_now(reconciler: &TxoReconciler, wallet_id: &WalletId) -> bool {
     due_at(reconciler, wallet_id, Instant::now())
 }
 
-/// One run as a host does it: heal pages of one row each until the heal
-/// pass ends, then the classify pass as one store page (its last), each
-/// page applied, until the cycle ends or the budget does; then finish
-/// as ran. Adds the outpoints it healed to `healed`; returns whether
-/// the classify pass ran, which ends the cycle.
 async fn host_run(
     reconciler: &TxoReconciler,
     wallet_id: &WalletId,
@@ -753,8 +726,6 @@ async fn a_cycle_larger_than_the_budget_finishes_on_consecutive_polls() {
     assert_eq!(healed.len(), coins as usize);
     assert!(!due_now(&reconciler, &wallet_id));
 
-    // The manager recreated after a budget-spent run: same engine, a
-    // fresh schedule.
     let reconciler = TxoReconciler {
         schedule: Arc::default(),
         ..reconciler
@@ -837,7 +808,6 @@ async fn a_begin_refused_for_an_unknown_wallet_leaves_a_re_added_wallet_due() {
     let reconciler = reconciler();
     assert!(due_now(&reconciler, &A));
 
-    // Removed: the manager forgets the wallet's cadence.
     lock_schedule(&reconciler.schedule).forget(&A);
     assert_eq!(
         reconciler
@@ -846,7 +816,6 @@ async fn a_begin_refused_for_an_unknown_wallet_leaves_a_re_added_wallet_due() {
         Err(TxoReconcileSkip::WalletUnknown)
     );
 
-    // Re-added under the same id, with no new steady-state edge.
     assert!(due_now(&reconciler, &A));
 }
 
@@ -879,14 +848,8 @@ async fn only_an_applied_page_of_a_live_wallet_moves_its_checkpoint() {
     reconciler.finish(&wallet_id, TxoReconcileFinish::Ran);
 }
 
-/// The ChainLock the fork tests park on the wallet.
 const CHAIN_LOCKED: u32 = 100_010;
 
-/// A wallet with three coins, each spent by a mined record: one block
-/// below the ChainLock, at it, and one block above it. The ChainLock is
-/// parked on the wallet without the promotion pass, which in a default
-/// build (`keep-finalized-transactions` off) would drop the records it
-/// covers.
 async fn wallet_with_three_spent_coins() -> (
     WalletManager<PlatformWalletInfo>,
     WalletId,
@@ -927,8 +890,6 @@ async fn wallet_with_three_spent_coins() -> (
     (wm, wallet_id, queries)
 }
 
-/// A fork at the ChainLock, as dash-spv's `handle_fork` runs it: the
-/// write lock, then `truncate_above`.
 fn spawn_fork(reconciler: &TxoReconciler) -> tokio::task::JoinHandle<()> {
     let engine = Arc::clone(&reconciler.wallet_manager);
     tokio::spawn(async move {
@@ -940,14 +901,9 @@ fn spawn_fork(reconciler: &TxoReconciler) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// How long a test waits to see that a fork has NOT gone ahead. A fork
-/// that could go ahead would do so at once; one that cannot never
-/// does, however long this is.
 const BLOCKED: Duration = Duration::from_millis(50);
-/// How long a test waits for a fork it expects to finish.
 const PROCEEDS: Duration = Duration::from_secs(10);
 
-/// Classify under the run's claim, keeping the held verdicts.
 async fn classify(
     reconciler: &TxoReconciler,
     wallet_id: &WalletId,
@@ -956,7 +912,6 @@ async fn classify(
     page(reconciler.classify_held(wallet_id, queries).await)
 }
 
-/// A held read's page; the wallet holds a run claim with budget left.
 fn page<T>(read: Option<TxoReconcileRead<T>>) -> (T, TxoReconcileHeldVerdicts) {
     match read.unwrap() {
         TxoReconcileRead::Page(page, held) => (page, held),

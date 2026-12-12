@@ -1,12 +1,4 @@
 //! A stored coin's flags, checked against its creating transaction's row.
-//!
-//! A store that keeps each coin's `is_confirmed` / `is_instantlocked` /
-//! `height` next to the transaction rows can hold the two apart: the
-//! transaction row says the transaction is in a block, the coin row still
-//! says it is not. A coin is in a block exactly when its creating transaction
-//! is, so the transaction row is the evidence; without it the engine restores
-//! the coin as unconfirmed and no later event repairs it, because the block
-//! was already processed.
 
 use key_wallet::Utxo;
 
@@ -18,10 +10,7 @@ pub enum StoredParentState {
     /// The transaction is InstantSend-locked.
     InstantLocked,
     /// The transaction is in the block at `height`.
-    InBlock {
-        /// Height of the block holding the transaction.
-        height: u32,
-    },
+    InBlock { height: u32 },
 }
 
 /// Bring a restored coin's flags up to what its creating transaction's row

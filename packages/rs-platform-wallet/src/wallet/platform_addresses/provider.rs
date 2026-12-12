@@ -1,23 +1,4 @@
 //! DIP-17 platform payment address provider for HD wallet scanning.
-//!
-//! A single [`PlatformPaymentAddressProvider`] covers **every** platform
-//! payment account across **every** wallet registered on the platform
-//! wallet manager, so that one call into
-//! [`Sdk::sync_address_balances`] performs a single
-//! trunk/branch/compact scan covering the union of all tracked
-//! addresses (the "BLAST sync"). One big scan instead of N per-wallet
-//! × M per-account scans lets the GroveDB proof cover many addresses
-//! with one round of queries and reuses network round trips across
-//! wallets.
-//!
-//! The pending set is a single [`bimap::BiBTreeMap`] keyed by
-//! `(wallet_id, account_index, address_index)` on the left and the
-//! [`PlatformP2PKHAddress`] on the right. That bijection lets
-//! `on_address_found` / `on_address_absent` resolve the SDK's flat
-//! `AddressIndex` callback back to a `(wallet, account, index)` triple
-//! in one `remove_by_right`. The bijection is sound because different
-//! accounts (even across wallets) derive from different xpubs — a given
-//! address belongs to at most one `(wallet, account, index)` slot.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -48,9 +29,6 @@ use tokio::sync::RwLock;
 /// address belongs to.
 pub type PlatformAddressTag = (WalletId, u32, AddressIndex);
 
-/// Gap limit used across every platform payment account until we
-/// plumb per-account gap limits through again. Matches the default
-/// key-wallet AddressPool setting.
 const DEFAULT_GAP_LIMIT: u32 = 20;
 
 /// Per-account bookkeeping. The wallet-level container is a plain
@@ -59,26 +37,9 @@ const DEFAULT_GAP_LIMIT: u32 = 20;
 /// artifacts for that account.
 #[derive(Debug)]
 pub struct PerAccountPlatformAddressState {
-    /// Public-key material for this account — the xpub that
-    /// gap-limit extension (inside
-    /// [`PlatformPaymentAddressProvider::on_address_found`]) needs to
-    /// produce a [`KeySource::Public`] on demand.
     extended_public_key: ExtendedPubKey,
-    /// Every address this account has derived, as a bijection between
-    /// the DIP-17 derivation index and the P2PKH address. Lets
-    /// `found` / `absent` store bare [`PlatformP2PKHAddress`]
-    /// values and still recover the index when building
-    /// `current_balances` tuples.
     addresses: BiBTreeMap<AddressIndex, PlatformP2PKHAddress>,
-    /// Addresses proven present with their balance. Persists across
-    /// syncs — `on_address_found` overwrites entries when balances
-    /// change, unchanged entries simply stay current, and the SDK
-    /// reads directly from here via `current_balances()` to seed the
-    /// next incremental pass.
     found: BTreeMap<PlatformP2PKHAddress, AddressFunds>,
-    /// Addresses proven absent in the most recent sync pass. Cleared
-    /// at the start of every pass — "absent" is point-in-time; an
-    /// address may be present next time.
     absent: BTreeSet<PlatformP2PKHAddress>,
 }
 
@@ -110,18 +71,6 @@ impl PerAccountPlatformAddressState {
 
     /// Seed one persisted address/funds entry into the account state.
     ///
-    /// Guards the `index <-> address` bijection against an
-    /// index-conflicting *removal remnant*.
-    /// [`commit_reconciliation`](PlatformPaymentAddressProvider::commit_reconciliation)
-    /// can zero an address whose pool-resolved `address_index` equals a
-    /// *funded* address's true index; it leaves the in-memory bijection
-    /// untouched but still emits the zero, so the durable store can hold
-    /// two rows claiming one index. On restore those rows seed the account
-    /// one at a time, and a plain [`BiBTreeMap::insert`] drops conflicting
-    /// pairs — so, depending on fetch order, the zeroed row could evict the
-    /// funded `(index -> address)` pairing and orphan its balance from
-    /// [`current_balances`](AddressProvider::current_balances).
-    ///
     /// A zero-balance/zero-nonce row can't be told apart from a legitimate
     /// freshly-derived, never-funded address by its funds alone (both are
     /// `{0, 0}`), and the latter must still restore into `found` and the
@@ -142,23 +91,13 @@ impl PerAccountPlatformAddressState {
     ) {
         self.found.insert(address, funds);
         if funds.balance == 0 && funds.nonce == 0 {
-            // Never evict an incumbent pairing (funded, or another zero).
             let _ = self.addresses.insert_no_overwrite(address_index, address);
         } else {
-            // Funded rows are authoritative for their index.
             self.addresses.insert(address_index, address);
         }
     }
 
     /// Read-only view of the persisted `(address, funds)` entries.
-    ///
-    /// Used by `PlatformAddressWallet::initialize_from_persisted` to
-    /// push the persisted balances onto each `ManagedPlatformAccount`
-    /// before the provider takes over — without this, spend paths
-    /// that enumerate funded addresses (e.g.
-    /// `shielded_shield_from_account`) read `available = 0` after a
-    /// restart until the first BLAST sync repopulates the in-memory
-    /// `address_balances` map.
     pub fn found(&self) -> &BTreeMap<PlatformP2PKHAddress, AddressFunds> {
         &self.found
     }
@@ -184,63 +123,28 @@ pub type PerWalletPlatformAddressState = BTreeMap<u32, PerAccountPlatformAddress
 /// while the SDK is calling our callbacks; [`sync_finished`] flushes
 /// it into the committed [`PerAccountPlatformAddressState`] and
 /// clears it.
-///
-/// Keeping found/absent writes out of the committed state until the
-/// SDK signals success means a mid-sync abort leaves
-/// `per_wallet.{found,absent}` intact.
 #[derive(Default)]
 pub(crate) struct PerAccountInSyncPlatformAddressState {
-    /// Addresses the current sync pass has proven present, with
-    /// their fresh funds.
     pub(crate) found: BTreeMap<PlatformP2PKHAddress, AddressFunds>,
-    /// Addresses the current sync pass has proven absent.
     pub(crate) absent: BTreeSet<PlatformP2PKHAddress>,
 }
 
-/// Per-wallet in-sync scratch map, shape-parallel to
-/// [`PerWalletPlatformAddressState`].
 pub(crate) type PerWalletInSyncPlatformAddressState =
     BTreeMap<u32, PerAccountInSyncPlatformAddressState>;
 
 /// Address provider covering every platform payment account across
 /// every registered wallet.
-///
-/// Implements the SDK's [`AddressProvider`] trait by presenting a flat
-/// view of pending addresses spanning all wallets.
 pub(crate) struct PlatformPaymentAddressProvider {
-    /// Shared wallet manager for gap-limit extension.
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    /// Committed per-wallet tracked state — xpub + `addresses` bimap
-    /// + `found` + `absent` from the last successful sync. `found`
-    /// here is what [`current_balances`](Self::current_balances)
-    /// hands back to the SDK to seed the next incremental pass.
     per_wallet: BTreeMap<WalletId, PerWalletPlatformAddressState>,
-    /// Scratch `found`/`absent` for the sync pass currently in
-    /// flight. The SDK's `on_address_found` / `on_address_absent`
-    /// callbacks mutate this map instead of [`per_wallet`]; on
-    /// [`sync_finished`](AddressProvider::sync_finished) the engine
-    /// flushes the scratch into the committed state and clears it.
-    /// If a sync aborts mid-way, `per_wallet` stays clean.
     per_wallet_in_sync: BTreeMap<WalletId, PerWalletInSyncPlatformAddressState>,
-    /// Pending addresses across every wallet/account, stored as a
-    /// bijection so `on_address_found` can resolve the flat
-    /// `AddressIndex` callback back to the full
-    /// `(wallet, account, index)` triple in one lookup.
     pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress>,
-    /// Incremental watermark — one global value shared across every
-    /// wallet and account, since the SDK scan is one pass across the
-    /// combined pending set.
     sync_height: u64,
     sync_timestamp: u64,
     last_known_recent_block: u64,
 }
 
 impl PlatformPaymentAddressProvider {
-    /// The committed per-account index/balance state for one wallet, or
-    /// `None` if the provider doesn't cover it. Exposes the full persisted
-    /// `index <-> address` bijection — including addresses restored from
-    /// disk that are no longer in a live derived pool — so callers can map a
-    /// spent address back to its derivation index.
     pub(crate) fn per_wallet_state(
         &self,
         wallet_id: &WalletId,
@@ -248,12 +152,6 @@ impl PlatformPaymentAddressProvider {
         self.per_wallet.get(wallet_id)
     }
 
-    /// Build a provider covering every platform payment account on
-    /// each wallet in `wallet_ids`.
-    ///
-    /// Reads pre-generated addresses from each account's `AddressPool`;
-    /// no key derivation happens here. `wallet_ids` not found in the
-    /// wallet manager are silently skipped.
     pub(crate) async fn from_wallets(
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
         wallet_ids: impl IntoIterator<Item = WalletId>,
@@ -289,9 +187,6 @@ impl PlatformPaymentAddressProvider {
                         .core_wallet
                         .platform_payment_managed_account_at_index(account_index)
                     else {
-                        // Missing managed state shouldn't happen if the
-                        // key is in the HD account map, but skip
-                        // defensively.
                         continue;
                     };
 
@@ -370,10 +265,6 @@ impl PlatformPaymentAddressProvider {
                             ))
                         })?;
 
-                    // Preserve the persisted address map, then merge
-                    // any newer live-pool addresses on top so startup
-                    // doesn't lose addresses that fell out of the
-                    // current in-memory gap window.
                     for (&index, &p2pkh) in account_state.addresses.iter() {
                         pending.insert((wallet_id, account_index, index), p2pkh);
                     }
@@ -403,9 +294,6 @@ impl PlatformPaymentAddressProvider {
         })
     }
 
-    /// Public-key source for a given `(wallet, account)`, built on
-    /// demand from the stored extended public key. Returns `None` if
-    /// the `(wallet, account)` isn't tracked.
     pub(crate) fn key_source(&self, wallet_id: &WalletId, account_index: u32) -> Option<KeySource> {
         self.per_wallet
             .get(wallet_id)
@@ -422,28 +310,11 @@ impl PlatformPaymentAddressProvider {
         }
     }
 
-    /// Re-populate `pending` for every tracked wallet and account
-    /// from their persisted address map plus any additional live-pool
-    /// addresses, then clear the per-pass `absent` set. `found` is
-    /// intentionally preserved across syncs — it doubles as the
-    /// `current_balances()` seed for the next incremental round.
-    ///
-    /// Call before each sync round.
     pub(crate) async fn prepare_for_sync(&mut self) -> Result<(), PlatformWalletError> {
-        // Drop any scratch left over from an aborted pass. The SDK only
-        // calls `sync_finished` on success, so a sync that errored after
-        // staging found/absent entries leaves them here — and a stale
-        // staged absent would make the next successful `sync_finished`
-        // remove a committed balance the new pass never re-proved
-        // absent.
         self.per_wallet_in_sync.clear();
 
         let wallet_ids: Vec<WalletId> = self.per_wallet.keys().copied().collect();
 
-        // Refresh provider-level pending and merge in any new
-        // addresses the managed account has derived since the last
-        // pass. Persisted addresses remain tracked even if the live
-        // pool no longer exposes them.
         let fresh_pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress> = {
             let wm = self.wallet_manager.read().await;
             let mut out: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress> = BiBTreeMap::new();
@@ -489,7 +360,6 @@ impl PlatformPaymentAddressProvider {
         Ok(())
     }
 
-    /// Update incremental sync state from a completed sync result.
     pub(crate) fn update_sync_state(
         &mut self,
         result: &AddressSyncResult<PlatformAddressTag, PlatformP2PKHAddress>,
@@ -499,17 +369,10 @@ impl PlatformPaymentAddressProvider {
         self.last_known_recent_block = result.last_known_recent_block;
     }
 
-    /// Current `last_known_recent_block` watermark.
-    ///
-    /// Crate-visible mirror of the field used by the `AddressProvider`
-    /// trait implementation, so wallet-level helpers (notably
-    /// [`super::wallet::PlatformAddressWallet::sync_watermark`]) can
-    /// read the value without going through the trait.
     pub(crate) fn last_known_recent_block(&self) -> u64 {
         self.last_known_recent_block
     }
 
-    /// Restore incremental-sync watermark from persisted state.
     pub(crate) fn set_stored_sync_state(
         &mut self,
         height: u64,
@@ -521,23 +384,6 @@ impl PlatformPaymentAddressProvider {
         self.last_known_recent_block = last_known_recent_block;
     }
 
-    /// Reset the incremental-sync watermark and drop every cached
-    /// balance so the next `sync_balances` performs a full
-    /// trunk/branch/compact rescan from genesis instead of an
-    /// incremental catch-up.
-    ///
-    /// Backs the host's "Clear" flow. Zeroing the three watermark
-    /// scalars alone is not enough: `found` doubles as the
-    /// `current_balances()` seed for the next pass (and the `before`
-    /// snapshot for the persistence diff), so a non-empty `found`
-    /// would re-seed the very balances Clear is meant to wipe.
-    /// `sync_timestamp == 0` is what flips `last_sync_timestamp()`
-    /// back to `None` and the SDK back into full-scan mode.
-    ///
-    /// The `addresses` bijection is intentionally preserved —
-    /// `prepare_for_sync` rebuilds `pending` from it each pass, so
-    /// keeping it avoids needless re-derivation while still forcing a
-    /// full rescan.
     pub(crate) fn reset_sync_state(&mut self) {
         self.sync_height = 0;
         self.sync_timestamp = 0;
@@ -566,13 +412,7 @@ impl PlatformPaymentAddressProvider {
         let mut found_count = 0;
         let mut known_balances_count = 0;
         for account_state in state.values() {
-            // `found` holds proven-present addresses with balances —
-            // this is exactly the "currently has a balance" set the
-            // SDK seeds the next pass with.
             found_count += account_state.found.len();
-            // `addresses` is the bijection of every derivation index
-            // we've ever tracked for this account, so its size is the
-            // "known balances slot count" the explorer reports.
             known_balances_count += account_state.addresses.len();
         }
         (accounts_watched, found_count, known_balances_count)
@@ -592,17 +432,9 @@ impl PlatformPaymentAddressProvider {
 
 #[async_trait]
 impl AddressProvider for PlatformPaymentAddressProvider {
-    /// The engine carries full `(wallet, account, derivation index)`
-    /// coordinates through its callbacks, so we don't need to reverse-
-    /// lookup from address back to wallet/account ourselves.
     type Tag = PlatformAddressTag;
-    /// Platform payment accounts only derive P2PKH, so the provider
-    /// uses the narrow address type directly — no enum wrap/unwrap at
-    /// trait boundaries.
     type Address = PlatformP2PKHAddress;
 
-    /// Fixed at [`DEFAULT_GAP_LIMIT`] (20) until we plumb per-account
-    /// gap limits through the unified provider again.
     fn gap_limit(&self) -> AddressIndex {
         DEFAULT_GAP_LIMIT
     }
@@ -626,14 +458,8 @@ impl AddressProvider for PlatformPaymentAddressProvider {
         let p2pkh = *address;
         let (wallet_id, account_index, address_index) = tag;
 
-        // Consume the pending entry. Missing is fine — the engine can
-        // call this on incremental-catch-up hits that were never
-        // pending in the first place.
         self.pending.remove_by_left(&tag);
 
-        // Validate against committed state: the SDK's tag can only
-        // name an address we previously registered as pending, so if
-        // the account bimap is missing it our state has drifted.
         let Some(committed) = self
             .per_wallet
             .get(&wallet_id)
@@ -657,8 +483,6 @@ impl AddressProvider for PlatformPaymentAddressProvider {
         }
         let key_source = KeySource::Public(committed.extended_public_key);
 
-        // Stage the balance update in the in-sync scratch map —
-        // `sync_finished` flushes it to the committed `per_wallet`.
         self.per_wallet_in_sync
             .entry(wallet_id)
             .or_default()
@@ -667,11 +491,6 @@ impl AddressProvider for PlatformPaymentAddressProvider {
             .found
             .insert(p2pkh, funds);
 
-        // Update key-wallet's managed account: mark the address used,
-        // set its balance, and let the AddressPool generate any new
-        // addresses needed to maintain the gap limit. Collect the
-        // new addresses under the write lock, then release it before
-        // mutating our own maps.
         let new_addresses: Vec<(AddressIndex, PlatformP2PKHAddress)> = {
             let mut wm = self.wallet_manager.write().await;
             let Some(info) = wm.get_wallet_info_mut(&wallet_id) else {
@@ -758,14 +577,6 @@ impl AddressProvider for PlatformPaymentAddressProvider {
             .absent
             .insert(p2pkh);
 
-        // Mirror `on_address_found`'s managed-account write: zero the
-        // in-memory credit balance for this address so spend paths that
-        // enumerate funded addresses (notably identity-creation funding)
-        // stop offering a stale balance proven absent from state. Pass
-        // `None` for the key source — `set_address_credit_balance` only
-        // triggers gap-limit extension when an address transitions from
-        // unfunded to funded, and zeroing never does, so there is no
-        // gap-limit work to drive here.
         let mut wm = self.wallet_manager.write().await;
         let Some(info) = wm.get_wallet_info_mut(&wallet_id) else {
             tracing::warn!(
@@ -789,27 +600,6 @@ impl AddressProvider for PlatformPaymentAddressProvider {
     }
 
     async fn sync_finished(&mut self) {
-        // Flush scratch state accumulated during the pass into the
-        // committed per-wallet state. `found` is merged entry-by-entry
-        // (new/changed balances overwrite prior values), then every
-        // address proven absent this pass is REMOVED from the committed
-        // `found` map; `absent` itself is replaced wholesale since it's
-        // point-in-time per-pass.
-        //
-        // The absent-removal is what stops a stale balance from a prior
-        // chain (e.g. after a devnet reset) from being re-seeded into the
-        // next incremental pass and the diagnostic surface: `found` is
-        // the seed `current_balances()` hands back to the SDK, so a
-        // proven-absent address that lingers there keeps reporting the
-        // old balance forever.
-        //
-        // The two scratch sets are NOT guaranteed disjoint: the full
-        // scan can prove an address absent at the trunk/branch
-        // checkpoint, then incremental catch-up re-finds it (a credit op
-        // between checkpoint and tip stages a fresh `found` entry
-        // without retracting the earlier absent proof). The catch-up
-        // find reflects the chain tip, so it wins — such addresses are
-        // dropped from the absent set before it drives any removal.
         let drained = std::mem::take(&mut self.per_wallet_in_sync);
         for (wallet_id, wallet_scratch) in drained {
             let Some(wallet_state) = self.per_wallet.get_mut(&wallet_id) else {
@@ -821,14 +611,6 @@ impl AddressProvider for PlatformPaymentAddressProvider {
                 };
                 let PerAccountInSyncPlatformAddressState { found, absent } = &mut account_scratch;
                 absent.retain(|addr| !found.contains_key(addr));
-                // Height-pin freshness on the merge: a pass that ran
-                // against a lagging node can stage a stale-but-valid
-                // absolute for a row a fresher reconcile already
-                // committed (its pin is older). Keeping the fresher
-                // committed entry mirrors `commit_reconciliation`'s
-                // rule AND `compute_address_balance_diff`'s persist
-                // guard, so the in-memory seed and the durable rows
-                // never diverge over which of the two is truth.
                 for (addr, incoming) in account_scratch.found {
                     match account_state.found.get(&addr) {
                         Some(existing) if existing.as_of_height > incoming.as_of_height => {}
@@ -837,11 +619,6 @@ impl AddressProvider for PlatformPaymentAddressProvider {
                         }
                     }
                 }
-                // Absence carries no per-entry height, so a stale pass's
-                // removal is NOT pin-guarded here; the persist diff skips
-                // the durable zero for fresher-pinned rows, and the next
-                // pass reconstructs the in-memory entry from a full
-                // replay (base 0, pin 0 → every delta applies).
                 for absent_addr in &account_scratch.absent {
                     account_state.found.remove(absent_addr);
                 }
@@ -877,28 +654,6 @@ impl AddressProvider for PlatformPaymentAddressProvider {
     }
 }
 
-/// Translate a state transition's proof-attested `address_infos` into
-/// persistence-changeset entries, resolving each address's
-/// `(account_index, address_index)` through `resolve_index`.
-///
-/// Non-P2PKH addresses and addresses the resolver doesn't recognise
-/// (external recipients, or addresses the wallet doesn't own) are skipped.
-/// Missing per-address info (`None`) maps to zero balance / zero nonce —
-/// the on-chain post-transition state for an address removed from state
-/// (e.g. a fully consumed input). Pure and lock-free so every caller's
-/// translation is unit-testable.
-///
-/// `as_of_height` is the proof's block height: every produced entry is an
-/// absolute attested at that height, so its funds carry it as the height
-/// pin (see `AddressFunds::as_of_height`) — including removals, which are
-/// equally height-attested statements.
-///
-/// Callers supply the resolver so every reconciliation path can resolve
-/// through the provider's persisted `index <-> address` bijection —
-/// covering addresses restored from disk that are no longer in a live
-/// derived pool — with the live pool as fallback for addresses derived
-/// since the last sync (see
-/// [`PlatformPaymentAddressProvider::commit_reconciliation`]).
 pub(crate) fn build_address_balance_entries(
     wallet_id: WalletId,
     resolve_index: impl Fn(&PlatformP2PKHAddress) -> Option<(u32, AddressIndex)>,
@@ -943,19 +698,9 @@ pub(crate) fn build_address_balance_entries(
 /// plus counters so the caller can log why entries were dropped.
 #[derive(Default)]
 pub(crate) struct ReconciliationOutcome {
-    /// Entries to apply to the managed accounts and persist. Already
-    /// committed to the provider's `found` map / bijection.
     pub(crate) entries: Vec<PlatformAddressBalanceEntry>,
-    /// How many proof addresses resolved to a wallet-owned slot at all
-    /// (before the freshness guard). Zero with a non-empty proof means
-    /// either every address belongs to a third party or resolution failed.
     pub(crate) resolved: usize,
-    /// Resolved entries dropped because the committed `found` seed already
-    /// carries a higher nonce — a background sync (or a later transition)
-    /// committed fresher state after this proof was produced.
     pub(crate) stale_skipped: usize,
-    /// Resolved entries dropped as no-ops (funds identical to the
-    /// committed seed) to avoid persister churn.
     pub(crate) unchanged_skipped: usize,
 }
 
@@ -965,41 +710,6 @@ impl PlatformPaymentAddressProvider {
     /// the provider's `found` map (the sync-diff baseline and the seed
     /// [`current_balances`](AddressProvider::current_balances) hands the
     /// SDK) so reconciliation and the background sync cannot diverge.
-    ///
-    /// Resolution goes through the persisted `index <-> address` bijection
-    /// first — covering addresses restored from disk that are no longer in
-    /// a live derived pool — then falls back to `pool_indexes` (the live
-    /// pools, covering addresses derived since the last sync, e.g. a fresh
-    /// change address). The fallback is restricted to accounts the
-    /// provider tracks: every emitted entry is committed to the `found`
-    /// seed, so an account without per-account provider state resolves
-    /// to nothing (it reconciles once `initialize` / `add_provider`
-    /// re-snapshots the account set and the next sync runs).
-    /// Pool-resolved addresses are merged into the bijection so
-    /// `current_balances` can yield their committed funds.
-    ///
-    /// Freshness guard, per resolved entry — height-pin authority (see
-    /// `AddressFunds::as_of_height`):
-    /// * an entry whose pin is *below* the committed seed's pin is stale —
-    ///   a sync pass or later transition already committed state attested
-    ///   at a later block — and is dropped. This applies to removals too:
-    ///   an older removal proof must not clobber a newer re-credit.
-    /// * on equal pins (same block), the nonce breaks the tie — it only
-    ///   advances on outgoing ops, so it can order same-block states but
-    ///   not receive-only states across blocks (the pin does that);
-    /// * entries identical to the committed seed are dropped as no-ops.
-    ///
-    /// Zero funds (balance 0, nonce 0 — the address was removed from
-    /// Platform state, e.g. a fully consumed input) that survive the guard
-    /// drop the address from `found`, mirroring the sync's absent handling.
-    ///
-    /// `as_of_height` is the proof's block height and becomes the pin on
-    /// every committed entry.
-    ///
-    /// Callers must hold the provider write lock (i.e. call through
-    /// `&mut self`) across this commit AND the managed-account balance
-    /// write that follows, so a background sync — which holds the same
-    /// lock across its scan — can never interleave between the two.
     pub(crate) fn commit_reconciliation(
         &mut self,
         wallet_id: &WalletId,
@@ -1020,13 +730,6 @@ impl PlatformPaymentAddressProvider {
                         return Some((account_index, address_index));
                     }
                 }
-                // Pool fallback only for accounts the provider tracks —
-                // an account added to the live wallet after the provider
-                // snapshot has no per-account state to commit into, so
-                // resolving it here would break the contract that every
-                // emitted entry is committed to the `found` seed. Such
-                // addresses stay unresolved until `initialize` /
-                // `add_provider` re-snapshots the account set.
                 pool_indexes
                     .get(p2pkh)
                     .copied()
@@ -1038,9 +741,6 @@ impl PlatformPaymentAddressProvider {
         outcome.resolved = resolved_entries.len();
 
         for entry in resolved_entries {
-            // The resolver only yields accounts present in `wallet_state`,
-            // so a miss here is unreachable; skip defensively rather than
-            // emit an entry the seed never committed.
             let Some(state) = wallet_state.get_mut(&entry.account_index) else {
                 tracing::warn!(
                     account_index = entry.account_index,
@@ -1051,9 +751,6 @@ impl PlatformPaymentAddressProvider {
                 continue;
             };
             let existing = state.found.get(&entry.address).copied();
-            // Zero funds = the address no longer exists in Platform state
-            // (e.g. a fully consumed input); survivors of the freshness
-            // guard drop the address from `found` below.
             let is_removal = entry.funds.balance == 0 && entry.funds.nonce == 0;
             if let Some(existing) = existing {
                 // Height-pin authority: a committed absolute pinned at a
@@ -1083,15 +780,6 @@ impl PlatformPaymentAddressProvider {
                 && state.addresses.contains_left(&entry.address_index);
 
             if index_conflict && !is_removal {
-                // A credit under a conflicting index: dropping it outright
-                // is the only safe response. Inserting the pairing would
-                // evict the existing one (`BiBTreeMap::insert` drops
-                // conflicting pairs, orphaning the other address's `found`
-                // entry); NOT inserting it would commit a `found` balance
-                // downstream can't pair with a derivation index, so
-                // `current_balances` couldn't round-trip the committed
-                // seed. The address stays unresolved until `initialize` /
-                // `add_provider` re-snapshots the account set.
                 tracing::error!(
                     account_index = entry.account_index,
                     address_index = entry.address_index,
@@ -1127,10 +815,6 @@ impl PlatformPaymentAddressProvider {
                      the bijection so a stale persisted balance can't resurrect"
                 );
             } else if state.addresses.get_by_right(&entry.address).is_none() {
-                // Merge pool-resolved addresses into the bijection so
-                // `current_balances` can pair the fresh funds with a
-                // derivation index. The conflict guard above ruled out an
-                // eviction, so this insert is always a fresh pairing.
                 state.addresses.insert(entry.address_index, entry.address);
             }
             outcome.entries.push(entry);

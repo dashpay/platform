@@ -1,28 +1,14 @@
 //! Cached Orchard prover for zero-knowledge proof generation.
-//!
-//! The Halo 2 proving key takes ~30 seconds to build on first use. This
-//! module provides [`CachedOrchardProver`] which lazily builds the key
-//! once (via `OnceLock`) and caches it for the process lifetime.
-//!
-//! Callers should invoke [`CachedOrchardProver::warm_up`] on a background
-//! thread during app startup so the first shielded operation does not block.
 
 use std::sync::OnceLock;
 
 use dpp::shielded::builder::OrchardProver;
 use grovedb_commitment_tree::ProvingKey;
 
-/// Global proving key cache — built once, shared for the process lifetime.
 static PROVING_KEY: OnceLock<ProvingKey> = OnceLock::new();
 
 /// A cached Orchard prover that lazily builds and caches the Halo 2
 /// proving key.
-///
-/// This struct is zero-sized — all state lives in the `OnceLock` static.
-/// Multiple `CachedOrchardProver` instances share the same cached key.
-///
-/// Implements `OrchardProver` (via a `&CachedOrchardProver` reference)
-/// so it can be passed directly to DPP's `build_*_transition()` builders.
 pub struct CachedOrchardProver;
 
 impl CachedOrchardProver {
@@ -48,7 +34,6 @@ impl CachedOrchardProver {
         PROVING_KEY.get().is_some()
     }
 
-    /// Get a reference to the cached proving key, building it if necessary.
     fn get_or_build(&self) -> &'static ProvingKey {
         PROVING_KEY.get_or_init(ProvingKey::build)
     }
@@ -72,11 +57,7 @@ mod tests {
 
     #[test]
     fn test_prover_starts_not_ready() {
-        // Note: if another test already warmed up the key in this process,
-        // this will pass trivially. That's fine — we just verify the API works.
         let prover = CachedOrchardProver::new();
-        // is_ready may be true or false depending on test execution order.
-        // Just verify the method doesn't panic.
         let _ = prover.is_ready();
     }
 }

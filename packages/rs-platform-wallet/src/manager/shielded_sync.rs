@@ -1,29 +1,6 @@
 //! Periodic shielded (Orchard) note sync coordinator. Spends are
 //! detected during the note scan (scan-based nullifier matching),
 //! so there is no separate nullifier-sync pass.
-//!
-//! Mirrors [`PlatformAddressSyncManager`](super::platform_address_sync::PlatformAddressSyncManager):
-//! drives a single
-//! [`NetworkShieldedCoordinator::sync`](crate::wallet::shielded::NetworkShieldedCoordinator::sync)
-//! pass on a fixed cadence and emits a summary event so UI and
-//! persistence layers can react. The coordinator pass itself
-//! covers every wallet registered on the network in a single
-//! SDK fetch (see the coordinator's module docs).
-//!
-//! Empty-coordinator handling: if shielded support hasn't been
-//! configured (no [`configure_shielded`] call has run yet), sync
-//! passes return an empty summary — no wallet on this manager
-//! can have shielded state until the coordinator exists, so
-//! iterating wallets here would just produce noise.
-//!
-//! Not auto-started. Call [`ShieldedSyncManager::start`] once
-//! shielded support has been configured and at least one wallet
-//! has bound.
-//!
-//! Feature-gated behind `shielded` — when the feature is off,
-//! the whole module is omitted from the build.
-//!
-//! [`configure_shielded`]: crate::manager::PlatformWalletManager::configure_shielded
 
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -136,14 +113,6 @@ impl ShieldedSyncPassSummary {
 /// immediately.
 pub struct ShieldedSyncManager {
     event_manager: Arc<PlatformEventManager>,
-    /// Network-scoped shielded coordinator slot, shared with the
-    /// owning `PlatformWalletManager`. Sync passes route through
-    /// `coordinator.sync(force, &pass_cancel)` — under the
-    /// manager-owned pass token — whenever the slot is populated;
-    /// an empty slot returns an empty pass summary (no wallets
-    /// can be shielded-bound without `configure_shielded` having
-    /// run first, so an empty slot guarantees no shielded state
-    /// exists).
     coordinator_slot: Arc<RwLock<Option<Arc<NetworkShieldedCoordinator>>>>,
     control: SyncControl,
     /// Parent of the cancellation token every pass runs under. The
@@ -174,8 +143,6 @@ impl ShieldedSyncManager {
         }
     }
 
-    /// A child of the current pass-cancellation parent. Fires when
-    /// [`stop`](Self::stop) runs before the pass that took it finishes.
     pub(crate) fn pass_token(&self) -> CancellationToken {
         self.pass_cancel
             .lock()
@@ -187,19 +154,7 @@ impl ShieldedSyncManager {
 
     /// Stop the background sync loop and cancel the in-flight pass, if
     /// any. Returns immediately.
-    ///
-    /// A pass already inside `coordinator.sync()` observes the
-    /// cancellation at its next batch or network boundary: a scan cut
-    /// short keeps the commitments it appended to the local tree and
-    /// publishes nothing else, a scan that had completed still flushes
-    /// its result, then the pass releases `is_syncing`. So this is
-    /// **not** a barrier: for a real "nothing is running and nothing
-    /// more will be persisted" guarantee — required by Clear,
-    /// unregister, and rebind — use [`quiesce`](Self::quiesce), which
-    /// calls this first and then waits for that release.
     pub fn stop(&self) {
-        // Cancel the current pass parent and rotate in a fresh one, so a
-        // pass that starts after this stop runs under an uncancelled token.
         let previous = {
             let mut parent = self
                 .pass_cancel
@@ -213,48 +168,20 @@ impl ShieldedSyncManager {
 
     /// [`quiesce`](Self::quiesce) that **keeps sync admission shut** until
     /// the returned guard drops.
-    ///
-    /// Required by `clear_shielded`: `quiesce()` alone reopens the gate the
-    /// instant it returns, so the wipe that follows runs with admission
-    /// already re-opened and a direct `sync_now` / `sync_wallet` on a host
-    /// thread can snapshot the old account set and refill the commitment
-    /// tree right after `coord.clear()` reset it. Holding the guard across
-    /// the whole quiesce → mutate section closes that window.
-    ///
-    /// `None` means the in-flight pass did not drain within
-    /// `COORDINATOR_DRAIN_BUDGET`; the caller must fail closed.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held(&self) -> Option<QuiesceGuard<'_>> {
         self.quiesce_held_within(COORDINATOR_DRAIN_BUDGET).await
     }
 
-    /// [`quiesce_held`](Self::quiesce_held) with an explicit drain budget.
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
         self.control.drain(|| self.stop(), budget).await
     }
 
     /// Run one sync pass across every registered wallet.
     ///
-    /// `force` is propagated to each wallet's
-    /// [`shielded_sync(force)`](crate::wallet::PlatformWallet::shielded_sync):
-    /// the background loop passes `false` to honor the per-wallet
-    /// caught-up cooldown; user-initiated paths (the manual
-    /// "Sync Now" FFI) pass `true` so a tap always re-checks
-    /// Platform.
-    ///
     /// If a pass is already in flight, returns an empty summary and
     /// skips — the caller can inspect [`is_syncing`] to distinguish.
     pub async fn sync_now(&self, force: bool) -> ShieldedSyncPassSummary {
-        // Take the pass token BEFORE claiming the slot. A `stop()` that
-        // lands after the token is taken cancels this lineage, whichever
-        // side of the CAS it falls on; taken after the CAS, a stop that
-        // slipped in between would rotate the parent first and hand this
-        // pass a fresh, uncancelled child. Losing the CAS just drops the
-        // token. It is also before the gate check: `drain_pass` takes its
-        // hold (closing the gate) and only then calls `stop()`, so a pass
-        // that took its token before the rotation is on the cancelled
-        // lineage, and one that took it after sees the closed gate below.
-        // Either way no pass runs past a drain.
         let pass_cancel = self.pass_token();
         let Ok(_slot) = self.control.enter() else {
             return ShieldedSyncPassSummary::default();
@@ -282,36 +209,15 @@ impl ShieldedSyncManager {
             ShieldedSyncPassSummary::default()
         };
 
-        // A pass whose scan was cut short is not a completed pass: no
-        // timestamp, no completion event (same as losing the slot CAS).
-        // The coordinator returns the empty summary for exactly that case;
-        // a pass stopped only after its scan completed has flushed the
-        // scan to the persisters, so it is reported like any other pass
-        // and the host applies the deltas.
         if pass_cancel.is_cancelled() && summary.is_empty() {
             return summary;
         }
-        // So is a pass whose scan stopped at a gap between two fetched
-        // ranges, with no stop requested: it reconciled no wallet's ledger,
-        // and the coordinator hands back the same summary, with no wallet
-        // results and no timestamp
-        // ([`NetworkShieldedCoordinator::sync`]). A coordinator pass that
-        // completed with nothing to report (no account registered) carries
-        // its timestamp, and is reported.
         if ran_coordinator_pass && summary.is_empty() && summary.sync_unix_seconds == 0 {
             return summary;
         }
 
         summary.sync_unix_seconds = self.control.complete(summary.sync_unix_seconds);
 
-        // Dispatch the completion event BEFORE clearing `is_syncing`.
-        // `quiesce()` drains on the falling edge of `is_syncing`, so if
-        // we cleared the flag first a stop/clear caller could unblock
-        // while this completion event (FFI callback → Swift
-        // `handleShieldedSyncCompleted`) is still pending — surfacing a
-        // stale post-stop/post-clear event. Holding the flag across the
-        // dispatch makes quiesce's barrier cover the event too (`_slot`
-        // drops — and clears the flag — only after this dispatch returns).
         self.event_manager.on_shielded_sync_completed(&summary);
 
         summary
@@ -338,11 +244,6 @@ impl ShieldedSyncManager {
         wallet_id: &WalletId,
         force: bool,
     ) -> Result<Option<ShieldedSyncSummary>, crate::error::PlatformWalletError> {
-        // Token first — before the coordinator read below as well as the
-        // slot CAS and the gate check (see `sync_now` for the ordering):
-        // a `stop()` that lands while this waits for the coordinator lock
-        // must still cancel this pass, not hand it a child of the rotated,
-        // uncancelled parent.
         let pass_cancel = self.pass_token();
         let coordinator_snapshot: Option<Arc<NetworkShieldedCoordinator>> = {
             let slot = self.coordinator_slot.read().await;
@@ -357,9 +258,6 @@ impl ShieldedSyncManager {
 
         let pass = coordinator.sync(force, &pass_cancel).await;
 
-        // Extract this wallet's slice from the network-wide pass
-        // summary. If the wallet is registered, we'll get back an
-        // outcome; otherwise `None`.
         match pass
             .wallet_results
             .into_iter()

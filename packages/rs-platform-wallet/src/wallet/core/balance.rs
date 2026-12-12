@@ -1,7 +1,4 @@
 //! Lock-free wallet balance using atomics.
-//!
-//! Updated from `ManagedWalletInfo` on every SPV block/mempool processing
-//! and RPC refresh. Readable from any context without locking.
 
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -65,7 +62,6 @@ impl WalletBalance {
         self.confirmed() + self.unconfirmed() + self.immature() + self.locked()
     }
 
-    /// Set from raw values (used by `BalanceUpdateHandler` from event data).
     pub(crate) fn set(&self, confirmed: u64, unconfirmed: u64, immature: u64, locked: u64) {
         self.confirmed.store(confirmed, Ordering::Relaxed);
         self.unconfirmed.store(unconfirmed, Ordering::Relaxed);

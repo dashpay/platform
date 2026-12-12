@@ -1,9 +1,4 @@
 //! Atomic Core transaction finalization.
-//!
-//! Funding and reservation deliberately happen in one synchronous critical
-//! section under the wallet-manager write lock. Signing happens only after the
-//! lock is dropped, so an external signer may call back into a host mnemonic
-//! resolver without pinning wallet state.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -28,11 +23,6 @@ use crate::wallet::reservations::reservation_expired;
 use crate::PlatformWalletError;
 
 /// What funded (or failed to fund) a build, for attributing a shortfall.
-///
-/// A single-source build can name its account. A pooled build cannot: the
-/// builder's `available`/`required` describe the UNION of every offered source,
-/// so naming one of them would misreport the figures and could point at a
-/// source that contributed nothing.
 enum FundingContext<'a> {
     Single {
         preference: AccountTypePreference,
@@ -74,15 +64,6 @@ fn map_builder_error(error: BuilderError, context: FundingContext<'_>) -> Platfo
     PlatformWalletError::TransactionBuild(error.to_string())
 }
 
-/// key-wallet's `FeeRate::calculate_fee`, with the multiplication checked.
-///
-/// Upstream computes `(sat_per_kb * size_bytes).div_ceil(1000)` unchecked, and
-/// the rate reaching [`CoreWallet::pooled_max_sendable`] is a `u64` the host
-/// picks and hands across the FFI. An overflow there is not a wrong number:
-/// the iOS profile builds with `panic = "abort"`, so it takes the host process
-/// down instead of surfacing as an error the caller can show — and a profile
-/// without overflow checks is worse still, wrapping silently into a fee that
-/// makes the reported maximum nonsense. Both become a typed error here.
 fn checked_fee(fee_rate: FeeRate, size_bytes: usize) -> Result<u64, PlatformWalletError> {
     fee_rate
         .as_sat_per_kb()
@@ -96,12 +77,6 @@ fn checked_fee(fee_rate: FeeRate, size_bytes: usize) -> Result<u64, PlatformWall
         })
 }
 
-/// The output [`CoreWallet::pooled_max_sendable`] prices: one P2PKH, matching
-/// the `estimate_tx_size(_, 1, false)` model it sizes the transaction with.
-///
-/// Only the script *shape* matters — `dust_value` reads the encoded length, not
-/// the hash — so a zero hash stands in for the real destination, which the
-/// caller has not chosen yet at send-max time.
 fn modeled_output_script() -> ScriptBuf {
     ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0u8; 20]))
 }
@@ -128,31 +103,7 @@ pub struct SignedCoreTransaction {
     /// advance far enough that the token looks fresh while the reservation it
     /// covers has already aged toward key-wallet's TTL sweep.
     reservation_height: u32,
-    /// The key-wallet [`ReservationToken`] stamped onto the selected inputs when
-    /// `build_unsigned_reserved` reserved them, or `None` when the build took no
-    /// reservation (no reservation set attached — not reached on the funded
-    /// finalize path). Held so an abandoned or definitively-rejected send
-    /// releases the reservation *owner-guarded*: after this build's inputs may
-    /// have been swept by key-wallet's TTL and re-reserved by a concurrent build
-    /// under a new token, releasing by outpoint alone would free that other
-    /// build's inputs (the release/re-reserve double-spend window).
-    /// [`ManagedCoreFundsAccount::release_reservation_if_owner`] releases only
-    /// inputs still owned by this token, closing that window.
     reservation_token: Option<ReservationToken>,
-    /// The per-generation balance `Arc` of the wallet this payment was
-    /// **finalized against** — captured from the originating `CoreWallet` inside
-    /// `finalize_transaction`. It is the same unforgeable generation-identity
-    /// marker [`CoreWallet::is_same_generation`] compares (a fresh `Arc` per
-    /// wallet generation; two aliases of one generation share it, a
-    /// remove-then-recreate under the same id gets a new one).
-    ///
-    /// The deferred-payment registry validates the wallet it is asked to bind
-    /// this payment to against **this** marker before it mints a token
-    /// ([`SignedPaymentRegistry::register`](crate::SignedPaymentRegistry::register)),
-    /// so a caller cannot finalize through wallet A and then register/broadcast
-    /// through an unrelated wallet B — the registry would otherwise treat B as
-    /// the owner, submit A's transaction through B's broadcaster, and run B's
-    /// cleanup while A's real reservation leaked until its TTL.
     origin_generation: Arc<WalletGeneration>,
 }
 
@@ -189,26 +140,10 @@ impl SignedCoreTransaction {
         self.reservation_token
     }
 
-    /// The per-generation balance `Arc` of the wallet this payment was finalized
-    /// against — the unforgeable generation-identity marker the deferred-payment
-    /// registry pointer-compares before binding the payment to a wallet (see
-    /// [`origin_generation`](Self::origin_generation) field docs). Borrowed, not
-    /// consumed, so the check can run before
-    /// [`into_registered_parts`](Self::into_registered_parts) takes ownership.
     pub(crate) fn origin_generation(&self) -> &Arc<WalletGeneration> {
         &self.origin_generation
     }
 
-    /// Consume this finalized transaction into the owned parts the deferred
-    /// [`SignedPaymentRegistry`](crate::SignedPaymentRegistry) stores.
-    ///
-    /// Consuming (rather than cloning) is what enforces unique reservation
-    /// ownership: `SignedCoreTransaction` is deliberately not `Clone`, so a
-    /// finalize yields exactly one ownership object and the registry can be
-    /// handed it exactly once — a caller cannot mint two live tokens that name
-    /// the same held reservation. The transaction,
-    /// funding account, and reservation height are derived here, not supplied
-    /// independently by the caller.
     pub(crate) fn into_registered_parts(self) -> RegisteredPaymentParts {
         RegisteredPaymentParts {
             transaction: self.transaction,
@@ -264,13 +199,6 @@ impl SignedCoreTransaction {
 /// plus every DashPay contact-receiving account, in this order — the FIRST
 /// source (BIP44) supplies the change address, so change from a pooled send
 /// always returns to the transparent primary account.
-///
-/// CoinJoin is deliberately absent (spending mixed outputs alongside
-/// transparent ones links them and undoes the mixing — the same reasoning as
-/// upstream `AccountTypePreference::DEFAULT`), and so are a contact's
-/// watch-only `DashpayExternalAccount` coins, which
-/// `AllDashpayReceivingFunds` excludes by construction upstream (it selects
-/// only the receiving side the local seed can sign).
 pub const SEND_FUNDING_SOURCES: [AccountTypePreference; 3] = [
     AccountTypePreference::BIP44,
     AccountTypePreference::BIP32,
@@ -281,12 +209,6 @@ pub const SEND_FUNDING_SOURCES: [AccountTypePreference; 3] = [
 /// for the same reasons, as [`SEND_FUNDING_SOURCES`]: an invitation, identity
 /// registration or top-up draws from the union of the standard families and
 /// every DashPay contact-receiving account, with change returning to BIP44.
-///
-/// Before this, an asset lock could only be funded from one BIP44 account, so a
-/// wallet holding its balance across several accounts had to sweep them into
-/// that account first and lock out of it — an extra on-chain hop, an extra fee,
-/// and a transparent address reused for the privilege. Pooling ends that
-/// sweep-then-lock shape.
 ///
 /// CoinJoin is absent here for a second reason on top of the linkage one:
 /// upstream rejects a CoinJoin source pooled with any other, and CoinJoin
@@ -299,15 +221,6 @@ pub const ASSET_LOCK_FUNDING_SOURCES: [AccountTypePreference; 3] = SEND_FUNDING_
 /// halves — the keys side (`wallet.accounts`) and the managed side
 /// (`info.core_wallet.accounts`). An account present in only one is skipped,
 /// because funding needs both.
-///
-/// `strict` reproduces the single-source contract: naming ONE account is an
-/// explicit request for it, so a miss is an error rather than a silent skip. A
-/// pooled call skips instead — a wallet without a BIP32 account or without
-/// DashPay contacts still funds from what it has.
-///
-/// Shared by `finalize_transaction_with_options` and
-/// `pooled_spendable_balance` so the set one reports can never drift from the
-/// set the other funds.
 pub(crate) fn resolved_funding_accounts(
     accounts: &ManagedAccountCollection,
     wallet: &Wallet,
@@ -335,10 +248,6 @@ pub(crate) fn resolved_funding_accounts(
             resolved.push(at);
         }
     }
-    // A strict SET selector (a DashPay preference naming zero accounts) is a
-    // miss too: the caller asked for exactly those funds. Name the preference
-    // itself, not the `Option` wrapping it — `strict` only ever arrives with a
-    // one-element list, but formatting the `Option` would print `Some(BIP44)`.
     if strict && resolved.is_empty() {
         return Err(PlatformWalletError::WalletNotFound(match sources.first() {
             Some(preference) => {
@@ -350,13 +259,6 @@ pub(crate) fn resolved_funding_accounts(
     Ok(resolved)
 }
 
-/// The concrete accounts `preference` resolves to at `source_index` — the
-/// platform mirror of key-wallet's private `account_types_for`: the single
-/// account at `source_index` for the standard families, and every DashPay
-/// receiving account the selector picks (which span their own indices) for a
-/// DashPay source. A set selector matching nothing resolves to an empty list,
-/// not an error — a wallet with no contacts still sends from its standard
-/// accounts.
 pub(crate) fn resolve_source_accounts(
     accounts: &key_wallet::account::ManagedAccountCollection,
     preference: AccountTypePreference,
@@ -386,18 +288,6 @@ pub(crate) fn resolve_source_accounts(
         .collect()
 }
 
-/// The most inputs one standard transaction may carry. key-wallet enforces this
-/// (`BuilderError::TooManyInputs`) but keeps its constant private, so the value
-/// is mirrored here rather than imported.
-///
-/// A mirrored constant is exactly the hand-copy that drifts, so the direction
-/// that matters is pinned by behaviour rather than by trust:
-/// `pooled_max_sendable_respects_the_input_cap` builds a transaction filled to
-/// this number, so a value ABOVE key-wallet's real limit turns red — that is
-/// the direction that breaks the promise, since it names an amount no build can
-/// reach. A value below it cannot be caught the same way (a test written in
-/// terms of the mirror moves with it) and is merely conservative: the maximum
-/// is under-reported and the last UTXOs stay unreachable in one send.
 const MAX_STANDARD_TX_INPUTS: usize = 500;
 
 impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
@@ -411,25 +301,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// then refuses — the shortfall surfacing as
     /// [`CorePooledInsufficientFunds`](PlatformWalletError::CorePooledInsufficientFunds)
     /// after the user has already committed to an amount.
-    ///
-    /// Missing sources are skipped, as in a pooled build: a wallet without a
-    /// BIP32 account or without DashPay contacts still has a spendable balance.
-    ///
-    /// **Gross, not net of fee** — the sum a build may draw on, which is what an
-    /// "available balance" line should show. A build needs `amount + fee`, so
-    /// this is NOT the number to put behind a max/"send all" control: use
-    /// [`Self::pooled_max_sendable`], which prices the fee off the inputs that
-    /// spending it all would take.
-    ///
-    /// Reservations are NOT subtracted: key-wallet keeps each account's
-    /// `ReservationSet` private, so reading it needs an accessor there and a pin
-    /// bump. The figure is therefore optimistic by whatever another in-flight
-    /// build currently holds — transient by construction, since a reservation is
-    /// released when its spend is processed, on a definitive broadcast
-    /// rejection, at the TTL, or on restart. The account-set mismatch this fixes
-    /// is permanent, and was the whole of the shortfall in the report that
-    /// prompted it (support ticket 32081: 0.0054 DASH offered as spendable
-    /// against a 94 DASH balance, all of it CoinJoin).
     pub async fn pooled_spendable_balance(
         &self,
         sources: &[AccountTypePreference],
@@ -441,7 +312,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             .ok_or_else(|| PlatformWalletError::WalletNotFound("wallet not found".into()))?;
         let height = info.core_wallet.last_processed_height();
 
-        // Same resolver, same strictness rule, as the funding path.
         let resolved = resolved_funding_accounts(
             &info.core_wallet.accounts,
             wallet,
@@ -475,22 +345,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// with `use_only_added_inputs` draining accounts hundreds of UTXOs at a
     /// time, the input count, and so the fee, runs far above dust.
     ///
-    /// Computed the way "spend everything" actually builds: one output, no
-    /// change, sizes from key-wallet's own [`estimate_tx_size`] and
-    /// [`FeeRate`] rather than sizes re-declared here. A UTXO whose value does
-    /// not cover the fee its own input adds is left out — including it would
-    /// lower the answer — so this is a true maximum, not a subtraction from the
-    /// gross figure.
-    ///
-    /// `fee_rate` defaults to [`FeeRate::normal()`], which is what
-    /// `TransactionBuilder::new` starts from; pass the host's rate if it sets
-    /// one, or the answer will not match the build.
-    ///
-    /// A pool holding more than [`MAX_STANDARD_TX_INPUTS`] eligible UTXOs is
-    /// capped at its largest that many: one transaction cannot carry the rest,
-    /// so offering their value would name an amount no build could reach. Money
-    /// beyond the cap is not lost, only unreachable in a single send.
-    ///
     /// One limit is still NOT modelled, and it can only make the real ceiling
     /// lower, never higher: reservations held by another in-flight build (see
     /// [`Self::pooled_spendable_balance`]).
@@ -501,9 +355,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         fee_rate: Option<FeeRate>,
     ) -> Result<u64, PlatformWalletError> {
         let fee_rate = fee_rate.unwrap_or_else(FeeRate::normal);
-        // Per-input and per-output costs derived from key-wallet's estimator by
-        // difference, so this crate never re-declares a size that could drift
-        // from the one the build charges.
         let empty = estimate_tx_size(0, 1, false);
         let per_input = estimate_tx_size(1, 1, false).saturating_sub(empty);
 
@@ -521,8 +372,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             sources.len() == 1,
         )?;
 
-        // A UTXO earns its place only if it brings in more than its own input
-        // costs at this rate; the rest are dead weight and are dropped.
         let input_cost = checked_fee(fee_rate, per_input)?;
         let mut values: Vec<u64> = Vec::new();
         for at in resolved {
@@ -541,27 +390,12 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             return Ok(0);
         }
 
-        // One transaction cannot carry more inputs than the relay cap, so a pool
-        // above it can only offer its largest `MAX_STANDARD_TX_INPUTS` — asking
-        // for more would need a build key-wallet refuses outright.
         if values.len() > MAX_STANDARD_TX_INPUTS {
             values.sort_unstable_by(|a, b| b.cmp(a));
             values.truncate(MAX_STANDARD_TX_INPUTS);
         }
 
         let selected: u64 = values.iter().sum();
-        // Priced the way the default BranchAndBound selector prices it: one
-        // rounding per input plus one for the rest of the transaction, never a
-        // single rounding over the whole thing.
-        //
-        // `ceil(a) + n*ceil(b) >= ceil(a + n*b)`, so the selector always needs
-        // at least as much as whole-transaction arithmetic suggests. Reporting
-        // the cheaper figure names an amount those inputs cannot fund under the
-        // selector's own acceptance test, and it closes the gap by reaching for
-        // one more UTXO — the input a pool sitting on the cap has no room for,
-        // so the build fails with "too many inputs" on the very amount this
-        // getter promised. At a whole number of duffs per byte the two agree;
-        // a fractional rate is where they part.
         let inputs_fee = input_cost.checked_mul(values.len() as u64).ok_or_else(|| {
             PlatformWalletError::TransactionBuild(format!(
                 "fee rate {} sat/kb overflows for {} inputs",
@@ -580,10 +414,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             })?;
         let net = selected.saturating_sub(fee);
 
-        // Covering the fee is not enough: an output below the modeled script's
-        // dust threshold is rejected by standard relay policy, so offering that
-        // amount as a maximum names a payment that cannot be relayed. Report
-        // nothing sendable instead — the same answer an empty pool gives.
         if net < modeled_output_script().dust_value().to_sat() {
             return Ok(0);
         }
@@ -615,12 +445,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub async fn finalize_transaction_with_options<S: TransactionSigner + ?Sized + Sync>(
         &self,
         builder: TransactionBuilder,
-        // The funding sources to POOL, in order — the first supplies the
-        // change address. A plain send passes [`SEND_FUNDING_SOURCES`]
-        // (BIP44 + BIP32 + every DashPay receiving account); a single-element
-        // list reproduces the old one-account behavior, including its strict
-        // account-not-found error. `source_index` addresses the standard
-        // families; DashPay set selectors span their own indices.
         sources: &[AccountTypePreference],
         source_index: u32,
         signer: &S,
@@ -629,10 +453,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         let primary = *sources.first().ok_or_else(|| {
             PlatformWalletError::TransactionBuild("no funding sources named".into())
         })?;
-        // A single-source call is an explicit request for THAT account: keep
-        // the strict not-found error the one-account API had. A pooled call
-        // skips missing sources (a wallet without a BIP32 account or without
-        // DashPay contacts still sends) and errors only if NOTHING funds.
         let strict = sources.len() == 1;
 
         let (unsigned, fee, selected, paths, height, reservation_token, funding_accounts) = {
@@ -640,11 +460,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             let (wallet, info) = manager
                 .get_wallet_and_info_mut(&self.wallet_id)
                 .ok_or_else(|| PlatformWalletError::WalletNotFound("wallet not found".into()))?;
-            // Bound to this handle's generation, as the release is: a wallet
-            // re-created under the same id since the caller last checked would
-            // otherwise reserve the NEW generation's inputs under a build
-            // stamped with the old one, which the generation-bound release
-            // then refuses to free.
             if !Arc::ptr_eq(&info.generation, self.generation()) {
                 return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
                     self.wallet_id,
@@ -653,20 +468,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 
             let height = info.core_wallet.last_processed_height();
 
-            // Fund from every resolved account, mirroring key-wallet's own
-            // multi-source fold (`transaction_building::fund`): dedup overlapping
-            // sources (funding an account twice would offer its UTXOs to
-            // selection twice), collect the address→path map per contributing
-            // account for the external signer, and let the FIRST source's first
-            // account supply the change address. `add_funding` observes each
-            // account's ReservationSet and `build_unsigned_reserved` records the
-            // pooled selection AND returns the ONE token stamped onto every
-            // reserved input across accounts. There is no await in this section
-            // and the manager write guard prevents another finalizer
-            // interleaving. The token rides in `SignedCoreTransaction` so a
-            // later abandon or rejected broadcast releases *only* the inputs
-            // this build still owns, even if a TTL sweep re-reserved them under
-            // a new token meanwhile.
             let mut builder = builder.set_current_height(height);
             // Accounts that took on this build's reservation bookkeeping, in
             // funding order — i.e. the ones a failure path must release. Under
@@ -686,9 +487,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 strict,
             )?;
             for at in resolved {
-                // `resolved_funding_accounts` already dropped anything missing
-                // from either half, so this destructure is defensive only —
-                // the `continue` is not a reachable skip.
                 let (Some(account), Some(managed)) = (
                     wallet.accounts.account_of_type(at),
                     info.core_wallet.accounts.funds_account_mut(&at),
@@ -725,10 +523,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 .build_unsigned_reserved()
                 .map_err(|error| map_builder_error(error, funding_context))?;
 
-            // Release across every contributing account on the error paths
-            // below: the pooled reservation lives per account under the one
-            // token, and we are still inside the write guard (no sweep can
-            // interleave), so the plain by-outpoint release is exact.
             macro_rules! release_all {
                 ($accounts:expr, $collection:expr, $unsigned:expr) => {
                     for at in $accounts.iter() {
@@ -763,12 +557,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 return Err(PlatformWalletError::InputMidBroadcast { outpoint });
             }
 
-            // Map every selected input back to the account that owns it. That
-            // mapping — not the offered list — is what the transaction carries:
-            // selection routinely takes nothing from most offered sources, and
-            // a `funding_accounts` naming every contact would make release and
-            // registry bookkeeping scale with the address book while claiming
-            // contributions that never happened.
             let mut contributors: Vec<AccountType> = Vec::new();
             let selected: Vec<Utxo> = match unsigned
                 .input
@@ -823,8 +611,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 release_all!(offered_accounts, info.core_wallet.accounts, &unsigned);
                 return Err(error);
             }
-            // The per-account path collection above covered every UTXO offered
-            // to selection, so every selected input's address must be present.
             if let Some(missing) = selected
                 .iter()
                 .find(|utxo| !paths.contains_key(&utxo.address))
@@ -856,11 +642,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         {
             Ok(signed) => signed,
             Err(error) => {
-                // Signing awaited an (external) signer with the manager lock
-                // dropped, so key-wallet's TTL sweep could have reclaimed this
-                // build's reservation and a concurrent build re-taken the same
-                // inputs under a new token. Release owner-guarded so we free
-                // only what this build still owns.
                 self.release_transaction_reservation(
                     &funding_accounts,
                     &unsigned,
@@ -877,9 +658,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             funding_accounts,
             reservation_height: height,
             reservation_token,
-            // Capture the finalizing wallet's generation identity so the
-            // deferred registry can refuse to bind this payment to any other
-            // wallet.
             origin_generation: Arc::clone(self.generation()),
         })
     }
@@ -918,10 +696,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
                 self.last_processed_height().await,
             )
         {
-            // Aged, and no owner token to guard the release: the outpoint may
-            // have been swept and re-reserved by an unrelated build. Leave it
-            // for key-wallet's TTL; releasing by outpoint could free that newer
-            // reservation.
             return;
         }
         self.release_transaction_reservation(
@@ -934,38 +708,12 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 
     /// Release the funding reservation `transaction` holds, bound to this
     /// handle's own wallet *generation*.
-    ///
-    /// `token` is the [`ReservationToken`] the build stamped onto the inputs
-    /// (`SignedCoreTransaction::reservation_token`). When present the release is
-    /// *owner-guarded* — it frees only inputs still owned by that token, so a
-    /// reservation key-wallet's TTL swept and a concurrent build re-took is left
-    /// untouched. When `None` (the build reserved
-    /// nothing) it falls back to the unconditional by-outpoint release; that
-    /// path is never reached for a funded finalize, which always reserves.
     pub(crate) async fn release_transaction_reservation(
         &self,
-        // Every account the build funded from — the pooled reservation lives
-        // per account under the one `token`, so each must reconcile.
         accounts: &[AccountType],
         transaction: &Transaction,
         token: Option<ReservationToken>,
     ) {
-        // Validate the generation AND mutate the `ReservationSet` under one
-        // manager-lock hold. `ReservationSet::release` removes an outpoint
-        // unconditionally, and it is reached via `wallet_id` — an identity that a
-        // remove-then-recreate under the same id preserves. Between a token's
-        // generation validation and this cleanup the wallet could therefore have
-        // been re-created, and an unguarded release-by-outpoint could then free
-        // the NEW generation's reservation on the same input.
-        //
-        // Binding the release to this handle's own generation closes that
-        // window: the wallet registered under `wallet_id` is the same generation
-        // as `self` iff their per-generation balance `Arc`s are pointer-equal
-        // (`wallet_id` + the shared manager `Arc` are both preserved across a
-        // recreation; only the balance `Arc` is fresh — the same identity
-        // `is_same_generation` uses). A read lock is enough and makes this atomic
-        // against recreation: a recreate needs the manager *write* lock, so it
-        // cannot interleave between the pointer check and the release below.
         let manager = self.wallet_manager.read().await;
         let Some(info) = manager.get_wallet_info(&self.wallet_id) else {
             tracing::warn!(
@@ -976,9 +724,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             return;
         };
         if !Arc::ptr_eq(&info.generation, self.generation()) {
-            // The wallet under this id is a different (re-created) generation:
-            // releasing by outpoint could free ITS reservation. Leave it — the
-            // original generation's reservation ceased to exist with it.
             tracing::warn!(
                 wallet_id = %hex::encode(self.wallet_id),
                 ?accounts,
@@ -989,13 +734,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         }
         for at in accounts {
             match info.core_wallet.accounts.funds_account(at) {
-                // Owner-guarded when the build stamped a token: even within this
-                // generation, a TTL sweep between build and release could have
-                // re-reserved the same outpoints under a new token, and an
-                // unconditional release would free that newer reservation. With
-                // the token key-wallet frees only inputs this build still owns
-                // in THIS account's set. `None` (no reservation taken) falls
-                // back to the unconditional release.
                 Some(managed) => match token {
                     Some(token) => managed.release_reservation_if_owner(transaction, token),
                     None => managed.release_reservation(transaction),

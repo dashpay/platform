@@ -1,21 +1,5 @@
 //! End-to-end coverage for the secp256k1 arm of
 //! [`PlatformWallet::derive_provider_key_at_index`].
-//!
-//! The sibling unit tests in `provider_key_at_index.rs` pin the derivation
-//! *paths* by re-deriving them from a bare key-wallet — useful, but they never
-//! call the entry point the FFI calls, so `include_private`, the address / WIF
-//! outputs, and the seed-vs-xpub cross-check went uncovered. That gap has
-//! already cost once: the first cut of this arm used a wrapper that refuses
-//! watch-only accounts, and every path test passed while the iOS app failed on
-//! device, because those tests build seed-bearing wallets and never reach the
-//! gate.
-//!
-//! These drive the real method.
-//!
-//! `derive_provider_key_at_index` is synchronous and takes the wallet-manager
-//! lock with `blocking_read`, so it panics if called on an async executor
-//! thread. The tests therefore run on a multi-thread runtime and call it
-//! through `block_in_place` — which is also how a caller must treat it.
 
 use tokio::task::block_in_place;
 
@@ -26,15 +10,12 @@ use crate::test_support::{funded_wallet_manager, platform_wallet_in};
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::ProviderKeyKind;
 
-/// A `PlatformWallet` over a fresh, seed-bearing test wallet.
 async fn platform_wallet() -> PlatformWallet {
     let (wallet_manager, wallet_id, _, _) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     platform_wallet_in(wallet_manager, wallet_id).await
 }
 
-/// The network the test wallet was created on, so address expectations are not
-/// hardcoded to one chain.
 async fn wallet_network(wallet: &PlatformWallet) -> Network {
     let manager = wallet.wallet_manager().read().await;
     manager.get_wallet(&wallet.wallet_id()).unwrap().network
@@ -85,7 +66,6 @@ async fn private_reveal_is_internally_consistent() {
             let wif = derived.private_key_wif.as_ref().unwrap();
             let address = derived.address.as_ref().unwrap();
 
-            // WIF and raw scalar must be the same key.
             let from_wif = PrivateKey::from_wif(wif).unwrap();
             assert_eq!(
                 from_wif.inner.to_bytes().to_vec(),
@@ -93,15 +73,12 @@ async fn private_reveal_is_internally_consistent() {
                 "{kind:?}#{index}: WIF and raw scalar disagree"
             );
 
-            // The reported public key must be this private key's.
             assert_eq!(
                 from_wif.public_key().to_bytes(),
                 derived.public_key_bytes,
                 "{kind:?}#{index}: public key does not belong to the returned private key"
             );
 
-            // ...and the reported address must be that public key's P2PKH on
-            // this wallet's own network, not a hardcoded chain.
             let expected = dashcore::Address::p2pkh(&from_wif.public_key(), network);
             assert_eq!(
                 address,
@@ -132,7 +109,6 @@ async fn indexes_produce_distinct_keys() {
     assert_eq!(unique.len(), keys.len());
 }
 
-/// Owner and voting keys live on different DIP-3 branches, so the same index
 #[tokio::test(flavor = "multi_thread")]
 async fn owner_and_voting_do_not_share_keys() {
     let wallet = platform_wallet().await;
@@ -153,15 +129,11 @@ async fn owner_and_voting_do_not_share_keys() {
 async fn foreign_seed_is_rejected_by_the_cross_check() {
     let wallet = platform_wallet().await;
 
-    // A valid seed, just not this wallet's.
     let foreign_seed = [7u8; 64];
     let result = block_in_place(|| {
         wallet.derive_provider_key_at_index(ProviderKeyKind::Voting, 0, Some(&foreign_seed), true)
     });
 
-    // `expect_err` would require `Debug` on `ProviderDerivedKey`, which holds
-    // private key material — deriving it to satisfy a test would be a leak
-    // waiting to happen in a log line.
     match result {
         Ok(_) => panic!("a foreign seed must not produce a key"),
         Err(err) => assert!(

@@ -1,15 +1,4 @@
 //! File-backed `ShieldedStore` impl.
-//!
-//! The Orchard commitment tree is shared across every subwallet
-//! that decrypts notes against the same network — the on-chain
-//! commitment stream is identical for every consumer. This store
-//! therefore persists the tree to a SQLite file (via
-//! [`ClientPersistentCommitmentTree`]) and keeps per-subwallet
-//! decrypted notes / nullifier bookkeeping in memory, scoped by
-//! [`SubwalletId`]. Notes are rediscovered on cold start by
-//! re-running [`ShieldedWallet::sync_notes`] against the cached
-//! tree (or, when the host persister is wired up, restored from
-//! SwiftData before sync runs).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::error::Error as StdError;
@@ -32,12 +21,8 @@ use super::tip_recipients::{self, ConfirmedTipRecipient};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 
-/// The note-spend kind of a private document create from the shielded pool
-/// (type 29), the transition a private contact request payment is.
 const PRIVATE_DOCUMENT_CREATE_KIND: &str = "private document create from shielded pool";
 
-/// A private payment journal row: the entry's commitment, which keys it, and
-/// the record's bytes ([`PrivatePaymentRecord::to_bytes`]).
 type JournalRow = ([u8; 32], Vec<u8>);
 
 /// Error type for [`FileBackedShieldedStore`].
@@ -84,12 +69,6 @@ impl From<FileShieldedStoreError> for PlatformWalletError {
     }
 }
 
-/// A counter raised whenever the local shielded balance state may have
-/// changed. The store raises it on every mutable access to its per-subwallet
-/// state ([`SignalledSubwallets`]); the coordinator raises the same counter
-/// when its account registry or a wallet's hydration changes. Watchers
-/// compare states rather than counting, so a raise that changed nothing is
-/// harmless and several raises coalesce into one wake.
 pub(crate) type BalanceChangeSignal = Arc<watch::Sender<u64>>;
 
 /// Raise `signal` (see [`BalanceChangeSignal`]). Never fails and never waits
@@ -140,32 +119,9 @@ impl DerefMut for SignalledSubwallets {
 /// plus in-memory per-subwallet decrypted notes / nullifier
 /// bookkeeping.
 pub struct FileBackedShieldedStore {
-    /// SQLite-backed commitment tree. Wrapped in a `Mutex` because
-    /// the underlying SQLite store is not `Sync`; the
-    /// [`ShieldedStore`] trait requires `Send + Sync`. Outer
-    /// concurrency is still serialized through `ShieldedWallet`'s
-    /// `RwLock<S>`; this inner mutex is just a `Sync`-restoring
-    /// shim and is uncontended in practice.
     tree: Mutex<ClientPersistentCommitmentTree>,
-    /// Backing SQLite path, retained so [`reset_commitment_tree`]
-    /// can wipe the on-disk tree tables and rebuild a fresh
-    /// `ClientPersistentCommitmentTree` over the same file. The
-    /// wrapper takes its `Connection` by value and exposes no
-    /// public truncate, so a full reset reopens the tree rather
-    /// than mutating the live handle in place.
-    ///
-    /// [`reset_commitment_tree`]: ShieldedStore::reset_commitment_tree
     path: PathBuf,
-    /// `max_checkpoints` passed at open time, retained so the
-    /// rebuilt tree in [`reset_commitment_tree`] matches the
-    /// original retention policy.
-    ///
-    /// [`reset_commitment_tree`]: ShieldedStore::reset_commitment_tree
     max_checkpoints: usize,
-    /// Per-subwallet notes + sync state, keyed by `(wallet_id,
-    /// account_index)`. Lazily populated on first use of an id. Every
-    /// mutable access raises the balance change signal
-    /// ([`Self::balance_change_signal`]).
     subwallets: SignalledSubwallets,
     /// Second connection on the same SQLite file, owning the recovery
     /// tables: `shielded_pending_spends` (armed [`PendingRedrive`] records)
@@ -176,35 +132,12 @@ pub struct FileBackedShieldedStore {
     /// record saved before a broadcast must survive a power loss, unlike the
     /// rebuildable tree. `Mutex` for the same `Sync`-shim reason as `tree`.
     pending_conn: Mutex<rusqlite::Connection>,
-    /// The private contact request each armed record pays for, by subwallet
-    /// and activity id, as the `private_contact_payment` column keeps it.
-    /// Read joined with the live records, so an entry whose record was
-    /// dropped is passed over. A record with no association (SQL NULL, as
-    /// one saved before associations were kept) has no entry.
     private_contact_payments: BTreeMap<(SubwalletId, [u8; 32]), SavedPrivateContactPayment>,
-    /// The wallets of damaged records retained but not loaded that carry a
-    /// private contact request association, `None` for one whose wallet does
-    /// not read either: the payment they stand for cannot be restored, so
-    /// restoring a covered wallet's reservations fails
-    /// ([`ShieldedStore::private_contact_redrives_for_wallet`]).
     unloaded_private_contact_payments: BTreeSet<Option<WalletId>>,
-    /// The wallets of damaged note-spend recovery rows retained but not
-    /// loaded, `None` for one whose wallet does not read either: their spends
-    /// may still land, but their nullifiers and activity ids are not known
-    /// here ([`Self::has_unloaded_note_spends`]).
     unloaded_note_spends: BTreeSet<Option<WalletId>>,
-    /// The private payment journal's records, by wallet and commitment, as
-    /// the `shielded_private_payment_journal` table keeps them.
     private_payment_journal: BTreeMap<(WalletId, [u8; 32]), PrivatePaymentRecord>,
-    /// The wallets whose private payment journal is open, as the
-    /// `shielded_private_payment_journal_wallets` table keeps them.
     private_payment_journals: BTreeSet<WalletId>,
-    /// The wallets of journal records that do not read back, `None` for one
-    /// whose wallet does not read either. The row stays, and reading a
-    /// covered wallet's journal fails, so its holds stay.
     unreadable_private_payment_journal: BTreeSet<Option<WalletId>>,
-    /// The largest commitment tree the store had held when it was opened
-    /// ([`ShieldedStore::legacy_anchor_tree_bound`]); `None` for none.
     legacy_anchor_tree_bound: Option<u64>,
 }
 
@@ -231,10 +164,6 @@ impl super::token_pool::TokenPoolConnection for FileBackedShieldedStore {
 }
 
 impl FileBackedShieldedStore {
-    /// Drop the private contact request associations of `id` whose record is
-    /// gone, as its redrives are removed. The listing joins with the live
-    /// records, so a left one restores nothing, but would stay in memory
-    /// until the store is reopened.
     fn evict_private_contact_payments(&mut self, id: SubwalletId) {
         let live = self.subwallets.get(&id);
         self.private_contact_payments
@@ -243,9 +172,6 @@ impl FileBackedShieldedStore {
             });
     }
 
-    /// Persist `redrive`, with the private contact request it pays for when
-    /// it does, and the journal `records` of the entries it appends, in one
-    /// transaction committed at `synchronous=FULL`.
     fn arm_redrive_paying_for(
         &mut self,
         id: SubwalletId,
@@ -278,17 +204,12 @@ impl FileBackedShieldedStore {
                     redrive.identity_nonce_finalized,
                     redrive.identity_user_abandoned,
                     payment.map(|payment| payment.to_bytes().to_vec()),
-                    // A height past SQLite's integer range is kept unknown,
-                    // which only holds the notes longer.
                     redrive
                         .anchor_height
                         .and_then(|height| i64::try_from(height).ok()),
                 ],
             )
             .map_err(|e| FileShieldedStoreError::Storage(format!("persist redrive: {e}")))?;
-            // The token notes a token pool spend holds under this record now
-            // belong to a saved spend, which may be sent: the token note sweep
-            // tells it from one never saved by this, written with the record.
             tx.execute(
                 "UPDATE shielded_token_pool_notes SET record_saved = 1 \
                  WHERE wallet_id = ?1 AND account_index = ?2 AND reserved_by = ?3",
@@ -326,8 +247,6 @@ impl FileBackedShieldedStore {
         Ok(())
     }
 
-    /// The rows `records` are kept as: commitment and record bytes. Fails
-    /// for a record [`PrivatePaymentRecord::to_bytes`] refuses.
     fn journal_rows(
         records: &[PrivatePaymentRecord],
     ) -> Result<Vec<JournalRow>, FileShieldedStoreError> {
@@ -347,8 +266,6 @@ impl FileBackedShieldedStore {
             .collect()
     }
 
-    /// Insert `rows` into `wallet_id`'s journal within `tx`, opening the
-    /// journal too.
     fn insert_journal_rows(
         tx: &rusqlite::Transaction<'_>,
         wallet_id: WalletId,
@@ -374,9 +291,6 @@ impl FileBackedShieldedStore {
         Ok(())
     }
 
-    /// Load the private payment journal into memory. A row that does not
-    /// read back stays, and flags its wallet
-    /// (`unreadable_private_payment_journal`); the open does not fail.
     fn load_private_payment_journal(&mut self) -> Result<(), FileShieldedStoreError> {
         let conn = self
             .pending_conn
@@ -389,7 +303,6 @@ impl FileBackedShieldedStore {
             .query_map([], |row| row.get::<_, Vec<u8>>(0))
             .map_err(|e| FileShieldedStoreError::Storage(format!("query journals: {e}")))?;
         for wallet in wallets {
-            // A journal whose wallet does not read is not open for any wallet.
             if let Some(wallet_id) = wallet
                 .ok()
                 .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok())
@@ -436,13 +349,6 @@ impl FileBackedShieldedStore {
         Ok(())
     }
 
-    /// The recipient `wallet_id` last confirmed for the normalized DPNS
-    /// `label` it tipped: the identity the name resolved to and the shielded
-    /// address its profile published. `None` when none was confirmed. A
-    /// shielded Clear keeps it; [`ShieldedStore::purge_wallet`] drops it.
-    ///
-    /// Fails for a row that does not read back, rather than reporting it
-    /// absent: a tip review would then show a changed recipient as a new one.
     pub(crate) fn confirmed_tip_recipient(
         &self,
         wallet_id: WalletId,
@@ -469,9 +375,6 @@ impl FileBackedShieldedStore {
         }
     }
 
-    /// Keep `recipient` as the one `wallet_id` confirmed for the normalized
-    /// DPNS `label`, replacing an earlier one
-    /// ([`Self::confirmed_tip_recipient`]). Durable once this returns.
     pub(crate) fn confirm_tip_recipient(
         &mut self,
         wallet_id: WalletId,
@@ -503,8 +406,6 @@ impl FileBackedShieldedStore {
         Arc::clone(&self.subwallets.signal)
     }
 
-    /// Called under the coordinator's store read guard so amount and provenance
-    /// cannot straddle a sync or a pending-spend reservation.
     pub(super) fn local_account_balance(
         &self,
         id: SubwalletId,
@@ -517,9 +418,6 @@ impl FileBackedShieldedStore {
         })
     }
 
-    /// Add restore provenance without downgrading a live scan or rewinding it.
-    /// A positive legacy watermark also proves a prior scan even when an older
-    /// Rust persister did not supply the new row-presence metadata.
     pub(super) fn restore_balance_metadata(
         &mut self,
         id: SubwalletId,
@@ -539,16 +437,6 @@ impl FileBackedShieldedStore {
         }
     }
 
-    /// Forget every subwallet's scan evidence: its completed-scan coverage
-    /// and the balance source that rests on it. Notes, sync watermarks and
-    /// pending spends are kept.
-    ///
-    /// For a Clear that failed. Such a Clear may already have reset the
-    /// commitment tree, and evidence gathered against the tree as it was
-    /// says nothing about the tree as it is. A subwallet left at
-    /// `ScannedThisSession` would keep its amount reported as known with no
-    /// hydration behind it. A completed scan or a restore from the host
-    /// establishes the ledger again.
     pub(super) fn forget_scan_evidence(&mut self) {
         for state in self.subwallets.values_mut() {
             state.last_scanned_index = None;
@@ -557,15 +445,6 @@ impl FileBackedShieldedStore {
     }
 
     /// Open or create a shielded store at `path`.
-    ///
-    /// SQLite is opened with **WAL journal + synchronous=NORMAL + temp_store=MEMORY**
-    /// rather than the rusqlite defaults (DELETE + sync=FULL). Rationale: every
-    /// `append_commitment` invocation runs an implicit one-statement transaction
-    /// that, under DELETE+FULL, forces a fsync per cmx. On hosts where fsync is
-    /// strictly honored (macOS Mac/simulator filesystems), that turns into the
-    /// dominant cost of cold sync — a 1M-leaf tree build was ~6 min, vs ~17 s
-    /// with the PRAGMAs below, per
-    /// `packages/rs-platform-wallet/tests/shielded_tree_append_bench.rs`.
     ///
     /// `synchronous=NORMAL` retains crash-safety for the WAL (the WAL itself is
     /// fsync'd at checkpoint); we don't need `FULL` because no row in the
@@ -602,7 +481,6 @@ impl FileBackedShieldedStore {
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("create pending_spends table: {e}"))
             })?;
-        // Additive, idempotent migration: old guards remain active.
         let columns = {
             let mut statement = pending_conn
                 .prepare("PRAGMA table_info(shielded_pending_spends)")
@@ -623,9 +501,6 @@ impl FileBackedShieldedStore {
                     .map_err(|e| FileShieldedStoreError::Storage(format!("upgrade pending schema: {e}")))?;
             }
         }
-        // A proved height at which the record's anchor was recorded, when
-        // known (`PendingRedrive::anchor_height`): NULL for a record saved
-        // before it was kept.
         if !columns.iter().any(|existing| existing == "anchor_height") {
             pending_conn
                 .execute(
@@ -636,7 +511,6 @@ impl FileBackedShieldedStore {
                     FileShieldedStoreError::Storage(format!("upgrade pending schema: {e}"))
                 })?;
         }
-        // The private contact request a record pays for, when it does.
         if !columns
             .iter()
             .any(|existing| existing == "private_contact_payment")
@@ -650,9 +524,6 @@ impl FileBackedShieldedStore {
                     FileShieldedStoreError::Storage(format!("upgrade pending schema: {e}"))
                 })?;
         }
-        // The private payment journal: one record per private contact request
-        // payment that may have reached the network, by wallet and entry
-        // commitment, and the wallets whose journal is open. Never purged.
         pending_conn
             .execute_batch(
                 "CREATE TABLE IF NOT EXISTS shielded_private_payment_journal (
@@ -668,8 +539,6 @@ impl FileBackedShieldedStore {
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("create private payment journal: {e}"))
             })?;
-        // The largest commitment tree the store has held, raised at every open
-        // and before every reset: never purged.
         pending_conn
             .execute(
                 "CREATE TABLE IF NOT EXISTS shielded_store_meta (
@@ -682,8 +551,6 @@ impl FileBackedShieldedStore {
         super::token_pool::create_tables(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create token pool tables: {e}"))
         })?;
-        // The recipient each wallet last confirmed for a name it tipped.
-        // Dropped with its wallet, kept by a Clear.
         tip_recipients::create_table(&pending_conn).map_err(|e| {
             FileShieldedStoreError::Storage(format!("create tip recipients table: {e}"))
         })?;
@@ -701,10 +568,6 @@ impl FileBackedShieldedStore {
             unreadable_private_payment_journal: BTreeSet::new(),
             legacy_anchor_tree_bound: None,
         };
-        // Every record loaded below without an anchor height was saved by an
-        // earlier process, from a tree no larger than the largest the store
-        // has held: the tree as it is now, or one a reset cleared, whose size
-        // the reset kept.
         let size = store.tree_size()?;
         let largest = store.raise_largest_tree_size(size)?;
         store.legacy_anchor_tree_bound = (largest > 0).then_some(largest);
@@ -713,8 +576,6 @@ impl FileBackedShieldedStore {
         Ok(store)
     }
 
-    /// Raise the largest commitment tree size the store keeps durably to
-    /// `size`, returning the largest it keeps now.
     fn raise_largest_tree_size(&self, size: u64) -> Result<u64, FileShieldedStoreError> {
         let size = i64::try_from(size).map_err(|_| {
             FileShieldedStoreError::Storage(format!("tree size {size} past SQLite's integers"))
@@ -742,14 +603,6 @@ impl FileBackedShieldedStore {
         })
     }
 
-    /// Reload every persisted [`PendingRedrive`] into the in-memory
-    /// per-subwallet state, re-arming both the redrive record and the
-    /// note reservations its nullifiers carry — an unconfirmed
-    /// broadcast therefore keeps its notes reserved (and its re-drive
-    /// alive) across restarts. Malformed metadata for a possible identity debit
-    /// fails the open without deleting the row. A row whose exact transition
-    /// bytes prove it spends shielded notes can be retained and skipped safely:
-    /// Platform's nullifier set still prevents those notes from being spent twice.
     fn rehydrate_pending_spends(&mut self) -> Result<(), FileShieldedStoreError> {
         let conn = self.pending_conn.lock().expect("pending_conn mutex");
         let mut stmt = conn
@@ -761,20 +614,11 @@ impl FileBackedShieldedStore {
             .map_err(|e| FileShieldedStoreError::Storage(format!("prepare rehydrate: {e}")))?;
         let rows = stmt
             .query_map([], |row| {
-                // Read a separate copy of the exact transition bytes first so
-                // another malformed column cannot hide a provable note spend.
-                // A malformed st_bytes value remains unclassifiable and must
-                // fail closed.
                 let classifiable_st_bytes = row.get::<_, Vec<u8>>(5).ok();
-                // The wallet, read on its own too, for a damaged record that is
-                // retained without being loaded.
                 let readable_wallet_id = row
                     .get::<_, Vec<u8>>(0)
                     .ok()
                     .and_then(|bytes| <[u8; 32]>::try_from(bytes.as_slice()).ok());
-                // SQL NULL is a record with no association. Anything else that
-                // does not read back fails restoring the wallet's reservations
-                // rather than losing the pair it holds.
                 let private_contact_payment = match row.get::<_, Option<Vec<u8>>>(9) {
                     Ok(None) => None,
                     Ok(Some(bytes)) => Some(
@@ -785,7 +629,6 @@ impl FileBackedShieldedStore {
                     ),
                     Err(_) => Some(SavedPrivateContactPayment::Unreadable),
                 };
-                // A height that does not read is not known.
                 let anchor_height = row
                     .get::<_, Option<i64>>(10)
                     .ok()
@@ -886,12 +729,6 @@ impl FileBackedShieldedStore {
                 {
                     return Err(corrupted("identity debit contains note-spend nullifiers"));
                 }
-                // The converse: a transition that spends notes with no note
-                // listed. Loaded as it is, it would read as an
-                // identity-funded debit everywhere a record with no
-                // nullifier is taken for one, and reserve nothing. It is
-                // retained without being loaded, like any other damaged
-                // note-spend row.
                 if nullifiers.is_empty() && note_spend_kind.is_some() {
                     return Err(corrupted("note spend lists none of its nullifiers"));
                 }
@@ -904,9 +741,6 @@ impl FileBackedShieldedStore {
                         "invalid wallet, activity, or anchor identifier width",
                     ));
                 };
-                // Empty nullifiers identify a ShieldFromIdentity retry guard.
-                // Its exact transition bytes, rather than note reservations,
-                // preserve idempotency across restarts.
                 if nullifiers.len() % 32 != 0 {
                     return Err(corrupted("invalid nullifier width"));
                 }
@@ -965,9 +799,6 @@ impl FileBackedShieldedStore {
         Ok(())
     }
 
-    /// Identify only transition families whose funding comes from shielded
-    /// note nullifiers. A complete outer transition decode is required so
-    /// corrupt, unknown, or identity-funded bytes remain fail-closed.
     fn non_identity_note_spend_kind(st_bytes: &[u8]) -> Option<&'static str> {
         let state_transition = StateTransition::deserialize_from_bytes_trusted(st_bytes).ok()?;
         if state_transition.serialize_to_bytes().ok()?.as_slice() != st_bytes {
@@ -1001,16 +832,7 @@ impl FileBackedShieldedStore {
     /// `synchronous=NORMAL` / `temp_store=MEMORY` PRAGMAs the cold-sync
     /// append path depends on (see [`open_path`] for the rationale).
     ///
-    /// Shared by [`open_path`] and [`reset_commitment_tree`] so any
-    /// connection the store hands to `ClientPersistentCommitmentTree`
-    /// — original or post-reset — is configured identically.
-    ///
     /// [`open_path`]: Self::open_path
-    /// [`reset_commitment_tree`]: ShieldedStore::reset_commitment_tree
-    /// [`Self::open_tuned_connection`] committing at `synchronous=FULL`, for
-    /// the recovery tables: in WAL mode that syncs the WAL on every commit,
-    /// so a recovery record saved before a broadcast survives a crash or
-    /// power loss. The commitment tree's connection keeps `NORMAL`.
     fn open_recovery_connection(
         path: &Path,
     ) -> Result<rusqlite::Connection, FileShieldedStoreError> {
@@ -1019,10 +841,6 @@ impl FileBackedShieldedStore {
             .map_err(|e| {
                 FileShieldedStoreError::Storage(format!("PRAGMA synchronous=FULL: {e}"))
             })?;
-        // On Apple platforms `synchronous=FULL` syncs with `fsync`, which does
-        // not flush the drive's own cache; `fullfsync` makes it `F_FULLFSYNC`,
-        // so a record that returned durable survives a power loss there too.
-        // Elsewhere SQLite ignores it.
         conn.pragma_update(None, "fullfsync", "ON")
             .map_err(|e| FileShieldedStoreError::Storage(format!("PRAGMA fullfsync=ON: {e}")))?;
         Ok(conn)
@@ -1031,9 +849,6 @@ impl FileBackedShieldedStore {
     fn open_tuned_connection(path: &Path) -> Result<rusqlite::Connection, FileShieldedStoreError> {
         let conn = rusqlite::Connection::open(path)
             .map_err(|e| FileShieldedStoreError::Storage(format!("open sqlite: {e}")))?;
-        // Pragmas must be applied before the schema is touched. They survive
-        // for the lifetime of the connection; WAL also persists for any
-        // subsequent reopen on the same file until explicitly changed.
         for (k, v) in [
             ("journal_mode", "WAL"),
             ("synchronous", "NORMAL"),
@@ -1042,20 +857,11 @@ impl FileBackedShieldedStore {
             conn.pragma_update(None, k, v)
                 .map_err(|e| FileShieldedStoreError::Storage(format!("PRAGMA {k}={v}: {e}")))?;
         }
-        // Two writer connections share this file (the commitment tree's and
-        // `pending_conn`). WAL allows one writer at a time; without a busy
-        // timeout a write colliding with the other connection's write txn
-        // fails immediately with SQLITE_BUSY instead of briefly waiting.
         conn.busy_timeout(std::time::Duration::from_secs(5))
             .map_err(|e| FileShieldedStoreError::Storage(format!("busy_timeout: {e}")))?;
         Ok(conn)
     }
 
-    /// Delete the single persisted redrive row for `id` keyed by
-    /// `activity_id`. Used to mirror the exact in-memory drops
-    /// [`SubwalletState::mark_spent`] reports, avoiding the
-    /// scan-every-row cost of [`Self::delete_redrive_rows_containing`]
-    /// on the common path where the resolved note had no armed redrive.
     fn delete_redrive_row(
         &self,
         id: SubwalletId,
@@ -1077,10 +883,6 @@ impl FileBackedShieldedStore {
         Ok(())
     }
 
-    /// Mirror to SQLite the redrive deletions [`SubwalletState`] performs
-    /// in memory when a nullifier resolves via `clear_pending`: delete
-    /// every persisted row for `id` whose nullifier blob contains
-    /// `nullifier`.
     fn delete_redrive_rows_containing(
         &self,
         id: SubwalletId,
@@ -1138,9 +940,6 @@ impl ShieldedStore for FileBackedShieldedStore {
     }
 
     fn spendable_balance(&self, id: SubwalletId) -> Result<u64, Self::Error> {
-        // Borrow notes under the store guard: balance reads need only values,
-        // not an allocated/deep-copied selection vector. Corrupt restored sums
-        // still fail closed before sync or local snapshots can publish them.
         self.subwallets
             .get(&id)
             .map_or(Some(0), SubwalletState::spendable_balance)
@@ -1172,16 +971,6 @@ impl ShieldedStore for FileBackedShieldedStore {
             return Ok(false);
         };
         let outcome = sw.mark_spent(nullifier);
-        // Mirror the durable deletion whenever the in-memory drop
-        // happened — keyed on the returned activity ids, NOT on
-        // `newly_spent`. A note restored already-spent still resolves a
-        // rehydrated redrive here (`newly_spent == false`), and leaving
-        // the SQLite row would resurrect the reservation on the next
-        // open. Targeting the exact activity ids means the common case
-        // (no armed redrive for this note) issues zero SQLite work. The
-        // in-memory transition already happened, so a SQLite failure
-        // only warns — a surviving row rehydrates and self-heals via the
-        // reconcile / prune passes.
         for activity_id in &outcome.dropped_redrives {
             if let Err(e) = self.delete_redrive_row(id, activity_id) {
                 tracing::warn!(
@@ -1213,7 +1002,6 @@ impl ShieldedStore for FileBackedShieldedStore {
         };
         let removed = sw.clear_pending(nullifier);
         if removed {
-            // Same log-don't-abort rationale as `mark_spent` above.
             if let Err(e) = self.delete_redrive_rows_containing(id, nullifier) {
                 tracing::warn!(
                     error = %e,
@@ -1250,7 +1038,6 @@ impl ShieldedStore for FileBackedShieldedStore {
         };
         let released = sw.clear_pending_reserved_by(nullifier, reservation);
         if released {
-            // Same log-don't-abort rationale as `clear_pending`.
             if let Err(e) = self.delete_redrive_rows_containing(id, nullifier) {
                 tracing::warn!(
                     error = %e,
@@ -1286,8 +1073,6 @@ impl ShieldedStore for FileBackedShieldedStore {
         let Some(sw) = self.subwallets.get_mut(&id) else {
             return Ok(());
         };
-        // Durable first: a failure gives nothing a height, which holds. So
-        // does a height past SQLite's integer range.
         let Ok(durable_height) = i64::try_from(height) else {
             return Ok(());
         };
@@ -1384,9 +1169,6 @@ impl ShieldedStore for FileBackedShieldedStore {
         Ok(())
     }
 
-    /// Fails with [`FileShieldedStoreError::RecoveryCorrupted`] when a
-    /// journal record of the wallet, or one whose wallet does not read, does
-    /// not read back: the pair it holds could not be restored.
     fn private_payment_journal(
         &self,
         wallet_id: WalletId,
@@ -1451,8 +1233,6 @@ impl ShieldedStore for FileBackedShieldedStore {
         {
             return Ok(false);
         }
-        // Durable first, in one transaction: a failure removes nothing, so the
-        // record and the journal records stay together, which over-holds.
         {
             let mut conn = self
                 .pending_conn
@@ -1461,8 +1241,6 @@ impl ShieldedStore for FileBackedShieldedStore {
             let tx = conn
                 .transaction()
                 .map_err(|e| FileShieldedStoreError::Storage(format!("begin retirement: {e}")))?;
-            // Only a record no re-broadcast was claimed for: the durable
-            // counter is written before memory's.
             let retired = tx
                 .execute(
                     "DELETE FROM shielded_pending_spends \
@@ -1476,7 +1254,6 @@ impl ShieldedStore for FileBackedShieldedStore {
                 )
                 .map_err(|e| FileShieldedStoreError::Storage(format!("retire redrive: {e}")))?;
             if retired != 1 {
-                // Dropped uncommitted: nothing is removed.
                 return Ok(false);
             }
             for commitment in commitments {
@@ -1508,7 +1285,6 @@ impl ShieldedStore for FileBackedShieldedStore {
         wallet_id: WalletId,
         commitment: &[u8; 32],
     ) -> Result<bool, Self::Error> {
-        // Durable first: a failure leaves the record, which over-holds.
         {
             let conn = self
                 .pending_conn
@@ -1527,11 +1303,6 @@ impl ShieldedStore for FileBackedShieldedStore {
             .is_some())
     }
 
-    /// Fails with [`FileShieldedStoreError::RecoveryCorrupted`] when a live
-    /// record of the wallet carries an association that does not read back,
-    /// or a damaged record of it retained without being loaded carries one:
-    /// the pair that payment holds could not be restored, so the restoration
-    /// fails and the wallet's holds stay.
     fn private_contact_redrives_for_wallet(
         &self,
         wallet_id: WalletId,
@@ -1601,9 +1372,6 @@ impl ShieldedStore for FileBackedShieldedStore {
         id: SubwalletId,
         activity_id: &[u8; 32],
     ) -> Result<u32, Self::Error> {
-        // Persist FIRST, mutate memory only on success: the reverse order
-        // would leave the in-memory counter ahead of the durable row on a
-        // SQLite failure, and a restart would rewind the attempt budget.
         let Some(next) = self
             .subwallets
             .get(&id)
@@ -1639,8 +1407,6 @@ impl ShieldedStore for FileBackedShieldedStore {
         id: SubwalletId,
         activity_id: &[u8; 32],
     ) -> Result<(), Self::Error> {
-        // Persist first so an I/O failure leaves the active process guarded in
-        // exactly the same way as a restart that rehydrates the surviving row.
         self.delete_redrive_row(id, activity_id)?;
         if let Some(sw) = self.subwallets.get_mut(&id) {
             sw.clear_redrive(activity_id);
@@ -1759,12 +1525,6 @@ impl ShieldedStore for FileBackedShieldedStore {
             .tree
             .lock()
             .map_err(|e| FileShieldedStoreError::Storage(format!("tree mutex poisoned: {e}")))?;
-        // `checkpoint_depth = 0` is the current tree state; deeper values
-        // reach older checkpoints so a spend can be built against a root
-        // Platform actually recorded (it records one anchor per block, while
-        // an index-chunk sync routinely leaves the tree mid-block). The proof
-        // uses whichever anchor this witness produces via `MerklePath::root`,
-        // so the anchor and the authentication path always agree.
         tree.witness(Position::from(position), depth).map_err(|e| {
             FileShieldedStoreError::Storage(format!("witness({position}, depth {depth}): {e}"))
         })
@@ -1804,16 +1564,6 @@ impl ShieldedStore for FileBackedShieldedStore {
     }
 
     fn purge_wallet(&mut self, wallet_id: WalletId) -> Result<(), Self::Error> {
-        // The redrive table IS durable (unlike the rest of subwallet
-        // state), so purging the in-memory map alone would leave this
-        // wallet's rows to rehydrate stale reservations / rebroadcast
-        // state on the next open. Delete them first, scoped by
-        // wallet_id — SQL before memory, so an Err return means neither
-        // store was touched (fail-atomic) rather than a memory purge
-        // the caller can't distinguish from a no-op.
-        // The wallet's saved spends and the recipients it confirmed for its
-        // tips go in one transaction: a failure leaves both, never the
-        // recipients of a wallet whose spend records are gone.
         {
             let mut conn = self.pending_conn.lock().expect("pending_conn mutex");
             let tx = conn
@@ -1839,24 +1589,16 @@ impl ShieldedStore for FileBackedShieldedStore {
                 FileShieldedStoreError::Storage(format!("purge token pools for wallet: {e}"))
             })?;
         }
-        // Per-subwallet note / watermark / checkpoint state is
-        // in-memory only (`subwallets`); the commitment tree in
-        // SQLite is chain-wide and intentionally left intact.
         self.subwallets.retain(|id, _| id.wallet_id != wallet_id);
         self.private_contact_payments
             .retain(|(id, _), _| id.wallet_id != wallet_id);
         self.unloaded_private_contact_payments
             .remove(&Some(wallet_id));
-        // The wallet's recovery rows, damaged ones included, are deleted above.
         self.unloaded_note_spends.remove(&Some(wallet_id));
         Ok(())
     }
 
     fn purge_subwallet(&mut self, id: SubwalletId) -> Result<(), Self::Error> {
-        // Note-spend redrives are account-scoped and go with the account.
-        // Empty-nullifier ShieldFromIdentity guards are wallet-wide: the signed
-        // debit remains executable after its recipient account is re-bound, so
-        // retain those rows and their minimal in-memory state.
         {
             let conn = self.pending_conn.lock().expect("pending_conn mutex");
             conn.execute(
@@ -1892,9 +1634,6 @@ impl ShieldedStore for FileBackedShieldedStore {
     }
 
     fn purge_all_subwallets(&mut self) -> Result<(), Self::Error> {
-        // Durable redrive rows for every wallet go with the in-memory
-        // purge; SQL first for the same fail-atomic reason as
-        // `purge_wallet`.
         {
             let conn = self.pending_conn.lock().expect("pending_conn mutex");
             conn.execute("DELETE FROM shielded_pending_spends", [])
@@ -1911,7 +1650,6 @@ impl ShieldedStore for FileBackedShieldedStore {
         self.subwallets.clear();
         self.private_contact_payments.clear();
         self.unloaded_private_contact_payments.clear();
-        // Every recovery row, damaged ones included, is deleted above.
         self.unloaded_note_spends.clear();
         Ok(())
     }
@@ -1921,20 +1659,8 @@ impl ShieldedStore for FileBackedShieldedStore {
     }
 
     fn reset_commitment_tree(&mut self) -> Result<(), Self::Error> {
-        // Its size kept first: a record saved before the reset, without an
-        // anchor height, took its anchor from a tree no larger than this one.
-        // A failure resets nothing.
         let size = self.tree_size()?;
         self.raise_largest_tree_size(size)?;
-        // The `ClientPersistentCommitmentTree` wrapper owns its
-        // `Connection` and exposes no public truncate (only the inner
-        // `SqliteShardStore` has `truncate_shards`). A full reset
-        // therefore (1) wipes the four `commitment_tree_*` tables on a
-        // fresh connection, then (2) rebuilds the wrapper over the now
-        // empty DB so the in-memory shardtree frontier/cap reflect the
-        // empty state. Reopening — rather than mutating the live tree —
-        // is what guarantees `tree_size()` reads back 0: the wrapper
-        // caches frontier nodes that a bare `DELETE` wouldn't clear.
         let mut tree = self
             .tree
             .lock()
@@ -1942,10 +1668,6 @@ impl ShieldedStore for FileBackedShieldedStore {
 
         {
             let conn = Self::open_tuned_connection(&self.path)?;
-            // `commitment_tree_cap` is included alongside the three
-            // shard/checkpoint tables: it caches upper-level tree nodes,
-            // so leaving it populated while the shards are empty would
-            // reopen into an inconsistent (non-empty) tree state.
             conn.execute_batch(
                 "DELETE FROM commitment_tree_checkpoint_marks_removed;
                  DELETE FROM commitment_tree_checkpoints;

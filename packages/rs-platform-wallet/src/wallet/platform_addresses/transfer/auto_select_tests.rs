@@ -12,8 +12,6 @@ fn outputs_for(target: PlatformAddress, amount: Credits) -> BTreeMap<PlatformAdd
     std::iter::once((target, amount)).collect()
 }
 
-/// Feed a selector result into dpp's `validate_structure` to confirm the
-/// transition is shape-valid. Uses zero nonces and dummy P2PKH witnesses.
 fn assert_selection_validates(
     selected: &BTreeMap<PlatformAddress, Credits>,
     outputs: &BTreeMap<PlatformAddress, Credits>,
@@ -126,12 +124,6 @@ fn pre_fix_buggy_selector_output_is_rejected_by_protocol_fee_deduction() {
     assert!(!result.fee_fully_covered);
     assert!(addr_b_balance - 10_000_000 >= fee);
 
-    // Cross-check: the fixed selector at the same fixture produces a
-    // map drive's fee deduction accepts. The defensive
-    // balance-descending sort (QA-003) puts addr_b first; addr_b alone
-    // covers `total_output + fee`, so the single-input prefix
-    // `{addr_b: 30_000_000}` is what the fixed selector ships, and
-    // addr_b retains 20M of headroom for the fee.
     let fixed = select_inputs_deduct_from_input(
         vec![(addr_a, addr_a_balance), (addr_b, addr_b_balance)],
         &outputs,
@@ -153,11 +145,7 @@ fn fee_headroom_violation_errors() {
     let pv = LATEST_PLATFORM_VERSION;
 
     let total_output = 30_000_000u64;
-    // addr_b alone undershoots `total_output + fee_1in ≈ 36.5M`, so the
-    // prefix must include addr_tiny.
     let addr_b_balance = 35_000_000u64;
-    // addr_tiny < fee_1in + min_input ≈ 6.6M → no fee headroom after the
-    // sub-min-floor consumption.
     let addr_tiny_balance = 6_000_000u64;
     let outputs = outputs_for(target, total_output);
     let candidates = vec![(addr_tiny, addr_tiny_balance), (addr_b, addr_b_balance)];
@@ -183,11 +171,6 @@ fn non_fee_target_below_min_input_redistributes() {
     let pv = LATEST_PLATFORM_VERSION;
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
-    // Fixture (numbers chosen against fee schedule `500_000*N + 6_000_000`):
-    // - prefix [x] (acc 10M) doesn't cover 10.5M (=4M+fee_1in).
-    // - prefix [x,y] (acc 10.08M) doesn't cover 11M (=4M+fee_2in).
-    // - prefix [x,y,z] (acc 12.08M) covers 11.5M.
-    // - Phase 4: y's tentative=80k folds into fee target; z absorbs 2M.
     let total_output = 4_000_000u64;
     let addr_x_balance = 10_000_000u64;
     let addr_y_balance = 80_000u64; // below min_input_amount (100_000)
@@ -223,10 +206,6 @@ fn fee_recompute_after_residue_fold_succeeds() {
     let pv = LATEST_PLATFORM_VERSION;
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
-    // Numbers: same shape as `non_fee_target_below_min_input_redistributes`
-    // — prefix [x,y,z] is needed by Phase-1 fee_3in, but final selected
-    // is {x,z} so fee_2in applies. Both paths converge here because the
-    // headroom is large; this asserts no false rejection.
     let total_output = 4_000_000u64;
     let candidates = vec![
         (addr_x, 10_000_000u64),
@@ -284,8 +263,6 @@ fn auto_select_more_than_max_inputs_cant_fund() {
     let pv = LATEST_PLATFORM_VERSION;
     let max_inputs = pv.dpp.state_transitions.max_address_inputs as usize;
 
-    // One input per address, one more than the cap. The amounts are
-    // irrelevant to the count cap — only `selected.len()` matters.
     let mut selected: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
     for i in 0..=max_inputs {
         selected.insert(p2pkh(i as u8), 1_000_000u64);
@@ -302,7 +279,6 @@ fn auto_select_more_than_max_inputs_cant_fund() {
         other => panic!("expected AddressOperation too-many-inputs, got {other:?}"),
     }
 
-    // Exactly at the cap must pass the gate (boundary check).
     let mut at_cap: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
     for i in 0..max_inputs {
         at_cap.insert(p2pkh(i as u8), 1_000_000u64);
@@ -366,7 +342,6 @@ fn detect_no_selectable_inputs_classifies_failure_shape() {
     let addr_dust = p2pkh(0xD4);
     let outputs = outputs_for(addr_out, min_input);
 
-    // Output-collision only.
     let collision_only = [(addr_out, min_input * 5)];
     match detect_no_selectable_inputs(collision_only.iter().copied(), &outputs, min_input).unwrap()
     {
@@ -384,7 +359,6 @@ fn detect_no_selectable_inputs_classifies_failure_shape() {
         other => panic!("expected OnlyOutputAddressesFunded, got {other:?}"),
     }
 
-    // Dust only.
     let no_outputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
     let dust_only = [(addr_dust, min_input / 3)];
     match detect_no_selectable_inputs(dust_only.iter().copied(), &no_outputs, min_input).unwrap() {
@@ -400,7 +374,6 @@ fn detect_no_selectable_inputs_classifies_failure_shape() {
         other => panic!("expected OnlyDustInputs, got {other:?}"),
     }
 
-    // Both: collision wins, dust info is preserved as auxiliary fields.
     let both = [(addr_out, min_input * 5), (addr_dust, min_input / 3)];
     match detect_no_selectable_inputs(both.iter().copied(), &outputs, min_input).unwrap() {
         PlatformWalletError::OnlyOutputAddressesFunded {
@@ -416,7 +389,6 @@ fn detect_no_selectable_inputs_classifies_failure_shape() {
         other => panic!("expected OnlyOutputAddressesFunded, got {other:?}"),
     }
 
-    // No funded address → None (caller falls through to insufficient-balance).
     let no_funds = [(addr_out, 0u64), (addr_dust, 0u64)];
     assert!(detect_no_selectable_inputs(no_funds.iter().copied(), &outputs, min_input).is_none());
 }
@@ -475,7 +447,6 @@ fn augment_outputs_with_change_rejects_sub_minimum_residual() {
     let change_addr = p2pkh(0x88);
     let pv = LATEST_PLATFORM_VERSION;
     let min_output = pv.dpp.state_transitions.address_funds.min_output_amount;
-    // Pick a residual strictly between 0 and min_output_amount.
     let residual = min_output - 1;
     let user_output_amount = 5_000_000u64;
     let user_outputs = outputs_for(target, user_output_amount);
@@ -503,7 +474,6 @@ fn validate_change_address_rejects_both_collision_shapes() {
     let user_outputs = outputs_for(target, 5_000_000);
     let input_keys = std::iter::once(&input);
 
-    // Collision with user_outputs.
     let err = validate_change_address(&target, &user_outputs, input_keys.clone()).unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => {
@@ -512,7 +482,6 @@ fn validate_change_address_rejects_both_collision_shapes() {
         other => panic!("expected AddressOperation, got {other:?}"),
     }
 
-    // Collision with inputs.
     let err = validate_change_address(&input, &user_outputs, input_keys.clone()).unwrap_err();
     match err {
         PlatformWalletError::AddressOperation(msg) => {
@@ -521,7 +490,6 @@ fn validate_change_address_rejects_both_collision_shapes() {
         other => panic!("expected AddressOperation, got {other:?}"),
     }
 
-    // Fresh address — accepted.
     validate_change_address(&other, &user_outputs, input_keys).unwrap();
 }
 
@@ -533,9 +501,6 @@ fn reduce_output_phase3_donor_lift_success() {
     let pv = LATEST_PLATFORM_VERSION;
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
-    // candidates are caller-supplied in balance-descending order.
-    // total_output leaves only 10_000 on the last entry after trim,
-    // forcing Phase 3 donor lift up to `min_input`.
     let addr_a_balance = 109_000_000u64;
     let addr_b_balance = min_input; // exactly min_input
     let total_output = addr_a_balance + min_input - 90_000;
@@ -546,7 +511,6 @@ fn reduce_output_phase3_donor_lift_success() {
     let selected =
         select_inputs_reduce_output(candidates, &outputs, total_output, &fee_strategy, pv).unwrap();
 
-    // Both entries end exactly at expected post-shift values.
     let consumed_a = selected[&addr_a];
     let consumed_b = selected[&addr_b];
     assert_eq!(consumed_b, min_input);
@@ -565,10 +529,6 @@ fn reduce_output_phase3_redistribution_fails_when_no_donor() {
     let pv = LATEST_PLATFORM_VERSION;
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
-    // Both candidates have exactly min_input balance. Prefix covers
-    // total_output by including both; the trim drops addr_b below
-    // min_input and addr_a (min_input == 100_000) cannot give any
-    // positive amount without dropping below min_input itself.
     let addr_a_balance = min_input;
     let addr_b_balance = min_input;
     let total_output = min_input + (min_input / 10); // 110_000: requires both inputs
@@ -671,11 +631,6 @@ async fn transfer_with_change_address_accepts_btreemap_outputs() {
     std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
-// The `inputs ∪ outputs` translation (external-recipient filtering,
-// missing-info-as-zero) now lives in the shared reconciliation seam —
-// see `build_entries_drops_unresolved_and_zeroes_missing_info` in
-// `provider.rs`.
-
 /// Signer used only by tests that exercise paths which short-circuit
 /// before any signing happens. Never produces a signature.
 #[derive(Debug)]
@@ -704,11 +659,6 @@ impl dpp::identity::signer::Signer<PlatformAddress> for NullSigner {
     }
 }
 
-// -- FeeStrategyByAddress::to_indexed -----------------------------------
-
-/// Build a 3-row outputs map keyed by `addrs[0..3]` (assumed lex-ordered
-/// by the caller). Values are arbitrary, only the keys matter for index
-/// resolution.
 fn three_output_map(addrs: [PlatformAddress; 3]) -> BTreeMap<PlatformAddress, Credits> {
     let mut m = BTreeMap::new();
     m.insert(addrs[0], 100);
@@ -858,7 +808,6 @@ fn reduce_output_handles_non_zero_index_shift_after_augmentation() {
     let user_a = p2pkh(0x02);
     let user_b = p2pkh(0x03);
 
-    // Final outputs as seen by the signer (post-augmentation).
     let mut final_outputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
     final_outputs.insert(change, 50);
     final_outputs.insert(user_a, 100);
@@ -897,8 +846,6 @@ async fn transfer_with_change_address_rejects_sub_fee_reduce_output_target() {
     let signer = NullSigner;
     let target = p2pkh(0x77);
     let input_addr = p2pkh(0x11);
-    // Target output amount well below `estimate_min_fee(1, 1, _)`
-    // (≈6.5M credits): the guard must fire.
     let outputs = outputs_for(target, 100_000);
     let mut inputs: BTreeMap<PlatformAddress, Credits> = BTreeMap::new();
     inputs.insert(input_addr, 100_000);

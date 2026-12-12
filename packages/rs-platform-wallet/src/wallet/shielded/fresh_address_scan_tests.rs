@@ -1,11 +1,5 @@
 //! Notes sent to fresh shielded addresses are found by the scan, and again
 //! by a wallet restored from the same seed (spec AC-04, AC-05).
-//!
-//! Fresh addresses are drawn at random diversifier indices and never
-//! stored; the scan finds their notes through the account's IVK alone.
-//! Each test drives the real coordinator against a mock Platform pool that
-//! holds one note to each of N fresh addresses plus one to a foreign
-//! address.
 
 use tokio_util::sync::CancellationToken;
 
@@ -25,9 +19,6 @@ fn views(seed: &[u8; 64]) -> super::AccountViewingKeys {
         .viewing_keys()
 }
 
-/// One note to each of `FRESH_VALUES.len()` fresh addresses of `SEED`'s
-/// account, then one to a foreign address. Returns the notes and the raw
-/// fresh addresses.
 fn pool_to_fresh_addresses() -> (
     Vec<drive_proof_verifier::types::ShieldedEncryptedNote>,
     Vec<[u8; 43]>,
@@ -44,9 +35,6 @@ fn pool_to_fresh_addresses() -> (
     (notes, addresses)
 }
 
-/// Scan `notes` with keys freshly derived from `SEED` — a new wallet
-/// object that never saw the addresses being drawn — and return the
-/// recorded note values and the spendable balance.
 async fn scan_with_fresh_keys(
     notes: &[drive_proof_verifier::types::ShieldedEncryptedNote],
 ) -> (Vec<u64>, u64) {
@@ -82,9 +70,7 @@ async fn notes_to_fresh_addresses_are_found_by_the_scan() {
 async fn a_restore_from_the_same_seed_finds_notes_to_fresh_addresses() {
     let (notes, addresses) = pool_to_fresh_addresses();
 
-    // The live wallet scans the pool …
     let (live_values, live_balance) = scan_with_fresh_keys(&notes).await;
-    // … and a wallet restored on another device scans it from scratch.
     let (restored_values, restored_balance) = scan_with_fresh_keys(&notes).await;
     assert_eq!(restored_values, live_values);
     assert_eq!(restored_balance, live_balance);

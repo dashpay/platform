@@ -8,9 +8,6 @@ use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 use key_wallet::WalletCoreBalance;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-/// A `TransactionRecord` whose txid is uniquely seeded by `seed` (via a
-/// distinct input outpoint). Context is irrelevant to the routing under
-/// test, so it stays `Mempool`.
 fn record(seed: u8) -> TransactionRecord {
     let tx = Transaction {
         version: 1,
@@ -141,8 +138,6 @@ fn should_not_drive_payment_hooks_for_a_chain_truncation() {
 #[test]
 fn empty_block_processed_does_not_drive_payment_hooks() {
     let event = block_processed(Vec::new(), Vec::new(), vec![record(0x05)]);
-    // `matured`-only blocks carry no DashPay payment and no inserted/
-    // updated records, so there is nothing to route and nothing to spawn.
     assert!(dashpay_payment_records(&event).is_empty());
     assert!(!drives_payment_hooks(&event));
 }
@@ -183,7 +178,6 @@ async fn payment_task_quiesce_closes_admission_and_joins_in_flight_work() {
     assert!(completed.load(Ordering::SeqCst));
     assert!(!ran_after_close.load(Ordering::SeqCst));
 
-    // Repeated shutdown is safe and keeps admission closed.
     tasks.quiesce().await;
     assert!(!tasks.spawn(async {}));
 }
@@ -211,9 +205,6 @@ async fn quiesce_within_keeps_unabortable_straggler_tracked_and_reports_false() 
     let (started_tx, started_rx) = tokio::sync::oneshot::channel();
     assert!(tasks.spawn(async move {
         let _ = started_tx.send(());
-        // Stands in for a synchronous FFI persister call: blocks the
-        // task without ever reaching an await point, so the abort in
-        // `quiesce_within` cannot take effect.
         std::thread::sleep(std::time::Duration::from_millis(2500));
     }));
     started_rx.await.unwrap();
@@ -223,8 +214,6 @@ async fn quiesce_within_keeps_unabortable_straggler_tracked_and_reports_false() 
         .await;
     assert!(!drained);
 
-    // The handle stayed tracked: a retry joins it once the blocking
-    // call returns.
     let retry = tokio::time::timeout(
         std::time::Duration::from_secs(10),
         tasks.quiesce_within(std::time::Duration::from_secs(10)),

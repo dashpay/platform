@@ -21,13 +21,10 @@ async fn cached_identity(wallet: &IdentityWallet, identity_id: &Identifier) -> I
         .clone()
 }
 
-/// A wallet whose cached identity is at `revision` and also holds a
-/// signable MASTER key (id 0).
 async fn wallet_at_revision(revision: u64) -> Arc<PlatformWallet> {
     wallet_at_revision_on(revision, Arc::new(NoPlatformPersistence)).await
 }
 
-/// [`wallet_at_revision`] over a given store.
 async fn wallet_at_revision_on<P: PlatformWalletPersistence + 'static>(
     revision: u64,
     persistence: Arc<P>,
@@ -58,7 +55,6 @@ async fn wallet_at_revision_on<P: PlatformWalletPersistence + 'static>(
     wallet
 }
 
-/// The key the landed-update tests add.
 fn key_3() -> IdentityPublicKey {
     IdentityPublicKeyV0 {
         id: 3,
@@ -75,8 +71,6 @@ fn key_3() -> IdentityPublicKey {
 async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
     let identity_id = Identifier::default();
     let added = key_3();
-    // A transition at 5 landed and the cache is still at 4: it takes
-    // the revision and the payload.
     let wallet = wallet_at_revision(4).await;
     let wallet = wallet.identity();
     wallet
@@ -97,9 +91,6 @@ async fn should_take_a_landed_update_only_into_a_cache_behind_it() {
     assert_eq!(identity.revision(), 5);
     assert!(identity.public_keys()[&1].disabled_at().is_some());
 
-    // A cache refreshed to 5 or past it already holds the update and
-    // what came after, and is left as it is: one past the chain would
-    // get the next update refused.
     for cached in [5, 6] {
         let wallet = wallet_at_revision(cached).await;
         let wallet = wallet.identity();
@@ -277,9 +268,6 @@ impl PlatformWalletPersistence for FailingStore {
     noop_persistence!(flush, load);
 }
 
-/// Drive's refusal of an update for an identity it holds at `current`,
-/// in the shape `shape` picks: the wait-stream envelope Drive answers
-/// with, or a bare consensus error, matched as well.
 fn revision_refusal(identity_id: Identifier, current: u64, shape: usize) -> dash_sdk::Error {
     use dpp::consensus::state::identity::invalid_identity_revision_error::InvalidIdentityRevisionError;
     use dpp::consensus::ConsensusError;

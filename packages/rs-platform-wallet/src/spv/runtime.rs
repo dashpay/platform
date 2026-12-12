@@ -32,36 +32,14 @@ use crate::wallet::platform_wallet::PlatformWalletInfo;
 type SpvClient = DashSpvClient<WalletManager<PlatformWalletInfo>, PeerNetworkManager>;
 
 /// Build the masternode-engine lookup key from a proof-supplied quorum hash.
-///
-/// The SDK's proof verifier supplies the quorum hash in display (big-endian)
-/// byte order — the same order the trusted HTTP provider matches against — but
-/// the masternode engine keys its quorum map in internal (little-endian) order.
-/// The bytes must therefore be reversed before building the [`QuorumHash`] key;
-/// without this every real quorum misses. Verified against a synced testnet
-/// node: the engine stores the reversed form of each requested hash (e.g.
-/// requested `0000…7f`, stored `…000000`).
-///
-/// [`SpvRuntime::get_quorum_public_key_with_status`] calls this so the
-/// byte-order regression test exercises the exact transform the production
-/// lookup uses.
 fn quorum_lookup_key(display_order: [u8; 32]) -> QuorumHash {
     let mut internal_order = display_order;
     internal_order.reverse();
     QuorumHash::from_byte_array(internal_order)
 }
 
-/// How many blocks the newest masternode list may trail the header tip
-/// while SPV still counts as synced.
-///
-/// dash-spv requests a diff for each new tip, so the list normally trails
-/// the tip only while that diff is in flight, by a block or two. It keeps
-/// masternode sync `Synced` when those updates fail, so a list further
-/// behind no longer follows the chain: it misses every quorum mined since.
 const MASTERNODE_LIST_TIP_LAG: u32 = 2;
 
-/// Whether `progress` reports header and masternode-list synchronization
-/// complete, with the newest masternode list at most
-/// [`MASTERNODE_LIST_TIP_LAG`] blocks behind the header tip.
 fn is_synced_to_tip(progress: &SyncProgress) -> bool {
     progress
         .headers()
@@ -87,7 +65,6 @@ pub struct SpvQuorumPublicKey {
     pub status: LLMQEntryVerificationStatus,
 }
 
-/// Maximum wait per stop call; the owned teardown continues after this deadline.
 const SPV_STOP_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Default)]
@@ -121,35 +98,15 @@ pub struct SpvRuntime {
     client: RwLock<Option<SpvClient>>,
     last_config: RwLock<Option<ClientConfig>>,
     task: Mutex<Option<JoinHandle<()>>>,
-    /// Teardown state. Held across client construction, run-loop spawning and
-    /// each stop or storage clear, so none of them interleave.
     shutdown: tokio::sync::Mutex<Shutdown>,
-    /// Set once by [`release_owner`](Self::release_owner) when the object
-    /// that owns this runtime is going away. Read by the owner check of
-    /// [`start_and_spawn`](Self::start_and_spawn) instead of any shared
-    /// registry: that check runs under the `shutdown` lock, and a lookup in
-    /// a lock other callers hold while they wait for `shutdown` would cycle.
     owner_released: AtomicBool,
     peer_tracker: Arc<PeerTracker>,
-    /// Successful [`start`](Self::start)s so far; see [`Self::run_session`].
     run_sessions: AtomicU64,
-    /// Woken (`notify_waiters`) on every transition that can make
-    /// [`Self::is_broadcast_ready`] true: a client stored by `start`, and a
-    /// `PeersUpdated` snapshot stored by `peer_tracker`. Losing readiness
-    /// wakes no one; waiters only care about gaining it.
     readiness_changed: Arc<Notify>,
 }
 
 /// Classify a failure from the SPV acceptance-check path
 /// ([`SpvRuntime::broadcast_transaction_and_wait`]).
-///
-/// dash-spv raises `NetworkError::NotConnected` from its zero-connected-peers
-/// check *before* the transaction enters the send pipeline (no local dispatch,
-/// no deferred rebroadcast), so it is a provably-never-sent failure and is
-/// surfaced as [`BroadcastError::Rejected`] per the `SpvChannel` error
-/// contract. Anything else may follow a partial send and must stay
-/// [`BroadcastError::MaybeSent`]. Pinned by the tests below so a dash-spv
-/// semantic change is caught at this crate's boundary.
 fn classify_spv_send_error(error: dash_spv::error::SpvError) -> BroadcastError {
     use dash_spv::error::{NetworkError, SpvError};
 
@@ -195,24 +152,11 @@ impl SpvRuntime {
         self.start_locked(config, &shutdown).await
     }
 
-    /// The checks a start runs before it queues for the `shutdown` lock: not
-    /// already running, nothing left unjoined by an earlier start or stop
-    /// (fail fast instead of queueing behind a stop that is still joining),
-    /// and a `config` for the wallet manager's network.
-    ///
-    /// The wallet manager's network is its SDK's, which the manager's SPV
-    /// quorum source serves keys for. A client of another network would sync
-    /// that chain, and its quorums would vouch for the SDK's proofs. Checked
-    /// last, so a start on a running client is refused before it could wait
-    /// for the wallet manager behind that client's sync.
     async fn ensure_startable(&self, config: &ClientConfig) -> Result<(), PlatformWalletError> {
         if self.client.read().await.is_some() {
             return Err(PlatformWalletError::SpvAlreadyRunning);
         }
         self.ensure_no_live_run_loop()?;
-        // Limited to its configured peers and able to dial none of them, a
-        // client would run without ever finding a peer. An empty list is
-        // allowed: that is an offline start.
         if config.restrict_to_configured_peers
             && !config.peers.is_empty()
             && config.peers.iter().all(|peer| peer.port() == 0)
@@ -309,9 +253,6 @@ impl SpvRuntime {
         self.owner_released.load(Ordering::SeqCst)
     }
 
-    /// The construction half of [`start`](Self::start): the caller holds the
-    /// `shutdown` lock, which is what keeps a concurrent stop out until the
-    /// client is in place.
     async fn start_locked(
         &self,
         config: ClientConfig,
@@ -327,9 +268,6 @@ impl SpvRuntime {
 
         let network_manager = PeerNetworkManager::new(&config).await;
 
-        // PlatformEventManager implements `EventHandler`; the peer tracker
-        // rides alongside it so `connected_peers` can answer from the latest
-        // `PeersUpdated` snapshot without a dash-spv query API.
         let event_handlers: Vec<Arc<dyn EventHandler>> = vec![
             Arc::clone(&self.event_manager) as Arc<dyn EventHandler>,
             Arc::clone(&self.peer_tracker) as Arc<dyn EventHandler>,
@@ -356,8 +294,6 @@ impl SpvRuntime {
         *client = Some(spv_client);
         *self.last_config.write().await = Some(retained_config);
         self.run_sessions.fetch_add(1, Ordering::Relaxed);
-        // Release the client before waking readiness waiters so they can
-        // read it.
         drop(client);
         self.readiness_changed.notify_waiters();
 
@@ -372,7 +308,6 @@ impl SpvRuntime {
         self.run_sessions.load(Ordering::Relaxed)
     }
 
-    /// Refuse restart until all previous startup and shutdown work is joined.
     fn ensure_no_live_run_loop(&self) -> Result<(), PlatformWalletError> {
         let shutdown = self.shutdown.try_lock().map_err(|_| {
             PlatformWalletError::SpvError(
@@ -408,8 +343,6 @@ impl SpvRuntime {
         Ok(())
     }
 
-    /// Lock the startup-task slot, recovering from poisoning: the slot is only
-    /// read, taken or replaced whole, so a panicking holder cannot tear it.
     fn task_slot(&self) -> MutexGuard<'_, Option<JoinHandle<()>>> {
         self.task.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -452,25 +385,12 @@ impl SpvRuntime {
         starting || client.is_running()
     }
 
-    /// Whether a broadcast issued right now could reach the network: the
-    /// client is started *and* at least one peer is connected.
-    ///
-    /// Both halves are required because both are pre-send rejections in
-    /// [`broadcast_transaction_and_wait`](Self::broadcast_transaction_and_wait)
-    /// — an unstarted client, and dash-spv's zero-connected-peers check
-    /// classified by [`classify_spv_send_error`].
     async fn is_broadcast_ready(&self) -> bool {
         self.client.read().await.is_some() && !self.peer_tracker.snapshot().is_empty()
     }
 
     /// Resolve once a broadcast could actually reach the network, or when
     /// `timeout` elapses. Returns whether readiness was reached.
-    ///
-    /// This closes the launch race where work resumed at app start (the
-    /// asset-lock catch-up in particular) broadcasts into a client that has
-    /// not finished starting, takes the definitive `Rejected`
-    /// ("client not started") verdict, and — having no retry — stays
-    /// un-broadcast for the whole session.
     ///
     /// Readiness is pushed, not polled: the wait re-checks only when
     /// `start` stores a client or a `PeersUpdated` snapshot lands. While
@@ -503,21 +423,6 @@ impl SpvRuntime {
 
     /// Broadcast a transaction through SPV peers and wait for dash-spv's
     /// network-acceptance verdict.
-    ///
-    /// dash-spv withholds the transaction from a subset of connected peers;
-    /// an `inv` announcement of the txid from a withheld peer, an InstantSend
-    /// lock, or a confirmation proves the transaction propagated and resolves
-    /// [`BroadcastResult::Accepted`]. No signal within `timeout` resolves
-    /// [`BroadcastResult::Uncertain`] (the p2p network has no negative
-    /// signal — modern Dash Core removed the BIP61 `reject` message).
-    /// dash-spv also injects the transaction into its local mempool pipeline
-    /// as part of the broadcast, so no separate relay step is needed.
-    ///
-    /// Error contract (consumed by `SpvChannel`): failures that provably
-    /// precede any send — an unstarted client, or dash-spv's
-    /// zero-connected-peers check — surface as [`BroadcastError::Rejected`]
-    /// ("never sent"); failures that may follow a partial send surface as
-    /// [`BroadcastError::MaybeSent`].
     pub(crate) async fn broadcast_transaction_and_wait(
         &self,
         tx: &Transaction,
@@ -561,8 +466,6 @@ impl SpvRuntime {
             .await?;
         match quorum.status {
             LLMQEntryVerificationStatus::Verified => Ok(quorum.public_key),
-            // dash-spv's lookup already skips `Invalid` entries; kept out of
-            // `QuorumNotVerified` should that ever change.
             LLMQEntryVerificationStatus::Invalid(error) => {
                 Err(PlatformWalletError::SpvError(format!(
                     "quorum {quorum_type}:{} is invalid: {error}",
@@ -622,7 +525,6 @@ impl SpvRuntime {
         })
     }
 
-    /// Start upstream's background sync while retaining its client for queries and stop.
     async fn run(&self) -> Result<(), PlatformWalletError> {
         let client_guard = self.client.read().await;
         let client = client_guard
@@ -678,7 +580,6 @@ impl SpvRuntime {
         self.stop_locked(&mut shutdown, stop_client).await
     }
 
-    /// Run or rejoin teardown. The caller holds the `shutdown` lock.
     async fn stop_locked<F, Fut>(
         &self,
         shutdown: &mut Shutdown,
@@ -692,8 +593,6 @@ impl SpvRuntime {
             let client = self.client.write().await.take();
             let startup = self.task_slot().take();
             let peers = Arc::clone(&self.peer_tracker);
-            // Never cancel upstream run/stop: each can own callback-capable tasks
-            // that cancellation would detach before their handles are restored.
             *shutdown = Shutdown::Running(tokio::spawn(async move {
                 let result = match startup {
                     Some(task) => task.await,
@@ -745,8 +644,6 @@ impl SpvRuntime {
         self.spawn_run_loop_locked();
     }
 
-    /// The spawn itself; the caller holds the `shutdown` lock and has checked
-    /// that nothing is left unjoined.
     fn spawn_run_loop_locked(self: &Arc<Self>) {
         let this = Arc::clone(self);
         let mut task = self.task_slot();
@@ -764,10 +661,6 @@ impl SpvRuntime {
     /// Returns an empty vec when the client isn't running or no peers are
     /// connected.
     pub async fn connected_peers(&self) -> Vec<SpvPeerInfo> {
-        // Resolve the client before copying the snapshot: a concurrent
-        // `stop()` removes the client under the write lock and clears the
-        // tracker afterwards, so snapshotting first could return peers
-        // that no longer exist.
         let client_guard = self.client.read().await;
         let Some(client) = client_guard.as_ref() else {
             return Vec::new();
@@ -806,8 +699,6 @@ impl SpvRuntime {
         let mut map = std::collections::HashMap::with_capacity(list.masternodes.len());
         for qualified in list.masternodes.values() {
             let entry = &qualified.masternode_list_entry;
-            // `pro_reg_tx_hash` is internal order (the DML map itself keys
-            // by the reversed/display form, so read it off the entry).
             let mut pro_tx = [0u8; 32];
             pro_tx.copy_from_slice(entry.pro_reg_tx_hash.as_ref());
             map.insert(pro_tx, entry.is_valid);
@@ -818,12 +709,6 @@ impl SpvRuntime {
     /// The proTxHashes of every masternode in the current-tip deterministic
     /// masternode list whose voting key hash matches `voting_key_id` (the
     /// 20-byte hash160 of a voting public key).
-    ///
-    /// Replaces dashj's
-    /// `MasternodeListManager.getMasternodesByVotingKey(votingKeyId)`, the
-    /// lookup contested-username voting uses to find which masternode(s) a
-    /// voting key can cast a vote for. The current tip is the highest
-    /// `CoreBlockHeight` held by the engine (`latest_masternode_list`).
     ///
     /// Each proTxHash is returned in internal byte order — the same
     /// `pro_reg_tx_hash.as_ref()` convention as
@@ -860,11 +745,6 @@ impl SpvRuntime {
         Some(MasternodeListSummary::all_from_list(&list))
     }
 
-    /// The current-tip deterministic masternode list's raw entries, for the
-    /// paths that need what [`MasternodeListSummary`] leaves out: a
-    /// version-3 entry's whole extended address map and the entry version.
-    /// `None` when the list isn't available; read the same way as
-    /// [`Self::masternode_list_summaries`].
     pub(crate) async fn masternode_list_entries(&self) -> Option<Vec<MasternodeListEntry>> {
         let list = {
             let client_guard = self.client.read().await;
@@ -900,10 +780,6 @@ impl SpvRuntime {
     /// Read the unix-seconds block time of the SPV header storage's
     /// current tip.
     ///
-    /// Useful as a "is core producing blocks?" indicator: if this
-    /// stamp stays put across multiple polls, the chain has stalled
-    /// even though the local SPV client is healthy.
-    ///
     /// Returns `None` if the SPV client isn't running, no headers
     /// have been stored yet, or the tip header isn't readable for
     /// any reason.
@@ -913,11 +789,6 @@ impl SpvRuntime {
         Some(tip.header().time)
     }
 
-    /// Hash of the stored header at `height`.
-    ///
-    /// Returns `None` if the SPV client isn't running or the header store
-    /// does not hold that height (below the sync start, above the tip, or
-    /// unreadable).
     pub(crate) async fn header_hash_at(
         &self,
         height: u32,
@@ -930,7 +801,6 @@ impl SpvRuntime {
         };
         match client.header_at(height).await {
             Ok(Some(header)) => HeaderLookup::Found(*header.hash()),
-            // The store is readable and the chain has nothing there.
             Ok(None) => HeaderLookup::Absent,
             Err(e) => HeaderLookup::Unreadable(e.to_string()),
         }
@@ -951,7 +821,6 @@ impl SpvRuntime {
         F: FnOnce(SpvClient) -> Fut + Send + 'static,
         Fut: Future<Output = ()> + Send + 'static,
     {
-        // Held to the end so no start can reopen the storage mid-clear.
         let mut shutdown = self.shutdown.lock().await;
         self.stop_locked(&mut shutdown, stop_client).await?;
 
@@ -962,10 +831,6 @@ impl SpvRuntime {
             )
         })?;
 
-        // dash-spv clears its storage only through a client. This one never
-        // runs and has no event handlers, and dropping it releases the
-        // storage. Clearing removes the whole storage directory, so the client
-        // needs neither filters nor masternodes.
         let config = config.without_filters().without_masternodes();
         let network_manager = PeerNetworkManager::new(&config).await;
         let client: SpvClient = DashSpvClient::new(
@@ -998,34 +863,11 @@ impl SpvRuntime {
     }
 }
 
-/// The proTxHashes (internal byte order) of every entry in `list` whose
-/// `key_id_voting` equals `voting_key_id`.
-///
-/// A single voting key can back more than one masternode, so this is a
-/// filter-and-collect rather than a point lookup; the result is empty when
-/// nothing matches.
-///
-/// # Why this lives here instead of in rust-dashcore
-///
-/// This duplicates `MasternodeList::masternodes_by_voting_key`, which is not
-/// present on the Dash-owned rust-dashcore revision this workspace pins. The
-/// upstream helper is still in flight as dashpay/rust-dashcore#916 and that PR
-/// is blocked on being split, so pinning to a revision carrying it would mean
-/// depending on a personal fork for an indefinite period. The filter is small
-/// and reads only long-standing public SML fields, so keeping a local copy is
-/// cheaper than the fork pin.
-///
-/// Delete this function and call `list.masternodes_by_voting_key(voting_key_id)`
-/// once #916 lands and the workspace pin moves past it — tracked by
-/// dashpay/platform#4262.
 fn masternodes_by_voting_key(list: &MasternodeList, voting_key_id: &PubkeyHash) -> Vec<[u8; 32]> {
     list.masternodes
         .values()
         .filter(|qualified| qualified.masternode_list_entry.key_id_voting == *voting_key_id)
         .map(|qualified| {
-            // Internal byte order, matching `masternode_validity_snapshot_blocking`:
-            // the DML map keys by the reversed/display form, so read the hash off
-            // the entry rather than the map key.
             let mut out = [0u8; 32];
             out.copy_from_slice(qualified.masternode_list_entry.pro_reg_tx_hash.as_ref());
             out
@@ -1044,8 +886,6 @@ mod masternodes_by_voting_key_tests {
 
     use super::{masternodes_by_voting_key, MasternodeList};
 
-    /// Build a list from `(proTxHash-seed, voting-key-id)` pairs so each entry
-    /// gets a distinct proTxHash and a caller-chosen voting key.
     fn list_from(entries: Vec<(u8, [u8; 20])>) -> MasternodeList {
         let masternodes: dashcore::sml::masternode_list::MasternodeMap = entries
             .into_iter()
@@ -1082,12 +922,9 @@ mod masternodes_by_voting_key_tests {
     fn collects_every_masternode_sharing_a_voting_key() {
         let key_a = [0xAAu8; 20];
         let key_b = [0xBBu8; 20];
-        // Two masternodes share voting key A, one uses key B.
         let list = list_from(vec![(1, key_a), (2, key_b), (3, key_a)]);
 
         let mut matched = masternodes_by_voting_key(&list, &PubkeyHash::from_byte_array(key_a));
-        // Iteration is BTreeMap (proTxHash) order; sort on the seed byte so the
-        // assert does not depend on it.
         matched.sort_by_key(|hash| hash[0]);
         assert_eq!(matched.len(), 2);
         assert_eq!(matched[0][0], 1);

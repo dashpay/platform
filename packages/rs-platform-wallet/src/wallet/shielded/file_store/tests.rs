@@ -1,7 +1,6 @@
 use super::*;
 use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
 
-/// Unique temp path for a test tree (no `tempfile` dev-dep).
 fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -35,7 +34,6 @@ fn redrive_roundtrip_rehydration_and_resolution() {
         );
     }
     {
-        // Reopen: record + attempts + reservations all rehydrated.
         let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         let got = store.pending_redrives(id).unwrap();
         assert_eq!(got.len(), 1);
@@ -44,7 +42,6 @@ fn redrive_roundtrip_rehydration_and_resolution() {
         assert_eq!(store.stale_pending_spends(id).unwrap().len(), 2);
     }
     {
-        // Resolving one nullifier (release path) durably drops the row.
         let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         assert!(store.clear_pending(id, &[3u8; 32]).unwrap());
         assert!(store.pending_redrives(id).unwrap().is_empty());
@@ -350,7 +347,6 @@ fn should_fail_restoring_a_wallet_whose_saved_association_does_not_read() {
         attempts: 0,
         identity_nonce_finalized: false,
         identity_user_abandoned: false,
-        // As a spend saved by this build keeps it.
         anchor_height: Some(5),
     };
     let payment = PrivateContactPayment {
@@ -739,13 +735,11 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
         anchor_height: None,
     };
 
-    // purge_wallet is scoped: it drops A's rows, keeps B's.
     {
         let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         store.arm_redrive(id_a, redrive(0x01, 0x0A)).unwrap();
         store.arm_redrive(id_b, redrive(0x02, 0x0B)).unwrap();
 
-        // reset_commitment_tree leaves BOTH redrives intact.
         store.reset_commitment_tree().unwrap();
         assert_eq!(store.pending_redrives(id_a).unwrap().len(), 1);
         assert_eq!(store.pending_redrives(id_b).unwrap().len(), 1);
@@ -754,13 +748,11 @@ fn purge_clears_durable_redrive_rows_but_tree_reset_does_not() {
         assert!(store.pending_redrives(id_a).unwrap().is_empty());
         assert_eq!(store.pending_redrives(id_b).unwrap().len(), 1);
     }
-    // The deletion is durable across reopen; B still rehydrates.
     {
         let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         assert!(store.pending_redrives(id_a).unwrap().is_empty());
         assert_eq!(store.pending_redrives(id_b).unwrap().len(), 1);
     }
-    // purge_all_subwallets drops everything, durably.
     {
         let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         store.purge_all_subwallets().unwrap();
@@ -783,7 +775,6 @@ fn mark_spent_on_restored_spent_note_clears_durable_redrive() {
         cmx: [0x1; 32],
         nullifier: nf,
         block_height: 10,
-        // Restored from disk ALREADY spent.
         is_spent: true,
         value: 500,
         note_data: vec![0u8; 115],
@@ -807,13 +798,11 @@ fn mark_spent_on_restored_spent_note_clears_durable_redrive() {
             )
             .unwrap();
 
-        // Already-spent → returns false, but STILL resolves the redrive.
         let newly = store.mark_spent(id, &nf).unwrap();
         assert!(!newly);
         assert!(store.pending_redrives(id).unwrap().is_empty());
     }
     {
-        // And the durable row was deleted — nothing rehydrates.
         let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         assert!(store.pending_redrives(id).unwrap().is_empty());
     }
@@ -825,9 +814,6 @@ fn all_marked_tree_witnesses_every_position_after_reload() {
     let path = temp_tree_path("all_marked");
     let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
 
-    // Mirror the real failing wallet's tree shape: 6
-    // commitments, single checkpoint at the tip. The fix
-    // marks ALL of them regardless of ownership.
     const N: u64 = 6;
     for i in 0..N {
         let mut cmx = [0u8; 32];
@@ -836,9 +822,6 @@ fn all_marked_tree_witnesses_every_position_after_reload() {
     }
     store.checkpoint_tree(N as u32).unwrap();
 
-    // Persist to SQLite and reopen — the wallet builds the
-    // tree in one app session and witnesses it (at spend
-    // time) in a later one.
     drop(store);
     let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
 
@@ -889,7 +872,6 @@ fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
     let path = temp_tree_path("reset");
     let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
 
-    // Build a non-trivial tree.
     const N: u64 = 6;
     for i in 0..N {
         let mut cmx = [0u8; 32];
@@ -899,21 +881,15 @@ fn reset_commitment_tree_empties_and_allows_reappend_from_zero() {
     store.checkpoint_tree(N as u32).unwrap();
     assert_eq!(store.tree_size().unwrap(), N);
 
-    // Reset wipes it back to empty.
     store.reset_commitment_tree().unwrap();
     assert_eq!(store.tree_size().unwrap(), 0);
 
-    // A fresh append starts at position 0 again and the count
-    // climbs from there — the cold-rebuild contract Clear relies on.
     let mut cmx = [0u8; 32];
     cmx[0] = 42;
     store.append_commitment(&cmx, true).unwrap();
     assert_eq!(store.tree_size().unwrap(), 1);
     store.checkpoint_tree(1).unwrap();
 
-    // The emptied + re-appended state must survive persist +
-    // reload, proving the reset wiped the on-disk tables rather
-    // than only the in-memory frontier.
     drop(store);
     let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     let size = store.tree_size().unwrap();
@@ -927,8 +903,6 @@ fn reset_commitment_tree_flushes_to_main_db_file_not_just_wal() {
     let path = temp_tree_path("reset_durable");
     let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
 
-    // Build a non-trivial tree and checkpoint it (durably, via the
-    // normal append path).
     const N: u64 = 6;
     for i in 0..N {
         let mut cmx = [0u8; 32];
@@ -938,15 +912,9 @@ fn reset_commitment_tree_flushes_to_main_db_file_not_just_wal() {
     store.checkpoint_tree(N as u32).unwrap();
     assert_eq!(store.tree_size().unwrap(), N);
 
-    // Reset. The store's connections stay open (mirroring a live
-    // process that hasn't been force-stopped yet).
     store.reset_commitment_tree().unwrap();
     assert_eq!(store.tree_size().unwrap(), 0);
 
-    // Independent immutable connection: reads ONLY the main .sqlite
-    // file, ignoring any `-wal`. `immutable=1` tells SQLite the file
-    // won't change and there is no live WAL to consult, so a shard row
-    // visible here is one the checkpoint flushed into the main db.
     let uri = format!("file:{}?immutable=1", path.display());
     let main_only = rusqlite::Connection::open_with_flags(
         &uri,
@@ -977,36 +945,22 @@ fn depth0_spend_anchor_mid_block_is_not_a_recorded_block_boundary_anchor() {
         c
     };
 
-    // Two blocks of commitments. drive records ONE anchor per block, at
-    // block-processing-end (after ALL of that block's commitments):
-    //   block 1 = commitments 1..=3  -> recorded anchor at tree size 3
-    //   block 2 = commitments 4..=6  -> recorded anchor at tree size 6
     for b in 1..=3u8 {
         store.append_commitment(&cmx(b), true).unwrap();
     }
     store.checkpoint_tree(3).unwrap();
     let recorded_after_block1 = store.tree_anchor().unwrap();
 
-    // The index-chunk sync appends block 2's commitments incrementally; a
-    // chunk/stream boundary that lands mid-block (the common case — a
-    // 2048-leaf chunk rarely ends on a block boundary) leaves the wallet at
-    // tree size 4, and it checkpoints there (sync.rs checkpoints at the
-    // post-append leaf count). Its depth-0 anchor is now the root at size 4
-    // — a state drive never recorded.
     store.append_commitment(&cmx(4), true).unwrap();
     store.checkpoint_tree(4).unwrap();
     let wallet_depth0_mid_block = store.tree_anchor().unwrap();
 
-    // The spend path uses exactly this anchor: `extract_spends_and_recorded_anchor`
-    // builds it as `witness(pos, 0).root(cmx)`. Pin that it equals the
-    // mid-block `tree_anchor()`.
     let cmx0 = ExtractedNoteCommitment::from_bytes(&cmx(1))
         .into_option()
         .unwrap();
     let spend_anchor = store.witness(0).unwrap().unwrap().root(cmx0).to_bytes();
     assert_eq!(spend_anchor, wallet_depth0_mid_block);
 
-    // Finish block 2. drive records the anchor at tree size 6.
     store.append_commitment(&cmx(5), true).unwrap();
     store.append_commitment(&cmx(6), true).unwrap();
     store.checkpoint_tree(6).unwrap();
@@ -1014,16 +968,11 @@ fn depth0_spend_anchor_mid_block_is_not_a_recorded_block_boundary_anchor() {
 
     let _ = std::fs::remove_file(&path);
 
-    // drive's recorded anchor set is {block1, block2}. The wallet's mid-block
-    // spend anchor is neither -> `validate_anchor_exists` rejects it with
-    // InvalidAnchorError, and the withdrawal never lands.
     assert_ne!(wallet_depth0_mid_block, recorded_after_block1);
     assert_ne!(wallet_depth0_mid_block, recorded_after_block2);
     assert_ne!(recorded_after_block1, recorded_after_block2);
 }
 
-/// A type 29 transition paying for one entry whose commitment is
-/// `[commitment; 32]`, with placeholder actions, serialized.
 fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
     use dpp::platform_value::BinaryData;
     use dpp::shielded::SerializedAction;
@@ -1128,7 +1077,6 @@ fn should_keep_a_journal_record_until_it_is_discharged() {
         store.private_payment_journal(wallet_id).unwrap(),
         vec![expected.clone()]
     );
-    // A note release drops the redrive record, not the journal record.
     assert!(store.clear_pending(id, &[0x23; 32]).unwrap());
     assert!(store.pending_redrives(id).unwrap().is_empty());
     store.purge_subwallet(id).unwrap();
@@ -1471,7 +1419,6 @@ fn should_raise_the_balance_change_signal_on_every_balance_mutation() {
     store.purge_all_subwallets().unwrap();
     assert_raised("purge_all_subwallets");
 
-    // Reads leave it alone.
     let _ = store.local_account_balance(id).unwrap();
     let _ = store.get_unspent_notes(id).unwrap();
     assert!(!changes.has_changed().unwrap());

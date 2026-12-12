@@ -105,15 +105,10 @@ impl ContextProvider for HeldContract {
     }
 }
 
-/// The test contract, version 1: the private `secret` type, a required
-/// `text` and an optional `count`, and the public `note` type.
 pub(crate) fn contract() -> DataContract {
     contract_at(1)
 }
 
-/// The test contract at `version`. From version 2 the `secret` type has an
-/// optional `mood` too, appended as a compatible update appends one, and
-/// from version 3 an optional `tag` after it.
 fn contract_at(version: u32) -> DataContract {
     let mut secret_properties = json!({
         "text": {
@@ -179,7 +174,6 @@ pub(crate) fn seed(phrase: &str) -> [u8; 64] {
     *Mnemonic::from_phrase(phrase).unwrap().to_seed("")
 }
 
-/// The secret key `key_id` of identity index 0 of `phrase`'s seed.
 pub(crate) fn identity_secret_key(phrase: &str, key_id: KeyID) -> SecretKey {
     let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
         seed(phrase),
@@ -198,9 +192,6 @@ pub(crate) fn identity_secret_key(phrase: &str, key_id: KeyID) -> SecretKey {
     SecretKey::from_secret_bytes(*xprv.private_key.to_bytes()).unwrap()
 }
 
-/// The identity `id` whose keys are those of identity index 0 of
-/// `phrase`'s seed: its signing key 0 and, with `scanning_keys`, its
-/// encryption key 1 and decryption key 2.
 pub(crate) fn identity(phrase: &str, id: [u8; 32], scanning_keys: bool) -> Identity {
     let key = |key_id: KeyID, purpose: Purpose, security_level: SecurityLevel| {
         IdentityPublicKey::V0(IdentityPublicKeyV0 {
@@ -243,9 +234,6 @@ pub(crate) fn identity(phrase: &str, id: [u8; 32], scanning_keys: bool) -> Ident
     })
 }
 
-/// A wallet of `phrase` holding `own` at identity index 0, on a mock SDK
-/// whose context provider holds the test contract, which a fetch of it
-/// also answers.
 pub(crate) async fn wallet(
     phrase: &str,
     own: &Identity,
@@ -253,8 +241,6 @@ pub(crate) async fn wallet(
     wallet_with(phrase, own, Some(contract()), Some(contract())).await
 }
 
-/// [`wallet`], its context provider holding `held`, or nothing, and a fetch
-/// of the contract answered with `proved`, or not answered at all.
 async fn wallet_with(
     phrase: &str,
     own: &Identity,
@@ -273,7 +259,6 @@ async fn wallet_with(
     .await
 }
 
-/// [`wallet_with`], on the context provider `provider`.
 async fn wallet_on_provider(
     phrase: &str,
     own: &Identity,
@@ -283,8 +268,6 @@ async fn wallet_on_provider(
     wallet_on_backend(Arc::new(NoPersistence), phrase, own, provider, proved).await
 }
 
-/// [`wallet`], on the backend `persistence`: one that keeps the shielded
-/// viewing keys lets the wallet bind a shielded account.
 #[cfg(feature = "shielded")]
 pub(crate) async fn wallet_keeping<P: PlatformWalletPersistence + 'static>(
     persistence: Arc<P>,
@@ -304,7 +287,6 @@ pub(crate) async fn wallet_keeping<P: PlatformWalletPersistence + 'static>(
     .await
 }
 
-/// [`wallet_on_provider`], on the backend `persistence`.
 async fn wallet_on_backend<P: PlatformWalletPersistence + 'static>(
     persistence: Arc<P>,
     phrase: &str,
@@ -338,8 +320,6 @@ async fn wallet_on_backend<P: PlatformWalletPersistence + 'static>(
     (manager, wallet)
 }
 
-/// `wallet`'s mock answers the page of the test store from `start` with
-/// `entries`, of a store of `total` entries in chunks of two.
 pub(crate) async fn serve_page(
     wallet: &PlatformWallet,
     start: u64,
@@ -370,13 +350,10 @@ pub(crate) async fn serve_page(
         .unwrap();
 }
 
-/// The payload of a `secret` entry holding `properties`, unchecked against
-/// the schema.
 fn payload(properties: serde_json::Value) -> Vec<u8> {
     payload_under(&contract(), properties)
 }
 
-/// [`payload`], encoded as `contract`'s `secret` type writes it.
 fn payload_under(contract: &DataContract, properties: serde_json::Value) -> Vec<u8> {
     encode_private_document_payload(
         contract.document_type_for_name(TYPE_NAME).unwrap(),
@@ -388,9 +365,6 @@ fn payload_under(contract: &DataContract, properties: serde_json::Value) -> Vec<
     .unwrap()
 }
 
-/// An entry of the test store carrying `payload` to the key
-/// `recipient_key` of `recipient`, from `sender`, sealed with the outgoing
-/// viewing key of `outgoing_secret`.
 fn seal(
     recipient: [u8; 32],
     recipient_key: &SecretKey,
@@ -429,7 +403,6 @@ async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
     let alice_encryption = identity_secret_key(ALICE_PHRASE, ENCRYPTION_KEY_ID);
     let carol_key = other_key(0xC0);
     let entries = vec![
-        // 0: to Alice's decryption key, from Carol, who names herself.
         seal(
             ALICE,
             &alice_decryption,
@@ -442,7 +415,6 @@ async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
             &payload(json!({ "text": "hello Alice", "count": 3 })),
             1,
         ),
-        // 1: between two others.
         seal(
             DAVE,
             &other_key(0xD0),
@@ -454,8 +426,6 @@ async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
     ];
     serve_page(&wallet, 0, entries, 4).await;
     let entries = vec![
-        // 2: from Alice to Dave, sealed with her encryption key's
-        // outgoing viewing key.
         seal(
             DAVE,
             &other_key(0xD0),
@@ -464,8 +434,6 @@ async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
             &payload(json!({ "text": "hello Dave" })),
             3,
         ),
-        // 3: to Alice's encryption key, anonymous, its text shorter than
-        // the schema allows.
         seal(
             ALICE,
             &alice_encryption,
@@ -567,8 +535,6 @@ async fn should_read_the_entries_a_wallet_s_identity_received_and_sent() {
     assert!(refused.contains("text"), "{refused}");
 }
 
-/// The entry from Carol, anonymous, to Alice's decryption key, carrying
-/// `payload`.
 fn to_alice(payload: &[u8], seed: u8) -> Vec<u8> {
     seal(
         ALICE,
@@ -580,8 +546,6 @@ fn to_alice(payload: &[u8], seed: u8) -> Vec<u8> {
     )
 }
 
-/// Reads the test store for `wallet` with Alice's seed from `from`, at
-/// most `max_pages` pages.
 async fn read_from(
     wallet: &PlatformWallet,
     from: Option<PrivateDocumentCursor>,
@@ -639,8 +603,6 @@ async fn should_read_on_from_the_cursor_a_bounded_read_stopped_at() {
         vec![2]
     );
 
-    // Nothing was appended since: the read from the end is complete and
-    // holds nothing.
     serve_page(&wallet, 3, vec![], 3).await;
     let end = read_from(&wallet, Some(rest.cursor), usize::MAX).await;
     assert_eq!((end.pages_read, end.cursor.position), (1, 3));
@@ -746,7 +708,6 @@ async fn should_read_a_payload_written_under_a_newer_version_of_the_type() {
     assert!(refused.contains("text"), "{refused}");
 }
 
-/// The fingerprint of the test store.
 fn test_store() -> [u8; 32] {
     private_document_store_fingerprint(Network::Testnet, &Identifier::from(CONTRACT_ID), TYPE_NAME)
 }
@@ -966,9 +927,6 @@ async fn should_list_a_key_with_no_slot_even_when_nothing_is_read() {
 async fn should_read_only_for_the_identities_of_the_wallet_read() {
     let alice = identity(ALICE_PHRASE, ALICE, true);
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
-    // Bob's identity, in the same identity manager under another wallet
-    // id, at index 0 too: its keys derive from his seed, which Alice's
-    // provider does not hold.
     let bob = identity(BOB_PHRASE, DAVE, true);
     {
         let iw = wallet.identity();
@@ -1065,7 +1023,6 @@ async fn should_restart_a_returned_cursor_once_the_wallet_derives_another_key() 
     );
     assert!(first.complete);
 
-    // The identity registers its encryption key, which the wallet derives.
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
@@ -1164,8 +1121,6 @@ async fn should_refuse_a_read_with_another_wallet_s_seed() {
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
     let crypto = SeedCryptoProvider::from_seed(seed(BOB_PHRASE), Network::Testnet);
 
-    // No page is served: a read that reached the store would fail on the
-    // mock instead.
     let error = wallet
         .identity()
         .read_private_document_entries(
@@ -1201,7 +1156,6 @@ async fn should_read_nothing_for_a_wallet_with_no_key_to_open_entries() {
         }
     );
 
-    // Never read, the store's size is unknown.
     let read = read_from(&wallet, None, usize::MAX).await;
     assert_eq!(read.cursor.proved_total_count, None);
     assert_eq!(read.pages_read, 0);
@@ -1275,11 +1229,7 @@ fn should_scan_with_an_identity_s_decryption_and_encryption_keys() {
         AddedIdentity::default()
     );
     assert_eq!(none, PrivateDocumentKeyPaths::default());
-    // Another key set, another fingerprint: a cursor read with one is
-    // read again from the start with the other.
     assert_ne!(paths.fingerprint(), none.fingerprint());
-    // An identity index that names no slot is the wallet's record, not a
-    // key to leave out: it fails, whatever its key ids.
     let mut invalid_index = PrivateDocumentKeyPaths::default();
     invalid_index
         .add_identity(Network::Testnet, 0x8000_0000, &alice)

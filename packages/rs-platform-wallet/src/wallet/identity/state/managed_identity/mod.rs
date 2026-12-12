@@ -1,7 +1,4 @@
 //! Managed identity that combines a Platform Identity with wallet-specific metadata
-//!
-//! This module provides the `ManagedIdentity` struct which wraps a Platform Identity
-//! with additional metadata for wallet management.
 
 mod contact_requests;
 mod contacts;
@@ -13,10 +10,6 @@ pub(crate) use contact_requests::{freshness, predates, SentContactRequestOutcome
 pub use dashpay::{DashPayState, PrivateContact};
 pub(crate) use identity_ops::with_raised_limits;
 
-// `block_time` + `key_storage` moved to `crate::wallet::identity::types`.
-// Re-export so every `impl ManagedIdentity` block below keeps working
-// unchanged and external users can still reach them through the old
-// `state::managed_identity::*` path.
 pub use crate::wallet::identity::types::block_time::{self, BlockTime};
 pub use crate::wallet::identity::types::key_storage::{
     self, DpnsFetch, DpnsNameInfo, IdentityStatus, KeyStorage, PrivateKeyData,
@@ -41,15 +34,6 @@ pub struct ManagedIdentity {
     pub identity: Identity,
 
     /// The BIP-9 HD identity index used during registration or discovery.
-    ///
-    /// This is the index in the derivation path
-    /// `m/9'/coin'/5'/0'/key_type'/identity_index'/key_id'`.
-    /// Recorded during identity registration or gap-limit discovery so that
-    /// subsequent operations (signing, ECDH) can derive the correct keys.
-    ///
-    /// `Some(idx)` when this identity lives in a wallet's bucket — `idx` is
-    /// the inner BTreeMap key. `None` for out-of-wallet identities; they
-    /// have no HD-derivation context.
     pub identity_index: Option<u32>,
 
     /// Last block time when balance was updated for this identity
@@ -72,35 +56,16 @@ pub struct ManagedIdentity {
     /// DPNS labels this identity is currently contending for —
     /// names that are still in the contested-voting period and
     /// haven't been resolved (won or locked) yet.
-    ///
-    /// Caches only the label list. Contest metadata (contenders,
-    /// votes, end time) changes throughout the voting period, so
-    /// caching it would go stale quickly — the UI queries it fresh
-    /// via `Sdk::get_non_resolved_dpns_contests_for_identity` when
-    /// it needs the details. Resolved contests (won or locked)
-    /// should migrate off this list and onto `dpns_names` on
-    /// success.
     pub contested_dpns_names: Vec<String>,
 
     /// Wallet identifier (`SHA256(root_pub_key || chain_code)`) of
     /// the wallet that owns this identity, if known. Set during
     /// gap-limit scan and identity recovery.
-    ///
-    /// Denormalized — when the identity lives in the wallet bucket
-    /// this is also the outer `BTreeMap` key. `None` means the identity
-    /// lives in the out-of-wallet bucket (observed only).
     pub wallet_id: Option<[u8; 32]>,
 
     /// DashPay social state layered on this identity: contacts, contact
     /// requests, profile, payments, sync cursors, deferred crypto. See
     /// [`DashPayState`] for the per-field contracts.
-    ///
-    /// Module-private on purpose: reads go through [`Self::dashpay`],
-    /// invariant-carrying mutations through the methods on this type,
-    /// and open-tier cache writes through the `*_mut` accessors. Keeping
-    /// the field sealed also rules out whole-value replacement
-    /// (`mem::take` / reassignment), which would silently wipe the
-    /// guarded relationship maps and sync cursors.
     dashpay: DashPayState,
 }
 

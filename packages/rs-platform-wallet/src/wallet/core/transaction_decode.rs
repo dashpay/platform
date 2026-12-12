@@ -92,7 +92,6 @@ mod tests {
         assert_eq!(decoded.outputs[1].address, Some(addr.clone()));
         assert_eq!(decoded.outputs[1].value, 20_002);
 
-        // The same script renders as a mainnet address on mainnet.
         let mainnet = decode(&tx, Network::Mainnet).outputs[0]
             .address
             .clone()

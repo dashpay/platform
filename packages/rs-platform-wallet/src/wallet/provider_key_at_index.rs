@@ -3,74 +3,6 @@
 //! ([`AccountType::ProviderOperatorKeys`], FFI tag 10) and the Ed25519
 //! **platform-node** keys ([`AccountType::ProviderPlatformKeys`], FFI
 //! tag 11).
-//!
-//! These two accounts don't hold on-chain addresses or a balance; each
-//! holds an extended public key over its own curve from which the
-//! wallet derives one key per index. This module joins that account
-//! xpub (and, when a private key is wanted, the account seed) back to
-//! per-index key material so a caller can list / reveal a provider key
-//! without knowing anything about the DIP-3 derivation-path shapes —
-//! the whole lookup-and-derive happens here, on the Rust side, in a
-//! single call. Mirrors the sibling
-//! [`derive_core_address_private_key`](PlatformWallet::derive_core_address_private_key).
-//!
-//! # The curve asymmetry (why the two kinds behave differently)
-//!
-//! The managed pool derives an operator key at
-//! [`AddressPoolType::Absent`](key_wallet::managed_account::address_pool::AddressPoolType::Absent)
-//! — a **non-hardened** child index — and a platform-node key at
-//! [`AddressPoolType::AbsentHardened`](key_wallet::managed_account::address_pool::AddressPoolType::AbsentHardened)
-//! — a **hardened** child index. That single fact drives everything:
-//!
-//! - **Operator (BLS/BIP32):** non-hardened derivation works from the
-//!   account *public* key (`ckd_pub`), so the 48-byte operator public
-//!   key at an index needs neither a seed nor the mnemonic resolver.
-//! - **Platform node (Ed25519/SLIP-10):** SLIP-10 Ed25519 is
-//!   hardened-only — there is **no** public-key derivation. Even the
-//!   32-byte public key at an index requires the account private key,
-//!   so listing platform-node keys always needs the seed (hence the
-//!   resolver for external-signable wallets).
-//!
-//! # Key source
-//!
-//! This module is a thin adapter over key-wallet's **gate-free provider
-//! key-derivation entry points** (rust-dashcore #881, issue #880). Those
-//! functions derive the BLS operator and Ed25519 platform-node keys in
-//! each curve's own HD scheme, are wallet-state-agnostic (no
-//! `is_watch_only` gate), and match dashbls / DashSync:
-//!
-//! - **Operator public** at index `i` = [`BLSAccount::operator_public_key_at`]
-//!   — the account xpub's non-hardened legacy `ckd_pub` child; no seed.
-//! - **Operator private** at `i` = [`BLSAccount::operator_private_key_at`]
-//!   — raw seed → BLS master → legacy DIP-3 account path → non-hardened
-//!   legacy child; no account state.
-//! - **Platform node** at `i` = [`EdDSAAccount::platform_node_key_at`] —
-//!   raw seed → SLIP-10 master → DIP-3 account path → hardened child `i'`;
-//!   no account state.
-//!
-//! We use these directly rather than the account's older
-//! `derive_bls_key_at_index` / `derive_from_seed_*` convenience wrappers,
-//! which gate on `is_watch_only` *asymmetrically* (the public wrapper
-//! needs a watch-only account; `derive_from_seed_*` needs a
-//! **non**-watch-only one) and so can't both serve a resident and a
-//! restored external-signable wallet. The #880 entry points have no such
-//! gate.
-//!
-//! Because the operator public key comes from the stored account xpub
-//! while the operator private key comes from the raw seed, the
-//! private-reveal path runs an **always-on cross-check** that the two
-//! agree on the same G1 point (`operator_private_key_at(..).public_key()`
-//! vs `operator_public_key_at(..)`) — the entry points derive
-//! independently and do not verify against each other, so a stale /
-//! corrupt persisted xpub would otherwise let a mismatched (public,
-//! private) pair escape. On mismatch we return an error rather than a key.
-//!
-//! The raw 64-byte seed is obtained two ways:
-//! `Some(seed)` for external-signable / watch-only wallets whose mnemonic
-//! the caller resolved on demand; `None` to take a resident key-bearing
-//! wallet's own [`wallet_seed_bytes`](key_wallet::wallet::Wallet::wallet_seed_bytes).
-//! The seed and any returned scalar are wrapped in [`Zeroizing`] so they
-//! are scrubbed when dropped.
 
 use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::eddsa::{EddsaPkBytes, EddsaPkHash, EddsaSecretKey};
@@ -123,9 +55,6 @@ pub fn derive_platform_node_public_keys(
 ) -> Result<Vec<ProviderPlatformNodePubKey>, PlatformWalletError> {
     let account_type = AccountType::ProviderPlatformKeys;
 
-    // Existence check — a missing platform-node account is a caller error,
-    // not a derivation failure (the seed-based entry point below needs no
-    // account state).
     if wallet
         .accounts
         .eddsa_account_of_type(account_type)
@@ -136,10 +65,6 @@ pub fn derive_platform_node_public_keys(
         ));
     }
 
-    // Raw 64-byte BIP39 seed — the exact input `add_eddsa_account` feeds
-    // to `EdDSAAccount::from_seed`. `None` once the wallet has been
-    // downgraded to external-signable, but registration snapshots this
-    // while the wallet is still seed-bearing.
     let seed: Zeroizing<[u8; 64]> = wallet.wallet_seed_bytes().ok_or_else(|| {
         PlatformWalletError::KeyDerivation(
             "wallet has no resident seed to pre-derive platform-node keys".to_string(),
@@ -228,7 +153,6 @@ pub fn populate_platform_node_pool(
 
     let mut infos: Vec<AddressInfo> = Vec::with_capacity(keys.len());
     for key in keys {
-        // Trust the entry's node id — it was just derived from `public_key`.
         let payload = dashcore::address::Payload::PubkeyHash(
             dashcore::PubkeyHash::from_byte_array(key.node_id),
         );
@@ -259,7 +183,6 @@ pub fn populate_platform_node_pool(
         });
     }
 
-    // The platform-node pool is `AbsentHardened` (SLIP-10 hardened-only).
     if let Some(pool) = account
         .managed_account_type_mut()
         .address_pools_mut()
@@ -296,7 +219,6 @@ pub enum ProviderKeyKind {
 }
 
 impl ProviderKeyKind {
-    /// The upstream account type this kind maps to.
     fn account_type(self) -> AccountType {
         match self {
             ProviderKeyKind::Operator => AccountType::ProviderOperatorKeys,
@@ -350,19 +272,6 @@ pub struct ProviderDerivedKey {
 
 /// The operator seed↔xpub cross-check guard, factored out so it can be
 /// unit-tested without a full [`PlatformWallet`].
-///
-/// Derives the operator secret at `index` from the raw `seed` via the
-/// gate-free #881 entry point, then verifies its public key equals
-/// `xpub_modern` (the modern serialization the account xpub produced).
-/// The two #881 entry points derive independently and do **not** verify
-/// against each other, so this refuses to return a mismatched
-/// `(public, private)` pair — a stale / corrupt persisted xpub would
-/// otherwise let one escape (signing would then produce a signature that
-/// doesn't verify against the displayed public key).
-///
-/// Returns the secret's big-endian scalar bytes when `include_private`,
-/// `None` otherwise; [`PlatformWalletError::KeyDerivation`] on mismatch or
-/// derivation failure.
 fn checked_operator_private_bytes_at(
     xpub_modern: &[u8],
     seed: &[u8],
@@ -437,11 +346,6 @@ impl PlatformWallet {
         let network = self.network();
         let account_type = kind.account_type();
 
-        // Single read-lock: the account read and the resident-seed read
-        // both borrow the in-process wallet from the same guard. No Swift
-        // callback runs under this guard — the mnemonic resolver (if any)
-        // already ran on the FFI side and produced `resolved_seed` before
-        // we were called.
         let state = self.state_blocking();
 
         // Raw 64-byte BIP39 seed — the exact input the account's curve
@@ -454,13 +358,8 @@ impl PlatformWallet {
 
         let seed: Option<Zeroizing<Vec<u8>>> = if need_seed {
             let raw = match resolved_seed {
-                // Caller-resolved raw seed (external-signable / watch-only).
                 Some(seed) => Zeroizing::new(seed.to_vec()),
                 None => {
-                    // Resident key-bearing wallet — take its own raw BIP39
-                    // seed. `None` for a watch-only / external-signable
-                    // wallet (no resident seed), which the caller must
-                    // instead service with a `resolved_seed`.
                     let raw = state.wallet().wallet_seed_bytes().ok_or_else(|| {
                         PlatformWalletError::KeyDerivation(
                             "wallet has no resident seed (external-signable / watch-only); a \
@@ -518,7 +417,6 @@ impl PlatformWallet {
                         index,
                         include_private,
                     )?,
-                    // Public-only: no seed, no private scalar.
                     None => None,
                 };
 
@@ -528,15 +426,11 @@ impl PlatformWallet {
                     legacy_public_key_bytes,
                     node_id: None,
                     private_key,
-                    // BLS keys have no address or WIF form.
                     address: None,
                     private_key_wif: None,
                 })
             }
             ProviderKeyKind::PlatformNode => {
-                // Existence check — a missing account is a caller error,
-                // not a derivation failure (the seed-based entry point below
-                // needs no account state).
                 if state
                     .wallet()
                     .accounts
@@ -548,7 +442,6 @@ impl PlatformWallet {
                     ));
                 }
 
-                // `need_seed` is always true for this kind.
                 let seed = seed
                     .as_ref()
                     .expect("platform-node derivation always seeds");
@@ -581,11 +474,9 @@ impl PlatformWallet {
                 Ok(ProviderDerivedKey {
                     index,
                     public_key_bytes,
-                    // Ed25519 platform-node keys have no BLS legacy variant.
                     legacy_public_key_bytes: None,
                     node_id: Some(node_id),
                     private_key,
-                    // Ed25519 platform-node keys have no address or WIF form.
                     address: None,
                     private_key_wif: None,
                 })
@@ -605,10 +496,6 @@ impl PlatformWallet {
                         ))
                     })?;
 
-                // Provider key accounts hold one pool with no
-                // internal/external split, derived at a non-hardened child
-                // index — so the public side comes off the account xpub and
-                // needs no seed, exactly like the BLS operator family.
                 let public_key = account
                     .derive_public_key_at(AddressPoolType::Absent, index, None)
                     .map_err(|e| {
@@ -645,13 +532,6 @@ impl PlatformWallet {
                                     "failed to build master xpriv: {e}"
                                 ))
                             })?;
-                        // The ACCOUNT's own path, not `account_type.derivation_path(network)`.
-                        // The public side above comes off `account.account_xpub`, built from
-                        // this path using the ACCOUNT's network; resolving it again from the
-                        // type plus the wallet's network makes the coin type an independent
-                        // input, and the two disagree the moment those networks differ.
-                        // Taking it from the account is agreement by construction, so the
-                        // cross-check below verifies the seed rather than the path.
                         let account_path = account.derivation_path().map_err(|e| {
                             PlatformWalletError::KeyDerivation(format!(
                                 "failed to resolve the provider account path: {e}"
@@ -677,7 +557,6 @@ impl PlatformWallet {
                         let private = child_xpriv.to_priv();
                         let derived_public = private.public_key();
 
-                        // Secret-key owners and exported scalar copies zeroize on drop.
                         let outputs = if derived_public == public_key {
                             Some((
                                 Zeroizing::new(private.inner.to_bytes().to_vec()),
@@ -703,7 +582,6 @@ impl PlatformWallet {
                 Ok(ProviderDerivedKey {
                     index,
                     public_key_bytes: public_key.to_bytes(),
-                    // secp256k1 keys have no BLS legacy variant.
                     legacy_public_key_bytes: None,
                     node_id: None,
                     private_key,

@@ -196,7 +196,6 @@ async fn should_not_overwrite_a_more_recent_balance_response() {
             .identity_manager
             .managed_identity_mut(&id)
             .unwrap();
-        // Mock responses have height 0; this state came from a newer block.
         managed.last_updated_balance_block_time = Some(BlockTime::new(1, 1, 1));
     }
     assert_eq!(iw.refresh_identity_balance(&id).await.unwrap(), OLD_BALANCE);
@@ -433,7 +432,6 @@ async fn should_carry_pending_balance_through_an_unrelated_scalar_write() {
     let newer = BlockTime::new(10, 42, 1000);
     backend.fail_flush.store(true, Ordering::SeqCst);
     assert!(iw.persist_refreshed_balance(managed, 100, newer).is_err());
-    // This used to queue the published OLD_BALANCE behind the height-10 row.
     managed.update_keys_sync_block_time(BlockTime::new(11, 43, 1100), &iw.persister);
     backend.fail_flush.store(false, Ordering::SeqCst);
     iw.persister.flush().unwrap();
@@ -493,8 +491,6 @@ async fn should_keep_one_snapshot_per_height_and_return_the_retained_balance() {
         100
     );
     for height in [9, 10] {
-        // A delayed result cannot replace the height-pinned state, return a
-        // different balance to the host, or queue an obsolete snapshot.
         assert_eq!(
             managed.persist_confirmed_balance(200, BlockTime::new(height, 41, 900), &iw.persister),
             100

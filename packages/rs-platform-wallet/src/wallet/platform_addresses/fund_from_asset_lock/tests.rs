@@ -86,9 +86,6 @@ fn info(addr: PlatformAddress) -> AddressInfo {
     }
 }
 
-/// Ownership oracle standing in for
-/// `ManagedPlatformAccount::contains_platform_address`: the byte
-/// tags in `owned` are the addresses the sender's account holds.
 fn owned(tags: &[u8]) -> impl Fn(&PlatformP2PKHAddress) -> bool + '_ {
     move |addr: &PlatformP2PKHAddress| {
         tags.iter()
@@ -188,10 +185,6 @@ fn external_rejects_when_nothing_is_owned() {
 
 #[test]
 fn rejects_p2sh_recipient_in_both_modes() {
-    // P2SH explicit output, owned remainder. Rejected even in the
-    // external mode, where ownership would otherwise not matter —
-    // the address-type restriction is orthogonal to ownership and
-    // relaxing it is a separate follow-up.
     let mut addresses = BTreeMap::new();
     addresses.insert(PlatformAddress::P2sh([0xBB; 20]), Some(500));
     addresses.insert(p2pkh(0xAA), None);
@@ -265,8 +258,6 @@ fn remainder_fee_strategy_targets_the_remainder_output() {
     let bob = p2pkh(0xBB);
     let carol = p2pkh(0xCC);
 
-    // Case 1: the remainder sorts FIRST. Caller-supplied insertion
-    // order deliberately lists it LAST.
     let mut addresses = BTreeMap::new();
     addresses.insert(bob, Some(500));
     addresses.insert(carol, Some(700));
@@ -278,10 +269,6 @@ fn remainder_fee_strategy_targets_the_remainder_output() {
     let strategy = remainder_fee_strategy(&addresses).unwrap();
     assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(0)]);
 
-    // Case 2: the remainder sorts LAST while the caller listed it
-    // FIRST — the arrangement a naive array-position index gets
-    // wrong (it would answer 0 and charge the fee to Alice's payee
-    // output).
     let mut addresses = BTreeMap::new();
     addresses.insert(carol, None);
     addresses.insert(alice, Some(500));
@@ -290,8 +277,6 @@ fn remainder_fee_strategy_targets_the_remainder_output() {
     let strategy = remainder_fee_strategy(&addresses).unwrap();
     assert_eq!(strategy, vec![AddressFundsFeeStrategyStep::ReduceOutput(2)]);
 
-    // Resolve the emitted index the way consensus does and confirm
-    // it lands on the `None` bucket, not on a payee.
     let keys: Vec<PlatformAddress> = addresses.keys().copied().collect();
     let AddressFundsFeeStrategyStep::ReduceOutput(index) = strategy[0] else {
         panic!("expected a ReduceOutput step");
@@ -617,10 +602,6 @@ fn rejects_empty_address_infos_for_non_empty_recipients() {
 
 #[test]
 fn rejects_recipient_with_none_address_info() {
-    // The proof contract violation we actually hit in practice:
-    // proof carries the recipient key but with a `None` value.
-    // Pre-fix, this slipped past the inline `is_empty()` guard
-    // and the asset lock got consumed regardless.
     let mut addresses = BTreeMap::new();
     addresses.insert(p2pkh(1), None);
     let mut address_infos: AddressInfos = AddressInfos::new();
@@ -635,10 +616,6 @@ fn rejects_recipient_with_none_address_info() {
 
 #[test]
 fn rejects_recipient_absent_from_address_infos() {
-    // Multi-recipient case: proof present for one address but
-    // missing the other entirely. Without the per-recipient
-    // check, this would also silently consume the lock with
-    // partial crediting.
     let mut addresses = BTreeMap::new();
     addresses.insert(p2pkh(1), Some(500));
     addresses.insert(p2pkh(2), None);

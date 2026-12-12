@@ -59,7 +59,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             .unwrap_or_else(PoisonError::into_inner) = Some(lease);
     }
 
-    /// Stop serving SPV quorum keys; the SDK's slot is free again.
     pub(super) fn withdraw_spv_quorums(&self) {
         let lease = self
             .spv_quorum_lease
@@ -130,8 +129,6 @@ mod tests {
 
         let platform_type = u32::from(u8::from(network.platform_type()));
         let lookup = provider.get_quorum_public_key(platform_type, [7; 32], 1);
-        // "not ready" rather than "not active": the manager published its own
-        // source, which reports its stopped client as unsynced.
         std::assert_matches!(
                 lookup,
                 Err(ContextProviderError::QuorumSourceUnavailable(ref message))

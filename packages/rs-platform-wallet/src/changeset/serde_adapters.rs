@@ -1,9 +1,5 @@
 //! `serde::with` adapters for upstream types that don't (yet) derive
 //! their own `Serialize`/`Deserialize`.
-//!
-//! Compiled only when the crate's `serde` feature is on (see the
-//! `#[cfg(feature = "serde")]` gate on the `pub mod` line in
-//! `changeset/mod.rs`).
 
 use dash_sdk::platform::address_sync::AddressFunds;
 use dpp::balances::credits::Credits;
@@ -101,9 +97,6 @@ pub mod address_funds {
     struct Wire {
         nonce: AddressNonce,
         balance: Credits,
-        /// Height pin (see `AddressFunds::as_of_height`). Defaults to 0
-        /// ("unknown provenance") when decoding blobs persisted before
-        /// the pin existed.
         #[serde(default)]
         as_of_height: u64,
     }
@@ -143,11 +136,6 @@ pub mod address_funds {
 /// layer already uses for proof round-trips (swift-sdk
 /// `PersistentAssetLock.proofBytes`), so every persistence surface
 /// speaks one proof wire format.
-///
-/// Blob compatibility: `None` encodes identically to the old derive
-/// (`Option` tag byte 0). Old `Some` blobs were unreadable to begin
-/// with (the decode failed before this adapter existed), so no
-/// decodable data changes meaning.
 pub mod optional_asset_lock_proof {
     use super::*;
     use dpp::prelude::AssetLockProof;
@@ -175,11 +163,6 @@ pub mod optional_asset_lock_proof {
                 let (proof, consumed) =
                     dpp::bincode::decode_from_slice(&b, dpp::bincode::config::standard())
                         .map_err(serde::de::Error::custom)?;
-                // `decode_from_slice` stops at the value's end without
-                // rejecting trailing bytes — but this blob holds exactly
-                // one proof, so a longer payload is corruption (or
-                // smuggled data), not a valid encoding. Fail loudly
-                // rather than silently dropping the tail.
                 if consumed != b.len() {
                     return Err(serde::de::Error::custom(format!(
                         "asset lock proof blob has {} trailing byte(s)",
@@ -224,9 +207,6 @@ mod optional_asset_lock_proof_tests {
                 .unwrap();
         assert_eq!(decoded.proof, chain_proof());
 
-        // Corrupt the blob by appending a byte INSIDE the proof bytes:
-        // re-encode with a tampered inner vec. The adapter serializes
-        // the proof as Option<Vec<u8>>, so build that shape directly.
         let proof_bytes =
             dpp::bincode::encode_to_vec(chain_proof().unwrap(), dpp::bincode::config::standard())
                 .unwrap();

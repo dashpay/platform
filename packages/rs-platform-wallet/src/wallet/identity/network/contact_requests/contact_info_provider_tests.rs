@@ -5,7 +5,6 @@ use key_wallet::bip32::KeyDerivationType;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::Network;
 
-// Canonical BIP-39 test mnemonic.
 const PHRASE: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
@@ -20,7 +19,6 @@ async fn contact_info_seal_open_matches_resident_derivation_at_real_auth_path() 
     let plaintext = b"hello private data".to_vec();
     let iv = [0x11u8; 16];
 
-    // The REAL identity-auth root the production publish path builds.
     let root_path = identity_auth_derivation_path_for_type(
         network,
         KeyDerivationType::ECDSA,
@@ -35,7 +33,6 @@ async fn contact_info_seal_open_matches_resident_derivation_at_real_auth_path() 
         .await
         .unwrap();
 
-    // Resident twin at the same real path → byte-identical ciphertext.
     let wallet = key_wallet::wallet::Wallet::from_seed_bytes(
         *seed,
         network,
@@ -57,7 +54,6 @@ async fn contact_info_seal_open_matches_resident_derivation_at_real_auth_path() 
     assert_eq!(sealed.enc_to_user_id, expected_enc);
     assert_eq!(sealed.private_data, expected_priv);
 
-    // open round-trips the inputs.
     let opened = provider
         .contact_info_open(
             &root_path,
@@ -71,7 +67,6 @@ async fn contact_info_seal_open_matches_resident_derivation_at_real_auth_path() 
     assert_eq!(opened.private_data, plaintext);
 }
 
-/// The DIP-15 friendship ECDH key must stay inside `Zeroizing` all the way
 #[tokio::test]
 async fn ecdh_shared_secret_returns_zeroizing_matching_resident_derivation() {
     use dpp::secp256k1::{PublicKey, SecretKey};
@@ -129,21 +124,16 @@ fn account_build_count_excludes_contact_info_decrypt() {
         mk(3, PendingContactCryptoOp::ContactInfoDecrypt),
         mk(5, PendingContactCryptoOp::AutoAccept),
     ];
-    // Two account-build ops + one auto-accept = 3 "waiting to finish setup";
-    // the ContactInfoDecrypt is not counted.
     assert_eq!(count_account_build_ops(&queue), 3);
 
-    // A queue of only ContactInfoDecrypt is zero actionable backlog.
     assert_eq!(
         count_account_build_ops(&[mk(4, PendingContactCryptoOp::ContactInfoDecrypt)]),
         0
     );
-    // AutoAccept alone counts (a contact waiting to be auto-accepted).
     assert_eq!(
         count_account_build_ops(&[mk(6, PendingContactCryptoOp::AutoAccept)]),
         1
     );
 
-    // Empty queue is zero.
     assert_eq!(count_account_build_ops(&[]), 0);
 }

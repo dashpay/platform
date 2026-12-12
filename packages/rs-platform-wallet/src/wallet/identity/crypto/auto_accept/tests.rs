@@ -28,7 +28,6 @@ fn test_generate_proof_format() {
     )
     .unwrap();
 
-    // Total: 1 + 4 + 1 + 64 = 70 bytes
     assert_eq!(proof.len(), 70);
     assert_eq!(proof[0], 0x00); // key_type
     assert_eq!(proof[5], 0x40); // sig_size = 64
@@ -108,12 +107,10 @@ fn test_wrong_ids_fail() {
     )
     .unwrap();
 
-    // Wrong sender
     let valid =
         verify_auto_accept_proof(&wallet, Network::Testnet, &proof, &other, &recipient, 0).unwrap();
     assert!(!valid);
 
-    // Wrong recipient
     let valid =
         verify_auto_accept_proof(&wallet, Network::Testnet, &proof, &sender, &other, 0).unwrap();
     assert!(!valid);
@@ -183,7 +180,6 @@ fn cross_actor_sign_then_verify_with_pubkey() {
         account_ref
     ));
 
-    // Per-sender / per-account binding: a different sender or account fails.
     let other = Identifier::from([0x33u8; 32]);
     assert!(!verify_auto_accept_proof_with_pubkey(
         &pubkey,
@@ -229,7 +225,6 @@ fn uri_round_trip_and_rejects_malformed() {
     assert_eq!(u, "bobspizza");
     assert_eq!(b, blob);
 
-    // Merchant variant: a leading address + extra params, du/dapk still parse.
     let merchant = format!(
         "dash:Xabc123?amount=0.1&du=bobspizza&dapk={}",
         bs58::encode(&blob).into_string()
@@ -241,15 +236,11 @@ fn uri_round_trip_and_rejects_malformed() {
     assert!(parse_dashpay_contact_uri("http:?du=x&dapk=y").is_err());
     assert!(parse_dashpay_contact_uri("dash:?dapk=abc").is_err());
     assert!(parse_dashpay_contact_uri("dash:?du=x").is_err());
-    // '0','O','I','l' are not in the base58 alphabet → decode fails.
     assert!(parse_dashpay_contact_uri("dash:?du=x&dapk=0OIl").is_err());
 }
 
 #[test]
 fn parse_contact_uri_caps_oversized_dapk_before_decoding() {
-    // A hostile QR / deep link with a huge base58 `dapk` must be rejected
-    // up front rather than base58-decoded into a large allocation. A valid
-    // blob encodes to ~52 chars; this is far over the 128-char cap.
     let huge = "z".repeat(5000);
     let uri = format!("dash:?du=alice&dapk={huge}");
     let err = parse_dashpay_contact_uri(&uri).unwrap_err();

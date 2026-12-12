@@ -78,8 +78,6 @@ async fn should_reject_shielded_profile_addresses_without_shielded_support() {
 async fn should_refuse_a_shielded_profile_address_before_shielded_is_bound() {
     let manager = manager();
     let wallet = testnet_wallet(&manager).await;
-    // An address of this very wallet's ordinary account: unbound, the
-    // wallet holds no viewing key to recognise it by.
     let own = OrchardKeySet::from_seed(&[42; 64], Network::Testnet, 0)
         .unwrap()
         .default_address

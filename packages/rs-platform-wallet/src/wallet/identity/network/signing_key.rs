@@ -41,7 +41,6 @@ where
     }
 }
 
-/// Preserve the signer's unavailable-key discriminator through SDK and FFI errors.
 fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Error {
     ProtocolError::Generic(format!(
         "{SIGNER_KEY_UNAVAILABLE_PREFIX}Signing key {} is unavailable to signer",
@@ -50,7 +49,6 @@ fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Error {
     .into()
 }
 
-/// `key` itself, or the signer-unavailable error when `signer` cannot sign with it.
 pub(super) fn require_available<'a>(
     key: &'a IdentityPublicKey,
     signer: &impl Signer<IdentityPublicKey>,
@@ -62,8 +60,6 @@ pub(super) fn require_available<'a>(
     }
 }
 
-/// The first of the eligible `keys` that `signer` can sign with.
-/// `Ok(None)` means no eligible key; `Err` means eligible keys are unavailable.
 pub(super) fn first_available<'a>(
     keys: impl Iterator<Item = &'a IdentityPublicKey>,
     signer: &impl Signer<IdentityPublicKey>,
@@ -111,7 +107,6 @@ impl AvailableSigningKey for Identity {
     }
 }
 
-/// Respect explicit keys; automatic withdrawals exhaust TRANSFER before OWNER.
 pub(super) fn credit_signing_key<'a>(
     identity: &'a Identity,
     explicit: Option<&'a IdentityPublicKey>,

@@ -39,7 +39,6 @@ fn test_established_contact_creation() {
     assert_eq!(contact.note, None);
     assert_eq!(contact.is_hidden, false);
     assert_eq!(contact.accepted_accounts.len(), 0);
-    // A freshly established contact is never broken.
     assert_eq!(contact.payment_channel_broken, false);
 }
 
@@ -57,7 +56,6 @@ fn test_reestablish_preserves_user_metadata() {
     existing.payment_channel_broken = true;
     existing.contact_account_label = Some("Stale label".to_string());
 
-    // Re-establish with fresh request docs (newer timestamps).
     let mut newer_outgoing = create_test_outgoing_request();
     newer_outgoing.created_at = 2_000_000_000;
     let mut newer_incoming = create_test_incoming_request();
@@ -69,18 +67,13 @@ fn test_reestablish_preserves_user_metadata() {
         newer_incoming.clone(),
     );
 
-    // Metadata survives.
     assert_eq!(reestablished.alias, Some("Best Friend".to_string()));
     assert_eq!(reestablished.note, Some("Met at conference".to_string()));
     assert_eq!(reestablished.is_hidden, true);
     assert_eq!(reestablished.accepted_accounts, vec![7]);
-    // Fresh requests are adopted.
     assert_eq!(reestablished.outgoing_request.created_at, 2_000_000_000);
     assert_eq!(reestablished.incoming_request.created_at, 2_000_000_001);
-    // A superseding request clears the broken flag so the sweep retries.
     assert_eq!(reestablished.payment_channel_broken, false);
-    // The label is re-derived from the fresh incoming request, not
-    // carried over (it is a property of the request, not user metadata).
     assert_eq!(reestablished.contact_account_label, None);
 }
 
@@ -139,18 +132,15 @@ fn test_accepted_accounts() {
         create_test_incoming_request(),
     );
 
-    // Add accounts
     contact.add_accepted_account(1);
     contact.add_accepted_account(2);
     assert_eq!(contact.accepted_accounts.len(), 2);
     assert!(contact.accepted_accounts.contains(&1));
     assert!(contact.accepted_accounts.contains(&2));
 
-    // Adding duplicate should not increase count
     contact.add_accepted_account(1);
     assert_eq!(contact.accepted_accounts.len(), 2);
 
-    // Remove account
     contact.remove_accepted_account(1);
     assert_eq!(contact.accepted_accounts.len(), 1);
     assert!(!contact.accepted_accounts.contains(&1));

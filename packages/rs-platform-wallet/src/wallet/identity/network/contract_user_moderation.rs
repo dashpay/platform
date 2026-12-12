@@ -1,21 +1,4 @@
 //! Moderate a data contract's users and documents on `IdentityWallet` (protocol version 14).
-//!
-//! A contract that declares moderation keeps a banlist, a suspension list and/or a warning
-//! list, and its document types may let moderators delete, restore and change the fields of
-//! their documents; an elected contract's seated team also deletes settled documents
-//! together. Each of these is a `ContractUserModeration` transition, which rs-sdk builds, signs
-//! and proves (`dash_sdk::platform::transition::contract_user_moderation`), and Drive decides
-//! whether it is allowed. This module sends each one for a signing identity this wallet holds,
-//! and answers which of the wallet's identities may act on a contract and what they may offer
-//! ([`contract_moderation_offer`]), from the owners of those rules: dpp's
-//! [`ContractModerationConfig`], [`ElectedModerators`] and document type accessors, and
-//! rs-sdk's [`ModerationTeam`] for an elected contract's seated team.
-//!
-//! What depends on state Drive reads when the transition executes (whether the target is
-//! already banned, carries the most warnings, is protected, whether the document exists, is
-//! still inside its window or settled, whether a team action still needs approvals) is left
-//! to Platform: its refusal reaches the caller with its consensus error, and the proved result
-//! of an accepted transition says where things now stand.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -211,10 +194,6 @@ pub struct IdentityModerationOffer {
 
 /// Which identities of a wallet may moderate a contract and what each may do, as the contract
 /// and, for an elected contract, the moderation charters contract read when this was asked.
-///
-/// It names who may sign what, from the contract's declaration and the seated team; whether a
-/// given target, document or team action admits the moderation is Drive's to check when the
-/// transition is sent, and its refusal comes back with its consensus error.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractModerationOffer {
     /// The contract asked about.
@@ -610,8 +589,6 @@ impl IdentityWallet {
             .await?)
     }
 
-    /// `contract_id` as Platform holds it now, registered with the SDK's context provider for
-    /// the proof of the moderation that follows.
     async fn fetch_moderated_contract(
         &self,
         contract_id: &Identifier,
@@ -626,7 +603,6 @@ impl IdentityWallet {
     }
 }
 
-/// The document type `document_type_name` of `contract`.
 fn moderated_document_type<'a>(
     contract: &'a DataContract,
     document_type_name: &str,
@@ -649,9 +625,6 @@ enum Authority<'a> {
 }
 
 impl Authority<'_> {
-    /// Whether the authority holds `ability` on `document_type_name`, or on some moderated
-    /// type when `None` (the lists are contract-wide): [`ElectedModerators::allows`] and
-    /// [`ElectedModerators::allows_on_any_type`] for a seated team.
     fn holds(&self, ability: ModerationAbility, document_type_name: Option<&str>) -> bool {
         match (self, document_type_name) {
             (Authority::Declared, _) => true,
@@ -706,8 +679,6 @@ pub fn contract_moderation_offer(
     }
 }
 
-/// What `candidate` may do on `contract`, which declares `moderation`; `None` when it does
-/// not moderate the contract.
 fn identity_offer(
     contract: &DataContract,
     moderation: &ContractModerationConfig,
@@ -762,7 +733,6 @@ fn identity_offer(
                 } else {
                     BTreeSet::new()
                 };
-            // The window bounds a deletion, so it is offered only beside one
             let delete_within_seconds = if deletes {
                 document_type.documents_can_be_deleted_by_moderators_for()
             } else {

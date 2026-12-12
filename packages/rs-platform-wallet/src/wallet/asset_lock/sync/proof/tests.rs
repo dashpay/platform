@@ -31,7 +31,6 @@ fn funding_tx_record_finds_coinjoin_only_record() {
         .expect("CoinJoin-family record must be found by the shared lookup");
     assert_eq!(found.txid, txid);
 
-    // Unknown txid and unknown account index are clean misses.
     assert!(funding_tx_record(&ctx.managed_wallet.accounts, 0, &Txid::from([0x01; 32])).is_none());
     assert!(funding_tx_record(&ctx.managed_wallet.accounts, 9, &txid).is_none());
 }
@@ -73,7 +72,6 @@ fn funding_tx_record_finds_bip32_only_record() {
         .expect("BIP32-family record must be found by the shared lookup");
     assert_eq!(found.txid, txid);
 
-    // Unknown txid and unknown account index are clean misses.
     assert!(funding_tx_record(&ctx.managed_wallet.accounts, 0, &Txid::from([0x02; 32])).is_none());
     assert!(funding_tx_record(&ctx.managed_wallet.accounts, 9, &txid).is_none());
 }
@@ -123,24 +121,17 @@ fn funding_tx_record_finds_dashpay_receival_record_across_indices() {
             account,
         );
 
-    // The tracked source index (0) does not match the account's own
-    // index (7), yet the record is found — DashPay receiving accounts
-    // are searched by txid, not by the tracked source index.
     let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid)
         .expect("DashPay receival record must be found regardless of account_index");
     assert_eq!(found.txid, txid);
 
-    // Even an account_index matching no account in any family still
-    // resolves the DashPay record — the search is index-independent.
     let found_any_index = funding_tx_record(&ctx.managed_wallet.accounts, 9, &txid)
         .expect("DashPay lookup is index-independent");
     assert_eq!(found_any_index.txid, txid);
 
-    // Unknown txid is still a clean miss.
     assert!(funding_tx_record(&ctx.managed_wallet.accounts, 0, &Txid::from([0x03; 32])).is_none());
 }
 
-/// [`record_with_txid`] sibling filed as a BIP32-account record.
 fn bip32_record_with_txid(seed: u8) -> TransactionRecord {
     let tx = Transaction {
         version: 1,
@@ -167,8 +158,6 @@ fn bip32_record_with_txid(seed: u8) -> TransactionRecord {
     )
 }
 
-/// [`record_with_txid`] sibling filed as a DashPay contact-receiving
-/// account record.
 fn dashpay_record_with_txid(
     seed: u8,
     index: u32,
@@ -201,7 +190,6 @@ fn dashpay_record_with_txid(
     )
 }
 
-/// [`record_with_txid`] sibling filed as a CoinJoin-account record.
 fn coinjoin_record_with_txid(seed: u8) -> TransactionRecord {
     let tx = Transaction {
         version: 1,
@@ -226,9 +214,6 @@ fn coinjoin_record_with_txid(seed: u8) -> TransactionRecord {
 }
 
 fn record_with_txid(seed: u8) -> TransactionRecord {
-    // A unique txid per `seed` falls out of the (different) input
-    // outpoint; the actual transaction body doesn't matter for the
-    // helper-under-test's purposes.
     let tx = Transaction {
         version: 1,
         lock_time: 0,
@@ -259,7 +244,6 @@ fn record_with_txid(seed: u8) -> TransactionRecord {
 /// `stored`; `flush` is a no-op and `load` returns the default state.
 pub(super) struct FakeRecordStore {
     records: Mutex<HashMap<Txid, TransactionRecord>>,
-    /// Every changeset `store` received, in order.
     pub(super) stored: Mutex<Vec<PlatformWalletChangeSet>>,
 }
 
@@ -331,10 +315,6 @@ fn wallet_persister(inner: Arc<dyn PlatformWalletPersistence>) -> WalletPersiste
 
 #[test]
 fn record_or_persister_prefers_in_memory_when_present() {
-    // The in-memory record wins; the persister's record is never
-    // consulted (so even a record stored under a *different* txid
-    // would be ignored — this verifies the helper short-circuits on
-    // a hit).
     let in_memory = record_with_txid(0xAA);
     let in_memory_txid = in_memory.txid;
     let other = record_with_txid(0xBB);
@@ -347,8 +327,6 @@ fn record_or_persister_prefers_in_memory_when_present() {
 
 #[test]
 fn record_or_persister_falls_back_to_persister_on_miss() {
-    // The in-memory map evicted (None); the persister still has it.
-    // This is the chain-locked-eviction recovery path.
     let stored = record_with_txid(0xCC);
     let stored_txid = stored.txid;
     let persister = wallet_persister(Arc::new(FakeRecordStore::with_records([stored])));
@@ -359,9 +337,6 @@ fn record_or_persister_falls_back_to_persister_on_miss() {
 
 #[test]
 fn record_or_persister_returns_none_when_neither_has_it() {
-    // Both miss → Ok(None); callers handle this as "tx not found
-    // locally" (proof flow returns its own AssetLockProofWait
-    // error, poll loops continue waiting).
     let unknown_txid = Txid::from([0xDD; 32]);
     let persister = wallet_persister(Arc::new(FakeRecordStore::with_records([])));
 
@@ -371,11 +346,6 @@ fn record_or_persister_returns_none_when_neither_has_it() {
 
 #[test]
 fn record_or_persister_default_persister_returns_none() {
-    // The trait default impl on `NoPlatformPersistence` returns
-    // `Ok(None)` — confirms backends that don't override the new
-    // method gracefully no-op (the proof flow still works for
-    // mempool/InBlock txs; only the chainlock-eviction recovery is
-    // unavailable).
     let unknown_txid = Txid::from([0xEE; 32]);
     let persister = wallet_persister(Arc::new(NoPlatformPersistence));
 
@@ -385,8 +355,6 @@ fn record_or_persister_default_persister_returns_none() {
 
 #[test]
 fn record_or_persister_propagates_backend_errors() {
-    // Backend errors surface as `Err` so call sites can choose
-    // their own policy; poll loops only downgrade transient errors.
     let unknown_txid = Txid::from([0xFF; 32]);
     let persister = wallet_persister(Arc::new(ErroringStore));
 
@@ -404,7 +372,6 @@ fn poll_read_degrades_to_a_miss_on_permanent_backend_errors() {
     assert!(resolved.is_none());
     assert!(state.permanent_reported);
 
-    // Subsequent iterations of the SAME wait stay silent.
     let resolved = record_or_persister_for_poll(None, &persister, &unknown_txid, &mut state);
     assert!(resolved.is_none());
     assert!(state.permanent_reported);
@@ -422,7 +389,6 @@ fn poll_read_reports_a_permanent_failure_once_per_wait_not_once_per_iteration() 
     let recorder = RecordedEvents::default();
     let _guard = RecordingGuard::install(recorder.clone());
 
-    // Three iterations of ONE wait, as a poll loop would.
     for _ in 0..3 {
         assert!(
             record_or_persister_for_poll(None, &persister, &unknown_txid, &mut state).is_none()

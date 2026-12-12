@@ -79,10 +79,6 @@ fn test_sender_wrong_key_type() {
 
 #[test]
 fn test_sender_wrong_purpose() {
-    // VOTING, not AUTHENTICATION: the legacy dashj cohort pairs an
-    // AUTHENTICATION sender key with an AUTHENTICATION recipient key and
-    // is accepted on receive, so AUTHENTICATION does not exercise
-    // the sender-side rejection this test is about.
     let sender = make_identity(vec![make_key(0, KeyType::ECDSA_SECP256K1, Purpose::VOTING)]);
     let recipient = make_identity(vec![make_key(
         0,
@@ -159,21 +155,6 @@ fn test_merge() {
     assert_eq!(a.warnings.len(), 1);
 }
 
-// -----------------------------------------------------------------------
-// Key-purpose alignment. The verified testnet reality
-// (368 on-chain docs): the dominant mobile cohort
-// references an UNBOUND ENCRYPTION key for BOTH senderKeyIndex and
-// recipientKeyIndex (mobile identities carry no DECRYPTION key); the
-// newest cohort uses bound ENCRYPTION(sender)/DECRYPTION(recipient).
-// Consensus enforces neither purpose nor boundedness, and mainnet adds a
-// third, legacy Android/dashj cohort referencing AUTHENTICATION/TRANSFER
-// keys. So the validator accepts ENCRYPTION-or-AUTHENTICATION for the
-// sender and everything but the node-operational purposes for the
-// recipient, while keeping the
-// ECDSA type gate and the disabled-key check — those are the checks that
-// actually protect the ECDH.
-// -----------------------------------------------------------------------
-
 #[test]
 fn mobile_cohort_recipient_encryption_key_is_accepted() {
     let sender = make_identity(vec![make_key(
@@ -235,7 +216,6 @@ fn legacy_dashj_authentication_pair_is_accepted() {
     assert!(!result.purpose_mismatch);
 }
 
-/// and dashwallet-ios#981 exists to notice it happening on another device.
 #[test]
 fn an_absent_key_is_not_a_permanent_fault() {
     let sender = make_identity(vec![make_key(
@@ -373,15 +353,6 @@ fn merge_propagates_hard_error() {
     assert!(!a.is_purpose_only());
 }
 
-// -----------------------------------------------------------------------
-// Pubkey-binding policy (`pubkey_binds_expected_key_data`). The 33/20 split
-// is the sign-time / verify-time binding shared by the FFI resolver path;
-// these pin that it matches AND fails closed on the wrong bytes, and that
-// it is byte-for-byte identical to `validate_private_key_bytes`.
-// -----------------------------------------------------------------------
-
-/// Derive the compressed secp256k1 pubkey (`[u8; 33]`) for a fixed
-/// in-range scalar — the shape a breadcrumb re-derivation produces.
 fn fixed_scalar_and_compressed_pubkey() -> ([u8; 32], [u8; 33]) {
     use dpp::secp256k1::{PublicKey, SecretKey};
     let mut scalar = [0u8; 32];
@@ -400,7 +371,6 @@ fn binds_matching_33_byte_pubkey() {
 #[test]
 fn rejects_wrong_33_byte_pubkey() {
     let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
-    // A syntactically valid compressed-pubkey prefix, wrong key.
     let wrong = [0x02u8; 33];
     assert!(!pubkey_binds_expected_key_data(&pubkey, &wrong));
 }
@@ -417,7 +387,6 @@ fn binds_matching_20_byte_hash() {
 fn rejects_wrong_20_byte_hash() {
     use dpp::util::hash::ripemd160_sha256;
     let (_scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
-    // ripemd160_sha256 of an unrelated pubkey — valid-shaped, wrong hash.
     let wrong = ripemd160_sha256(&[0x03u8; 33]);
     assert!(!pubkey_binds_expected_key_data(&pubkey, &wrong));
 }
@@ -438,7 +407,6 @@ fn binding_matches_validate_private_key_bytes_for_both_ecdsa_types() {
     let network = dashcore::Network::Testnet;
     let (scalar, pubkey) = fixed_scalar_and_compressed_pubkey();
 
-    // ECDSA_SECP256K1: on-chain data = the 33-byte compressed pubkey.
     let secp_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
         id: 0,
         purpose: Purpose::AUTHENTICATION,
@@ -449,7 +417,6 @@ fn binding_matches_validate_private_key_bytes_for_both_ecdsa_types() {
         data: dpp::platform_value::BinaryData::new(pubkey.to_vec()),
         disabled_at: None,
     });
-    // ECDSA_HASH160: on-chain data = ripemd160_sha256 of the pubkey.
     let hash160_key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
         id: 1,
         purpose: Purpose::AUTHENTICATION,

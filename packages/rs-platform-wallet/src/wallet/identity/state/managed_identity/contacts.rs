@@ -6,14 +6,12 @@ use dpp::prelude::Identifier;
 
 #[allow(dead_code)]
 impl ManagedIdentity {
-    /// Add an established contact
     pub(crate) fn add_established_contact(&mut self, contact: EstablishedContact) {
         self.dashpay
             .established_contacts
             .insert(contact.contact_identity_id, contact);
     }
 
-    /// Remove an established contact by identity ID
     pub(crate) fn remove_established_contact(
         &mut self,
         contact_id: &Identifier,
@@ -21,7 +19,6 @@ impl ManagedIdentity {
         self.dashpay.established_contacts.remove(contact_id)
     }
 
-    /// Get an established contact by identity ID
     pub(crate) fn established_contact(
         &self,
         contact_id: &Identifier,

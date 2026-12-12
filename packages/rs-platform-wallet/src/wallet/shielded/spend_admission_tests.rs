@@ -24,7 +24,6 @@ use crate::PlatformWalletManager;
 
 const SEED: [u8; 64] = [0x42; 64];
 
-/// How long a spawned spend gets to reach the point a test holds it at.
 const REACHED: Duration = Duration::from_secs(5);
 
 /// The spends from the credit pool, one per wallet entry point.
@@ -51,7 +50,6 @@ const CREDIT_POOL_SPENDS: [CreditPoolSpend; 7] = [
 
 type Manager = PlatformWalletManager<CapturingPersistence>;
 
-/// A manager on the coordinators' network, with a persister a bind accepts.
 fn manager() -> Arc<Manager> {
     let sdk = mock_testnet();
     Arc::new(PlatformWalletManager::new(
@@ -65,7 +63,6 @@ async fn add_wallet(manager: &Manager) -> Arc<PlatformWallet> {
     manager.seeded_wallet(Network::Testnet, &SEED).await
 }
 
-/// A wallet of `manager` with shielded account 0 bound on `coordinator`.
 async fn add_bound_wallet(
     manager: &Manager,
     coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -78,8 +75,6 @@ async fn add_bound_wallet(
     wallet
 }
 
-/// Run `spend` on `wallet`'s account 0, with arguments that pass what each
-/// entry point checks before it admits the spend.
 async fn spend_from_credit_pool(
     spend: CreditPoolSpend,
     wallet: &PlatformWallet,
@@ -176,8 +171,6 @@ async fn spend_from_credit_pool(
     }
 }
 
-/// Wait until an operation holds `coordinator`'s admission: the spawned
-/// spend has passed its liveness check and been admitted.
 async fn admitted(coordinator: &NetworkShieldedCoordinator, what: impl std::fmt::Debug) {
     let deadline = tokio::time::Instant::now() + REACHED;
     while !coordinator.has_admitted_operation() {
@@ -189,8 +182,6 @@ async fn admitted(coordinator: &NetworkShieldedCoordinator, what: impl std::fmt:
     }
 }
 
-/// `true` while a removal of `wallet` would wait: its generation's teardown
-/// side cannot be taken.
 async fn removal_waits(wallet: &PlatformWallet) -> bool {
     tokio::time::timeout(
         Duration::from_millis(100),
@@ -224,7 +215,6 @@ async fn should_refuse_a_credit_pool_spend_from_a_wallet_no_longer_current() {
             Err(PlatformWalletError::WalletRemovedBeforeSend(_)),
             "{spend:?}: {refused:?}"
         );
-        // The re-created wallet is current, and not bound yet.
         let current = spend_from_credit_pool(spend, &recreated, &coordinator).await;
         std::assert_matches!(
             current,
@@ -342,7 +332,6 @@ async fn should_hold_a_wallets_removal_until_a_transfer_held_at_the_store_return
         })
     };
     admitted(&coordinator, "transfer").await;
-    // Past the key derivation, which takes and releases the key slot.
     let keys = tokio::time::timeout(REACHED, wallet.shielded().keys.write())
         .await
         .expect("the transfer released the key slot");
@@ -371,7 +360,6 @@ async fn should_hold_a_wallets_removal_until_a_transfer_held_at_the_store_return
     assert!(!wallet.core().is_current_generation().await);
 }
 
-/// The spends that run one at a time on a wallet.
 const SHIELD_CLASS_SPENDS: [CreditPoolSpend; 3] = [
     CreditPoolSpend::IdentityTopUp,
     CreditPoolSpend::ShieldFromAccount,
@@ -464,8 +452,6 @@ async fn should_hold_removal_and_clear_admission_while_a_shield_runs() {
         let manager = manager();
         let wallet = add_bound_wallet(&manager, &coordinator).await;
 
-        // Held at the binding check, past the liveness read, so the wallet
-        // manager can be taken before the shield reads it again.
         let config = wallet.shielded().config.lock().await;
         let running = {
             let wallet = Arc::clone(&wallet);
@@ -475,7 +461,6 @@ async fn should_hold_removal_and_clear_admission_while_a_shield_runs() {
         admitted(&coordinator, spend).await;
         let wallet_manager = wallet.wallet_manager().write().await;
         drop(config);
-        // Running: it has the single-flight guard.
         let deadline = tokio::time::Instant::now() + REACHED;
         while wallet.shielded().funding.try_lock().is_ok() {
             assert!(

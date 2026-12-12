@@ -19,7 +19,6 @@ use drive_proof_verifier::types::{ShieldedEncryptedNotes, ShieldedEncryptedNotes
 use tokio_util::sync::CancellationToken;
 
 fn tree_path() -> PathBuf {
-    // Clock resolution alone does not distinguish parallel test invocations.
     static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let nonce = std::time::SystemTime::now()
@@ -32,10 +31,6 @@ fn tree_path() -> PathBuf {
     ))
 }
 
-/// Run a Clear on `coordinator`, whose store is the file at `path`, that
-/// resets the commitment tree and then fails in the purge: a real SQLite
-/// schema error (the pending-spends table renamed away) for the length of
-/// the Clear. Requires that the purge is the step that failed.
 pub(super) async fn clear_failing_at_the_purge(
     coordinator: &NetworkShieldedCoordinator,
     path: &std::path::Path,
@@ -201,8 +196,6 @@ async fn empty_pool_sdk() -> dash_sdk::Sdk {
                 .shielded_queries
                 .max_query_chunks,
         );
-    // The stream seeds a 16-request window before the empty first chunk
-    // establishes the pool size. All speculative chunks see the same empty pool.
     for chunk in 0..16 {
         sdk.mock()
             .expect_fetch(
@@ -298,8 +291,6 @@ async fn local_balance_recovers_after_failed_clear_and_completed_scan() {
         900
     );
 
-    // FileBacked's SQL-first ordering keeps the live subwallet ledger intact
-    // when its purge fails; the host keeps its rows.
     clear_failing_at_the_purge(&coordinator, &path).await;
     assert!(!coordinator.is_hydrated(wallet).await);
     assert_eq!(coordinator.registered_subwallets().await, vec![id]);
@@ -326,8 +317,6 @@ async fn should_forget_scan_evidence_when_a_clear_resets_the_tree_but_fails_to_p
         let mut store = coordinator.store().write().await;
         store.save_note(id, &note(1, 900, false)).unwrap();
         store.append_commitment(&[7; 32], true).unwrap();
-        // A scan completed in this session: the account's ledger is
-        // established with no host hydration behind it.
         store.set_last_synced_note_index(id, 1).unwrap();
     }
     assert!(!coordinator.is_hydrated(wallet).await);
@@ -353,7 +342,6 @@ async fn should_forget_scan_evidence_when_a_clear_resets_the_tree_but_fails_to_p
     }
     assert_eq!(coordinator.registered_subwallets().await, vec![id]);
 
-    // A scan that completes afterwards establishes the ledger again.
     coordinator
         .store()
         .write()
@@ -404,8 +392,6 @@ async fn local_balance_restores_funds_and_durable_pending_reservations_offline()
     let wallet = [2; 32];
     let id = SubwalletId::new(wallet, 0);
     let other_wallet = [3; 32];
-    // Only the redrive reservation belongs to the tree DB. Decrypted notes
-    // below are the host persister's snapshot, as on a real cold bind.
     {
         let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
         store
@@ -499,13 +485,9 @@ async fn should_release_lifecycle_while_snapshot_waits_for_store_and_revalidate_
     let mut store = coordinator.store().write().await;
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
     std::assert_matches!(futures::poll!(&mut read), Poll::Pending);
-    // The actual snapshot is now parked behind a scan's store writer. An
-    // unrelated wallet's idempotent registration must keep its store-free path.
     let mut rebind = Box::pin(register(&coordinator, other_wallet, &[0]));
     std::assert_matches!(futures::poll!(&mut rebind), Poll::Ready(()));
 
-    // Registration may also change while the snapshot waits. Its eventual
-    // read must re-enumerate accounts and re-check the invalidated hydration.
     let mut add_account = Box::pin(register(&coordinator, wallet, &[0, 1]));
     std::assert_matches!(futures::poll!(&mut add_account), Poll::Ready(()));
     store
@@ -598,8 +580,6 @@ async fn should_reject_restored_local_balance_overflow() {
         PlatformWalletError::ShieldedStoreError(message)
             if message == "spendable shielded balance exceeds u64");
 
-    // Reservations and spent notes are excluded before checked aggregation.
-    // The largest representable spendable balance remains valid.
     coordinator
         .store()
         .write()
@@ -682,7 +662,6 @@ fn should_report_an_established_zero_ordinary_balance_without_an_ordinary_accoun
 #[test]
 fn should_refuse_an_ordinary_balance_past_u64() {
     let identity_account = shielded_identity_account_index(0).unwrap();
-    // The identity account's balance does not count toward the overflow.
     let fits = snapshot_of(&[(0, u64::MAX - 1), (identity_account, u64::MAX)]);
     assert_eq!(
         fits.ordinary_balance().unwrap().spendable_credits,

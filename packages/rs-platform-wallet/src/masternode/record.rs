@@ -1,11 +1,4 @@
 //! Masternode records: the wallet-side model of a masternode / evonode.
-//!
-//! [`aggregate_masternodes`] folds a wallet's retained provider special
-//! transactions (ProRegTx / ProUpServTx / ProUpRegTx / ProUpRevTx) into one
-//! [`MasternodeRecord`] per proTxHash, resolving the displayed
-//! [`MasternodeStatus`] against the deterministic masternode list through an
-//! injected [`ListMembership`] lookup. Everything here is pure and
-//! host-agnostic; the FFI crates only marshal the results.
 
 use std::net::IpAddr;
 
@@ -13,9 +6,6 @@ use dashcore::blockdata::transaction::special_transaction::provider_registration
 use dashcore::sml::masternode_list_entry::net_info::{Bip155Network, NetInfoEntry, NetInfoPurpose};
 use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
 
-/// Fixed-size hash copies. `Txid` / `PubkeyHash` are exactly 32 / 20
-/// bytes, so `copy_from_slice` on `as_ref()` is length-exact and cannot
-/// panic — the same pattern `tx_record_to_ffi`'s txid copy relies on.
 pub(crate) fn provider_hash_to_32(bytes: &[u8]) -> [u8; 32] {
     let mut out = [0u8; 32];
     out.copy_from_slice(bytes);
@@ -36,12 +26,6 @@ pub fn provider_ip_port(address: std::net::SocketAddr) -> String {
     std::net::SocketAddr::new(address.ip().to_canonical(), address.port()).to_string()
 }
 
-/// The script a ProRegTx / ProUpRegTx pays the owner reward to. Before
-/// version 3 it is `script_payout`. From version 3 `script_payout` is empty
-/// and a payout list replaces it: a list with one entry names the script,
-/// while a list that splits the reward names no single one, as for the
-/// TRANSFER key of Platform's masternode owner identity. `None` when the
-/// payload names no single, non-empty script.
 pub(crate) fn owner_payout_script<'a>(
     script_payout: &'a dashcore::ScriptBuf,
     payouts: Option<&'a [MasternodePayoutShare]>,
@@ -55,12 +39,6 @@ pub(crate) fn owner_payout_script<'a>(
     }
 }
 
-/// The platform HTTP port of a ProRegTx / ProUpServTx: the payload's own
-/// field before version 3, and from version 3 the port of a `PlatformHttps`
-/// entry of its extended address map. Hosts reach the node's DAPI at the
-/// service address's IP with this port, so only an entry at that IP counts:
-/// one at another IP or a domain gives `None` rather than a wrong endpoint.
-/// An IPv4-mapped IPv6 address is the same IP as the IPv4 address it maps.
 pub(crate) fn platform_http_port(
     service_address: &MasternodeNetInfo,
     platform_http_port: Option<u16>,
@@ -220,8 +198,6 @@ pub struct MasternodeRecord {
     /// masternode or a pre-v19 payload without platform fields. With the
     /// service IP this addresses the node's DAPI (`https://<ip>:<port>`).
     pub platform_http_port: Option<u16>,
-    /// Height that set `service_address` / `platform_http_port` (drives
-    /// latest-wins).
     pub(crate) service_height: u32,
     /// evonode / HPMN flag from the ProRegTx `masternode_type`.
     pub is_evonode: bool,
@@ -229,7 +205,6 @@ pub struct MasternodeRecord {
     pub owner_key_hash: Option<[u8; 20]>,
     /// Voting key hash (hash160) — follows the latest ProRegTx / ProUpReg.
     pub voting_key_hash: Option<[u8; 20]>,
-    /// Height that set `voting_key_hash` (drives latest-wins).
     pub(crate) voting_height: u32,
     /// Operator BLS public key (48 bytes) — follows the latest ProRegTx /
     /// ProUpReg.
@@ -320,15 +295,6 @@ impl MasternodeSource {
 /// voting key), so callers may feed records in any order. Non-provider
 /// txs are ignored.
 ///
-/// Output is sorted by registration height then proTxHash for stable
-/// "Masternode N" numbering; entities seen only via an update
-/// (registration not in the input set — e.g. the ProRegTx was evicted or
-/// isn't ours) sort last.
-///
-/// Status is resolved against the DML via the injected `list_lookup`
-/// closure (`proTxHash -> ListMembership`), keeping this function free of
-/// any live SPV dependency so tests can stub the lookup.
-///
 /// Pure — no I/O; allocation is limited to the aggregate strings. The
 /// record source (which txs to feed) is the caller's concern (see the
 /// query fn), which is why this is decoupled and unit-testable.
@@ -363,7 +329,6 @@ where
         std::collections::HashMap::new();
 
     for (height, _position, tx) in ordered {
-        // proTxHash key: a ProRegTx's own txid, else the update's link.
         let key = match &tx.special_transaction_payload {
             Some(TransactionPayload::ProviderRegistrationPayloadType(_)) => {
                 provider_hash_to_32(tx.txid().as_ref())
@@ -399,8 +364,6 @@ where
                     provider_hash_to_32(p.collateral_outpoint.txid.as_ref()),
                     p.collateral_outpoint.vout,
                 ));
-                // Registration seeds the service address and voting key;
-                // treat both as updates observed at this height.
                 if agg.service_address.is_none() || height >= agg.service_height {
                     agg.service_address = p
                         .service_address
@@ -420,7 +383,6 @@ where
                     agg.operator_height = height;
                 }
                 if agg.platform_node_id.is_none() || height >= agg.platform_node_height {
-                    // Evonode IDs use canonical Tenderdash bytes in the ownership index.
                     if let Some(node_id) = p.platform_node_id {
                         agg.platform_node_id = Some(node_id.to_byte_array());
                         agg.platform_node_height = height;
@@ -477,9 +439,6 @@ where
         .into_iter()
         .filter_map(|k| by_hash.remove(&k))
         .collect();
-    // Stable registration-order numbering: registered masternodes by
-    // ascending registration height then proTxHash; update-only entities
-    // (no ProRegTx seen) sort last via a MAX height sentinel.
     result.sort_by(|a, b| {
         let ha = if a.has_registration {
             a.registration_height
@@ -494,9 +453,6 @@ where
         ha.cmp(&hb).then_with(|| a.pro_tx_hash.cmp(&b.pro_tx_hash))
     });
 
-    // Resolve authoritative status against the DML and assign per-type
-    // numbering (separate Evonode / Masternode sequences), both in the
-    // stable registration order established above.
     let mut evonode_n: u32 = 0;
     let mut masternode_n: u32 = 0;
     for agg in result.iter_mut() {
@@ -512,8 +468,6 @@ where
     result
 }
 
-/// Provider transactions mined by Dash Core v24 (see the README next to the
-/// files), shared by the masternode tests.
 #[cfg(test)]
 pub(crate) mod core_v24_vectors {
     use std::str::FromStr;
@@ -534,14 +488,11 @@ pub(crate) mod core_v24_vectors {
         include_str!("../../tests/vectors/core_v24_devnet/evo_pro_up_serv_tx_v3.hex"),
         "7c58d9776ef31869b8cae3f94366e9fedb914e41a5b4c26d048c12f30f5e51ac",
     );
-    /// Moves the owner payout of the one-payout registration to another
-    /// address.
     pub(crate) const PRO_UP_REG_TX: (&str, &str) = (
         include_str!("../../tests/vectors/core_v24_devnet/pro_up_reg_tx_v3.hex"),
         "16b69f49a4aba21954e199efe7209478763133f7c473fab6668d5d2b79e55775",
     );
 
-    /// Decode a vector, checking it hashes to the txid Core reported.
     pub(crate) fn decode((hex, txid): (&str, &str)) -> dashcore::Transaction {
         let bytes = hex::decode(hex.trim()).unwrap();
         let tx: dashcore::Transaction = dashcore::consensus::encode::deserialize(&bytes).unwrap();
@@ -549,8 +500,6 @@ pub(crate) mod core_v24_vectors {
         tx
     }
 
-    /// The one-payout registration as an evonode whose extended addresses
-    /// carry the platform ports, as the version-3 ProUpServTx's do.
     pub(crate) fn evonode_registration() -> dashcore::Transaction {
         use dashcore::blockdata::transaction::special_transaction::provider_registration::ProviderMasternodeType;
         use dashcore::transaction::TransactionPayload;
@@ -570,7 +519,6 @@ pub(crate) mod core_v24_vectors {
         registration
     }
 
-    /// The Devnet address `script` pays.
     pub(crate) fn devnet_address(script: &[u8]) -> String {
         dashcore::Address::from_script(
             &dashcore::ScriptBuf::from_bytes(script.to_vec()),

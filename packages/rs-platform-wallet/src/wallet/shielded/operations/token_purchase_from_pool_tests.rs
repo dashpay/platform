@@ -49,7 +49,6 @@ async fn store_with(notes: &[ShieldedNote]) -> Arc<RwLock<InMemoryShieldedStore>
     store
 }
 
-/// A contract holding one token at position 0, with or without a shielded pool.
 fn token_contract(has_shielded_pool: bool) -> DataContract {
     let platform_version = PlatformVersion::latest();
     DataContract::V1(DataContractV1 {
@@ -78,10 +77,6 @@ fn token_contract(has_shielded_pool: bool) -> DataContract {
     })
 }
 
-/// A mock SDK pinned at `version` that answers the token's contract with
-/// `contract` (none: the fetch fails), answers the recorded anchor set
-/// with an anchor no note's witness reaches, and, given one, takes
-/// `verified_network` as the network's verified version.
 async fn sdk_with(
     version: &'static PlatformVersion,
     contract: Option<DataContract>,
@@ -90,7 +85,6 @@ async fn sdk_with(
     sdk_answering(version, contract, verified_network, true).await
 }
 
-/// [`sdk_with`], answering the recorded anchor set only when `anchors`.
 async fn sdk_answering(
     version: &'static PlatformVersion,
     contract: Option<DataContract>,
@@ -120,7 +114,6 @@ async fn sdk_answering(
     Arc::new(sdk)
 }
 
-/// A mock SDK at the latest version whose token has a shielded pool.
 async fn pool_sdk() -> Arc<dash_sdk::Sdk> {
     sdk_with(PlatformVersion::latest(), Some(token_contract(true)), None).await
 }
@@ -175,8 +168,6 @@ fn nullifiers_of(notes: &[ShieldedNote]) -> Vec<[u8; 32]> {
     nullifiers
 }
 
-/// Nothing was reserved, saved or recorded: every note is spendable and
-/// no recovery record or activity row exists.
 async fn assert_nothing_held(store: &Arc<RwLock<InMemoryShieldedStore>>, notes: &[ShieldedNote]) {
     assert_eq!(unspent_nullifiers(store).await, nullifiers_of(notes));
     let store = store.read().await;
@@ -430,15 +421,12 @@ async fn should_report_whether_a_token_can_be_bought_from_the_shielded_pool() {
             expected
         );
     }
-    // No token at the position: unreadable, not "no pool".
     assert_eq!(
         token_shielded_purchase_availability(&pool_sdk().await, contract_id, 1).await,
         ShieldedTokenPurchaseAvailability::ConfigurationUnreadable
     );
 }
 
-/// A placeholder type 28 transition for a settlement test: only its
-/// bytes are saved.
 fn placeholder_purchase() -> StateTransition {
     let action = SerializedAction {
         nullifier: [1; 32],

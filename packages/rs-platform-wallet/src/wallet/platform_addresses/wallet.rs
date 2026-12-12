@@ -19,11 +19,6 @@ use super::provider::PlatformPaymentAddressProvider;
 
 use dash_sdk::query_types::AddressInfos;
 
-/// Merge transient derived addresses with persisted, hydrated balance keys.
-///
-/// A `BTreeSet` deduplicates addresses present in both sources and gives every
-/// payment-address operation the same deterministic post-relaunch candidate
-/// set.
 pub(crate) fn merge_platform_payment_candidate_addresses(
     derived_addresses: impl IntoIterator<Item = PlatformP2PKHAddress>,
     hydrated_addresses: impl IntoIterator<Item = PlatformP2PKHAddress>,
@@ -34,9 +29,6 @@ pub(crate) fn merge_platform_payment_candidate_addresses(
         .collect()
 }
 
-/// One platform payment account's candidate addresses: its transient derived
-/// pool (`addresses.addresses`) united with its hydrated `address_balances`
-/// keys, as [`PlatformAddress`]es. Nothing is derived and no balance is read.
 pub(crate) fn platform_payment_account_candidate_addresses(
     account: &ManagedPlatformAccount,
 ) -> BTreeSet<PlatformAddress> {
@@ -56,25 +48,11 @@ pub(crate) fn platform_payment_account_candidate_addresses(
 /// Platform address wallet providing DIP-17 platform payment address functionality.
 #[derive(Clone)]
 pub struct PlatformAddressWallet {
-    /// Single provider covering every platform payment account on the
-    /// wallet. `None` until [`initialize`] runs so that no-account
-    /// wallets don't allocate empty state. Both sync and the
-    /// post-broadcast reconciliation seam
-    /// ([`reconcile_address_infos`](Self::reconcile_address_infos))
-    /// take the `write` lock across their whole apply sequence, which
-    /// is what serializes them against each other.
     pub(crate) provider: Arc<RwLock<Option<PlatformPaymentAddressProvider>>>,
-    /// Shared asset-lock manager. Threaded in so the orchestrated
-    /// `fund_from_asset_lock` path can drive
-    /// build → IS-or-CL wait → consume on the same tracked locks
-    /// every other sub-wallet sees. Cloned `Arc`, not owned.
     pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
 }
 
 impl PlatformAddressWallet {
-    /// Create a new PlatformAddressWallet without initializing the provider.
-    ///
-    /// Call [`initialize`] afterwards to build the unified provider.
     pub(crate) fn new(asset_locks: Arc<AssetLockManager<SpvBroadcaster>>) -> Self {
         Self {
             provider: Arc::default(),
@@ -89,20 +67,6 @@ impl PlatformAddressWallet {
     /// Enumerate the candidate address SET for `account_index`: the union of
     /// the account's transient derived pool (`addresses.addresses`) and the
     /// hydrated `address_balances` map.
-    ///
-    /// The union is what lets input selection survive a fresh relaunch — the
-    /// derived pool is empty until a platform sync repopulates it, while
-    /// `address_balances` is hydrated synchronously on wallet load from the
-    /// persisted `platform_addresses` rows (the same source Platform Balance
-    /// reads). Enumerating only the pool made selection find no candidates and
-    /// fail right after launch even though the balances were on disk and
-    /// on-chain.
-    ///
-    /// Balances are NOT read here — every caller re-reads the authoritative
-    /// on-chain balance via `AddressInfo::fetch_many`, keeping the submit gate
-    /// and the spend path in lockstep and immune to a stale/zero cache. The
-    /// wallet-manager read lock is released before returning so a concurrent
-    /// sync/reconcile is never blocked behind a caller's proof round-trip.
     pub(crate) async fn candidate_address_set(
         &self,
         account_index: u32,
@@ -165,17 +129,6 @@ impl PlatformAddressWallet {
     /// [`PlatformPaymentAddressProvider::from_persisted`] so xpubs,
     /// `found`, and `absent` are restored verbatim while `addresses`
     /// and `pending` are rebuilt from the live `AddressPool`.
-    ///
-    /// Also pushes each persisted balance back onto the matching
-    /// `ManagedPlatformAccount` via `set_address_credit_balance` so
-    /// the transfer/withdrawal `auto_select_inputs` paths see a
-    /// non-zero balance immediately after restore — without this,
-    /// they'd report "available 0 credits" until a fresh BLAST sync
-    /// round fired `on_address_found` for every known address.
-    /// Mirrors the `set_address_credit_balance(.., None)` shape in
-    /// [apply.rs](crate::wallet::apply): `None` for the key-source
-    /// argument because the gap-limit pool is already restored from
-    /// `account_state.addresses` inside `from_persisted`.
     // TODO(CMT-004): no direct regression test for balance hydration via
     // initialize_from_persisted; future refactor could silently regress
     // restart visibility.
@@ -295,18 +248,6 @@ impl PlatformAddressWallet {
 
     /// Like [`Self::reconcile_address_infos`], but also reports whether the
     /// reconciled balance changeset was **durably persisted**.
-    ///
-    /// `persisted == false` means (and only means) that the in-memory
-    /// managed-account balances WERE updated to the proof-attested values
-    /// but the durable `persister.store(...)` write failed — so a restart
-    /// would reseed from the stale rows. Every early-return path (no
-    /// provider, nothing resolved, nothing changed) leaves memory
-    /// untouched, so there is no memory-vs-disk divergence and
-    /// `persisted` is `true` there. Callers that pair reconciliation with
-    /// a one-shot side effect — notably `fund_from_asset_lock` marking an
-    /// asset lock `Consumed` — must gate that side effect on
-    /// `persisted == true`, or they risk pairing an irreversible
-    /// commitment with durable balances that under-report the spend.
     pub(super) async fn reconcile_address_infos_with_persistence(
         &self,
         address_infos: &AddressInfos,
@@ -339,19 +280,11 @@ impl PlatformAddressWallet {
             return (crate::PlatformAddressChangeSet::default(), true);
         }
 
-        // Live-pool fallback indexes for addresses derived since the last
-        // sync (not yet merged into the provider bijection). Taking the
-        // wallet-manager read lock while holding the provider write lock
-        // follows the provider → wallet-manager order the sync callbacks
-        // use.
         let pool_indexes: BTreeMap<PlatformP2PKHAddress, (u32, u32)> = {
             let wm = self.core().wallet_manager.read().await;
             let mut out = BTreeMap::new();
             if let Some(info) = wm.get_wallet_info(&self.core().wallet_id) {
                 for account in info.core_wallet.all_platform_payment_managed_accounts() {
-                    // The provider tracks key-class-0 accounts only; other
-                    // key classes have no per-account provider state to
-                    // reconcile against.
                     if account.key_class != 0 {
                         continue;
                     }
@@ -398,11 +331,6 @@ impl PlatformAddressWallet {
             return (crate::PlatformAddressChangeSet::default(), true);
         }
 
-        // Apply the proof-attested balances to the managed accounts while
-        // STILL holding the provider write lock, so a background sync can't
-        // interleave between the provider commit above and this write.
-        // The per-account key source drives gap-limit extension when a
-        // previously unfunded address (e.g. a change output) becomes funded.
         {
             let key_sources: BTreeMap<u32, key_wallet::KeySource> = outcome
                 .entries
@@ -482,12 +410,6 @@ impl PlatformAddressWallet {
     /// only spendable (≥ this) balances instead of every funded row,
     /// keeping the enabled/disabled decision in step with what the Rust
     /// selectors will actually consume.
-    ///
-    /// The version is resolved from the wallet's SDK
-    /// ([`dash_sdk::Sdk::version`]), the same network-floored,
-    /// protocol-version-tracking source the spend paths run under — so the
-    /// figure is version-locked rather than a hardcoded mirror of the
-    /// constant.
     pub fn min_input_amount(&self) -> Credits {
         self.core()
             .sdk
@@ -510,11 +432,6 @@ impl PlatformAddressWallet {
     /// the enabled/disabled decision in step with what DPP will accept —
     /// rather than mirroring the protocol constant in Swift, which would
     /// drift if the version changed it.
-    ///
-    /// The version is resolved from the wallet's SDK
-    /// ([`dash_sdk::Sdk::version`]), the same network-floored,
-    /// protocol-version-tracking source the spend paths run under, so the
-    /// figure is version-locked. Companion to [`min_input_amount`](Self::min_input_amount).
     pub fn min_output_amount(&self) -> Credits {
         self.core()
             .sdk
@@ -543,12 +460,6 @@ impl PlatformAddressWallet {
         Ok(())
     }
 
-    /// Restore the incremental-sync watermark on the unified provider.
-    ///
-    /// Called during persisted-state replay so the next `sync_balances`
-    /// call resumes from where the previous session left off instead of
-    /// doing a full rescan. Zero-valued arguments are ignored (they mean
-    /// "no stored watermark" — the provider keeps its fresh-start state).
     pub(crate) async fn apply_sync_state(
         &self,
         height: Option<u64>,
@@ -631,10 +542,6 @@ impl PlatformAddressWallet {
         }
     }
 
-    /// Internal accessor for the diagnostic snapshot path on
-    /// [`crate::manager::PlatformWalletManager`]. The provider lock is
-    /// otherwise crate-private — the manager-level snapshot needs to
-    /// `blocking_read` it, which requires re-exposing the `Arc`.
     pub(crate) fn provider_for_diagnostics(
         &self,
     ) -> Arc<RwLock<Option<super::provider::PlatformPaymentAddressProvider>>> {
@@ -707,13 +614,6 @@ impl PlatformAddressWallet {
     ///
     /// Returns the balances from the last call to [`sync_balances`](Self::sync_balances),
     /// [`transfer`](Self::transfer), or [`withdraw`](Self::withdraw).
-    ///
-    /// Resolves against the **first** platform-payment account (account index 0,
-    /// key class 0). This is a read-only display query; account-scoped input
-    /// selection for transfers/withdrawals happens inside
-    /// [`transfer`](Self::transfer) / [`withdraw`](Self::withdraw) via
-    /// [`InputSelection::Auto`](super::InputSelection::Auto), which resolves the
-    /// requested account on the Rust side.
     pub async fn addresses_with_balances(&self) -> Vec<(PlatformAddress, Credits)> {
         let wm = self.core().wallet_manager.read().await;
         wm.get_wallet_info(&self.core().wallet_id)

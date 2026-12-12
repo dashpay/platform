@@ -132,11 +132,9 @@ fn found_and_absent_combine() {
 
     assert_eq!(entries.len(), 2);
 
-    // Found-and-changed entry.
     assert_eq!(entries[0].address_index, 0);
     assert_eq!(entries[0].funds, funds(75, 2));
 
-    // Absent-zeroed entry.
     assert_eq!(entries[1].address_index, 1);
     assert_eq!(entries[1].address, p2pkh(20));
     assert_eq!(entries[1].funds, funds(0, 0));
@@ -145,7 +143,6 @@ fn found_and_absent_combine() {
 #[test]
 fn found_with_older_pin_is_not_emitted() {
     let mut before = BTreeMap::new();
-    // Committed by the reconcile seam at the funding proof height.
     before.insert(
         tag(0),
         AddressFunds {
@@ -155,7 +152,6 @@ fn found_with_older_pin_is_not_emitted() {
         },
     );
     let mut found = BTreeMap::new();
-    // Scan against a lagging node: pre-funding value at an older pin.
     found.insert(
         (tag(0), p2pkh(0)),
         AddressFunds {
@@ -167,7 +163,6 @@ fn found_with_older_pin_is_not_emitted() {
     let entries = compute_address_balance_diff(&before, &found, &BTreeSet::new(), 379_728);
     assert!(entries.is_empty());
 
-    // A genuinely newer scan (same or later pin) still emits.
     found.insert(
         (tag(0), p2pkh(0)),
         AddressFunds {
@@ -195,11 +190,9 @@ fn absent_with_older_checkpoint_is_not_emitted() {
     let mut absent = BTreeSet::new();
     absent.insert((tag(0), p2pkh(0)));
 
-    // Lagging checkpoint: no zeroing entry.
     let entries = compute_address_balance_diff(&before, &BTreeMap::new(), &absent, 379_728);
     assert!(entries.is_empty());
 
-    // A checkpoint at/after the pin still zeroes (a real drain).
     let entries = compute_address_balance_diff(&before, &BTreeMap::new(), &absent, 379_731);
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].funds.balance, 0);

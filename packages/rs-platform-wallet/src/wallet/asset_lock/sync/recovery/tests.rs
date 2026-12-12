@@ -43,11 +43,6 @@ struct RecordingPersistence {
 
 /// Captures the exact transaction passed to the resumed `Built` branch.
 /// Recovery must never rebuild a replacement transaction/outpoint.
-///
-/// `reject` reproduces the production `SpvBroadcaster` before it is
-/// connected: the send is recorded (it was attempted) and then refused
-/// with the DEFINITE `Rejected`, which on that broadcaster means only
-/// that this attempt never left the device.
 #[derive(Default)]
 struct RecordingBroadcaster {
     transactions: Mutex<Vec<Transaction>>,
@@ -108,20 +103,9 @@ impl PlatformWalletPersistence for RecordingPersistence {
 /// Persistence stub that mutates the wallet manager from inside the N-th
 /// persister-backed record lookup, placing a change at an interleaving
 /// no test can otherwise reach.
-///
-/// `wait_for_proof` reads the in-memory record under the wallet lock,
-/// DROPS that guard, and only then falls back to the persister — so a
-/// mutation applied here lands strictly after the probe's own read and
-/// strictly before whatever the caller reads next. That is the exact gap
-/// the verdict has to survive: finality (or a retraction) that becomes
-/// visible between the probe and the snapshot the verdict is built from.
-///
-/// The lookup is synchronous, so the wallet is taken with `try_write` —
-/// sound precisely because no wallet guard is held across it.
 struct InterleavedPersistence {
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
-    /// Zero-based index of the persister lookup to mutate on.
     target_lookup: usize,
     lookups: std::sync::atomic::AtomicUsize,
     #[allow(clippy::type_complexity)]
@@ -171,15 +155,10 @@ impl PlatformWalletPersistence for InterleavedPersistence {
                 mutate(&mut wm, self.wallet_id);
             }
         }
-        // This backend keeps no records of its own; the mutation above is
-        // its whole purpose.
         Ok(None)
     }
 }
 
-/// File `record` into the wallet's BIP44 account 0 — the synchronous
-/// twin of `ConflictFixture::file_record`, for use from inside
-/// [`InterleavedPersistence`].
 fn insert_record(info: &mut PlatformWalletInfo, record: TransactionRecord) {
     info.core_wallet
         .accounts
@@ -249,9 +228,6 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
         assert_eq!(broadcast[0].txid(), out_point.txid);
     }
 
-    // The real consume path leaves a terminal tombstone. That gives a
-    // same-process retry a truthful typed error, while a foreign outpoint
-    // remains distinguishable as never tracked.
     let consumed_changeset = manager.consume_asset_lock(&out_point).await.unwrap();
     assert_eq!(
         consumed_changeset
@@ -292,13 +268,6 @@ async fn built_resume_rebroadcasts_original_and_typed_failures_do_not_broadcast(
     assert_eq!(broadcaster.transactions.lock().unwrap().len(), 1);
 }
 
-/// Builds a tracked `Built`-status lock on a funded wallet and resumes it
-/// through `broadcaster`, returning the resume error and the lock's status
-/// afterwards. Shared by the two ambiguity/rejection cases below.
-///
-/// The manager and signer come back too, so a caller can attempt a second
-/// build on the SAME wallet — the only way to observe from outside that
-/// the funding inputs are still reserved.
 async fn resume_built_lock_with(
     broadcaster: Arc<dyn TransactionBroadcaster>,
 ) -> (
@@ -398,16 +367,6 @@ async fn built_resume_of_a_rejected_rebroadcast_reports_an_unknown_outcome() {
     );
     assert_eq!(status, AssetLockStatus::Built);
 
-    // "Inputs still reserved" is half of the contract the non-terminal
-    // verdict promises, and the status alone does not carry it: a resume
-    // that kept the row at `Built` while releasing its reservation would
-    // satisfy every assertion above and still hand the host exactly what
-    // the definite-rejection code was rejected for — a wallet whose funds
-    // look free for a rebuild while a possibly-live asset lock holds them.
-    // A second build on the same wallet is what tells the two apart. The
-    // fixture funds one UTXO, so the reservation leaves nothing to select
-    // and the build fails with the typed shortfall rather than any
-    // unrelated error.
     let rebuild = manager
         .build_asset_lock_transaction(
             1_000_000,
@@ -429,14 +388,9 @@ async fn built_resume_of_a_rejected_rebroadcast_reports_an_unknown_outcome() {
 async fn topup_credit_output_path_rederives_after_restart() {
     const TOPUP_INDEX: u32 = 7;
 
-    // --- Session 1: build a top-up asset lock. This lazily creates
-    // the IdentityTopUp{7} account and must persist its registration.
     let (wallet_manager, wallet_id, _balance, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let persistence = Arc::new(RecordingPersistence::default());
-    // The mock SDK network must match the testnet wallet fixture:
-    // `rederive_credit_output_path` decodes the credit-output address
-    // against `sdk.network`.
     let sdk = Arc::new(mock_testnet());
     let manager = AssetLockManager::new(
         Arc::clone(&sdk),
@@ -482,11 +436,6 @@ async fn topup_credit_output_path_rederives_after_restart() {
          AccountRegistrationEntry, got {registrations:?}"
     );
 
-    // --- "Restart": rebuild the wallet the way the FFI load path
-    // does (`build_wallet_start_state`) — an external-signable
-    // Wallet holding ONLY the persisted account registrations (pool
-    // windows regenerate deterministically from each account xpub) —
-    // and re-track the lock from its persisted row.
     let mut accounts = AccountCollection::new();
     for reg in &registrations {
         let account = Account::from_xpub(
@@ -530,11 +479,6 @@ async fn topup_credit_output_path_rederives_after_restart() {
         Arc::new(AlwaysRejectedBroadcaster),
         WalletPersister::new(wallet_id, persistence as Arc<dyn PlatformWalletPersistence>),
     );
-    // Re-derive under a held read guard while a writer is queued behind
-    // it — the shape `resume_asset_lock` step 4 runs in. tokio's
-    // `RwLock` is fair, so a second `read()` inside the guard would park
-    // behind that writer forever; the re-derivation must therefore
-    // never take the lock itself.
     let queued_writer = {
         use std::future::Future;
 
@@ -543,10 +487,6 @@ async fn topup_credit_output_path_rederives_after_restart() {
         let mut writer = Box::pin(async move {
             let _w = wallet_manager.write().await;
         });
-        // Queue the writer deterministically: poll it once by hand. The
-        // read guard above is live, so the poll must return `Pending`
-        // with the writer parked in the lock's queue — no scheduler
-        // timing (`yield_now`) involved.
         let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
         assert!(writer.as_mut().poll(&mut cx).is_pending());
         let info = guard.get_wallet_info(&wallet_id).unwrap();
@@ -624,10 +564,6 @@ async fn topup_credit_output_path_rederives_after_restart() {
     }
 }
 
-// -----------------------------------------------------------------
-// Input-conflict screen (double-spent asset locks)
-// -----------------------------------------------------------------
-
 /// Everything the input-conflict tests need: a funded wallet, a built
 /// asset-lock transaction over its spendable UTXO, its outpoint, and a
 /// manager whose broadcaster records every send so a test can prove
@@ -639,14 +575,7 @@ struct ConflictFixture {
     broadcaster: Arc<RecordingBroadcaster>,
     transaction: Transaction,
     out_point: OutPoint,
-    /// Kept so a test can attempt a REBUILD: the wallet's whole balance
-    /// rides on the one UTXO this fixture's transaction spends, so a
-    /// rebuild that fails at input selection is direct proof the funding
-    /// reservation is still held.
     signer: crate::test_support::WalletSigner,
-    /// The handle `LockNotifyHandler` fires on IS/ChainLock events, so
-    /// a test can wake an in-flight proof wait the way the live wallet
-    /// does.
     lock_notify: Arc<Notify>,
 }
 
@@ -655,9 +584,6 @@ impl ConflictFixture {
         Self::with_broadcaster(RecordingBroadcaster::default()).await
     }
 
-    /// The same fixture whose (re-)broadcast is refused before dispatch,
-    /// the way an app-launch catch-up resume meets an SPV client that
-    /// has not connected yet.
     async fn rejecting() -> Self {
         Self::with_broadcaster(RecordingBroadcaster {
             reject: true,
@@ -673,9 +599,6 @@ impl ConflictFixture {
         .await
     }
 
-    /// The fixture wired to a caller-supplied persistence backend, built
-    /// from the wallet handle so an interleaving stub can reach back into
-    /// the wallet it is going to mutate.
     async fn with_broadcaster_and_persistence(
         broadcaster: RecordingBroadcaster,
         persistence: impl FnOnce(
@@ -722,9 +645,6 @@ impl ConflictFixture {
         }
     }
 
-    /// Attempt a fresh asset-lock build over the same wallet. The funded
-    /// fixture holds exactly one spendable UTXO, so this can only succeed
-    /// once that UTXO's reservation has been released.
     async fn rebuild(&self) -> Result<(), PlatformWalletError> {
         self.manager
             .build_asset_lock_transaction(
@@ -738,8 +658,6 @@ impl ConflictFixture {
             .map(|_| ())
     }
 
-    /// The single outpoint the asset-lock transaction spends — the one
-    /// a rescan-resurrected UTXO would have handed it a second time.
     fn funded_input(&self) -> OutPoint {
         self.transaction
             .input
@@ -768,9 +686,6 @@ impl ConflictFixture {
         );
     }
 
-    /// Park the wallet's applied-chainlock watermark at `height`
-    /// without running the promotion pass, so restored rows keep the
-    /// pre-chainlock context they were persisted with.
     async fn set_chain_lock_boundary(&self, height: CoreBlockHeight) {
         let mut wm = self.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&self.wallet_id).unwrap();
@@ -781,12 +696,6 @@ impl ConflictFixture {
         });
     }
 
-    /// File `record` in the wallet's BIP44 account by direct map
-    /// insertion. Going through the detection pipeline instead would
-    /// route the record by relevance and, for a chainlocked context,
-    /// evict it again under the default `keep-finalized-transactions`
-    /// build — the scan under test reads `transaction_history()`, so
-    /// the record has to actually be there.
     async fn file_record(&self, record: TransactionRecord) {
         let mut wm = self.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&self.wallet_id).unwrap();
@@ -799,19 +708,12 @@ impl ConflictFixture {
             .insert(record.txid, record);
     }
 
-    /// Route `tx` through the wallet's real transaction pipeline at
-    /// `context` — the same `check_core_transaction` path SPV drives,
-    /// relevance routing, record bookkeeping and all. `file_record`
-    /// bypasses that machinery, so only this can exercise how the
-    /// wallet reacts to an observation rather than to a record.
     async fn observe(&self, tx: &Transaction, context: TransactionContext) {
         let mut wm = self.wallet_manager.write().await;
         wm.check_transaction_in_all_wallets(tx, context, true, true)
             .await;
     }
 
-    /// Move the wallet's view of the chain to `height`, the way
-    /// processing a block does.
     async fn advance_tip(&self, height: CoreBlockHeight) {
         let mut wm = self.wallet_manager.write().await;
         wm.get_wallet_info_mut(&self.wallet_id)
@@ -819,8 +721,6 @@ impl ConflictFixture {
             .update_last_processed_height(height);
     }
 
-    /// Prime the screen's session memory directly, the way the load
-    /// seeder or a prior resume would.
     async fn remember_conflict(&self, spender: Txid, height: u32) {
         let wm = self.manager.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&self.wallet_id).unwrap();
@@ -830,9 +730,6 @@ impl ConflictFixture {
         );
     }
 
-    /// Remove `txid`'s record from the wallet's BIP44 account, the way
-    /// `apply_chain_lock`'s promotion-eviction does under the default
-    /// `keep-finalized-transactions = OFF` build.
     async fn evict_record(&self, txid: Txid) {
         let mut wm = self.manager.core.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&self.wallet_id).unwrap();
@@ -850,7 +747,6 @@ impl ConflictFixture {
     }
 }
 
-/// Wrap `transaction` as a history record filed against BIP44 account 0.
 fn record_for(transaction: Transaction, context: TransactionContext) -> TransactionRecord {
     TransactionRecord::new(
         transaction,
@@ -867,8 +763,6 @@ fn record_for(transaction: Transaction, context: TransactionContext) -> Transact
     )
 }
 
-/// A distinct transaction that spends `spends`. Its txid falls out of
-/// the inputs, so it never collides with the asset lock's own.
 fn transaction_spending(spends: OutPoint) -> Transaction {
     Transaction {
         version: 1,
@@ -936,15 +830,12 @@ async fn a_standing_conflict_never_costs_the_lock_a_proof_that_has_arrived() {
     let fixture = ConflictFixture::new().await;
     fixture.track(AssetLockStatus::Broadcast, None).await;
 
-    // The unreconciled sighting.
     fixture
         .file_record(record_for(
             transaction_spending(fixture.funded_input()),
             confirmed_at(1_234),
         ))
         .await;
-    // ... and the lock's own funding transaction, chain-locked: the
-    // proof `wait_for_proof` resolves from without touching the network.
     fixture
         .file_record(record_for(
             fixture.transaction.clone(),
@@ -971,14 +862,12 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_still_takes_an_arrive
     let fixture = ConflictFixture::rejecting().await;
     fixture.track(AssetLockStatus::Built, None).await;
 
-    // The unreconciled sighting...
     fixture
         .file_record(record_for(
             transaction_spending(fixture.funded_input()),
             confirmed_at(1_234),
         ))
         .await;
-    // ... and the lock's own funding transaction, chain-locked.
     fixture
         .file_record(record_for(
             fixture.transaction.clone(),
@@ -1013,9 +902,6 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_still_takes_an_arrive
             .status,
         AssetLockStatus::ChainLocked
     );
-    // Completing from a local proof releases nothing either: the lock is
-    // settled and its inputs stay spent by it, so a rebuild must still
-    // find no candidates.
     let rebuild = fixture.rebuild().await;
     std::assert_matches!(
         rebuild,
@@ -1072,9 +958,6 @@ async fn a_rejected_rebroadcast_of_a_conflicted_built_lock_reports_the_contested
         AssetLockStatus::Built
     );
 
-    // Exercise the independent defensive-Broadcast path on the second
-    // resume. This models a later send whose outcome was not definitely
-    // undispatched advancing the same retained row.
     fixture.track(AssetLockStatus::Broadcast, None).await;
     assert_eq!(
         fixture
@@ -1140,17 +1023,11 @@ async fn finality_landing_between_the_probe_and_the_snapshot_outranks_the_confli
     let fixture = ConflictFixture::with_broadcaster_and_persistence(
         RecordingBroadcaster::default(),
         |wallet_manager, wallet_id| {
-            // The lock's own transaction is only known once the fixture
-            // has built it, so the stub reads it back out of the shared
-            // slot the fixture fills in below.
             let built = Arc::new(Mutex::new(None::<Transaction>));
             let handle = Arc::clone(&built);
             let stub = Arc::new(InterleavedPersistence::new(
                 wallet_manager,
                 wallet_id,
-                // Lookup 0 is the pre-transport local-finality probe's
-                // miss and lookup 1 is the expiring proof wait's own;
-                // lookup 2 is the verdict's probe, the gap under test.
                 2,
                 move |wm, wallet_id| {
                     let transaction = handle
@@ -1223,9 +1100,6 @@ async fn a_chainlock_evicting_the_funding_record_mid_verdict_outranks_the_confli
             let stub = Arc::new(InterleavedPersistence::new(
                 wallet_manager,
                 wallet_id,
-                // Lookup 0 is the pre-transport local-finality probe's
-                // miss and lookup 1 is the expiring proof wait's own;
-                // lookup 2 is the verdict's probe, the gap under test.
                 2,
                 move |wm, wallet_id| {
                     let transaction = handle
@@ -1316,10 +1190,6 @@ async fn a_concurrent_resume_that_settled_the_lock_suppresses_the_contested_verd
             let stub = Arc::new(InterleavedPersistence::new(
                 wallet_manager,
                 wallet_id,
-                // Lookup 0 is the pre-transport local-finality probe's
-                // miss and lookup 1 is the expiring proof wait's own;
-                // lookup 2 is the verdict's probe, the gap the settling
-                // has to land in.
                 2,
                 |wm, wallet_id| {
                     let info = wm
@@ -1384,10 +1254,6 @@ async fn a_rejected_built_rebroadcast_keeps_an_explicit_timeout_as_finality_time
             let stub = Arc::new(InterleavedPersistence::new(
                 wallet_manager,
                 wallet_id,
-                // Lookup 0 is the pre-transport local-finality probe's
-                // miss, lookup 1 the rejection's own local-proof probe,
-                // lookup 2 the expiring wait, lookup 3 the verdict's
-                // probe — the gap the retraction has to land in.
                 3,
                 move |wm, wallet_id| {
                     let transaction = handle
@@ -1396,8 +1262,6 @@ async fn a_rejected_built_rebroadcast_keeps_an_explicit_timeout_as_finality_time
                         .clone()
                         .expect("fixture files the spender before resuming");
                     let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
-                    // A reorg drops the block; the record survives,
-                    // demoted, which retracts the remembered sighting.
                     insert_record(info, record_for(transaction, TransactionContext::Mempool));
                 },
             ));
@@ -1488,8 +1352,6 @@ async fn seeding_survives_a_pre_resume_promotion_eviction() {
     fixture
         .file_record(record_for(spender, confirmed_at(1_234)))
         .await;
-    // The load path's seeding pass, then the dispatcher's promotion
-    // eviction — all before the first resume.
     {
         let wm = fixture.manager.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&fixture.wallet_id).unwrap();
@@ -1522,7 +1384,6 @@ async fn a_chainlock_evicted_spender_keeps_the_remembered_verdict_provisional() 
         .file_record(record_for(spender, confirmed_at(1_234)))
         .await;
 
-    // First resume: the screen reports and remembers the sighting.
     let first = fixture
         .manager
         .resume_asset_lock(&fixture.out_point, Some(Duration::from_millis(10)))
@@ -1534,8 +1395,6 @@ async fn a_chainlock_evicted_spender_keeps_the_remembered_verdict_provisional() 
         "the screen's one verdict is provisional, got {first:?}"
     );
 
-    // The chainlock lands: boundary moves past the spender's height and
-    // the promotion evicts its record.
     fixture.evict_record(spender_txid).await;
     fixture.set_chain_lock_boundary(1_300).await;
 
@@ -1567,9 +1426,6 @@ async fn an_in_block_spender_record_survives_an_unconfirmed_reobservation() {
         .expect_err("a currently double-spent asset lock must fail, not wait");
     std::assert_matches!(first, PlatformWalletError::AssetLockInputContested { .. });
 
-    // The tip advances past the spender's block and the spender is
-    // observed again with only a mempool context — the observation
-    // sequence a reorg would produce.
     fixture.advance_tip(1_240).await;
     fixture.observe(&spender, TransactionContext::Mempool).await;
 
@@ -1606,15 +1462,10 @@ async fn a_sibling_confirming_after_the_snapshot_still_ends_the_resume() {
     let fixture = ConflictFixture::new().await;
     fixture.track(AssetLockStatus::Built, None).await;
 
-    // Unconfirmed when the screen looks: a competing candidate, not a
-    // conflict, so the resume enters the wait with no caller-provided
-    // bound and no conflict cap — the recovery backstop applies.
     let spender = transaction_spending(fixture.funded_input());
     let spender_txid = spender.txid();
     fixture.observe(&spender, TransactionContext::Mempool).await;
 
-    // The sibling confirms while the wait is running, and the lock
-    // notification that accompanies a block wakes the waiter.
     let confirming = {
         let wallet_manager = Arc::clone(&fixture.wallet_manager);
         let wallet_id = fixture.wallet_id;
@@ -1882,7 +1733,6 @@ struct TrackedLockFixture {
 }
 
 impl TrackedLockFixture {
-    /// The lock's tracked status right now (`None` = untracked).
     async fn status(&self) -> Option<AssetLockStatus> {
         self.wallet_manager
             .read()
@@ -1894,7 +1744,6 @@ impl TrackedLockFixture {
             .map(|lock| lock.status.clone())
     }
 
-    /// The lock's attached proof right now.
     async fn proof(&self) -> Option<dpp::prelude::AssetLockProof> {
         self.wallet_manager
             .read()
@@ -1906,8 +1755,6 @@ impl TrackedLockFixture {
             .and_then(|lock| lock.proof.clone())
     }
 
-    /// Whether a readiness-deferred retry is currently registered for
-    /// the lock.
     fn retry_deferred(&self) -> bool {
         self.manager
             .operations
@@ -1918,9 +1765,6 @@ impl TrackedLockFixture {
     }
 }
 
-/// Builds a tracked lock at `status` on a funded wallet and resumes it
-/// through `broadcaster` with the given `timeout`, returning the resume
-/// error and the lock's tracked state afterwards (`None` = untracked).
 async fn resume_lock_at(
     broadcaster: Arc<dyn TransactionBroadcaster>,
     status: AssetLockStatus,
@@ -1936,8 +1780,6 @@ async fn resume_lock_at(
     (error, tracked)
 }
 
-/// Builds a tracked lock at `status` on a funded wallet, resumable
-/// through `broadcaster`.
 async fn tracked_lock_at(
     broadcaster: Arc<dyn TransactionBroadcaster>,
     status: AssetLockStatus,
@@ -1993,9 +1835,6 @@ async fn tracked_lock_at(
     }
 }
 
-/// Readiness polls before a transport that misses the bounded wait
-/// comes up: the ceiling is `BROADCAST_TRANSPORT_READY_WAIT` of 5ms
-/// polls, and this lands a little after it.
 const TRANSPORT_COMES_UP_AFTER_THE_CEILING: u32 =
     (BROADCAST_TRANSPORT_READY_WAIT.as_millis() / 5) as u32 + 600;
 
@@ -2023,8 +1862,6 @@ async fn a_missed_transport_wait_defers_a_retry_until_the_transport_comes_up() {
     assert_eq!(fixture.status().await, Some(AssetLockStatus::Built));
     assert!(fixture.retry_deferred());
 
-    // Let the paused clock run the deferred retry: the transport comes
-    // up a few seconds in, and the retry sends into it.
     tokio::time::sleep(Duration::from_secs(60)).await;
 
     let attempts = broadcaster.attempts();
@@ -2041,8 +1878,6 @@ async fn a_missed_transport_wait_defers_a_retry_until_the_transport_comes_up() {
         ]
     );
 
-    // The retry's proof wait runs out the caller's budget and the task
-    // ends, releasing the outpoint for a later deferral.
     tokio::time::sleep(Duration::from_secs(300)).await;
     assert!(!fixture.retry_deferred());
     assert_eq!(broadcaster.attempts().len(), 2);
@@ -2061,9 +1896,6 @@ async fn a_deferred_retry_stands_down_when_the_row_moved_on_meanwhile() {
         .await;
     assert!(fixture.retry_deferred());
 
-    // A second host-driven resume before the retry's own wait has
-    // observed readiness: its bounded wait is what sees the transport
-    // come up, and its send advances the row.
     let _ = fixture
         .manager
         .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)))
@@ -2089,8 +1921,6 @@ async fn a_lock_consumed_while_the_resume_awaits_the_transport_keeps_its_tombsto
         .manager
         .resume_asset_lock(&fixture.out_point, Some(Duration::from_secs(300)));
     let consume_meanwhile = async {
-        // One poll into the transport wait: the resume has taken its
-        // snapshot and is suspended.
         tokio::time::sleep(Duration::from_millis(1)).await;
         fixture
             .manager
@@ -2295,9 +2125,6 @@ async fn definite_rejection_on_a_broadcast_lock_yields_the_local_proof() {
     {
         let mut wm = wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
-        // The finality that arrived while nobody was waiting: an
-        // IS-locked record for the funding tx, filed under the BIP44
-        // account the lock was built from.
         let record = TransactionRecord::new(
             transaction.clone(),
             AccountType::Standard {
@@ -2394,9 +2221,6 @@ async fn definite_rejection_on_a_built_lock_yields_the_local_proof() {
     {
         let mut wm = wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
-        // The finality that arrived while nobody was waiting: an
-        // IS-locked record for the funding tx, filed under the BIP44
-        // account the lock was built from.
         let record = TransactionRecord::new(
             transaction.clone(),
             AccountType::Standard {
@@ -2519,26 +2343,14 @@ async fn unbounded_resume_of_a_proofless_recovered_row_terminates() {
     );
     assert_eq!(status, Some(AssetLockStatus::RecoveredFromChain));
 }
-/// How long the fake transport takes to "come up", expressed in
-/// readiness polls so the tests stay deterministic under a paused clock.
 const TRANSPORT_COMES_UP_AFTER_POLLS: u32 = 3;
 
 /// Broadcaster whose transport comes up partway through the resume, the
 /// way the SPV client does while an app is launching.
-///
-/// Until it is up, `broadcast` reproduces `SpvRuntime`'s pre-send
-/// verdict for an unstarted client: `Rejected` — definitively never
-/// sent. Each attempt is recorded together with the readiness state at
-/// the moment it was made, so a test can tell "held the send until the
-/// transport was up" apart from "sent into a dead transport and got
-/// lucky".
 struct StartingUpBroadcaster {
-    /// Readiness polls before the transport comes up; `None` never
-    /// comes up at all.
     comes_up_after: Option<u32>,
     polls: AtomicU32,
     ready: AtomicBool,
-    /// Every budget handed to `wait_until_ready`, in call order.
     readiness_budgets: Mutex<Vec<Duration>>,
     attempts: Mutex<Vec<(Transaction, bool)>>,
 }
@@ -2594,9 +2406,6 @@ impl TransactionBroadcaster for StartingUpBroadcaster {
         tokio::time::timeout(timeout, async {
             let comes_up_after = match self.comes_up_after {
                 Some(polls) => polls,
-                // Never comes up. Park rather than spin, so a paused
-                // clock jumps straight to the budget's expiry however
-                // large that budget is.
                 None => match std::future::pending::<std::convert::Infallible>().await {},
             };
             loop {
@@ -2741,9 +2550,6 @@ async fn offline_broadcast_resume_refreshes_finality_before_reporting_a_conflict
     let persistence = Arc::new(InterleavedPersistence::new(
         Arc::clone(&wallet_manager),
         wallet_id,
-        // Lookup 0 is the pre-transport proof probe. Lookup 1 injects
-        // finality during the post-rejection probe, before the refreshed
-        // conflict verdict is chosen.
         1,
         move |wm, wallet_id| {
             let transaction = mutation_slot
@@ -2836,8 +2642,6 @@ async fn offline_broadcast_resume_preserves_wallet_removal_during_refresh() {
     let persistence = Arc::new(InterleavedPersistence::new(
         Arc::clone(&wallet_manager),
         wallet_id,
-        // Lookup 0 is the pre-transport proof probe. Lookup 1 removes the
-        // wallet during the post-rejection probe.
         1,
         move |wm, wallet_id| {
             wm.remove_wallet(&wallet_id)
@@ -3029,14 +2833,6 @@ async fn a_resume_that_broadcasts_nothing_never_waits_for_the_transport() {
     );
 }
 
-/// Resume a row at `status` whose funding record is ALREADY IS-locked,
-/// over a transport that never comes up, and report what the resume
-/// cost in virtual time.
-///
-/// The IS-locked record is the ordinary state of a lock whose proof
-/// arrived while nothing was waiting for it: `LockNotifyHandler` only
-/// wakes waiters, so the record is enriched and the tracked status is
-/// left where it was.
 async fn locally_final_resume_over_a_down_transport(
     status: AssetLockStatus,
 ) -> (
@@ -3131,13 +2927,6 @@ async fn locally_final_resume_over_a_down_transport(
 
 /// Broadcaster whose transport comes up carrying the finality the record
 /// was missing, and whose sends never leave the device anyway.
-///
-/// This is the second half of the launch window: the resume's opening
-/// probe reads a record with no proof in it, SPV connects and delivers
-/// the lock event while the resume is waiting for exactly that, and the
-/// send that follows still draws the pre-dispatch rejection because the
-/// client has no peers yet. Filing the record from inside
-/// `wait_until_ready` is what puts finality in that gap deterministically.
 struct FinalityArrivesWithTheTransport {
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
@@ -3182,18 +2971,6 @@ impl TransactionBroadcaster for FinalityArrivesWithTheTransport {
     }
 }
 
-/// Regression: finality that lands DURING the transport wait must still
-/// complete the resume, even though the send it makes afterwards is
-/// rejected before dispatch.
-///
-/// The opening probe is not the only place a proof can appear. The
-/// transport wait is what SPV needs in order to connect, and connecting
-/// is what delivers the lock event — so on the launch pass the record is
-/// routinely enriched inside the very wait that precedes the send, while
-/// the send itself still draws the never-sent verdict from a client with
-/// no peers. Reading the record again after that rejection is the only
-/// thing standing between an already-final lock and a resume that fails
-/// it every launch.
 async fn finality_landing_in_the_transport_wait_completes_the_resume(status: AssetLockStatus) {
     let (wallet_manager, wallet_id, _balance, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
@@ -3403,8 +3180,6 @@ impl SmallCoinRow {
         }
     }
 
-    /// A row over the cap: 100 coins of 10 000 duffs cover 1 000 000
-    /// only before the fee, so the lock takes more than 100 inputs.
     async fn oversized(status: AssetLockStatus) -> Self {
         let row = Self::tracked(120, 1_000_000, status).await;
         assert!(row.transaction.input.len() > 100);

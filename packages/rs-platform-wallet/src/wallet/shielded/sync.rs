@@ -1,33 +1,4 @@
 //! Shielded note synchronization with scan-based spend detection.
-//!
-//! The heavy lifting lives in three free functions that take a
-//! flat `&[(SubwalletId, AccountViewingKeys)]` slice and drive a
-//! single network-wide SDK fetch per pass:
-//! - [`sync_notes_across`] — fetches encrypted notes once,
-//!   trial-decrypts against the union of every subwallet's IVK,
-//!   appends commitments to the shared tree exactly once per
-//!   position with `marked = any subwallet decrypted it`, saves
-//!   decrypted notes scoped per-`SubwalletId`, AND performs
-//!   scan-based spend detection: every scanned action's
-//!   `nullifier` (the nullifier of the note that action spent) is
-//!   replayed against each subwallet's store via `mark_spent`, so
-//!   spends ride the same note-scan watermark with no separate
-//!   nullifier-sync round-trip. A scanned action that spends an
-//!   input of a spend the wallet saved unconfirmed, and is not that
-//!   spend's own action, fails the spend and frees its other notes
-//!   (`SavedSpendInput`).
-//! - [`balances_across`] — pure unspent-balance read against
-//!   the shared store.
-//!
-//! [`NetworkShieldedCoordinator::sync`] drives both in
-//! sequence against the union of every registered subwallet.
-//! Per-wallet `PlatformWallet` shielded methods read from the
-//! same store via the coordinator handle they're handed at
-//! call time (post-Phase-4d.3 — no more `ShieldedWallet`
-//! wrapper).
-//!
-//! [`NetworkShieldedCoordinator::sync`]:
-//!     super::coordinator::NetworkShieldedCoordinator::sync
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -64,7 +35,6 @@ use crate::error::PlatformWalletError;
 /// here and there together if the chunk power ever changes.
 pub(super) const CHUNK_SIZE: u64 = 2048;
 
-/// In-flight chunk fetches per note-sync stream; tests mock this many chunks.
 const MAX_CONCURRENT_CHUNK_FETCHES: usize = 16;
 
 /// Result of one note-sync pass.
@@ -136,7 +106,6 @@ impl ShieldedSyncSummary {
     }
 }
 
-/// Sum of `balances`, rejecting a total that does not fit in `u64`.
 fn checked_balance_sum<'a>(
     mut balances: impl Iterator<Item = &'a u64>,
 ) -> Result<u64, PlatformWalletError> {
@@ -209,7 +178,6 @@ pub(super) enum NoteScan {
 }
 
 impl NoteScan {
-    /// The result of a pass that did not stop at a gap.
     #[cfg(test)]
     pub(super) fn finished(self) -> MultiSyncNotesResult {
         match self {
@@ -243,48 +211,6 @@ impl MultiSyncNotesResult {
 /// Single-fetch, multi-IVK trial-decrypt across an arbitrary set
 /// of registered subwallets — the Phase 2b primitive that
 /// collapses N per-wallet SDK calls into one.
-///
-/// The first subwallet's IVK drives the SDK call; the SDK's
-/// `result.all_notes` is then locally trial-decrypted against
-/// every other subwallet's IVK. Commitments are appended to the
-/// shared tree exactly once per global position with `marked =
-/// (any subwallet decrypted this position)` — so accounts that
-/// belong to different wallets but share the same network all
-/// see their notes' authentication paths retained.
-///
-/// `subwallets` must be non-empty; otherwise the function
-/// returns an empty result without contacting Platform.
-///
-/// Privilege boundary: only the viewing-key half is required
-/// (FVK for nullifier derivation, IVK for trial decryption).
-/// No `SpendAuthorizingKey` is needed by sync — the spend
-/// surface re-attaches it at call time.
-///
-/// Cancellation: `cancel` is observed before the store is locked and
-/// between batches. A cancelled pass stops pulling batches (dropping
-/// the in-flight network fetches), checkpoints the commitments it
-/// appended to the local tree, and publishes NOTHING else: no notes, no
-/// spent marks, no watermark, an empty result. A consumed prefix is not
-/// a complete scan — a receipt in it may already be spent by an action
-/// in a chunk it never reached, and the ledger has no way to hold such a
-/// note without offering it for selection. The next pass re-walks from
-/// the last completed watermark; the appended leaves make that re-walk
-/// skip every append and checkpoint it already made, so what a stop
-/// costs is the download and decryption of the chunks it had consumed.
-/// It is a clean early stop, not an error.
-///
-/// A gap between ranges: ranges are fetched concurrently, each proved at
-/// its own height, so one answered a block earlier can end short of the
-/// next one's start while the next holds notes. The positions between them
-/// were never read. The pass stops there and ends as a cancelled one does:
-/// the commitments it read up to the gap stay appended and checkpointed,
-/// and nothing else is published: it returns [`NoteScan::StoppedAtGap`].
-/// It knows the pool holds
-/// more than it read, so what it read is not a complete scan either: a
-/// receipt in it may be spent by an action past the gap, and the activity
-/// derived from it would be frozen short of a note the next pass finds at
-/// the same proved height. The next pass re-walks from the last completed
-/// watermark.
 pub(super) async fn sync_notes_across<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
@@ -297,24 +223,9 @@ pub(super) async fn sync_notes_across<S: ShieldedStore>(
         return Ok(NoteScan::Finished(MultiSyncNotesResult::default()));
     }
 
-    // Drive the FIRST subwallet's IVK as the streaming driver. Its hits
-    // come back per batch as `batch.decrypted`; every other subwallet's
-    // are produced by local trial-decryption against `batch.notes`.
     let driver_ivk = subwallets[0].1.prepared_ivk.clone();
 
-    // Builds the SDK stream once the consumer has snapshotted its start
-    // position and the pre-stream tree size (both feed the config).
     let make_stream = |aligned_start: u64, tree_size: u64| {
-        // Network-only config carrying the caller's "downloaded" progress
-        // callback; the SDK fires it once per completed network chunk inside
-        // the stream. The tree-progress ("checked") callback is owned by
-        // the consumer and fired there — it never travels through the SDK
-        // config (the SDK doesn't append to a tree).
-        // Fetch up to 16 chunks concurrently (default is 4) to parallelize
-        // across the network's ~13 nodes. The per-chunk cost is dominated by
-        // server-side proof generation, so more in-flight requests is the main
-        // client-side lever; the pull-based stream still caps in-flight fetches
-        // at this bound and keeps memory bounded.
         let mut sync_config = dash_sdk::platform::shielded::notes_sync::types::ShieldedSyncConfig {
             max_concurrent: MAX_CONCURRENT_CHUNK_FETCHES,
             ..Default::default()
@@ -346,12 +257,6 @@ pub(super) async fn sync_notes_across<S: ShieldedStore>(
     sync_notes_from_stream(store, subwallets, on_tree_progress, cancel, make_stream).await
 }
 
-/// The consumer half of [`sync_notes_across`]: snapshots the watermarks,
-/// takes the store write lock, drains the batch stream `make_stream`
-/// builds for `(aligned_start, tree_size)`, and finalizes the store.
-///
-/// Split out so a test can feed a synthetic stream and exercise the
-/// cancellation and finalize paths without a network.
 pub(super) async fn sync_notes_from_stream<S, St, F>(
     store: &Arc<RwLock<S>>,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
@@ -368,8 +273,6 @@ where
         return Ok(NoteScan::Finished(MultiSyncNotesResult::default()));
     }
 
-    // Nothing has been touched yet, so a stop that landed before the scan
-    // costs nothing: skip the lock and the fetch entirely.
     if cancel.is_cancelled() {
         debug!("Shielded note sync cancelled before the scan started");
         return Ok(NoteScan::Finished(MultiSyncNotesResult::default()));
@@ -393,22 +296,6 @@ where
         return Ok(NoteScan::Finished(MultiSyncNotesResult::default()));
     };
 
-    // Snapshot each subwallet's watermark and the shared tree's
-    // current leaf count. Two distinct quantities drive the rest
-    // of this pass:
-    //   * `already_have` = the LOWEST per-subwallet watermark.
-    //     Drives the SDK fetch start so a lagging (e.g. late-bound)
-    //     subwallet's notes are re-scanned. A caught-up subwallet
-    //     shares the same watermark, so in the common case this is
-    //     just that one value.
-    //   * `tree_size` = the number of commitments already in the
-    //     shared tree. Drives the append gate (below) so the
-    //     re-fetch from a chunk boundary doesn't double-append
-    //     positions the tree already holds.
-    // The per-subwallet `watermarks` map gates note saving so a
-    // caught-up subwallet doesn't re-derive nullifiers for notes
-    // it already stored, while a lagging one still saves from its
-    // own start.
     let (watermarks, already_have, tree_size) = {
         let mut watermarks: BTreeMap<SubwalletId, u64> = BTreeMap::new();
         let mut min_idx: Option<u64> = None;
@@ -431,102 +318,18 @@ where
         already_have, aligned_start, tree_size, "Starting multi-subwallet shielded note sync"
     );
 
-    // Denominator for the tree-progress ("checked") bar: the on-chain
-    // total leaf count of the shielded `CommitmentTree`. This now comes
-    // from the note-fetch proofs themselves — every streamed batch carries
-    // `total_count`, extracted from the SAME proof that delivers the notes
-    // (the parent CommitmentTree element is always present in it). That
-    // removes the separate up-front `GetShieldedNotesCount` RPC: the
-    // denominator works against currently-deployed nodes with no dependency
-    // on that RPC being deployed, and costs no extra round-trip.
-    //
-    // Seeded from the local `tree_size`, not 0: the on-chain count is
-    // append-only, so the real total can never legitimately fall below what
-    // we have already committed locally, and both numerators are floored at
-    // `tree_size` (the download clamp below and `leaves_committed`'s seed).
-    // Starting at 0 would let a first batch proven by a lagging node report
-    // `total_count < tree_size`, making the numerators briefly read above the
-    // denominator (progress > 100%) until a fresher chunk arrives. It is then
-    // raised to `batch.total_count` as batches land. On a cold sync
-    // `tree_size == 0`, so this preserves the host's indeterminate handling
-    // (total 0) until the first batch lands.
     let mut total_target: u64 = tree_size;
 
-    // The FIRST subwallet drives the stream (see `sync_notes_across`);
-    // its hits arrive pre-decrypted in `batch.decrypted`.
     let (driver_id, _) = &subwallets[0];
 
-    // Route decryptions to the subwallet that owns the IVK, accumulated
-    // across every batch.
     let mut decrypted_by_subwallet: BTreeMap<SubwalletId, Vec<DiscoveredNote>> = BTreeMap::new();
 
-    // Route OVK-recovered outgoing (SENT) notes to the subwallet whose
-    // OVK opened `out_ciphertext`, accumulated across every batch.
-    // A note only recovers under the OVK of the wallet that SENT it, so
-    // this captures exactly the wallet's own send history. Recorded into
-    // the store + changeset after this pass's incoming receipts persist,
-    // mirroring the spend-detection ordering. `cmx`-idempotent at the
-    // store, so collecting across re-fetched (gate-skipped) positions is
-    // harmless.
     let mut recovered_outgoing_by_subwallet: BTreeMap<SubwalletId, Vec<RecoveredOutgoing>> =
         BTreeMap::new();
 
-    // Cumulative tree-append bookkeeping, interleaved with the fetch.
-    //
-    // Append every commitment to the shared tree exactly once per
-    // position, ALWAYS retained (`marked = true`). Skip positions
-    // already in the tree (`global_pos < tree_size`) — the SDK
-    // re-fetches from a chunk boundary every pass while the buffer
-    // chunk is mutable, and a lagging subwallet rewinds that start
-    // even further, so the streamed notes routinely overlap positions
-    // the tree already holds. Gating on the tree's snapshot leaf count
-    // captured BEFORE the stream (NOT a per-subwallet watermark, and
-    // NOT the live tree size which we are actively growing) is what
-    // makes the append idempotent: re-appending an existing position
-    // duplicates a leaf, corrupts shardtree's internal nodes, and makes
-    // per-position witnesses resolve against roots Platform never
-    // recorded ("Anchor not found in the recorded anchors tree").
-    //
-    // Why mark every position rather than only owned ones: the
-    // commitment tree is a single chain-wide structure shared by
-    // every wallet on the network (the whole point of the
-    // coordinator refactor — one SQLite handle, not N). Ownership
-    // is decided per-pass by trial-decryption, but wallets bind at
-    // *different* times. If wallet A syncs first (driver IVK owns
-    // nothing) the positions get appended; when wallet B binds
-    // later and discovers its note at one of those positions,
-    // shardtree has no way to retroactively mark it — the auth
-    // path was already discarded as `Ephemeral`, and the note
-    // becomes permanently unwitnessable (balance shows, spend
-    // fails with "Merkle witness unavailable"). Marking every
-    // position makes the shared tree witness-complete regardless
-    // of bind ordering; per-wallet ownership is tracked
-    // separately in the per-`SubwalletId` notes store, so privacy
-    // / accounting is unaffected. The cost is retained auth paths
-    // for non-owned positions (O(commitments) storage); acceptable
-    // for correctness, and the shielded pool is small. A future
-    // optimization can prune auth paths for positions no live
-    // subwallet owns once all wallets have caught past them.
     let mut appended = 0u32;
-    // Cumulative leaves committed to the tree this pass — the
-    // tree-progress ("checked") signal numerator. Includes only
-    // positions we actually appended (gate-skipped re-fetched
-    // positions are already in the tree, so they don't advance the
-    // commit count beyond `tree_size`).
     let mut leaves_committed: u64 = tree_size;
-    // Cumulative notes scanned across every batch the pass used (decrypted
-    // + skipped): the host-visible scan volume. The watermark is not
-    // computed from it: it is `scanned_to`, the end of the run of positions
-    // read without a gap.
     let mut total_notes_scanned: u64 = 0;
-    // Track the last non-empty batch's `(start_index, is_partial)` —
-    // diagnostic only. The one-shot path used this to rewind its resume
-    // point to the mutable buffer chunk's start; the streaming path's
-    // watermark is `scanned_to` (the partial
-    // chunk is re-fetched via the chunk-boundary realignment at the
-    // next pass's start instead), so this value never feeds the
-    // watermark — it is surfaced in the completion log for parity with
-    // the SDK's `next_start_index` semantics.
     let mut last_nonempty: Option<(u64, bool)> = None;
 
     // Scan-based spend detection (replaces the dedicated
@@ -546,36 +349,18 @@ where
     // so `mark_spent`'s by-nullifier lookup still resolves.
     let mut scanned_nullifiers: Vec<[u8; 32]> = Vec::new();
 
-    // The notes the saved spends consume, read once: the store's write guard
-    // is held for the whole pass, so no spend saves a record during it. A
-    // scanned action that spends one of them and is not the saved
-    // transition's own puts its spend here (see [`SavedSpendInput`]).
     let saved_inputs = saved_spend_inputs(&*store, subwallets);
     let mut spent_elsewhere: SpendsSpentElsewhere = BTreeMap::new();
 
-    // The stream lives in this block so it — and the up-to-`max_concurrent`
-    // network fetches it holds in flight — is dropped before the finalize
-    // below runs, whether the loop ran to the end or was cancelled.
-    // What this pass's scan covers (`MultiSyncNotesResult::covered_height`):
-    // the end of the run of positions scanned without a gap from
-    // `aligned_start`, and the highest proved height of a batch in it whose
-    // proof shows the tree ending within it.
     let mut scanned_to = aligned_start;
     let mut covered_height: Option<u64> = None;
-    // The highest height any batch of this pass was proven at: every spend
-    // the pass applies was seen at or below it.
     let mut highest_batch_height: Option<u64> = None;
-    // Set when the pass ends at a gap between two ranges (see the loop).
     let mut stopped_at_gap = false;
     let cancelled = {
         let stream = make_stream(aligned_start, tree_size);
         futures::pin_mut!(stream);
 
         loop {
-            // Batches arrive in tree order as a contiguous prefix, so
-            // stopping between two of them leaves the tree one checkpoint
-            // further along and nothing else to publish. `biased` so a
-            // pending stop wins over a ready batch.
             let item = tokio::select! {
                 biased;
                 _ = cancel.cancelled() => {
@@ -591,22 +376,7 @@ where
                 },
             };
             let batch = item.map_err(|e| PlatformWalletError::ShieldedSyncFailed(e.to_string()))?;
-            // The denominator arrives with the batch (extracted from the
-            // note-fetch proof). It is stable across a sync; take the max-seen
-            // so a late chunk proven at a slightly higher block never lowers
-            // it. Stays 0 (indeterminate) only if no batch is ever produced.
             total_target = total_target.max(batch.total_count);
-            // Adjacent ranges are fetched concurrently and each is proved at
-            // its own height. One answered a block earlier comes back short
-            // of the next one's start, while the next, answered after the
-            // tree grew, holds notes: the positions between them were never
-            // read. The pass ends at that gap and uses nothing past it: a
-            // commitment appended from there would sit at the wrong position
-            // in the local tree, and a watermark past it would leave the
-            // skipped positions undecrypted for good. It then ends as a
-            // cancelled pass does (below): its tree progress is kept and
-            // nothing else is published. An empty range past the run holds
-            // nothing to use and is passed over, as before.
             if batch.start_index > scanned_to && !batch.notes.is_empty() {
                 info!(
                     scanned_to,
@@ -630,22 +400,7 @@ where
                 last_nonempty = Some((batch.start_index, batch.is_partial));
             }
 
-            // 1. Append commitments for THIS batch, applying the same
-            //    idempotency gate against the pre-stream `tree_size`
-            //    snapshot. `batch.start_index + i` is the global tree
-            //    position. Each action's `nullifier` is the nullifier of
-            //    the note that action SPENT — collect every one across the
-            //    whole scan for the spend-match replay after receipts are
-            //    persisted. These are collected for ALL positions (even
-            //    those gate-skipped for tree append: a re-fetched chunk can
-            //    still surface a spend whose receipt only persisted on a
-            //    later pass), since `mark_spent` is an idempotent no-op for
-            //    nullifiers the wallet doesn't own or already marked spent.
             for (i, raw_note) in batch.notes.iter().enumerate() {
-                // A malformed nullifier length means the proven note item is corrupt;
-                // fail fast (consistent with the cmx check below) rather than silently
-                // dropping it — a dropped nullifier would leave a spent note marked
-                // unspent.
                 let nf_bytes =
                     <[u8; 32]>::try_from(raw_note.nullifier.as_slice()).map_err(|_| {
                         PlatformWalletError::ShieldedSyncFailed("Invalid nullifier length".into())
@@ -681,19 +436,10 @@ where
                 leaves_committed += 1;
             }
 
-            // 2. Fire the tree-progress ("checked") callback once per batch
-            //    (already coarse at ~8192-note batches). `total_target` is
-            //    sourced from this batch's proof above; it is set by the first
-            //    batch and stable thereafter. It is 0 (indeterminate on the
-            //    host) only before any batch lands — which can't happen inside
-            //    this loop since we're holding a batch.
             if let Some(cb) = on_tree_progress {
                 cb(leaves_committed, total_target);
             }
 
-            // 3. Trial-decrypt THIS batch. Driver hits come pre-decrypted
-            //    in `batch.decrypted`; other subwallets via local
-            //    trial-decryption over `batch.notes`.
             for dn in batch.decrypted {
                 decrypted_by_subwallet
                     .entry(*driver_id)
@@ -726,16 +472,6 @@ where
                 }
             }
 
-            // 4. OVK recovery (outgoing/SENT notes). Attempt to open each
-            //    scanned note's `out_ciphertext` with EVERY subwallet's OVK
-            //    (driver included — unlike IVK trial-decrypt, the driver's
-            //    sent notes are NOT pre-recovered by the SDK). A note only
-            //    recovers under the OVK of the wallet that sent it, so this
-            //    is precisely each subwallet's own send history; a received
-            //    note (or another wallet's send, or a dummy output) yields
-            //    `None` and is skipped. Recovered notes are accumulated and
-            //    recorded after this pass's incoming receipts persist (the
-            //    record is `cmx`-idempotent at the store).
             for (id, views) in subwallets.iter() {
                 for raw_note in batch.notes.iter() {
                     if let Some((note, recipient, memo)) =
@@ -756,16 +492,6 @@ where
         }
     };
 
-    // Diagnostic mirror of the SDK's one-shot `next_start_index`
-    // (rewinds to the last partial chunk's start). NOT the watermark:
-    // the streaming path persists `scanned_to`
-    // below, and re-covers the partial buffer chunk through the
-    // chunk-boundary realignment at the next pass's start. The old
-    // "next_start_index is 0 — next sync will rescan from the
-    // beginning" warning keyed off this value was therefore wrong for
-    // any single-partial-batch cold scan (a from-scratch rescan always
-    // tripped it while the watermark advanced correctly), and sent a
-    // real field investigation chasing the wrong mechanism — dropped.
     let next_start_index = match last_nonempty {
         Some((s, true)) => s,
         _ => aligned_start + total_notes_scanned,
@@ -782,25 +508,9 @@ where
     );
 
     if appended > 0 {
-        // Checkpoint at the tree's true post-append leaf count. The
-        // tree only ever grows, so this id is strictly monotonic
-        // and collision-free across consecutive syncs — unlike
-        // `result.next_start_index` (rewinds to the last partial
-        // chunk's start) or `aligned_start + total_notes_scanned`
-        // (can repeat when a lagging subwallet rewinds the fetch).
-        // shardtree's `checkpoint(id)` silently dedups duplicate
-        // ids; a non-monotonic id pins depth-0 at the first
-        // checkpoint while later appends extend the tree past it,
-        // so the depth-0 witness then reflects a state Platform
-        // never recorded.
         let new_tree_size = store
             .tree_size()
             .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
-        // Hard-fail rather than saturate at u32::MAX: a saturated id
-        // would reintroduce shardtree's silent-dedup (every checkpoint
-        // past the ceiling pins to the same id) — the exact corruption
-        // this monotonic-id scheme exists to avoid. Unreachable today
-        // (>4.29B notes scanned) but fail loudly before proving.
         let checkpoint_id: u32 = new_tree_size.try_into().map_err(|_| {
             PlatformWalletError::ShieldedTreeUpdateFailed(format!(
                 "commitment tree size {new_tree_size} exceeds u32 checkpoint-id range"
@@ -832,35 +542,18 @@ where
         });
     }
 
-    // Before any spend is applied: one can drop a saved record, and the
-    // height it was seen at must outlive that, even across a restart. Kept
-    // before anything else this pass saves or records, so a failure here
-    // leaves nothing half recorded for a retry to skip.
     if let (Some(height), false) = (highest_batch_height, scanned_nullifiers.is_empty()) {
         store
             .note_spend_scan_height(height)
             .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
     }
 
-    // Save decrypted notes per subwallet; count new notes per
-    // subwallet; build a single consolidated changeset.
     let mut per_subwallet_new_notes: BTreeMap<SubwalletId, usize> = BTreeMap::new();
     let mut changeset = ShieldedChangeSet::default();
     for (id, discovered) in &decrypted_by_subwallet {
-        // Look up the FVK for nullifier derivation. The id is
-        // guaranteed to come from `subwallets` (we keyed off the
-        // same set above), so the find is infallible — but be
-        // defensive in case caller passed a malformed slice.
         let Some((_, views)) = subwallets.iter().find(|(s, _)| s == id) else {
             continue;
         };
-        // Gate on THIS subwallet's own watermark (not the network
-        // min): a caught-up subwallet skips re-deriving nullifiers
-        // for notes it already stored, while a lagging one still
-        // saves everything from its own start. `save_note` is an
-        // idempotent overwrite-by-nullifier, so a stray re-save is
-        // harmless — but gating per-subwallet keeps the
-        // `per_subwallet_new_notes` count honest.
         let sub_watermark = watermarks.get(id).copied().unwrap_or(0);
         for d in discovered {
             if d.position < sub_watermark {
@@ -876,12 +569,6 @@ where
                 "Note DECRYPTED"
             );
             let note_data = serialize_note(&d.note);
-            // Stamp the note with ITS chunk's proven height — the same
-            // per-batch height OVK-recovered outgoing notes get below —
-            // never a pass-wide max. The activity deriver clusters
-            // incoming and outgoing events by this height, so a bundle's
-            // change note and its OVK-recovered send must carry the same
-            // value or the bundle splits across two clusters.
             let shielded_note = super::store::ShieldedNote {
                 note_data,
                 position: d.position,
@@ -899,12 +586,6 @@ where
         }
     }
 
-    // Record OVK-recovered outgoing (sent) notes. `record_outgoing_note`
-    // is idempotent by `cmx` (returns `false` for a note already on
-    // file), so only genuinely new recoveries are pushed onto the
-    // changeset — a re-scan that re-recovers the same sent note adds
-    // nothing. Unlike incoming receipts there is no nullifier / spend
-    // bookkeeping: a sent note is send history, not a spendable note.
     let mut per_subwallet_new_outgoing: BTreeMap<SubwalletId, usize> = BTreeMap::new();
     for (id, recovered) in &recovered_outgoing_by_subwallet {
         for r in recovered {
@@ -937,10 +618,6 @@ where
         );
     }
 
-    // Scan-based spend detection. Now that THIS pass's receipts are
-    // persisted (above), replay every scanned action's nullifier
-    // against each subwallet — see [`apply_scanned_nullifier_spends`]
-    // for the ordering rationale.
     let subwallet_ids: Vec<SubwalletId> = subwallets.iter().map(|(id, _)| *id).collect();
     let newly_spent_per_subwallet = apply_scanned_nullifier_spends(
         &mut *store,
@@ -950,10 +627,6 @@ where
     )
     .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
 
-    // The saved spends another action took an input of never executed and
-    // never can: fail them, and free the notes they still hold once the scan
-    // covers the height that proved it, under the guard that marked the
-    // input spent, so the balances this pass reads count the freed notes.
     fail_spends_spent_elsewhere(
         &mut *store,
         &spent_elsewhere,
@@ -961,22 +634,6 @@ where
         &mut changeset,
     );
 
-    // Advance every subwallet's watermark to the same global
-    // tree position so the next sync resumes coherently across
-    // the union: `scanned_to`, the end of the run of positions this pass
-    // read without a gap from `aligned_start`. A watermark never covers a
-    // position the scan did not read: a pass that met a gap between two
-    // ranges returned above, publishing nothing.
-    //
-    // Never rewind. `aligned_start` is the MIN watermark across the
-    // union, so a pass that re-walks a lagging subwallet's range can
-    // end below a subwallet that was already further along; a completed
-    // pass reaches the tip, which is at or past every watermark. Only a
-    // completed pass gets here (a cancelled one, and one that stopped at a
-    // gap, returned above), so the
-    // write is unconditional: the setter also stamps the scan coverage
-    // and the `ScannedThisSession` balance source, which is exactly what
-    // reaching the tip means.
     let new_index = scanned_to;
     for (id, _) in subwallets {
         let prior = watermarks.get(id).copied().unwrap_or(0);
@@ -986,9 +643,6 @@ where
             .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
         changeset.record_synced_index(*id, advanced);
     }
-    // Drop the write lock before returning so the caller's
-    // persister queue (which may take its own synchronous
-    // mutex) doesn't nest under our store lock.
     drop(store);
 
     info!(
@@ -996,14 +650,6 @@ where
         new_index, "Multi-subwallet shielded sync finished"
     );
 
-    // `total_scanned` keeps its host-visible meaning: wire-level scan
-    // volume this pass (encrypted notes pulled — decrypted + skipped),
-    // matching the exported FFI/Swift/UI "Scanned" contract. This is
-    // intentionally NOT `appended`: the tree_size append gate makes the
-    // two diverge whenever the SDK re-fetches positions the tree
-    // already holds (chunk-boundary realignment, lagging-subwallet
-    // rewind), and the host counter is documented as scan throughput,
-    // not tree growth.
     let scanned_volume = (aligned_start + total_notes_scanned).saturating_sub(already_have);
     Ok(NoteScan::Finished(MultiSyncNotesResult {
         per_subwallet_new_notes,
@@ -1017,37 +663,6 @@ where
 /// Scan-based spend detection: replay the set of nullifiers seen on
 /// scanned actions against each subwallet's note store, marking any
 /// owned note whose nullifier appears as spent.
-///
-/// This is the whole spend-detection mechanism — it replaces the
-/// removed dedicated nullifier-sync pass. In Orchard each action
-/// reveals the nullifier of the note it SPENT (the output note's rho
-/// equals the input note's nullifier), so `scanned_nullifiers` —
-/// gathered from every action across the note scan — is exactly the
-/// set of nullifiers that went on-chain over the scanned range.
-/// [`ShieldedStore::mark_spent`] looks each one up in the
-/// per-subwallet nullifier index and flips the matching note's
-/// `is_spent`; it returns `false` (a no-op) when the wallet doesn't
-/// own that nullifier or already marked the note spent, so
-/// dummy/padding actions and other wallets' spends pass through
-/// harmlessly.
-///
-/// # Ordering
-///
-/// The caller MUST persist this scan's freshly-decrypted receipts
-/// *before* invoking this function. A note has to be received (stored,
-/// with its nullifier indexed) before its spend can match, and
-/// tree/block order always places the receipt ahead of the spend:
-/// - **Same-scan** spend (note received and spent within one pass):
-///   the receipt was `save_note`d earlier in the same pass, so the
-///   index lookup here resolves.
-/// - **Cross-scan** spend (note received on an earlier pass, spent in
-///   a later action): the receipt was persisted on that earlier pass,
-///   so the lookup against the persisted store still resolves even
-///   though the note isn't in this pass's decrypted set.
-///
-/// Returns the per-subwallet count of notes newly flipped to spent and
-/// records each match on `changeset` via
-/// [`ShieldedChangeSet::record_nullifier_spent`].
 fn apply_scanned_nullifier_spends<S: ShieldedStore>(
     store: &mut S,
     subwallet_ids: &[SubwalletId],
@@ -1080,53 +695,20 @@ fn apply_scanned_nullifier_spends<S: ShieldedStore>(
 }
 
 /// One note a saved spend consumes, as its saved transition spends it.
-///
-/// A spend whose result the wallet could not confirm keeps its signed
-/// transition ([`PendingRedrive`]). Platform records a nullifier once, and
-/// the note item an executed action leaves in the commitment tree holds that
-/// action's nullifier and its output commitment together, under one proof. So
-/// the item the scan reads for one of the spend's inputs names the action
-/// that took the note:
-///
-/// - with the commitment the saved transition pairs with that nullifier, it
-///   is the spend's own action: the spend executed, and the scan confirms
-///   its row once it finds an output the wallet reads;
-/// - with any other commitment, another transition spent the note (a second
-///   device on the same seed). The saved one takes all of its inputs or none,
-///   so it did not execute, and the recorded nullifier keeps it from ever
-///   executing.
-///
-/// The second is read off an action the scan saw, never off one it did not
-/// see: a spend whose own change has not been scanned yet stays pending.
 struct SavedSpendInput {
-    /// The subwallet whose notes the spend consumes.
     id: SubwalletId,
-    /// The output commitment of the saved transition's action that spends
-    /// the note.
     cmx: [u8; 32],
-    /// The spend's saved record.
     record: Arc<PendingRedrive>,
 }
 
 /// A saved spend an action other than its own took an input of.
 struct SpendSpentElsewhere {
-    /// The spend's saved record, as it read when the pass began.
     record: Arc<PendingRedrive>,
-    /// The highest proved height of a batch that held such an action: the
-    /// transition it belongs to executed at or below it.
     proved_at: u64,
 }
 
-/// The saved spends an action other than their own took an input of, by
-/// subwallet and activity id.
 type SpendsSpentElsewhere = BTreeMap<(SubwalletId, [u8; 32]), SpendSpentElsewhere>;
 
-/// The inputs of every spend `subwallets` have saved, by nullifier.
-///
-/// A record whose transition does not decode, or does not hold an action
-/// spending one of the record's notes, gives no input: nothing is known about
-/// which action is its own, and it resolves as it did before, by its outputs
-/// or its anchor's expiry.
 fn saved_spend_inputs<S: ShieldedStore>(
     store: &S,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
@@ -1147,7 +729,6 @@ fn saved_spend_inputs<S: ShieldedStore>(
             }
         };
         for record in records {
-            // An identity-funded shield consumes no note.
             if record.nullifiers.is_empty() {
                 continue;
             }
@@ -1272,8 +853,6 @@ fn fail_spends_spent_elsewhere<S: ShieldedStore>(
     }
 }
 
-/// Multi-subwallet unspent-balance snapshot. Pure read against
-/// the shared store — does not trigger a sync.
 pub(crate) async fn balances_across<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
@@ -1295,19 +874,10 @@ struct DiscoveredNote {
     position: u64,
     cmx: [u8; 32],
     note: OrchardNote,
-    /// Proven platform height of the chunk that surfaced this note —
-    /// per-batch, matching [`RecoveredOutgoing::block_height`], so that
-    /// one bundle's incoming change and OVK-recovered send carry the
-    /// same height and cluster together in the activity deriver.
     block_height: u64,
 }
 
 /// One outgoing (sent) note recovered via OVK during a sync pass.
-///
-/// Holds the recovered `(note, recipient, memo)` plus the block height
-/// the output appeared at; converted into a
-/// [`super::store::ShieldedOutgoingNote`] when recorded (the `cmx`
-/// primary key is derived from `note.commitment()` at record time).
 #[derive(Clone)]
 struct RecoveredOutgoing {
     note: OrchardNote,
@@ -1316,15 +886,10 @@ struct RecoveredOutgoing {
     block_height: u64,
 }
 
-// Suppress dead_code on `address` field — kept for future use
-// (e.g. surfacing diversifier index per discovered note).
 #[allow(dead_code)]
 fn _unused_payment_address(_pa: PaymentAddress) {}
 
 /// Serialize an Orchard note to bytes for storage.
-///
-/// Format: `recipient(43) || value(8 LE) || rho(32) || rseed(32)` = 115 bytes.
-/// Must be kept in sync with `deserialize_note()` in operations.rs.
 pub(super) fn serialize_note(note: &grovedb_commitment_tree::Note) -> Vec<u8> {
     let mut data = Vec::with_capacity(115);
     data.extend_from_slice(&note.recipient().to_raw_address_bytes());
@@ -1337,53 +902,26 @@ pub(super) fn serialize_note(note: &grovedb_commitment_tree::Note) -> Vec<u8> {
 #[cfg(test)]
 mod tests;
 
-/// OVK outgoing-note recovery: round-trip a real Orchard output
-/// encrypted with the wallet's OVK back into a `ShieldedOutgoingNote`.
-///
-/// These tests exercise the exact client-side recovery primitive the
-/// scan calls (`dash_sdk::platform::shielded::try_recover_outgoing_note`)
-/// plus the store record path (`record_outgoing_note`) that
-/// `sync_notes_across` drives — without standing up a live SDK / network
-/// stream (the same way the Part-A tests exercise the extracted
-/// `apply_scanned_nullifier_spends` helper rather than the full async
-/// `sync_notes_across`).
 #[cfg(test)]
 mod ovk_recovery_tests;
 
-/// Round-trip guard for the Type 15 client pair: the shield builder's
-/// serialized actions must trial-decrypt under the same keyset's IVK
-/// (the chain stores them verbatim, so this covers the full path).
 #[cfg(test)]
 mod shield_decrypt_tests;
 
-/// Sender-side mirror of `shield_decrypt_tests`: the shield builder's
-/// serialized actions must OVK-recover (recipient, value, memo) under
-/// the same keyset's outgoing viewing key and persist as an outgoing
-/// note — the wallet's own send history reconstructed from chain data.
 #[cfg(test)]
 mod ovk_builder_roundtrip_tests;
 
-/// Round-trip guard for the shielded note memo: a `ShieldedMemo` attached
-/// to an output survives encryption and comes back out of both the IVK
-/// full-decryption and the OVK send-history recovery primitives.
 #[cfg(test)]
 mod memo_roundtrip_tests;
 
-/// Cancellation of a note-sync pass: a scan cut short keeps only its tree
-/// progress and publishes nothing, a pre-scan cancel touches nothing, and
-/// a later pass re-walks the prefix without re-appending it.
 #[cfg(test)]
 mod cancel_tests;
 
 #[cfg(test)]
 mod concurrent_sync_tests;
 
-/// A pass that meets a gap between two fetched ranges publishes nothing, and
-/// the next pass finds every note.
 #[cfg(test)]
 mod range_gap_tests;
 
-/// A pending spend whose input another transition spent is failed from the
-/// action the scan reads for it, and one that landed is not.
 #[cfg(test)]
 mod spent_elsewhere_tests;

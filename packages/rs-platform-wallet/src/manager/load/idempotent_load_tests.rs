@@ -50,8 +50,6 @@ impl PlatformWalletPersistence for PendingSendPersister {
     }
 }
 
-/// A transaction spending `previous_output` to somewhere that is not
-/// this wallet — enough for the mempool check to see the input leave.
 fn spend_to(previous_output: dashcore::OutPoint, value: u64) -> dashcore::Transaction {
     dashcore::Transaction {
         version: 2,
@@ -131,7 +129,6 @@ impl PlatformWalletPersistence for MismatchedSecondWalletPersister {
         };
         let mut wallets = BTreeMap::new();
         wallets.insert(self.wallet.compute_wallet_id(), entry());
-        // Sorts after any real id, so it is processed second.
         wallets.insert([0xFF; 32], entry());
         Ok(ClientStartState {
             wallets,
@@ -177,9 +174,6 @@ impl crate::broadcaster::TransactionBroadcaster for CountingBroadcaster {
     ) -> Result<dashcore::Txid, BroadcastError> {
         let txid = transaction.txid();
         self.sent.lock().unwrap().push(txid);
-        // The answer the orphaned case actually gets: the bytes went out
-        // and nothing echoed them back. `resend_one` must treat this as a
-        // dispatch, not a failure.
         Err(BroadcastError::MaybeSent {
             reason: "test: no acceptance signal".to_string(),
         })
@@ -290,7 +284,6 @@ async fn resend_is_abandoned_once_the_wallet_is_gone() {
     manager.load_from_persistor().await.unwrap();
     let generation = Arc::clone(manager.registered_wallet(&wallet_id).await.generation());
 
-    // The registration the resend was created for is gone.
     manager
         .wallet_manager
         .write()
@@ -334,8 +327,6 @@ async fn load_replays_an_unconfirmed_outgoing_send() {
         vout: 0,
     };
 
-    // Without a replay this is what the restore alone would leave
-    // standing, so it is also the failure the assertion below catches.
     let spend = spend_to(funded_outpoint, 74_000);
     let manager = make_pending_manager(PendingSendPersister {
         wallet: ctx.wallet,
@@ -383,9 +374,6 @@ async fn repeated_load_from_persistor_is_idempotent() {
         .expect("first load registers the persisted wallet");
     assert_eq!(manager.wallet_ids().await, vec![expected_id]);
 
-    // Re-hydrating with the wallet already present must be a silent
-    // no-op, not `Failed to register persisted wallet in WalletManager:
-    // Wallet already exists`.
     manager
         .load_from_persistor()
         .await
@@ -417,8 +405,6 @@ async fn rollback_only_reclaims_the_generation_this_load_published() {
         vec![expected_id]
     );
 
-    // The same id, a different generation — what a removal plus a
-    // re-registration leaves behind.
     let superseding = Arc::new(WalletGeneration::new());
     assert!(!Arc::ptr_eq(&ours, &superseding));
     assert!(rollback_targets(&[(expected_id, superseding)], &published).is_empty());

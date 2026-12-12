@@ -1,8 +1,6 @@
 use super::*;
 use serde_json::json;
 
-/// A minimal serialized-V1-contract base value, shaped like the
-/// output of `serde_json::to_value(&DataContractInSerializationFormat)`.
 fn base_contract() -> serde_json::Value {
     json!({
         "$formatVersion": "1",
@@ -24,7 +22,6 @@ fn base_contract() -> serde_json::Value {
 
 #[test]
 fn merge_preserves_omitted_sections_and_adds_supplied_document() {
-    // Caller adds one new document type and supplies nothing else.
     let merged = merge_contract_update_payload(
         base_contract(),
         2,
@@ -37,16 +34,13 @@ fn merge_preserves_omitted_sections_and_adds_supplied_document() {
     )
     .unwrap();
 
-    // Version bumped.
     assert_eq!(merged["version"], json!(2));
 
-    // New document type added; existing one preserved (not dropped).
     let docs = merged["documentSchemas"].as_object().unwrap();
     assert!(docs.contains_key("note"));
     assert!(docs.contains_key("comment"));
     assert_eq!(docs.len(), 2);
 
-    // Omitted sections kept verbatim from the fetched contract.
     assert_eq!(merged["keywords"], json!(["alpha", "beta"]));
     assert_eq!(merged["description"], json!("original description"));
     assert_eq!(merged["tokens"], json!({ "0": { "conventions": {} } }));
@@ -55,7 +49,6 @@ fn merge_preserves_omitted_sections_and_adds_supplied_document() {
         json!({ "$formatVersion": "1", "canBeDeleted": false })
     );
 
-    // Id + owner unchanged.
     assert_eq!(merged["id"], json!("11111111111111111111111111111111"));
     assert_eq!(merged["ownerId"], json!("22222222222222222222222222222222"));
 }
@@ -81,7 +74,6 @@ fn merge_replaces_existing_document_entry_by_key() {
 
 #[test]
 fn merge_empty_documents_is_a_noop_overlay() {
-    // Token-only update path passes "{}" for documents.
     let merged = merge_contract_update_payload(
         base_contract(),
         2,
@@ -94,12 +86,10 @@ fn merge_empty_documents_is_a_noop_overlay() {
     )
     .unwrap();
 
-    // Existing document type still present.
     assert!(merged["documentSchemas"]
         .as_object()
         .unwrap()
         .contains_key("note"));
-    // New token slot merged alongside the existing one.
     let tokens = merged["tokens"].as_object().unwrap();
     assert!(tokens.contains_key("0"));
     assert!(tokens.contains_key("1"));
@@ -115,8 +105,6 @@ fn merge_overrides_keywords_description_and_config_only_when_supplied() {
         None,
         Some(json!(["gamma"])),
         Some("new description"),
-        // Caller supplies a config without the format tag — should
-        // inherit the base contract's on-chain version.
         Some(json!({ "canBeDeleted": true })),
     )
     .unwrap();
@@ -151,8 +139,6 @@ fn should_report_added_and_changed_entries_of_each_section() {
     assert_eq!(preview.new_version, 2);
     assert_eq!(preview.document_types.added, vec!["comment"]);
     assert_eq!(preview.document_types.changed, vec!["note"]);
-    // Token 0 was sent again as it is, so it is not a change; positions
-    // sort by value, not as text.
     assert_eq!(preview.tokens.added, vec!["2", "10"]);
     assert!(preview.tokens.changed.is_empty());
     assert_eq!(preview.groups.added, vec!["0"]);
@@ -209,8 +195,6 @@ fn should_report_no_changes_when_every_section_is_sent_as_it_is() {
     assert!(!preview.has_changes(), "{preview:?}");
 }
 
-/// A contract with one document type, built as the update builds one,
-/// from serialization-format JSON.
 fn build_contract(format: serde_json::Value) -> DataContract {
     let format: DataContractInSerializationFormat =
         serde_json::from_str(&format.to_string()).unwrap();
@@ -349,8 +333,6 @@ fn should_refuse_a_key_that_is_not_a_position() {
     }
 }
 
-/// A registered contract owned by `[1; 32]` with one document type,
-/// `note`.
 fn registered_contract() -> DataContract {
     use dpp::data_contract::factory::DataContractFactory;
     use dpp::platform_value::platform_value;
@@ -371,8 +353,6 @@ fn registered_contract() -> DataContract {
         .data_contract_owned()
 }
 
-/// A wallet over a mock SDK that answers only the fetch of `contract`:
-/// any other request (a nonce read, a broadcast) fails the call.
 async fn wallet_answering_only_the_fetch_of(
     contract: &DataContract,
 ) -> std::sync::Arc<crate::PlatformWallet> {
@@ -447,8 +427,6 @@ async fn should_refuse_a_preview_for_an_identity_that_does_not_own_the_contract(
 #[tokio::test]
 async fn should_refuse_a_stale_reviewed_version_through_the_public_update() {
     use super::super::signing_key::tests::available;
-    // Owned by the identity the test wallet holds, whose keys 1 and 2
-    // are CRITICAL ECDSA authentication keys.
     let contract = {
         use dpp::data_contract::factory::DataContractFactory;
         use dpp::platform_value::platform_value;
@@ -498,8 +476,6 @@ async fn should_refuse_a_stale_reviewed_version_before_building_the_draft() {
     let contract = registered_contract();
     let wallet = wallet_answering_only_the_fetch_of(&contract).await;
 
-    // The documents section would fail to build; the stale version must
-    // be what the caller hears about.
     let err = wallet
         .identity()
         .draft_data_contract_update(
@@ -659,9 +635,6 @@ async fn should_report_moderator_appointments_through_the_public_preview() {
     assert_eq!(preview.config_changed_fields, vec!["moderation"]);
 }
 
-/// The current default config version for the latest protocol — 1 on
-/// v12. Centralized so every assertion below tracks the real protocol
-/// value rather than a hardcoded literal.
 fn latest_config_version() -> u16 {
     PlatformVersion::latest()
         .dpp
@@ -678,7 +651,6 @@ fn build_config_object_none_emits_protocol_version_tag() {
         obj.get("$formatVersion"),
         Some(&serde_json::Value::String(version.to_string()))
     );
-    // Nothing else should have been invented.
     assert_eq!(obj.len(), 1);
 }
 
@@ -697,12 +669,10 @@ fn build_config_object_empty_string_behaves_like_none() {
 fn build_config_object_flags_object_preserves_caller_fields() {
     let version = latest_config_version();
     let obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), version).unwrap();
-    // Caller field preserved verbatim ...
     assert_eq!(
         obj.get("canBeDeleted"),
         Some(&serde_json::Value::Bool(true))
     );
-    // ... alongside the protocol-required version tag.
     assert_eq!(
         obj.get("$formatVersion"),
         Some(&serde_json::Value::String(version.to_string()))
@@ -711,9 +681,6 @@ fn build_config_object_flags_object_preserves_caller_fields() {
 
 #[test]
 fn build_config_object_overwrites_caller_supplied_format_version() {
-    // The unconditional overwrite is deliberate (see helper docs):
-    // a caller-set wire-level tag is replaced with the protocol's
-    // required version so the emitted config is always acceptable.
     let version = latest_config_version();
     let obj = build_config_object(Some(r#"{"$formatVersion":"0"}"#), version).unwrap();
     assert_eq!(
@@ -743,8 +710,6 @@ fn build_config_object_output_validates_at_latest_version() {
 
     let config_obj = build_config_object(Some(r#"{"canBeDeleted":true}"#), version).unwrap();
 
-    // Minimal serialization-format payload: one trivial document type
-    // plus the assembled config block under test.
     let mut document_schemas = serde_json::Map::new();
     document_schemas.insert(
         "note".to_string(),

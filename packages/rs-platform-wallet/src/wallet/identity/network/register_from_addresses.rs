@@ -17,10 +17,6 @@ use crate::error::PlatformWalletError;
 
 use super::*;
 
-// ---------------------------------------------------------------------------
-// Register identity from platform addresses
-// ---------------------------------------------------------------------------
-
 impl IdentityWallet {
     /// Register a new identity funded by Platform-address balances.
     ///
@@ -94,9 +90,6 @@ impl IdentityWallet {
             ));
         }
 
-        // Route through the auto-fetching SDK variant so the caller
-        // doesn't need to maintain its own nonce cache — Platform is
-        // always the source of truth at submit time.
         let (mut registered_identity, address_infos, proof_height) = identity
             .put_with_address_funding_fetching_nonces(
                 &self.core.sdk,
@@ -108,10 +101,6 @@ impl IdentityWallet {
             )
             .await
             .map_err(|e| {
-                // Preserve a structured key-unavailable signer failure (from the
-                // identity signer) so the FFI boundary can still restore code 31;
-                // otherwise fall through to the existing nonce-promotion /
-                // stringifying wrapper unchanged.
                 crate::error::preserve_signer_key_unavailable_or(e, |e| {
                     crate::error::promote_address_nonce_error(&e).unwrap_or_else(|| {
                         PlatformWalletError::InvalidIdentityData(format!(
@@ -122,19 +111,6 @@ impl IdentityWallet {
                 })
             })?;
 
-        // The SDK return path for `put_with_address_funding_fetching_nonces`
-        // can hand back an `Identity` whose `public_keys` map is empty
-        // (the pre-broadcast stub doesn't echo the registered keys
-        // back). The caller-built placeholder we just submitted IS the
-        // canonical record of what the registration transition put on
-        // chain — its `public_keys` was serialized into the state
-        // transition that Platform just accepted. Copy it onto the
-        // returned identity so the in-memory `ManagedIdentity` (and
-        // every downstream auth-key check, e.g. the DPNS
-        // HIGH/CRITICAL gate) sees the same set of keys without
-        // waiting for the next identity-fetch round to repopulate
-        // them. The state transition itself signed those exact keys,
-        // so id (`Identifier`) reproducibility is preserved.
         if registered_identity.public_keys().is_empty() {
             registered_identity.set_public_keys(identity.public_keys().clone());
         }
@@ -181,10 +157,6 @@ impl IdentityWallet {
             }
         }
 
-        // The spent platform-address balances are reconciled by the
-        // composite `PlatformWallet::register_from_addresses`, which routes
-        // the returned `AddressInfos` (pinned at `proof_height`) through
-        // the platform-address wallet's shared reconciliation seam.
         Ok((identity, address_infos, proof_height))
     }
 }

@@ -1,8 +1,4 @@
 //! Crash recovery and resume for asset locks.
-//!
-//! Contains methods for recovering asset locks from persisted state,
-//! resolving status from wallet info, resuming interrupted locks,
-//! and re-deriving private keys.
 
 use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
 use std::collections::BTreeSet;
@@ -28,20 +24,11 @@ use super::super::manager::AssetLockManager;
 use super::super::orchestration::UNCONFIRMED_BROADCAST_PROOF_TIMEOUT;
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
 
-// ---------------------------------------------------------------------------
-// Blocking accessor (for synchronous / evo-tool contexts)
-// ---------------------------------------------------------------------------
-
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Blocking version of [`recover_asset_lock`](Self::recover_asset_lock).
     ///
     /// Uses `tokio::sync::RwLock::blocking_write` / `blocking_read` — must NOT
     /// be called from within a tokio async context.
-    ///
-    /// When `proof` is `None`, the method looks up the transaction's actual
-    /// on-chain context from `ManagedWalletInfo` to determine the correct
-    /// status (and constructs a `ChainAssetLockProof` if the TX is in a
-    /// chain-locked block).
     #[allow(clippy::too_many_arguments)]
     pub fn recover_asset_lock_blocking(
         &self,
@@ -53,9 +40,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: OutPoint,
         proof: Option<dpp::prelude::AssetLockProof>,
     ) {
-        // Phase 1 (lock held): claim the tracked-asset-lock slot and
-        // pull the in-memory record out so the lookup work is
-        // bounded to a single hashmap fetch.
         let in_memory_record = {
             let mut wm = self.core.wallet_manager.blocking_write();
             let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
@@ -76,13 +60,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             } else {
                 None
             }
-            // wm dropped here — release before persister I/O.
         };
 
-        // Phase 2 (no lock held): resolve status. The persister
-        // fallback's I/O (synchronous lookup, possibly an FFI
-        // callback into a SwiftData query) is not serialized
-        // behind the wallet-manager write lock.
         let (status, proof) = match proof {
             Some(ref p) => {
                 let status = match p {
@@ -94,10 +73,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             None => self.resolve_status_with_in_memory(in_memory_record, account_index, &out_point),
         };
 
-        // Phase 3 (lock held): commit the tracked-asset-lock entry.
-        // We re-check `tracked_asset_locks.contains_key` because
-        // another caller could have raced in during phase 2 — first
-        // writer wins.
         let cs = {
             let mut wm = self.core.wallet_manager.blocking_write();
             let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
@@ -122,33 +97,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             cs.asset_locks.insert(out_point, (&lock).into());
             info.tracked_asset_locks.insert(out_point, lock);
             cs
-            // wm dropped here — must release before queue_asset_lock_changeset
-            // since the persister flush may need the wallet-manager lock
-            // for other sub-changesets.
         };
         self.queue_asset_lock_changeset(cs);
     }
 
-    /// Determine asset lock status from a pre-snapshotted in-memory
-    /// record, falling back to the persister if the snapshot was
-    /// `None`. The caller is responsible for dropping the
-    /// wallet-manager lock between the snapshot and this call so the
-    /// persister fallback's I/O isn't serialized behind it.
-    ///
-    /// If the TX is in a chain-locked block, returns `ChainLocked` with a
-    /// constructed `ChainAssetLockProof`. If the TX has an InstantSend
-    /// context, returns `InstantSendLocked` (without a proof, since we lack
-    /// the IS-lock data). Otherwise defaults to `Broadcast`.
-    ///
-    /// Persister errors are logged at `error` and treated the same as
-    /// "not found" — we'd rather classify as `Broadcast` (and let
-    /// `resume_asset_lock` re-derive the proof via SPV) than abort
-    /// recovery entirely. The `error` log surfaces the failure to
-    /// operators since this is a one-shot path: a silently-degraded
-    /// `Broadcast` classification for a genuinely chain-locked tx
-    /// makes `resume_asset_lock` take the wasteful `wait_for_proof`
-    /// path instead of constructing a `ChainAssetLockProof`
-    /// directly, with no other signal that anything went wrong.
     fn resolve_status_with_in_memory(
         &self,
         in_memory: Option<key_wallet::managed_account::transaction_record::TransactionRecord>,
@@ -194,36 +146,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 }
 
-// ---------------------------------------------------------------------------
-// Resumable asset lock
-// ---------------------------------------------------------------------------
-
 /// Longest a resume holds a broadcast waiting for the broadcaster's transport
 /// to come up.
-///
-/// Sized for the gap it exists to cover — an SPV client that is mid-startup
-/// while the launch catch-up runs — and no larger. The ceiling is what keeps
-/// the wait a delay rather than a deadlock: the hosts drive the catch-up
-/// through the FFI's blocking entry point, several locks at a time, on the
-/// same fixed-width thread pool the host itself needs in order to reach
-/// `start_spv` and bring that transport up. Parking those threads without a
-/// ceiling parks the transport's own start.
-///
-/// Expiry costs nothing beyond the delay: the broadcast is attempted anyway
-/// and reports exactly what it would have reported with no wait at all.
 const BROADCAST_TRANSPORT_READY_WAIT: Duration = Duration::from_secs(15);
 
 /// Longest a readiness-deferred retry waits for the transport before giving
 /// the lock back to the next catch-up.
-///
-/// Where [`BROADCAST_TRANSPORT_READY_WAIT`] is sized against the host
-/// thread it occupies, this one runs on the manager's own runtime and
-/// occupies nothing the host needs, so it can afford to cover a slow first
-/// peer connection or a network that comes back minutes after launch. It
-/// is still a ceiling and not a park: a transport that never comes up in a
-/// session must not keep one task per stuck lock alive for the session's
-/// whole life. On expiry the row is exactly as it was — tracked, resumable
-/// — and the next catch-up (launch, foreground, reconnect) starts over.
 const DEFERRED_RESUME_TRANSPORT_WAIT: Duration = Duration::from_secs(10 * 60);
 
 /// RAII membership in the manager's deferred-resume set: dropped on every
@@ -246,79 +174,6 @@ impl Drop for DeferredResumeMembership {
 /// Find the first outpoint of `lock`'s transaction that some **other,
 /// confirmed** transaction of this wallet already spent, returning
 /// `(conflicting_input, spending_txid, spender_height)`.
-///
-/// A hit means the asset lock is a double spend of a settled outpoint.
-/// Peers reject such a transaction at the mempool boundary and relay
-/// nothing back — Core has not sent BIP61 `reject` messages by default
-/// since 0.17 — so while the spender stands the lock can neither be mined
-/// nor IS-locked, and an unbounded proof wait on it never terminates.
-/// Callers use a hit to BOUND that wait and, if it expires with the
-/// conflict still standing, to report
-/// [`PlatformWalletError::AssetLockInputContested`].
-///
-/// **A hit does not refuse the resume**, and must not be made to. Part of
-/// the history this reads is rebuilt at load from persisted rows, and such
-/// a record is never checked against the active chain: a wallet offline
-/// while the spender's block was reorganized out restores the sighting all
-/// the same, and nothing repairs it — key-wallet keeps an existing
-/// confirmed record even when the transaction is re-observed unconfirmed
-/// (reconciling record, UTXOs and balances together is key-wallet-boundary
-/// work that has not landed). Short-circuiting
-/// ahead of the (re-)broadcast and the proof wait on that evidence would
-/// hand back the same verdict on every resume and every launch for a lock
-/// that can in fact still confirm. Running the wait keeps the recovery
-/// path open and gives an arriving proof its window to settle the lock
-/// outright.
-///
-/// **The gate is `is_confirmed()`, deliberately not `is_chain_locked()`.**
-/// Under the default `keep-finalized-transactions = OFF` build,
-/// `apply_chain_lock` evicts a record the moment a chainlock buries it and
-/// retains only the txid, so a chainlocked spender essentially never
-/// appears in `transaction_history()` at all: demanding ChainLock finality
-/// here would make the whole screen dead code in production while leaving
-/// the very failure it exists for — an old, long-settled spender — reported
-/// as an unbounded proof wait.
-///
-/// **The verdict is always provisional, so no finality travels out of
-/// here.** Reporting the conflict on a confirmed sibling is fund-safe:
-/// that sibling is necessarily one of this wallet's own transactions
-/// (nobody else can sign this wallet's outpoints), so the value it
-/// carries is already the wallet's, and bounding the doomed wait costs
-/// nothing — the lock is unrelayable for as long as the sibling stands.
-/// What no evidence reachable here justifies is *refusing* the resume
-/// outright (see above) or *discarding* the tracked lock: the sibling's
-/// block can still reorg out, at which point a peer can relay the tracked
-/// lock transaction and it can confirm — with its tracking state
-/// gone, the confirmed lock's credits would be stranded.
-///
-/// A terminal verdict would need proof that the spender's block is an
-/// ancestor of the FINALIZED chain, and the wallet layer cannot produce
-/// one. A record's `is_chain_locked()` context and the wallet's applied
-/// chainlock height are both promotion artifacts, not ancestry proofs:
-/// promotion is height-based, and the pinned SPV chainlock manager
-/// counts a missing header as a passing block-hash check, so a chainlock
-/// arriving on a replacement branch ahead of its headers promotes
-/// records that sit on the losing branch. Provenance does not rescue the
-/// check either — under `keep-finalized-transactions` the key wallet
-/// height-mutates a stale RESTORED `InBlock` record straight to
-/// `InChainLockedBlock`, so a restored-record guard is bypassed by the
-/// same flaw. Until SPV exposes a finalized-ancestry predicate, this
-/// helper reports the conflict and nothing about its finality.
-///
-/// **Best-effort in one direction only.** A hit is conclusive: the
-/// spender is a confirmed transaction sitting in this wallet's own
-/// history, and confirmed spends of an outpoint are mutually exclusive.
-/// A miss proves nothing — for the same eviction reason above, precisely
-/// the oldest and therefore most likely conflicts are invisible here. A
-/// lock that clears this scan may still be a double spend, and the
-/// existing timeout path remains its only backstop. Do not restructure
-/// callers to treat "no conflict" as proof of liveness.
-///
-/// Confirmation is required rather than mere presence: an unconfirmed
-/// sibling that spends the same outpoint is a competing candidate, not a
-/// verdict. Either transaction can still win, and the tracked lock is
-/// often the one the user actually wants to push through, so a mempool
-/// record must not condemn it.
 fn first_confirmed_input_conflict(
     info: &PlatformWalletInfo,
     lock: &TrackedAssetLock,
@@ -333,16 +188,6 @@ fn first_confirmed_input_conflict(
 
     let history = info.core_wallet.transaction_history();
 
-    // The source of truth: live transaction history. The load path restores
-    // the relevant spender records into it (see the unresolved-record
-    // restore in the FFI persister), so the same records serve app-launch
-    // catch-up and the live session — and `apply_chain_lock` keeps them
-    // honest in the strengthening direction, promoting a record when a
-    // chainlock buries its block. Retraction is the direction nothing
-    // performs yet; see the memory branch below. An earlier revision
-    // carried a separate load-time snapshot map instead, holding copies
-    // that not even a chainlock could promote, so its verdicts could not
-    // resolve at all.
     if let Some(hit) = history
         .iter()
         .filter(|record| record.txid != lock_txid && record.is_confirmed())
@@ -356,14 +201,6 @@ fn first_confirmed_input_conflict(
             Some((conflicting_input, record.txid, record.height()))
         })
     {
-        // Remember the observation before returning it. Promotion is also
-        // EVICTION under the default `keep-finalized-transactions = OFF`
-        // build: the moment a chainlock buries the spender's block,
-        // `apply_chain_lock` removes the record this scan just read, and a
-        // retry would otherwise find nothing at all and fall back into the
-        // proof wait. The session memory below keeps the conflict visible
-        // across that disappearance. A poisoned mutex degrades to no
-        // memory, never a failure.
         let (input, spender, height) = hit;
         if let (Some(h), Ok(mut cache)) = (height, info.observed_input_conflicts.lock()) {
             cache.insert(
@@ -374,27 +211,6 @@ fn first_confirmed_input_conflict(
         return Some((input, spender, height));
     }
 
-    // No live record — consult the session memory. Two cases per
-    // remembered input:
-    //  * the remembered spender is back in history UNCONFIRMED: its block
-    //    was reorged away and the record demoted in place — the memory is
-    //    stale, retract it;
-    //  * the spender has LEFT history: promotion-eviction is the only path
-    //    that removes a record (a reorg demotes, nothing deletes), so the
-    //    remembered in-block spend still stands and still makes the proof
-    //    wait pointless. The eviction attests a height-based promotion,
-    //    not finalized ancestry, so the verdict it feeds stays the
-    //    provisional one — as it does everywhere else here.
-    //
-    // The first case is aspirational today: no live pipeline performs that
-    // demotion. The wallet's transaction checker only ever strengthens a
-    // record's context, so a record filed `InBlock` still reads as
-    // confirmed once its block is reorged away, and demoting it here alone
-    // would desync it from the received UTXOs and balances that only the
-    // key-wallet boundary owning all three can move with it. Until that
-    // reconciliation exists upstream, a reorged-out sibling leaves the
-    // provisional verdict standing — the lock it contests is bounded by
-    // the resume's proof-wait backstop, not freed by a retraction.
     let Ok(mut cache) = info.observed_input_conflicts.lock() else {
         return None;
     };
@@ -418,8 +234,6 @@ fn first_confirmed_input_conflict(
             if !record.is_confirmed() {
                 cache.remove(input);
             }
-            // A confirmed record for this spender would have been the
-            // scan's hit above; nothing to add here either way.
             continue;
         }
         return Some((*input, observed.spender, Some(observed.height)));
@@ -427,16 +241,6 @@ fn first_confirmed_input_conflict(
     None
 }
 
-/// The deadline a proof wait runs under once
-/// [`first_confirmed_input_conflict`] has reported a sighting.
-///
-/// The sighting cannot refuse the wait (see that function), but it does cap
-/// it at [`UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`], shortening a caller's
-/// longer budget down to the policy's own. While the spender stands the
-/// lock is unrelayable, so a caller's extra minutes only delay the verdict
-/// a host needs in order to explain the stalled funding attempt. Nothing is given up on the recovery path the cap exists to keep
-/// open: a proof that has already arrived resolves on `wait_for_proof`'s
-/// first pass, straight from the record, before any deadline is consulted.
 fn conflict_capped_proof_wait(timeout: Option<Duration>) -> Option<Duration> {
     Some(
         timeout.map_or(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT, |caller| {
@@ -445,17 +249,6 @@ fn conflict_capped_proof_wait(timeout: Option<Duration>) -> Option<Duration> {
     )
 }
 
-/// Seed the double-spend screen's session memory from freshly restored
-/// state, before any resume runs.
-///
-/// The screen normally learns conflicts by reading them from history — but
-/// SPV's chainlock dispatcher can win the race to the wallet lock and
-/// promotion-evict a restored spender record before the first catch-up
-/// resume ever reads it, leaving neither a record nor a memory: the silent
-/// proof-wait hang all of this exists to prevent. Seeding at load closes
-/// that window. Seeding decides only whether the screen fires at all:
-/// entries seeded here surface as the same provisional verdict every
-/// other sighting does.
 pub(crate) fn seed_observed_input_conflicts(info: &PlatformWalletInfo) {
     let Ok(mut cache) = info.observed_input_conflicts.lock() else {
         return;
@@ -498,29 +291,6 @@ pub(crate) fn seed_observed_input_conflicts(info: &PlatformWalletInfo) {
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Wait for the broadcaster's transport to come up before a resume
     /// broadcasts, and return the finality budget left over.
-    ///
-    /// A resume that still needs a broadcast (`Built` / `Broadcast`) is
-    /// typically driven by the app-launch catch-up, which runs while the SPV
-    /// client is still starting. Broadcasting into an unstarted client — or
-    /// one with no connected peers yet — fails as
-    /// [`BroadcastError::Rejected`], the never-sent verdict, which on both
-    /// broadcasting arms ends the resume in an unconfirmed outcome. Nothing
-    /// reschedules the catch-up, so a lock that loses this race is left
-    /// exactly as it was and the next session repeats it, with the funds
-    /// sitting behind it the whole time.
-    ///
-    /// The wait is bounded twice over: by
-    /// [`BROADCAST_TRANSPORT_READY_WAIT`], and by the caller's own `timeout`
-    /// when it asked for one. Whatever it consumes is deducted from that
-    /// timeout, so a bounded caller's total stays inside the budget it asked
-    /// for, and `None` stays `None` — the recovery policy's own
-    /// [`UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`] default still applies to the
-    /// proof wait downstream.
-    ///
-    /// A wait that expires without readiness is recorded in `missed`, so
-    /// the resume can hand the lock to a readiness-deferred retry once its
-    /// own attempt has run its course — see
-    /// [`resume_asset_lock`](Self::resume_asset_lock).
     async fn await_broadcast_ready(
         &self,
         out_point: &OutPoint,
@@ -549,9 +319,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         timeout.map(|t| t.saturating_sub(waited))
     }
 
-    /// The status `out_point` would be deferred from: its current status
-    /// when that is one of the two that still need a send, `None` for a
-    /// row that is settled, consumed or gone.
     async fn status_needing_a_send(&self, out_point: &OutPoint) -> Option<AssetLockStatus> {
         let wm = self.core.wallet_manager.read().await;
         wm.get_wallet_info(&self.core.wallet_id)
@@ -562,36 +329,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// Retry a resume whose bounded transport wait expired, once the
     /// transport actually comes up — off the caller's thread.
-    ///
-    /// The bounded wait in [`await_broadcast_ready`](Self::await_broadcast_ready)
-    /// is the most the synchronous FFI entry point can afford: the host
-    /// drives the catch-up on the same fixed-width pool it needs to reach
-    /// `start_spv`, so parking there for longer would delay the very
-    /// transport being waited for. But an expiry followed by the pre-dispatch
-    /// rejection ends the resume with nothing rescheduling it, and the
-    /// in-tree hosts start the catch-up only while loading a wallet. A cold
-    /// start or a first peer connection that takes longer than the ceiling
-    /// therefore recreated the original stranding: SPV usable seconds later,
-    /// the transaction unsent until the next launch.
-    ///
-    /// This closes that gap without lengthening the host's wait. The retry
-    /// is a task on the manager's runtime — the one the FFI's
-    /// `runtime().block_on(...)` already runs on — holding a
-    /// [`shared_handle`](Self::shared_handle) onto the same manager. It waits
-    /// for readiness under [`DEFERRED_RESUME_TRANSPORT_WAIT`], re-checks that
-    /// the row still reads exactly `deferred_from` — any change means another
-    /// resume, a funding flow or a proof got there first, and the retry
-    /// stands down rather than add a send of its own — and then runs an
-    /// ordinary resume with the caller's own `timeout`. That inner resume
-    /// never defers again: readiness was just observed, so a second miss is
-    /// a transport that went away, which is the next catch-up's problem.
-    ///
-    /// One retry per outpoint at a time: `deferred_resumes` membership makes
-    /// a second deferral while the first is waiting a no-op, so a host that
-    /// re-runs its catch-up on foreground and reconnect cannot stack retries.
-    /// Without a runtime to spawn on — a purely blocking caller — nothing is
-    /// scheduled and the row is simply left for the next catch-up, exactly
-    /// as before.
     fn resume_when_transport_ready(
         &self,
         out_point: OutPoint,
@@ -676,52 +413,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// Re-run the double-spend screen once a proof wait has expired, and
     /// render a conflict that still stands as the verdict explaining that
     /// expiry.
-    ///
-    /// Reading the screen AFTER the wait rather than before it is what
-    /// keeps a restored sighting from condemning a lock forever. Restored
-    /// block records enter history from persisted rows without ever being
-    /// checked against the active chain, and no event demotes one whose
-    /// block was reorganized out while the wallet was offline; a resume
-    /// that refused to broadcast or wait on that evidence would report the
-    /// same conflict on every launch for the rest of the lock's life.
-    /// Running the wait first gives an arriving proof its window: a proof
-    /// settles the lock and this is never reached; a sighting that still
-    /// stands yields only this provisional verdict, never a terminal one.
-    ///
-    /// The verdict is always the provisional
-    /// [`PlatformWalletError::AssetLockInputContested`] — see
-    /// [`first_confirmed_input_conflict`] for why nothing reachable here
-    /// can prove the spender's block is on the finalized branch.
-    ///
-    /// A proof still outranks the sighting at this point, exactly as it
-    /// does during the wait. The wait's expiry is a deadline race, not a
-    /// statement about the lock: `wait_for_proof` re-reads the record at
-    /// the top of each iteration and then selects between the notification
-    /// and the deadline, so finality becoming visible while the deadline
-    /// branch wins arrives one instant too late to be seen there — and a
-    /// concurrent resume under a longer budget can equally have attached
-    /// the proof and advanced the row while this one was expiring. Either
-    /// way a sibling is still sitting in history, so the scan alone would
-    /// answer "contested" for a lock that is already settled. A
-    /// zero-duration proof probe runs first (a single local
-    /// record/persister check — the same one the rejected-re-broadcast
-    /// paths use, and no network wait), because only it can reach the
-    /// persister for a record the in-memory map has evicted.
-    ///
-    /// Everything the verdict is then built from is read from ONE wallet
-    /// snapshot: the funding transaction's own finality — its record, or the
-    /// finalized-txid set a promotion that evicted the record leaves behind —
-    /// the tracked row's proof and status, and the sibling scan. Splitting
-    /// those reads is what let the race back in — finality landing after the
-    /// probe's own lookup but before a later read left a locally final lock
-    /// reported as contested, because the later read consulted only the row,
-    /// which a record-only finality never advances. Holding one guard makes
-    /// the three answers describe the same instant.
-    ///
-    /// A suppression tells the caller only that the conflict must not replace
-    /// its current outcome. The row is left where it was, so the caller can
-    /// read a newly-arrived proof immediately or the next resume can return it
-    /// from the record on `wait_for_proof`'s first pass.
     async fn input_conflict_verdict(&self, out_point: &OutPoint) -> Option<PlatformWalletError> {
         if self
             .wait_for_proof(out_point, Some(Duration::ZERO))
@@ -740,19 +431,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let wm = self.core.wallet_manager.read().await;
         let info = wm.get_wallet_info(&self.core.wallet_id)?;
         let lock = info.tracked_asset_locks.get(out_point)?;
-        // Finality that landed during the probe. The record can carry it
-        // while the row still says `Broadcast` with no proof attached —
-        // `LockNotifyHandler` wakes waiters without advancing the status —
-        // so the row check below cannot stand in for this one.
-        //
-        // Asked of the record AND of the account's finalized-txid set,
-        // because the promotion that grants finality is also what takes the
-        // record away: under the default `keep-finalized-transactions`
-        // configuration a chainlocked record is evicted and only its txid
-        // retained, so a chainlock landing between the probe and this
-        // snapshot leaves nothing for a record lookup to find. Reading only
-        // the record there condemned a locally final lock on the strength of
-        // a sibling the promotion had not touched.
         {
             use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
             let wallet_chain_lock_height = info
@@ -791,10 +469,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 return None;
             }
         }
-        // The screen speaks only for the two proof-less statuses
-        // (`resume_asset_lock` screens on exactly those), and a row carrying
-        // a proof is settled by evidence this scan cannot outrank — see the
-        // status match in `resume_asset_lock`.
         if lock.proof.is_some()
             || !matches!(
                 lock.status,
@@ -939,8 +613,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         result
     }
 
-    /// One resume attempt, with no readiness-deferred retry: what the
-    /// deferred retry itself runs, having just observed readiness.
     async fn resume_asset_lock_attempt(
         &self,
         out_point: &OutPoint,
@@ -950,8 +622,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .await
     }
 
-    /// The resume proper. `transport_missed` is set when a broadcasting
-    /// arm's bounded transport wait expired without readiness.
     async fn resume_asset_lock_with(
         &self,
         out_point: &OutPoint,
@@ -960,7 +630,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
         tracing::info!(outpoint = %out_point, ?timeout, "resume_asset_lock: entered");
 
-        // 1. Look up the tracked lock — snapshot the fields we need.
         let (tx, status, existing_proof, account_index, input_conflict, mut dispatch_claim) = {
             let info = self.core.read_info_by_id().await?;
             let tracked_count = info.tracked_asset_locks.len();
@@ -987,13 +656,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if lock.operation_id.is_some() {
                 self.require_wallet_drain_persistence()?;
             }
-            // Only the two proof-less statuses are candidates. A lock
-            // carrying an IS/Chain proof, a `RecoveredFromChain` entry
-            // (reconstructed from a record the chain itself accepted), and
-            // a `Consumed` tombstone are all settled by evidence stronger
-            // than this scan; re-classifying one of them as a double spend
-            // on the strength of an unrelated history record would
-            // invalidate a lock the network already honoured.
             let input_conflict = match lock.status {
                 AssetLockStatus::Built | AssetLockStatus::Broadcast => {
                     first_confirmed_input_conflict(&info, lock)
@@ -1004,14 +666,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 | AssetLockStatus::Consumed
                 | AssetLockStatus::DrainCompleted => None,
             };
-            // Claim the dispatch window for the two statuses that can still
-            // send, while the read guard that produced this snapshot is
-            // still held. From here until the send is made and recorded, the
-            // initial build's rejection cleanup cannot remove the row and
-            // release its inputs — see `untrack_asset_lock`. The claim is
-            // taken HERE rather than at the broadcast because the whole
-            // point is to cover the suspension points in between; taking it
-            // later would leave the same window under a shorter name.
             let dispatch_claim = matches!(
                 lock.status,
                 AssetLockStatus::Built | AssetLockStatus::Broadcast
@@ -1027,25 +681,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             )
         };
 
-        // A sighting does NOT stop the resume. It cannot: the screen reads
-        // records the load path rebuilt from persisted rows, and a block
-        // record restored that way has never been checked against the
-        // active chain. A wallet that was offline while the spender's block
-        // was reorganized out restores the sighting anyway, and nothing
-        // repairs it — key-wallet keeps an existing confirmed record even
-        // when that transaction is re-observed unconfirmed, so the stale
-        // sighting stands until record/UTXO/balance reconciliation lands
-        // at the key-wallet boundary that owns all three.
-        // Refusing the (re-)broadcast and the proof wait on that evidence
-        // would return the same verdict on every resume and every launch
-        // for a lock that is in fact free to confirm.
-        //
-        // So the sighting only caps the wait (below), shortening whatever
-        // budget the resume would otherwise have run under. The verdict is
-        // read afterwards, from whatever live synchronization left behind
-        // while the wait ran — a proof that arrives settles the lock
-        // outright, and a conflict the wait did not clear becomes the error
-        // explaining the expiry.
         if let Some((input, spent_by, height)) = input_conflict {
             tracing::warn!(
                 outpoint = %out_point,
@@ -1060,19 +695,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             );
         }
 
-        // Local finality is probed BEFORE anything touching the transport.
-        // A row can already carry its proof in the record while sitting at
-        // `Built` or `Broadcast` — finality that lands with no waiter active
-        // enriches the record without advancing the tracked status — and
-        // that is exactly the state the launch catch-up resumes from, before
-        // the SPV client has started. Such a resume needs no transport at
-        // all: waiting for one first made an already-final lock pay the
-        // readiness ceiling on every offline launch, and then completed it
-        // from the same record anyway. The probe is a single local
-        // record/persister check under a zero bound — it never touches the
-        // network and never waits. A proof outranks a sighted input conflict
-        // here for the same reason it outranks one at every other point in
-        // this function: the transaction is final, so no sibling can take it.
         let local_finality = match status {
             AssetLockStatus::Built | AssetLockStatus::Broadcast => self
                 .wait_for_proof(out_point, Some(Duration::ZERO))
@@ -1091,17 +713,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 .preserve_on_drop();
         }
 
-        // A row that still needs a send is judged against the asset-lock
-        // input cap before the transport is touched. Every peer drops a
-        // larger lock silently (`assetlocktx-too-many-inputs`), so
-        // re-sending it can never settle the row, and the host never learns
-        // why. Such a row predates the pre-broadcast check or came from the
-        // build-only API. The resume refuses it with the typed error and
-        // changes nothing: the row stays tracked, because a node older than
-        // the relay rule may have mined the lock and this wallet cannot
-        // always tell (a restored InstantSend record carries no finality).
-        // A row the local record already proves final is completed from
-        // that proof below, cap or no cap.
         if local_finality.is_none() {
             if let Some(cap_error) = match status {
                 AssetLockStatus::Built | AssetLockStatus::Broadcast => {
@@ -1123,23 +734,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         }
 
-        // 2. Resume from the current status.
         let proof = match (&status, local_finality) {
-            // Already final locally: no send, no transport wait, no proof
-            // wait. The row is advanced and the proof attached below exactly
-            // as a waited-for proof would be.
             (AssetLockStatus::Built | AssetLockStatus::Broadcast, Some(proof)) => {
-                // The claim is deliberately NOT released here. Nothing will
-                // be dispatched, but a `Built` row stays `Built` until the
-                // status advance at the end of this function, and a
-                // rejection cleanup that removed it in between would release
-                // the reservation and the fence of a transaction the record
-                // says is already final — reporting the definite rejection,
-                // whose contract licenses a rebuild, for an outpoint that is
-                // settled on chain. Everything from here to that advance is
-                // record reads and one lock acquisition, so holding the
-                // claim across them costs a racing cleanup nothing it would
-                // have been right to do.
                 tracing::info!(
                     outpoint = %out_point,
                     status = ?status,
@@ -1151,9 +747,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .await?
             }
             (AssetLockStatus::Built, None) => {
-                // Nothing final locally, so this row still needs a send:
-                // re-broadcast and wait for proof — but not into a transport
-                // that cannot carry the send. See `await_broadcast_ready`.
                 let timeout = self
                     .await_broadcast_ready(out_point, timeout, transport_missed)
                     .await;
@@ -1209,10 +802,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 let mut local_proof = None;
                 let mut maybe_sent_reason = None;
                 let mut undispatched = None;
-                // The broadcaster cannot report whether it had side effects
-                // until the await completes. Make the claim sticky before
-                // entering it, so cancellation during or immediately after a
-                // possible send cannot license cleanup of the inputs.
                 dispatch_claim
                     .as_mut()
                     .expect("Built resumes hold a cleanup-exclusion claim")
@@ -1231,9 +820,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         maybe_sent_reason = Some(reason);
                     }
                     Err(rejected @ BroadcastError::Rejected { .. }) => {
-                        // This verdict proves the current attempt never left
-                        // the device. Unless the local record supplies proof,
-                        // cancellation from here is a clean pre-dispatch exit.
                         dispatch_claim
                             .as_mut()
                             .expect("Built resumes hold a cleanup-exclusion claim")
@@ -1255,11 +841,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                                 local_proof = Some(proof);
                             }
                             Err(probe_err) => {
-                                // No proof, and this attempt never left the
-                                // device. Without a sighting there is nothing
-                                // this call can still learn — the `Broadcast`
-                                // arm returns the same unknown-outcome error
-                                // here, and for the same reason.
                                 if input_conflict.is_none() {
                                     tracing::warn!(
                                         outpoint = %out_point,
@@ -1298,11 +879,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     }
                 }
                 let proof = if let Some(proof) = local_proof {
-                    // Held to the status advance for the same reason as the
-                    // already-final arm above: this send never left the
-                    // device and none will follow, but the row reads `Built`
-                    // until then and its transaction is final, so a cleanup
-                    // that removed it would free inputs that are spent.
                     proof
                 } else {
                     // The status advance belongs to a send that actually
@@ -1333,27 +909,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         }
                         drop(dispatch_claim.take());
                     }
-                    // A dispatched attempt no longer needs the claim once the
-                    // row is `Broadcast`: that status excludes the cleanup on
-                    // its own. A proven-undispatched attempt keeps its ordinary
-                    // RAII claim during the proof wait below. It releases on a
-                    // timeout or other pre-dispatch exit, but becomes sticky if
-                    // the wait observes local finality.
-                    // Every resumed lock waits under a deadline, and a
-                    // sighting only shortens it. An accepted re-broadcast is
-                    // evidence the transaction reached the network, never
-                    // evidence it can still confirm — a sibling spending the
-                    // same outpoint may confirm at any point after the
-                    // pre-broadcast screen ran, and from that moment no proof
-                    // for this transaction can ever arrive. Nothing inside the
-                    // wait would notice: it wakes on lock events, re-reads the
-                    // tracked funding transaction and looks up where that
-                    // transaction was mined, never the sibling, so an unbounded
-                    // wait started before that sibling confirmed never ends.
-                    // The bound costs nothing — the row is left at `Broadcast`,
-                    // so a proof that lands after the expiry is returned by the
-                    // very next resume, straight from the record, without
-                    // waiting at all.
                     let bounded = if input_conflict.is_some() {
                         conflict_capped_proof_wait(timeout)
                     } else {
@@ -1370,36 +925,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                             proof
                         }
                         Err(expiry @ PlatformWalletError::FinalityTimeout(_)) => {
-                            // The wait has now given live synchronization its
-                            // window, so the screen is re-read and what it says
-                            // NOW decides. A conflict it still reports is the
-                            // honest explanation for the expiry; one it has
-                            // retracted meanwhile leaves the pre-existing
-                            // outcome untouched.
                             if let Some(contested) = self.input_conflict_verdict(out_point).await {
                                 return Err(contested);
                             }
-                            // A caller who chose its own bound is left exactly
-                            // as it was, `FinalityTimeout` and all. Every
-                            // re-typing below exists to keep an UNBOUNDED wait
-                            // from hanging on a signal that cannot arrive, and
-                            // that reason is absent the moment the caller
-                            // named a deadline: the shielded seed pool reads
-                            // `FinalityTimeout` as a pacing signal and resumes
-                            // the lock later, so substituting a do-not-retry
-                            // error for the bound it asked for would break a
-                            // working flow to fix an unrelated one. The check
-                            // comes FIRST because both translations below are
-                            // reachable under an explicit timeout.
                             if timeout.is_some() {
                                 return Err(expiry);
                             }
-                            // The wait ran on a send that never dispatched, so
-                            // the outcome of any earlier one is still unknown
-                            // and the row is still tracked and reserved. That
-                            // is the unknown-outcome contract, never the
-                            // definite-rejection code the raw conversion would
-                            // have produced.
                             if let Some(rejection) = undispatched {
                                 return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
                                     format!(
@@ -1411,13 +942,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                                     ),
                                 ));
                             }
-                            // The caller declined to name a bound, so the
-                            // expiry is this policy's own and says nothing
-                            // about the row: the transaction was dispatched,
-                            // it is still tracked and reserved, and only the
-                            // proof is missing. That is the unknown-outcome
-                            // contract, the same one the `Broadcast` arm
-                            // returns from the identical position.
                             return Err(PlatformWalletError::TransactionBroadcastUnconfirmed(
                                 match &maybe_sent_reason {
                                     Some(reason) => format!(
@@ -1442,9 +966,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .await?
             }
             (AssetLockStatus::Broadcast, None) => {
-                // Defensive re-broadcast, then wait for proof — and, as on
-                // the `Built` arm, not into a transport that cannot carry
-                // the send. See `await_broadcast_ready`.
                 let timeout = self
                     .await_broadcast_ready(out_point, timeout, transport_missed)
                     .await;
@@ -1566,12 +1087,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                                             return Err(contested);
                                         }
 
-                                        // `input_conflict_verdict` suppresses code 48 when
-                                        // finality or a settled row became visible during its
-                                        // fresh read. Prefer the proof already attached to the
-                                        // row, then repeat the zero-duration local probe: a
-                                        // record can become final inside the verdict's own
-                                        // persister fallback, after that probe missed it.
                                         let attached_proof = {
                                             let wm = self.core.wallet_manager.read().await;
                                             wm.get_wallet_info(&self.core.wallet_id)
@@ -1663,34 +1178,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                         );
                     }
                 }
-                // The send is done and this arm records nothing about it (the
-                // row is already at `Broadcast`), so the dispatch window ends
-                // here; everything below only waits.
                 drop(dispatch_claim.take());
 
-                // Bounded like the `Built` arm, and for the same reason. This
-                // arm is only entered on a RESUME, i.e. for a transaction
-                // whose earlier broadcast window already failed to produce a
-                // proof — so "finality is only a matter of time", the premise
-                // that justifies the unbounded `wait_for_proof(None)` on the
-                // initial funding path, does not hold here. The `None` this
-                // receives from `resume_asset_lock(.., None)` (and from the
-                // FFI's `timeout_secs == 0`) drove an unbounded `Notify` loop
-                // under `runtime().block_on(...)`, which pins the calling host
-                // thread permanently rather than merely delaying a result.
-                //
-                // The bound costs nothing: the row is left at `Broadcast`, so
-                // a proof that lands after the expiry is picked up by the very
-                // next resume — `wait_for_resumed_proof` returns it on its
-                // first iteration, straight from the record, without waiting
-                // at all.
-                //
-                // Callers that supplied their own timeout keep their exact
-                // semantics, `FinalityTimeout` and all: `or` is the identity
-                // on `Some`, and the re-typing below is gated on the caller
-                // having asked for an unbounded wait. The shielded seed pool
-                // reads `FinalityTimeout` as a pacing signal, so re-typing it
-                // for everyone would break a working flow to fix another.
                 let proof = if let Some(proof) = local_proof {
                     proof
                 } else {
@@ -1702,10 +1191,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     match self.wait_for_resumed_proof(out_point, bounded).await {
                         Ok(proof) => proof,
                         Err(expiry @ PlatformWalletError::FinalityTimeout(_)) => {
-                            // Same reading as the `Built` arm: the wait gave
-                            // live synchronization its window, so the screen
-                            // is re-read afterwards and a conflict that still
-                            // stands explains the expiry.
                             if let Some(contested) = self.input_conflict_verdict(out_point).await {
                                 return Err(contested);
                             }
@@ -1729,7 +1214,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .await?
             }
             (AssetLockStatus::InstantSendLocked | AssetLockStatus::ChainLocked, _) => {
-                // Already have a proof — validate / upgrade if stale.
                 let proof = existing_proof.ok_or_else(|| {
                     PlatformWalletError::AssetLockProofWait(format!(
                         "Asset lock {} is marked as {:?} but has no proof attached",
@@ -1739,84 +1223,28 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 self.validate_or_upgrade_proof(proof, account_index, out_point)
                     .await?
             }
-            (AssetLockStatus::RecoveredFromChain, _) => {
-                // Reconstructed from a chain-locked record after a
-                // restore — Platform-side consumption is unknown. An
-                // explicit resume is allowed to try consuming it:
-                // Platform rejects an already-spent outpoint with a
-                // typed error, and a genuinely unspent lock is real
-                // recoverable value. The reconstruction path only
-                // assigns this status alongside a chain proof — at
-                // creation for records already finalized, or via
-                // `enrich_from_record` when finality arrives later
-                // (non-final detections enter as
-                // `Broadcast`/`InstantSendLocked` and take those arms,
-                // re-broadcast included, until then) — so the proof is
-                // present by construction; the `None` arm is a
-                // defensive fallback for a row whose persisted proof
-                // was lost, and its wait resolves from the already
-                // chain-locked record rather than blocking on new
-                // network events.
-                //
-                // That last part is a "by construction" argument, and it
-                // holds only while the chain-locked record is still
-                // reachable — the same lost-state accident that produced a
-                // proof-less `RecoveredFromChain` row could equally have
-                // taken the record with it, and then only the mined-height
-                // lookup `wait_for_resumed_proof` makes can still place the
-                // transaction; when it cannot either, the wait would block
-                // forever on `Notify`. The bound is free where the argument
-                // holds (the wait returns from the record on its first
-                // iteration, before any deadline is consulted) and closes the
-                // case where it doesn't, so it is applied for uniformity with
-                // the two arms above. No
-                // re-typing here: nothing was broadcast on this path, so
-                // `FinalityTimeout` is the honest verdict.
-                match existing_proof {
-                    Some(proof) => {
-                        self.validate_or_upgrade_proof(proof, account_index, out_point)
-                            .await?
-                    }
-                    None => {
-                        let bound = timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT));
-                        // Chain-only: the status asserts a ChainLock proof, so
-                        // an InstantSend record does not settle it. It comes
-                        // straight from the record, so the ChainLock wait
-                        // still has the whole bound.
-                        let proof = match self.wait_for_resumed_proof(out_point, bound).await? {
-                            dpp::prelude::AssetLockProof::Instant(_) => {
-                                self.upgrade_to_chain_lock_proof(out_point, bound).await?
-                            }
-                            chain => chain,
-                        };
-                        self.validate_or_upgrade_proof(proof, account_index, out_point)
-                            .await?
-                    }
+            (AssetLockStatus::RecoveredFromChain, _) => match existing_proof {
+                Some(proof) => {
+                    self.validate_or_upgrade_proof(proof, account_index, out_point)
+                        .await?
                 }
-            }
+                None => {
+                    let bound = timeout.or(Some(UNCONFIRMED_BROADCAST_PROOF_TIMEOUT));
+                    let proof = match self.wait_for_resumed_proof(out_point, bound).await? {
+                        dpp::prelude::AssetLockProof::Instant(_) => {
+                            self.upgrade_to_chain_lock_proof(out_point, bound).await?
+                        }
+                        chain => chain,
+                    };
+                    self.validate_or_upgrade_proof(proof, account_index, out_point)
+                        .await?
+                }
+            },
             (AssetLockStatus::Consumed | AssetLockStatus::DrainCompleted, _) => {
-                // Terminal tombstone — the asset lock was already
-                // burned by a successful identity registration / top-up.
-                // Retaining this state makes the typed distinction from
-                // an unknown outpoint available before and after restart.
                 return Err(PlatformWalletError::AssetLockAlreadyConsumed(*out_point));
             }
         };
 
-        // 3. Advance status and attach proof. A `RecoveredFromChain`
-        // entry keeps its status: the resume proved (or refreshed)
-        // Core-side finality, which that status already asserts — it
-        // proved nothing new about Platform-side consumption, so
-        // advancing into `InstantSendLocked`/`ChainLocked` (which
-        // consumers read as "in flight") would silently re-enter the
-        // pending window and resurrect the false-"Pending" rendering
-        // on every restored lock whose resume didn't end in a spend.
-        // Consumption is recorded separately (`consume_asset_lock`)
-        // when the credit output actually lands on Platform — and a
-        // tombstone that landed while this resume was suspended wins:
-        // `advance_asset_lock_status` refuses to overwrite `Consumed`,
-        // so the proof gathered here is never handed out for a lock the
-        // wallet has already spent.
         let new_status = if status == AssetLockStatus::RecoveredFromChain {
             AssetLockStatus::RecoveredFromChain
         } else {
@@ -1851,24 +1279,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
     /// Re-derive the one-time credit-output **derivation path** for a
     /// tracked asset lock.
-    ///
-    /// The credit output address was generated from a funding account
-    /// (identity registration, top-up, etc.). This method finds that
-    /// address in the funding account's address pool and retrieves
-    /// its derivation path — the path is what the caller hands to a
-    /// `key_wallet::signer::Signer` when later consuming the credit
-    /// output on Platform.
-    ///
-    /// The private key itself is never derived here: the wallet's root
-    /// xpriv is not in-process for `ExternalSignable` wallets, and the
-    /// signer-based architecture doesn't need it — the signer owns
-    /// derivation end-to-end.
-    ///
-    /// Synchronous and lock-free by design: `info` is the wallet info the
-    /// caller already holds a wallet-manager guard for (and `lock` is
-    /// borrowed from it). Re-acquiring `wallet_manager` in here would be a
-    /// recursive read on tokio's fair `RwLock` — it parks behind any queued
-    /// writer while the caller's guard keeps that writer waiting.
     fn rederive_credit_output_path(
         &self,
         info: &PlatformWalletInfo,
@@ -1877,7 +1287,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
         use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 
-        // 1. Extract the credit output from the AssetLockPayload.
         let payload = lock
             .transaction
             .special_transaction_payload
@@ -1901,7 +1310,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             )
         })?;
 
-        // 2. Get the address from the credit output's script_pubkey.
         let address = DashAddress::from_script(&credit_output.script_pubkey, self.core.sdk.network)
             .map_err(|e| {
                 PlatformWalletError::AssetLockTransaction(format!(
@@ -1910,8 +1318,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                 ))
             })?;
 
-        // 3. Find the derivation path in the funding account, through the
-        //    caller's guard (see the method doc: never re-lock here).
         let wi = &info.core_wallet;
         let funding_account = match lock.funding_type {
             AssetLockFundingType::IdentityRegistration => {

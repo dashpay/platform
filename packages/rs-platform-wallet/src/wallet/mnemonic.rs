@@ -1,8 +1,5 @@
 //! Answers about a recovery phrase that are needed before any wallet exists,
 //! such as when importing, migrating or repairing a phrase.
-//!
-//! Every phrase is read in any supported BIP-39 language and without a
-//! passphrase, like the wallets the manager creates.
 
 use std::fmt::Display;
 

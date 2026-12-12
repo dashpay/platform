@@ -15,7 +15,6 @@ use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
 use crate::wallet::platform_wallet::WalletId;
 use crate::PlatformWalletManager;
 
-// Canonical all-`abandon` BIP-39 test vector.
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
 
@@ -29,8 +28,6 @@ async fn verify_seed_binds_accepts_matching_signer() {
     let network = Network::Testnet;
     let seed = seed_for(TEST_MNEMONIC);
 
-    // Created external-signable (no resident key material), exactly the
-    // persisted-restore posture the unlock check runs against.
     let wallet = manager.seeded_wallet(network, &seed).await;
     assert!(!wallet.state().await.wallet().has_seed());
 
@@ -46,7 +43,6 @@ async fn verify_seed_binds_rejects_wrong_signer() {
 
     let wallet = manager.seeded_wallet(network, &seed).await;
 
-    // A different mnemonic → a signer for the wrong wallet.
     let wrong_seed =
         seed_for("legal winner thank year wave sausage worth useful legal winner thank yellow");
     let wrong_crypto = SeedCryptoProvider::from_seed(*wrong_seed, network);
@@ -135,11 +131,8 @@ async fn verify_with_changed_keychain_stamp_reruns_full_check() {
         .unwrap()
         .account_xpub
         .to_string();
-    // Marker verified while the item carried stamp-1; the item has since
-    // been rewritten and now carries stamp-2.
     let marker = format!("{xpub}|stamp-1");
 
-    // The rewrite put a DIFFERENT mnemonic in the slot → must be caught.
     let wrong_seed =
         seed_for("legal winner thank year wave sausage worth useful legal winner thank yellow");
     let wrong_crypto = SeedCryptoProvider::from_seed(*wrong_seed, network);
@@ -153,8 +146,6 @@ async fn verify_with_changed_keychain_stamp_reruns_full_check() {
         "expected SeedMismatch, got: {err:?}"
     );
 
-    // The rewrite re-stored the SAME mnemonic → re-verifies, and the new
-    // marker carries the new stamp.
     let crypto = SeedCryptoProvider::from_seed(*seed, network);
     let (outcome, returned) = wallet
         .verify_seed_binds_with_marker(&crypto, Some(&marker), Some("stamp-2"))
@@ -268,7 +259,6 @@ async fn verify_seed_binds_rejects_wallet_without_bip44_account() {
 // directly and skip the check.
 // -----------------------------------------------------------------------
 
-/// A different valid BIP-39 vector: the mis-mapped Keychain slot.
 const FOREIGN_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
@@ -300,10 +290,6 @@ impl dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> for UnusedS
     }
 }
 
-/// A wallet owning one identity with a single queued `RegisterReceiving`
-/// op — the smallest state in which the drain has real work, and the op
-/// that derives a contact receiving xpub straight from the provider with
-/// no network round trip.
 async fn wallet_with_queued_contact_crypto() -> (
     Arc<PlatformWalletManager<NoopPersister>>,
     Arc<crate::PlatformWallet>,
@@ -312,8 +298,6 @@ async fn wallet_with_queued_contact_crypto() -> (
     wallet_with_queued_contact_crypto_from(TEST_MNEMONIC).await
 }
 
-/// [`wallet_with_queued_contact_crypto`] over an arbitrary seed, so a test
-/// can hold two wallets that are genuinely different wallets.
 async fn wallet_with_queued_contact_crypto_from(
     phrase: &str,
 ) -> (
@@ -368,10 +352,6 @@ async fn wallet_with_queued_contact_crypto_from(
     (manager, wallet, wallet_id)
 }
 
-/// The DashPay receiving accounts the wallet is watching — the thing a
-/// wrong-seed drain corrupts. `register_contact_account` keys its
-/// existence check on `(index, us, them)` and NOT on the xpub, so an
-/// account written from the wrong seed is never revisited.
 async fn receiving_account_count(
     manager: &PlatformWalletManager<NoopPersister>,
     wallet_id: &WalletId,
@@ -436,17 +416,6 @@ async fn an_empty_queue_never_consults_the_provider() {
         .expect("with nothing to drain the binding check must not run at all");
     assert_eq!(drained, 0);
 }
-
-// -----------------------------------------------------------------------
-// The payment path's pre-drain.
-//
-// `send_payment` drains the deferred contact-crypto queue before it takes
-// the write guard and before any funding input is signed. Review found it
-// doing so UNVERIFIED — the third entry point to reach these ops with no
-// gate, after the FFI drain and before it the iOS-only Swift check. A
-// wrong-seed provider registered the contact account first and only then
-// failed the send on bad signatures, so the corruption outlived the error.
-// -----------------------------------------------------------------------
 
 /// Funding signer for the send path. Must never be reached: the
 /// seed-binding gate fires on the pre-drain, before the write guard, coin
@@ -588,9 +557,6 @@ impl dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> for Unreach
     }
 }
 
-/// Queue a DIP-15 `AutoAccept` op — what the recurring contact sweep
-/// enqueues when it ingests an inbound request carrying an auto-accept
-/// proof.
 async fn enqueue_auto_accept(
     manager: &PlatformWalletManager<NoopPersister>,
     wallet_id: &WalletId,
@@ -618,8 +584,6 @@ async fn enqueue_auto_accept(
     );
 }
 
-/// Stand-in for a concurrent drain on another task completing its work:
-/// the queue this wallet's next probe will read is empty.
 async fn empty_the_queue(manager: &PlatformWalletManager<NoopPersister>, wallet_id: &WalletId) {
     use dpp::prelude::Identifier;
 
@@ -637,7 +601,6 @@ async fn the_gated_drain_reports_whether_it_verified_the_provider() {
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
     let owning = SeedCryptoProvider::from_seed(*seed_for(TEST_MNEMONIC), Network::Testnet);
 
-    // Work queued → the check runs and the binding is reported.
     let (drained, binding) = wallet
         .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&owning, None)
@@ -646,8 +609,6 @@ async fn the_gated_drain_reports_whether_it_verified_the_provider() {
     assert_eq!(drained, 1);
     assert!(binding.is_verified());
 
-    // Queue now empty → the early-out returns without checking, and must
-    // report exactly that rather than an unqualified success.
     let (drained, binding) = wallet
         .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&owning, None)
@@ -688,10 +649,8 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
     let (manager, wallet, wallet_id) = wallet_with_queued_contact_crypto().await;
     let foreign = SeedCryptoProvider::from_seed(*seed_for(FOREIGN_MNEMONIC), Network::Testnet);
 
-    // 1. The wrapper's probe: nonempty, so it does not early-out.
     assert_eq!(drainable(&wallet).await, 1);
 
-    // 2. A concurrent drain on another task empties the queue.
     {
         let manager = manager.clone();
         tokio::spawn(async move {
@@ -701,7 +660,6 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
         .unwrap();
     }
 
-    // 3. The gated drain re-probes, finds nothing, and returns UNVERIFIED.
     let (drained, binding) = wallet
         .test_dashpay()
         .drain_pending_contact_crypto_verified_reporting(&foreign, None)
@@ -710,11 +668,9 @@ async fn a_queue_emptied_between_the_probes_does_not_let_an_auto_accept_through(
     assert_eq!(drained, 0);
     assert!(!binding.is_verified());
 
-    // 4. The recurring sweep enqueues a new AutoAccept inside the window.
     enqueue_auto_accept(&manager, &wallet_id, 4).await;
     assert_eq!(drainable(&wallet).await, 1);
 
-    // 5. The auto-accept pass must refuse the unverified provider.
     let err = wallet
         .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
@@ -773,8 +729,6 @@ async fn a_verified_binding_carries_into_the_auto_accept_pass() {
         .unwrap();
     assert!(binding.is_verified());
 
-    // Nothing is queued for the auto-accept pass to do, so it completes at
-    // zero — the point is that it is reached at all.
     let accepted = wallet
         .test_dashpay()
         .drain_auto_accepts_verified(&UnreachableIdentitySigner, None, binding)
@@ -784,33 +738,11 @@ async fn a_verified_binding_carries_into_the_auto_accept_pass() {
     let _ = (&manager, &wallet_id);
 }
 
-// -----------------------------------------------------------------------
-// The deadline in front of the check.
-//
-// Both gated passes take a deadline, and the startup sequence hands one
-// down precisely so no Platform-wallet step can hold Core SPV past its
-// budget. The check itself must sit inside it: the provider is the host's
-// Keychain / Keystore, and a host that never answers would hold the whole
-// launch. An already-spent deadline must stop the check too, or it still
-// pays for a Keychain derivation before the drain it guards would have
-// stopped at its first entry.
-//
-// Bounding it is safe in a way bounding the drains is not: the check
-// derives a public key and compares it, committing nothing on the way, so
-// an abandoned check strands no work. It fails closed, which lands on the
-// path the sequence already has for a refused drain — the launch reports
-// the binding unverified and starts Core SPV anyway.
-// -----------------------------------------------------------------------
-
 /// A provider that counts every consultation and then either answers from
 /// the seed it was given or never answers at all — the stalled host
 /// Keychain the deadline exists to survive.
-///
-/// The count is the point: the expired-deadline tests assert the provider
-/// was not reached, which no error value on its own can show.
 struct CountingCryptoProvider {
     consulted: Arc<AtomicUsize>,
-    /// `None` never returns.
     answers_from: Option<SeedCryptoProvider>,
 }
 
@@ -826,10 +758,6 @@ impl CountingCryptoProvider {
         )
     }
 
-    /// Answers, but from a foreign seed — so a check that runs at all
-    /// fails with `SeedMismatch` rather than hanging. That is what makes
-    /// "the deadline was already spent" distinguishable from "the check
-    /// ran and refused".
     fn foreign() -> (Self, Arc<AtomicUsize>) {
         let consulted = Arc::new(AtomicUsize::new(0));
         (
@@ -916,13 +844,8 @@ impl crate::wallet::identity::network::contact_requests::ContactCryptoProvider
     }
 }
 
-/// Long enough that a machine under load cannot mistake a bounded check
-/// for an unbounded one, short enough to keep the tests quick.
 const STALL_BUDGET: Duration = Duration::from_millis(150);
 
-/// If the fix is absent the call never returns, so every stall test caps
-/// itself well above `STALL_BUDGET` and fails on the cap rather than
-/// hanging the suite.
 const STALL_TEST_CAP: Duration = Duration::from_secs(5);
 
 #[tokio::test]

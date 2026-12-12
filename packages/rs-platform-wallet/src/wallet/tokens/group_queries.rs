@@ -1,19 +1,4 @@
 //! Group-action discovery for token contracts.
-//!
-//! These helpers wrap rs-sdk's `GroupActionsQuery` and
-//! `GroupActionSignersQuery` so the FFI layer can return typed,
-//! Swift-friendly entries instead of raw `dpp` enums. They live here
-//! (next to the rest of the token bookkeeping) rather than in
-//! rs-sdk-ffi because querying pending proposals only makes sense in
-//! the context of a wallet's `Sdk` reference and an identity's role
-//! in a contract's groups — see `swift-sdk/CLAUDE.md`'s "high-level
-//! operations go through platform-wallet" rule.
-//!
-//! Exposed as free functions taking `&Sdk` rather than methods on a
-//! token wallet: these are read-only network queries that don't
-//! touch any wallet bookkeeping (no balance cache, no watch list).
-//! Folding them onto a wallet type would needlessly require a
-//! wallet handle for an operation that only needs an SDK.
 
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::{GroupContractPosition, TokenContractPosition};
@@ -30,13 +15,6 @@ use crate::error::PlatformWalletError;
 
 /// A pending or closed group-action proposal on a token contract,
 /// flattened for cross-language consumers.
-///
-/// `params` carries only the variants Wave 6 ships co-sign UI for.
-/// Anything else lives in `Other { name }` so the iOS list still has
-/// something readable for proposals it can't replay yet (e.g. claim,
-/// transfer, ConfigUpdate). Adding a co-sign entry point for one of
-/// those just means promoting it out of `Other` here and lighting up
-/// the matching arm in Swift.
 #[derive(Debug, Clone)]
 pub struct GroupActionEntry {
     pub action_id: Identifier,
@@ -174,9 +152,6 @@ pub async fn pending_group_actions_external(
                     Some(
                         dpp::tokens::token_pricing_schedule::TokenPricingSchedule::SinglePrice(p),
                     ) => Some(p),
-                    // Tiered schedules aren't surfaced to the simple-form
-                    // co-sign UI yet — expose them as Other so the row at
-                    // least renders, and a future wave can replay them.
                     Some(_) => {
                         out.push(GroupActionEntry {
                             action_id,

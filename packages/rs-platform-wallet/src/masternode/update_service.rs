@@ -1,19 +1,4 @@
 //! ProUpServTx (provider update service) orchestration.
-//!
-//! Revives a PoSe-banned masternode or evonode by re-asserting its current
-//! service values in a ProUpServTx signed with the operator BLS key. The
-//! payload commits to the funding inputs (`inputs_hash`) and each funding
-//! input's ECDSA sighash covers the finished payload, so the build order is
-//! fixed: select and reserve inputs → write `inputs_hash` → BLS-sign the
-//! payload → ECDSA-sign the inputs → broadcast. key-wallet's
-//! `TransactionBuilder::set_payload_finalizer` is the seam that makes steps
-//! two and three possible between selection and input signing.
-//!
-//! This is deliberately revive-only: every payload field except the payout
-//! script re-asserts the live masternode-list entry, and the payout script
-//! follows a hard rule (see [`resolve_operator_payout_script`]) so an unban
-//! can never silently clear an operator payout on-chain. The payload version
-//! follows Dash Core v24's rules (see [`prepare_update_service_placeholder`]).
 
 use dashcore::blockdata::script::ScriptBuf;
 use dashcore::blockdata::transaction::special_transaction::coinbase::CoinbasePayload;
@@ -83,12 +68,6 @@ pub struct MasternodeUpdateServiceParams {
 /// the masternode-list entry's operator public key (both basic and legacy
 /// serializations) before any network work. `signer` signs the wallet's
 /// funding inputs and never sees the operator key.
-///
-/// The fee is paid from `wallet`'s core funds ([`SEND_FUNDING_SOURCES`]).
-/// On a definitively rejected broadcast the reserved inputs are released;
-/// on an ambiguous outcome the error is
-/// [`PlatformWalletError::TransactionBroadcastUnconfirmed`] and the inputs
-/// stay reserved for the wallet's normal reconciliation.
 pub async fn execute_masternode_update_service<S: TransactionSigner + ?Sized + Sync>(
     wallet: &PlatformWallet,
     spv: &SpvRuntime,
@@ -145,9 +124,6 @@ pub async fn prepare_masternode_update_service<S: TransactionSigner + ?Sized + S
                 script_payout.clone(),
             )
         },
-        // The pinned dash-spv does not expose the coinbase of the masternode
-        // list diffs it applies, so the list alone tells whether V24 is
-        // active.
         None::<std::future::Ready<_>>,
     )
     .await?;
@@ -155,12 +131,6 @@ pub async fn prepare_masternode_update_service<S: TransactionSigner + ?Sized + S
     build_sign_update_service(wallet.core(), placeholder, operator_secret, signer).await
 }
 
-/// The list entry for `pro_tx_hash` (wire order) and whether the list shows
-/// that the V24 hard fork is active. Version-3 entries exist only once V24
-/// is active, so any one of them proves it. Their absence proves nothing:
-/// Core moves an entry to version 3 only when a version-3 provider
-/// transaction for it is mined, so right after activation every entry is
-/// still legacy (see [`update_service_placeholder`]).
 pub(crate) fn update_service_target<'a>(
     entries: &'a [MasternodeListEntry],
     pro_tx_hash: &[u8; 32],
@@ -180,59 +150,14 @@ pub(crate) fn update_service_target<'a>(
     Ok((entry, list_shows_v24))
 }
 
-/// The lowest coinbase payload version Dash Core accepts while
-/// DEPLOYMENT_V24 is active; before it Core refuses this version
-/// (`CheckCbTx`).
 const V24_COINBASE_PAYLOAD_VERSION: u16 = 4;
 
-/// Whether Core refuses `payload` once V24 is active: an evonode service
-/// update below version 3 (`bad-protx-version-disallowed`).
 fn refused_after_v24(payload: &ProviderUpdateServicePayload) -> bool {
     payload.mn_type == Some(ProviderMasternodeType::HighPerformance as u16)
         && payload.version < ProTxVersion::ExtAddr as u16
 }
 
 /// The placeholder for the V24 state Core will check it against.
-///
-/// Once V24 is active Core refuses an evonode service update below version
-/// 3, while before it Core refuses version 3, so a wrong guess fails on one
-/// side of the fork. Core rejects either with a consensus error and
-/// discourages every peer that relays it, and peer-to-peer broadcast reports
-/// no rejection, so the version must be right before anything is sent.
-///
-/// `build` makes the placeholder for a given V24 state. It runs first with
-/// the list's view (`list_shows_v24`), which refuses a request missing its
-/// P2P port or with nothing to re-assert. A regular masternode's or a
-/// version-3 entry's payload is the same on both sides of V24, so for those
-/// the list's view is final.
-///
-/// Without a coinbase source (`latest_coinbase` is `None`) the list's view
-/// is final for every entry. The list shows V24 only once some entry is
-/// version 3, so right after activation, until a version-3 provider
-/// transaction is mined, a legacy evonode still gets the version-2 payload:
-/// Core refuses it and discourages the peers that relay it, and the inputs
-/// stay reserved until the reservation expires. Refusing every such build
-/// instead would block every evonode update before V24 as well.
-///
-/// With a coinbase source, `latest_coinbase` is awaited only when the list's
-/// view gives a payload Core refuses after V24. It yields the coinbase
-/// payload of the highest block whose masternode list diff the SPV client
-/// applied with one. Core requires coinbase payload version 4 or later
-/// exactly while V24 is active, so such a version rebuilds the placeholder
-/// for V24 and a lower one keeps it.
-///
-/// A source that has no coinbase yet leaves V24 unknown and fails the build
-/// with a retryable [`PlatformWalletError::TransactionBuild`]. An SPV client
-/// that keeps the coinbase in memory only has none after a restart until the
-/// session's first masternode list diff arrives. Right after V24 activates,
-/// until a diff for a block past activation arrives, the coinbase still
-/// reads as pre-V24 and the version-2 payload built then is refused; a retry
-/// builds version 3.
-///
-/// A coinbase taken from a diff without checking its merkle proof and the
-/// payload's merkle roots is chosen by the peer that served the diff. A
-/// lying peer can only get this transaction refused and the wallet
-/// disconnected by the peers that relay it; no funds are at risk.
 async fn update_service_placeholder(
     list_shows_v24: bool,
     build: impl Fn(bool) -> Result<ProviderUpdateServicePayload, PlatformWalletError>,
@@ -258,9 +183,6 @@ async fn update_service_placeholder(
     Ok(placeholder)
 }
 
-/// The `operatorReward` (basis points) the masternode was registered with,
-/// read from its ProRegTx via DAPI Core. Fails closed when the transaction
-/// cannot be fetched — the payout rule cannot be applied without it.
 async fn fetch_operator_reward(
     wallet: &PlatformWallet,
     pro_tx_hash: &[u8; 32],
@@ -358,10 +280,6 @@ pub(crate) fn resolve_operator_payout_script(
     }
 }
 
-/// Refuse an operator secret whose public key does not match the
-/// masternode-list entry, before any network work. The entry may carry the
-/// basic (v19+) or legacy serialization of the same key, so both are
-/// accepted — mirroring `verify_masternode_key`.
 pub(crate) fn verify_operator_secret(
     expected_operator_key: &[u8; 48],
     operator_secret: &[u8; 32],
@@ -379,29 +297,8 @@ pub(crate) fn verify_operator_secret(
     Ok(())
 }
 
-/// The Platform P2P port Core requires of a mainnet evonode before version 3.
 const MAINNET_PLATFORM_P2P_PORT: u16 = 26656;
 
-/// The placeholder payload for the builder: every field final except the two
-/// selection-dependent ones (`inputs_hash`, `payload_sig`), which are zeroed
-/// and filled by the payload finalizer after input selection.
-///
-/// The version follows Dash Core v24's rules for re-asserting `entry`:
-/// - a version-3 entry is re-asserted at version 3 with its address map
-///   copied verbatim; a version-2 payload would replace the whole map with a
-///   single address;
-/// - a legacy evonode is converted to version 3 once V24 is active
-///   (`v24_active`), because Core then refuses any evonode update below
-///   version 3 (`bad-protx-version-disallowed`); see
-///   [`legacy_evonode_net_info`]. On mainnet the conversion takes only
-///   Platform P2P port 26656: Core holds a pre-v3 mainnet evonode to that
-///   port, while the version-3 address map has no such rule, so another
-///   port would be accepted and kept. On every network it refuses a port
-///   Core refuses in the address map and a port two services would share
-///   (see [`require_core_accepts_converted_net_info`]);
-/// - any other legacy entry stays at version 2 (BasicBLS), which Core
-///   accepts for a regular masternode on either side of V24 and for an
-///   evonode before it.
 pub(crate) fn prepare_update_service_placeholder(
     entry: &MasternodeListEntry,
     network: Network,
@@ -409,9 +306,6 @@ pub(crate) fn prepare_update_service_placeholder(
     platform_p2p_port: Option<u16>,
     script_payout: ScriptBuf,
 ) -> Result<ProviderUpdateServicePayload, PlatformWalletError> {
-    // The platform fields are serialized only when mn_type is
-    // HighPerformance, so the evonode/regular split must be explicit here —
-    // a missing mn_type would silently drop them on the wire.
     let (mn_type, platform_node_id) = match &entry.mn_type {
         EntryMasternodeType::HighPerformance {
             platform_node_id, ..
@@ -430,9 +324,6 @@ pub(crate) fn prepare_update_service_placeholder(
         }
     };
 
-    // The version and the address form are chosen together: a payload
-    // encodes only as version 3 with an address map, or below 3 with a
-    // legacy address.
     let (version, service_address, scalar_platform_ports) =
         match (&entry.service_address, &entry.mn_type) {
             (MasternodeNetInfo::Extended(net_info), _) => {
@@ -510,10 +401,6 @@ pub(crate) fn prepare_update_service_placeholder(
     })
 }
 
-/// The refusal for a list entry with no address to re-assert: one
-/// registered without addresses, or a version-3 entry whose address map
-/// this wallet cannot read. Reviving it needs an update that names the
-/// addresses.
 fn nothing_to_reassert() -> PlatformWalletError {
     PlatformWalletError::InvalidParameter(
         "the masternode list entry has no service address this wallet can re-assert; set its \
@@ -559,10 +446,6 @@ fn require_listed_platform_p2p_port(
 /// same IP, so two services on one port repeat an address. The conversion
 /// is refused here before anything is built rather than broadcast to a
 /// network that never confirms it.
-///
-/// The helper's error does not name the entry it refuses. A converted map
-/// holds one entry per purpose, all at the legacy IP, so the entry is found
-/// by its port: the one on the refused port, or the two sharing a port.
 fn require_core_accepts_converted_net_info(
     net_info: &ExtNetInfo,
 ) -> Result<(), PlatformWalletError> {
@@ -609,12 +492,6 @@ fn require_core_accepts_converted_net_info(
     )))
 }
 
-/// The version-3 address map for a legacy evonode, as Dash Core's `protx
-/// update_service_evo` builds it from bare platform ports: the legacy
-/// address as CoreP2P, and its IP with each platform port as PlatformP2P
-/// and PlatformHttps, one entry each. The purposes are in ascending order,
-/// the order Core re-serializes its map in before checking the operator
-/// signature; any other order would fail that check.
 fn legacy_evonode_net_info(
     service: SocketAddr,
     platform_p2p_port: u16,
@@ -622,7 +499,6 @@ fn legacy_evonode_net_info(
 ) -> ExtNetInfo {
     let ip = service.ip();
     ExtNetInfo {
-        // The only ExtNetInfo version Core defines.
         version: 1,
         purposes: vec![
             (
@@ -641,9 +517,6 @@ fn legacy_evonode_net_info(
     }
 }
 
-/// `ip:port` as an address-map entry. An IPv4-mapped IPv6 address is written
-/// as the IPv4 address it maps, since Core reads the mapped form there as an
-/// invalid address.
 fn service_entry(ip: IpAddr, port: u16) -> NetInfoEntry {
     let (network, addr) = match ip.to_canonical() {
         IpAddr::V4(ip) => (Bip155Network::Ipv4, ip.octets().to_vec()),
@@ -656,17 +529,6 @@ fn service_entry(ip: IpAddr, port: u16) -> NetInfoEntry {
     }
 }
 
-/// The funding builder for a ProUpServTx: the placeholder payload, the
-/// finalizer that commits it to the selected inputs and signs it, and one
-/// zero-value data output.
-///
-/// A ProUpServTx moves no value, so without that output a selection whose
-/// surplus is below the dust limit (all of it booked as fee, no change
-/// output) leaves the transaction with no outputs, which consensus refuses.
-/// The data output is the placeholder Dash Core's own `protx
-/// update_service` adds for the same reason, so the transaction always
-/// carries an output; change is still returned whenever the surplus clears
-/// the dust limit.
 pub(crate) fn update_service_builder(
     placeholder: ProviderUpdateServicePayload,
     operator_secret: Zeroizing<[u8; 32]>,
@@ -682,15 +544,6 @@ pub(crate) fn update_service_builder(
         }))
 }
 
-/// The payload finalizer: write `inputs_hash` over the selected inputs and
-/// the operator-BLS `payload_sig` (basic scheme over the base payload hash,
-/// modern serialization: the exact convention `verify_message_digest`
-/// checks real mainnet signatures with).
-///
-/// Refuses a transaction without outputs, or a payload that cannot be
-/// encoded, before signing anything. key-wallet releases the build's
-/// reservation on any finalizer error, so the refusal leaves the selected
-/// inputs spendable.
 pub(crate) fn finalize_update_service_payload(
     unsigned: &Transaction,
     operator_secret: &[u8; 32],
@@ -709,9 +562,6 @@ pub(crate) fn finalize_update_service_payload(
     };
     let mut finalized = placeholder.clone();
     finalized.inputs_hash = unsigned.hash_inputs();
-    // Encoding fails when the payload version and the address form
-    // disagree. `base_payload_hash` panics on that, and across the FFI a
-    // panic aborts the host app, so hash here and return the error.
     let mut engine = sha256d::Hash::engine();
     finalized
         .base_payload_data_encode(&mut engine)
@@ -734,12 +584,6 @@ pub(crate) fn finalize_update_service_payload(
     ))
 }
 
-/// Fund and finalize the ProUpServTx: input selection reserves the funding
-/// inputs, the payload finalizer writes `inputs_hash` and the operator-BLS
-/// `payload_sig`, and only then are the inputs ECDSA-signed, since their
-/// sighashes cover the finished payload.
-///
-/// Stops at the signed transaction; the caller broadcasts or abandons it.
 pub(crate) async fn build_sign_update_service<B, S>(
     core: &CoreWallet<B>,
     placeholder: ProviderUpdateServicePayload,

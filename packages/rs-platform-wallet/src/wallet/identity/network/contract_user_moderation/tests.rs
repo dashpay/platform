@@ -34,8 +34,6 @@ fn ids(bytes: &[u8]) -> BTreeSet<Identifier> {
     bytes.iter().copied().map(id).collect()
 }
 
-/// A `post` its moderators delete within a day, whose `flag` only they write; a `note`
-/// they have no ability on.
 fn schemas() -> Value {
     platform_value!({
         "post": {
@@ -62,8 +60,6 @@ fn schemas() -> Value {
     })
 }
 
-/// [`schemas`] with `post`'s settled documents deleted by the seated team, its leader
-/// alone meeting the rule.
 fn settled_schemas() -> Value {
     platform_value!({
         "post": {
@@ -91,8 +87,6 @@ fn settled_schemas() -> Value {
     })
 }
 
-/// A `post` whose moderators change its `flag` text, its `curator` identifier and its
-/// `digest` bytes.
 fn changeable_schemas() -> Value {
     platform_value!({
         "post": {
@@ -126,7 +120,6 @@ fn changeable_schemas() -> Value {
     })
 }
 
-/// A contract of `owner` declaring `moderation` over `schemas`.
 fn contract_of(
     owner: Identifier,
     moderation: Option<ContractModerationConfig>,
@@ -152,7 +145,6 @@ fn lists(moderators: ContractModerators) -> ContractModerationConfig {
     }
 }
 
-/// An elected declaration over `post` with `abilities`, `interim` until a team is seated.
 fn elected(
     interim: InterimModerators,
     abilities: &[ModerationAbility],
@@ -226,7 +218,6 @@ fn should_offer_the_owner_and_the_appointed_moderators_the_kept_lists_and_type_a
     assert_eq!(of(&offer, OWNER).role, ContractModeratorRole::Owner);
     let appointed = of(&offer, 2);
     assert_eq!(appointed.role, ContractModeratorRole::AppointedModerator);
-    // The banlist and the suspension list are kept, the warning list is not
     assert_eq!(
         appointed.user_actions,
         BTreeSet::from([
@@ -245,7 +236,6 @@ fn should_offer_the_owner_and_the_appointed_moderators_the_kept_lists_and_type_a
     assert_eq!(post.restore, post_type.moderator_deletions_keep_records());
     assert_eq!(post.changeable_fields, BTreeSet::from(["flag".to_string()]));
     assert_eq!(post.settled_deletion, None);
-    // No ability on `note`, so it is left out
     assert!(!appointed.document_types.contains_key("note"));
 }
 
@@ -264,8 +254,6 @@ fn should_offer_the_interim_moderators_until_a_team_is_seated() {
     assert_eq!(offered(&offer), ids(&[OWNER, 2]));
     let interim = of(&offer, 2);
     assert_eq!(interim.role, ContractModeratorRole::InterimModerator);
-    // The interim moderates as the declared kinds do: every list kept, every type ability,
-    // and no settled deletion, which only a seated team proposes
     assert_eq!(interim.user_actions.len(), 4);
     let post = interim.document_types.get("post").unwrap();
     assert!(post.delete);
@@ -303,7 +291,6 @@ fn should_offer_the_seated_team_only_the_abilities_the_declaration_gives_it() {
     assert_eq!(of(&offer, 5).role, ContractModeratorRole::TeamLeader);
     let member = of(&offer, 6);
     assert_eq!(member.role, ContractModeratorRole::TeamMember);
-    // Ban but not Suspend: the team holds the banlist's ability only
     assert_eq!(
         member.user_actions,
         BTreeSet::from([
@@ -313,7 +300,6 @@ fn should_offer_the_seated_team_only_the_abilities_the_declaration_gives_it() {
     );
     let post = member.document_types.get("post").unwrap();
     assert!(post.delete);
-    // No changeDocumentFields on the type
     assert!(post.changeable_fields.is_empty());
     assert_eq!(
         post.settled_deletion,
@@ -336,7 +322,6 @@ fn should_offer_no_deletion_window_to_a_team_that_may_not_delete() {
         )),
         settled_schemas(),
     );
-    // `post` has a window, and its moderators may delete within it
     assert_eq!(
         contract
             .document_type_for_name("post")
@@ -566,9 +551,6 @@ async fn should_ask_the_signer_for_a_key_with_the_wallet_lock_released() {
             if message.contains("CRITICAL authentication key"));
 }
 
-/// The broadcast of `action` on `contract_id` as rs-sdk builds it for the wallet's
-/// signing identity (`owner()`): signed with its first CRITICAL key at the nonce after
-/// [`STORED_NONCE`].
 async fn moderation_broadcast(
     identity: &IdentityWallet,
     contract_id: Identifier,
@@ -593,8 +575,6 @@ async fn moderation_broadcast(
     .unwrap()
 }
 
-/// [`proposals_sdk`] answering a read of `contract` when given, and of the moderator's
-/// contract nonce on `contract_id` with [`STORED_NONCE`]. It answers no broadcast.
 async fn moderation_sdk(contract_id: Identifier, contract: Option<DataContract>) -> Sdk {
     let mut sdk = proposals_sdk();
     if let Some(contract) = contract {
@@ -613,7 +593,6 @@ async fn moderation_sdk(contract_id: Identifier, contract: Option<DataContract>)
     sdk
 }
 
-/// The moderator-owned contract over [`schemas`].
 fn owned_contract() -> DataContract {
     contract_of(
         owner(),
@@ -622,7 +601,6 @@ fn owned_contract() -> DataContract {
     )
 }
 
-/// A `post` as it stands on Platform, owned by someone else.
 fn stored_post() -> Document {
     DocumentV0 {
         id: id(3),
@@ -636,7 +614,6 @@ fn stored_post() -> Document {
     .into()
 }
 
-/// The query a deletion reads the `post` [`stored_post`] names with.
 fn post_query(contract: &DataContract) -> DocumentQuery {
     DocumentQuery::new(Arc::new(contract.clone()), "post")
         .unwrap()

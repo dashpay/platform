@@ -32,12 +32,10 @@ use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use key_wallet_manager::WalletManager;
 
-/// A distinct block hash per `byte`.
 fn hash(byte: u8) -> BlockHash {
     BlockHash::from_byte_array([byte; 32])
 }
 
-/// A verified placement at `height` in the block `hash(7)`.
 fn mined(height: u32) -> Located {
     Located::Mined {
         height,
@@ -45,7 +43,6 @@ fn mined(height: u32) -> Located {
     }
 }
 
-/// The SPV headers a script implies: each `Mined` answer's block at its height.
 fn headers_for(script: &[Located]) -> HashMap<u32, HeaderLookup> {
     script
         .iter()
@@ -69,7 +66,6 @@ struct ScriptedLocator {
 }
 
 impl ScriptedLocator {
-    /// A locator that answers `script`; it must not be empty.
     fn new(script: Vec<Located>) -> Arc<Self> {
         assert!(!script.is_empty());
         Arc::new(Self {
@@ -80,19 +76,15 @@ impl ScriptedLocator {
         })
     }
 
-    /// Make header reads hang (`true`) or answer again (`false`). A read
-    /// already hanging stays hung; the next one sees the new setting.
     fn stall_headers(&self, stalled: bool) {
         self.stall_headers.store(stalled, Ordering::SeqCst);
     }
 
-    /// Replace the remaining script, adding its `Mined` blocks to the headers.
     fn set(&self, script: Vec<Located>) {
         self.headers.lock().unwrap().extend(headers_for(&script));
         *self.script.lock().unwrap() = script;
     }
 
-    /// Put `hash` at `height` in the SPV header store.
     fn set_header(&self, height: u32, hash: BlockHash) {
         self.headers
             .lock()
@@ -100,12 +92,10 @@ impl ScriptedLocator {
             .insert(height, HeaderLookup::Found(hash));
     }
 
-    /// Drop the SPV header at `height`: the store holds nothing there.
     fn remove_header(&self, height: u32) {
         self.headers.lock().unwrap().remove(&height);
     }
 
-    /// Make the header at `height` unreadable rather than absent.
     fn set_header_unreadable(&self, height: u32) {
         self.headers.lock().unwrap().insert(
             height,
@@ -113,7 +103,6 @@ impl ScriptedLocator {
         );
     }
 
-    /// How many lookups the wait has made.
     fn calls(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
@@ -166,7 +155,6 @@ struct HangThenScript {
 }
 
 impl HangThenScript {
-    /// A locator whose second and later calls answer `answer`.
     fn new(answer: Located) -> Arc<Self> {
         Arc::new(Self {
             answer,
@@ -174,7 +162,6 @@ impl HangThenScript {
         })
     }
 
-    /// When each lookup started.
     fn call_times(&self) -> Vec<tokio::time::Instant> {
         self.call_times.lock().unwrap().clone()
     }
@@ -209,12 +196,9 @@ struct Ctx {
     wallet_id: WalletId,
     notify: Arc<Notify>,
     out_point: OutPoint,
-    // Read by the rejected-proof revert tests.
     instant_proof: AssetLockProof,
 }
 
-/// A funded testnet wallet with one tracked, IS-locked asset lock whose
-/// funding record is in `context`.
 async fn ctx(
     context: TransactionContext,
     sdk_network: Network,
@@ -226,7 +210,6 @@ async fn ctx(
     .await
 }
 
-/// [`ctx`] over the persister `persister` builds from the funding record.
 async fn ctx_with_persister(
     context: TransactionContext,
     sdk_network: Network,
@@ -331,8 +314,6 @@ struct OkCtx {
     signer: crate::test_support::WalletSigner,
 }
 
-/// A funded testnet wallet with one tracked lock at `status` (carrying
-/// `proof`), whose funding record is in `context`.
 async fn ok_ctx(
     context: TransactionContext,
     status: AssetLockStatus,
@@ -354,9 +335,6 @@ async fn ok_ctx(
         manager = manager.with_mined_height_locator(locator);
     }
 
-    // A real asset-lock transaction: the resume path derives the
-    // credit-output key from its special-transaction payload, so a
-    // hand-built transaction cannot stand in here.
     let (transaction, _path) = manager
         .build_asset_lock_transaction(
             1_000_000,
@@ -417,7 +395,6 @@ async fn ok_ctx(
     }
 }
 
-/// The tracked row of an [`OkCtx`].
 async fn ok_tracked_row(ctx: &OkCtx) -> TrackedAssetLock {
     ctx.wallet_manager
         .read()
@@ -430,7 +407,6 @@ async fn ok_tracked_row(ctx: &OkCtx) -> TrackedAssetLock {
         .clone()
 }
 
-/// Set an [`OkCtx`] wallet's applied ChainLock to `height`.
 async fn set_ok_wallet_chain_lock(ctx: &OkCtx, height: u32) {
     let mut wm = ctx.wallet_manager.write().await;
     wm.get_wallet_info_mut(&ctx.wallet_id)
@@ -444,7 +420,6 @@ async fn set_ok_wallet_chain_lock(ctx: &OkCtx, height: u32) {
     });
 }
 
-/// Set the wallet's applied ChainLock to `height`.
 async fn set_wallet_chain_lock(ctx: &Ctx, height: u32) {
     let mut wm = ctx.wallet_manager.write().await;
     wm.get_wallet_info_mut(&ctx.wallet_id)
@@ -458,7 +433,6 @@ async fn set_wallet_chain_lock(ctx: &Ctx, height: u32) {
     });
 }
 
-/// Move the funding record to `context`.
 async fn set_record_context(ctx: &Ctx, context: TransactionContext) {
     let mut wm = ctx.wallet_manager.write().await;
     wm.get_wallet_info_mut(&ctx.wallet_id)
@@ -474,12 +448,10 @@ async fn set_record_context(ctx: &Ctx, context: TransactionContext) {
         .update_context(context);
 }
 
-/// The record shape with a lock and no block: `InstantSend`.
 fn instant_send_context() -> TransactionContext {
     TransactionContext::InstantSend(InstantLock::default())
 }
 
-/// The height of a ChainLock proof; panics on any other proof.
 fn chain_proof_height(proof: AssetLockProof) -> u32 {
     match proof {
         AssetLockProof::Chain(ChainAssetLockProof {
@@ -521,8 +493,6 @@ async fn should_attach_the_upgraded_chain_proof_to_the_row_before_it_is_submitte
     assert_eq!(row.proof, Some(proof.clone()));
     assert_eq!(chain_proof_height(proof.clone()), 100);
 
-    // The same update was handed to the persister before the helper
-    // returned.
     let stored = store.stored.lock().unwrap();
     let entry = stored
         .iter()
@@ -533,8 +503,6 @@ async fn should_attach_the_upgraded_chain_proof_to_the_row_before_it_is_submitte
     assert_eq!(entry.proof, Some(proof));
 }
 
-/// The shared IS → ChainLock submit of the funding flows
-/// (`submit_with_chain_lock_fallback`), driven by a scripted submit.
 mod chain_lock_fallback_submit {
     use super::*;
     use dash_sdk::platform::transition::put_settings::PutSettings;
@@ -542,14 +510,10 @@ mod chain_lock_fallback_submit {
     use dpp::consensus::ConsensusError;
     use std::collections::VecDeque;
 
-    /// The SDK's pre-broadcast refusal of a transition one byte over the
-    /// limit: the InstantSend proof is far larger than a ChainLock proof.
     fn oversized() -> dash_sdk::Error {
         ConsensusError::from(StateTransitionMaxSizeExceededError::new(20_481, 20_480)).into()
     }
 
-    /// One submission: the proof it carried and whether the persister
-    /// already held the row at `ChainLocked` when it was made.
     type Call = (AssetLockProof, bool);
 
     type Outcome = Result<(Result<u32, dash_sdk::Error>, AssetLockProof), PlatformWalletError>;
@@ -681,8 +645,6 @@ async fn mismatched_header_is_not_trusted_until_a_later_lookup_matches() {
     .await;
     set_wallet_chain_lock(&ctx, 150).await;
 
-    // No lock event is ever sent: only the retry tick can bring the
-    // second lookup.
     let proof = tokio::time::timeout(
         Duration::from_secs(3600),
         ctx.manager
@@ -721,7 +683,6 @@ async fn located_height_above_wallet_chain_lock_waits_then_builds() {
         .unwrap()
         .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
-    // The placement is reused; only the wallet's ChainLock had to move.
     assert_eq!(locator.calls(), 1);
 }
 
@@ -778,7 +739,6 @@ async fn unmined_tx_keeps_waiting_with_no_timeout() {
 
 #[tokio::test(start_paused = true)]
 async fn chain_lock_wait_accepts_in_block_record_covered_by_wallet_chain_lock() {
-    // The SPV header at that height is the block the record names.
     let locator = ScriptedLocator::new(vec![Located::Mined {
         height: 100,
         block_hash: BlockHash::all_zeros(),
@@ -903,8 +863,6 @@ async fn stalled_lookup_cannot_starve_the_record_path() {
     .await;
     ctx.notify.notify_waiters();
 
-    // The guard outlasts the attempt cap by a second: both expire at the
-    // same paused instant otherwise. The bound itself is asserted below.
     let proof = tokio::time::timeout(Duration::from_secs(16), wait)
         .await
         .expect("resolves once the stalled lookup is cut off")
@@ -1022,7 +980,6 @@ async fn stale_placement_is_rejected_after_the_header_at_its_height_changes() {
     set_wallet_chain_lock(&ctx, 120).await;
     ctx.notify.notify_waiters();
     tokio::time::sleep(Duration::from_secs(30)).await;
-    // Past the throttle: the next wake looks the placement up again.
     ctx.notify.notify_waiters();
 
     let err = tokio::time::timeout(Duration::from_secs(60), wait)
@@ -1258,7 +1215,6 @@ async fn in_block_record_with_no_stored_header_still_resolves() {
     assert_eq!(chain_proof_height(proof), 100);
 }
 
-/// The tracked row as it stands.
 async fn tracked_row(ctx: &Ctx) -> TrackedAssetLock {
     ctx.wallet_manager
         .read()
@@ -1271,7 +1227,6 @@ async fn tracked_row(ctx: &Ctx) -> TrackedAssetLock {
         .clone()
 }
 
-/// A ChainLock proof at `height` for the fixture's outpoint.
 fn chain_proof_at(ctx: &Ctx, height: u32) -> AssetLockProof {
     AssetLockProof::Chain(ChainAssetLockProof {
         core_chain_locked_height: height,
@@ -1279,7 +1234,6 @@ fn chain_proof_at(ctx: &Ctx, height: u32) -> AssetLockProof {
     })
 }
 
-/// Put the row on `proof` at `ChainLocked`, as a submit would have left it.
 async fn persist_chain_proof(ctx: &Ctx, proof: AssetLockProof) {
     ctx.manager
         .advance_asset_lock_status(&ctx.out_point, AssetLockStatus::ChainLocked, Some(proof))
@@ -1287,7 +1241,6 @@ async fn persist_chain_proof(ctx: &Ctx, proof: AssetLockProof) {
         .unwrap();
 }
 
-/// Platform's "the tx is not at that height" rejection.
 fn height_rejection() -> dash_sdk::Error {
     use dpp::consensus::basic::identity::InvalidAssetLockProofTransactionHeightError;
     use dpp::consensus::ConsensusError;
@@ -1297,7 +1250,6 @@ fn height_rejection() -> dash_sdk::Error {
     )))
 }
 
-/// A rejection that says nothing about the proof's height.
 fn unrelated_rejection() -> dash_sdk::Error {
     use dpp::consensus::basic::identity::InvalidInstantAssetLockProofSignatureError;
     use dpp::consensus::ConsensusError;
@@ -1537,7 +1489,6 @@ async fn should_hand_a_cleared_row_to_the_chain_lock_fallback_while_the_chain_lo
     assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
-/// Remove the funding record from memory; `OkCtx`'s persister keeps none.
 async fn drop_funding_record(ctx: &OkCtx) {
     let mut wm = ctx.wallet_manager.write().await;
     let info = wm.get_wallet_info_mut(&ctx.wallet_id).unwrap();
@@ -1571,7 +1522,6 @@ async fn should_replace_a_recovered_rows_rejected_proof_with_the_records_and_kee
     assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
-/// Put a Chain proof at `height` on `ctx`'s `RecoveredFromChain` row.
 async fn recovered_chain_proof(ctx: &OkCtx, height: u32) -> AssetLockProof {
     let proof = AssetLockProof::Chain(ChainAssetLockProof {
         core_chain_locked_height: height,
@@ -1678,18 +1628,12 @@ async fn should_resume_a_cleared_recovered_row_with_an_instant_send_record_on_a_
     assert_eq!(chain_proof_height(row.proof.unwrap()), 140);
 }
 
-/// A row whose rejected ChainLock proof the invalidator cleared, with no
-/// funding record anywhere: evicted from memory, and a persister that
-/// keeps none answers `Ok(None)`. The wallet's ChainLock is at 150.
 async fn cleared_row_without_a_record(locator: &Arc<ScriptedLocator>) -> OkCtx {
     let ctx = cleared_row(locator).await;
     drop_funding_record(&ctx).await;
     ctx
 }
 
-/// A row whose rejected ChainLock proof the invalidator cleared, its
-/// funding record still in memory at `Mempool`. The wallet's ChainLock is
-/// at 150.
 async fn cleared_row(locator: &Arc<ScriptedLocator>) -> OkCtx {
     let rejected = AssetLockProof::Chain(ChainAssetLockProof {
         core_chain_locked_height: 100,
@@ -2005,14 +1949,6 @@ async fn no_header_source_still_accepts_a_covered_in_block_record() {
     assert_eq!(chain_proof_height(proof), 100);
 }
 
-/// Without `keep-finalized-transactions` (the shipped default) a
-/// chainlock promotion evicts the funding record from memory, and the
-/// persisted copy stays `InBlock` (per-record promotions are not mirrored
-/// to the store). The IS→CL fallback must still build the chain proof at
-/// once from that copy: a stuck lock whose IS proof cannot be submitted
-/// is only consumable this way. With the feature the record stays in
-/// memory and the same proof comes from it, so the test runs in both
-/// configurations.
 mod evicted_record {
     use super::*;
     use crate::wallet::asset_lock::sync::proof::funding_tx_record;
@@ -2076,7 +2012,6 @@ mod evicted_record {
             );
         }
 
-        // Without a record the proof is passed through, not upgraded.
         assert_eq!(
             ctx.manager
                 .validate_or_upgrade_proof(ctx.instant_proof.clone(), 0, &ctx.out_point)

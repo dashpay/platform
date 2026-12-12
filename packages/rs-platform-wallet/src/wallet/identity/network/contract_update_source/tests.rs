@@ -10,8 +10,6 @@ fn refused(text: &str) -> String {
 
 #[test]
 fn should_keep_the_member_order_of_every_section() {
-    // `z` before `a`, as positions 0 and 1 require; a sorting reader
-    // would swap them.
     let documents = r#"{"note":{"type":"object","properties":{"z":{"type":"string","position":0},"a":{"type":"object","properties":{"y":{"type":"string","position":0},"b":{"type":"string","position":1}},"position":1}},"additionalProperties":false}}"#;
     let text = format!(r#"{{"id":"x","documentSchemas":{documents},"version":3}}"#);
 

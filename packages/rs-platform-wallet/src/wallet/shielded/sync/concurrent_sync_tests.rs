@@ -22,7 +22,6 @@ async fn pool_sdk(note_count: u8) -> Arc<Sdk> {
                 .shielded_queries
                 .max_query_chunks,
         );
-    // Cover the stream's speculative window; only the first chunk has notes.
     for chunk in 0..MAX_CONCURRENT_CHUNK_FETCHES as u64 {
         let notes = if chunk == 0 {
             (1..=note_count)
@@ -89,9 +88,6 @@ async fn assert_concurrent_sync_matches_sequential(initial_size: u8) {
     let second = sync_notes_across(&second_sdk, &concurrent, &subwallets, None, None, &never);
     futures::pin_mut!(first, second);
 
-    // Queue both at their first store lock, without sleeps or scheduler races.
-    // Were that lock a shared read, releasing the writer would let both passes
-    // snapshot before either appends; the write-locked snapshot serializes them.
     let guard = concurrent.write().await;
     assert!(futures::poll!(first.as_mut()).is_pending());
     assert!(futures::poll!(second.as_mut()).is_pending());
@@ -114,7 +110,6 @@ async fn assert_concurrent_sync_matches_sequential(initial_size: u8) {
         }
     }
 
-    // A later real position must remain appendable after the overlapping scans.
     let next_sdk = pool_sdk(5).await;
     sync_notes_across(&next_sdk, &concurrent, &subwallets, None, None, &never)
         .await
@@ -133,6 +128,5 @@ async fn should_append_commitments_once_across_concurrent_cold_syncs() {
 
 #[tokio::test]
 async fn should_append_commitments_once_across_concurrent_resumed_syncs() {
-    // One subwallet is caught up and the other still needs the existing leaves.
     assert_concurrent_sync_matches_sequential(2).await;
 }

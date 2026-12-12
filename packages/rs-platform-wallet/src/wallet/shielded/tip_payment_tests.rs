@@ -48,7 +48,6 @@ use super::viewing_key_bind_tests::{
 use super::{shielded_identity_account_index, FileBackedShieldedStore};
 use crate::PlatformWalletError;
 
-/// The Orchard note encryptor with Dash's 36-byte memo.
 type OrchardNoteEncryption = grovedb_commitment_tree::OrchardNoteEncryption<DashMemo>;
 
 const WALLET: [u8; 32] = [7; 32];
@@ -65,9 +64,6 @@ fn random_bytes(rng: &mut StdRng) -> [u8; 32] {
     bytes
 }
 
-/// The randomness of one output, seeded from what the output is (whom it
-/// pays, and whether the paying account's key opens it), so a failing test
-/// builds the same bytes when it is run again.
 fn output_rng(recipient: &PaymentAddress, keyed: bool) -> StdRng {
     let raw = recipient.to_raw_address_bytes();
     let mut seed = [0u8; 8];
@@ -75,12 +71,8 @@ fn output_rng(recipient: &PaymentAddress, keyed: bool) -> StdRng {
     StdRng::seed_from_u64(u64::from_le_bytes(seed) ^ u64::from(keyed))
 }
 
-/// One action of a transfer as the builder emits it: an output note to
-/// `recipient`, whose outgoing ciphertext is keyed to `ovk`. `None` is a
-/// padding output, keyed to a random key that nothing opens.
 fn output_to(recipient: PaymentAddress, ovk: Option<OutgoingViewingKey>) -> SerializedAction {
     let mut rng = output_rng(&recipient, ovk.is_some());
-    // The output note's rho is the nullifier of the note the action spends.
     let (nullifier, rho) = loop {
         let bytes = random_bytes(&mut rng);
         if let (Some(nullifier), Some(rho)) = (
@@ -124,8 +116,6 @@ fn output_to(recipient: PaymentAddress, ovk: Option<OutgoingViewingKey>) -> Seri
     }
 }
 
-/// The saved record of a spend whose signed transition is `transition`,
-/// consuming one note per action.
 fn record_of(
     activity: u8,
     transition: StateTransition,
@@ -143,7 +133,6 @@ fn record_of(
     }
 }
 
-/// The saved record of a shielded transfer with `actions`.
 fn transfer_record(activity: u8, actions: Vec<SerializedAction>) -> PendingRedrive {
     let transition = StateTransition::ShieldedTransfer(ShieldedTransferTransition::V0(
         ShieldedTransferTransitionV0 {
@@ -157,14 +146,10 @@ fn transfer_record(activity: u8, actions: Vec<SerializedAction>) -> PendingRedri
     record_of(activity, transition, &actions)
 }
 
-/// The id a spend with `actions` is saved under: the hash of the outputs its
-/// account reads, as the live recorder computes it.
 fn saved_id(actions: &[SerializedAction], payer: &AccountViewingKeys) -> [u8; 32] {
     compute_activity_id(&visible_output_cmxs(actions, payer))
 }
 
-/// The saved record of the transfer with `actions`, under the id `payer`'s
-/// spend saves it with.
 fn saved_transfer(actions: Vec<SerializedAction>, payer: &AccountViewingKeys) -> PendingRedrive {
     PendingRedrive {
         activity_id: saved_id(&actions, payer),
@@ -172,8 +157,6 @@ fn saved_transfer(actions: Vec<SerializedAction>, payer: &AccountViewingKeys) ->
     }
 }
 
-/// The saved record of a transfer from `payer` to `recipient`, with the
-/// change it returns to `payer`'s own default address.
 fn transfer_paying(payer: &AccountViewingKeys, recipient: PaymentAddress) -> PendingRedrive {
     let ovk = payer.outgoing_viewing_key.clone();
     saved_transfer(
@@ -185,7 +168,6 @@ fn transfer_paying(payer: &AccountViewingKeys, recipient: PaymentAddress) -> Pen
     )
 }
 
-/// The note `nullifier` spends, as the wallet holds it before the spend.
 fn input_note(nullifier: [u8; 32]) -> ShieldedNote {
     ShieldedNote {
         position: 0,
@@ -198,8 +180,6 @@ fn input_note(nullifier: [u8; 32]) -> ShieldedNote {
     }
 }
 
-/// Save `record` as a spend does: its input notes are held and reserved
-/// before the record is saved.
 fn arm_spend(store: &mut FileBackedShieldedStore, id: SubwalletId, record: PendingRedrive) {
     for nullifier in &record.nullifiers {
         store.save_note(id, &input_note(*nullifier)).unwrap();
@@ -236,7 +216,6 @@ fn should_parse_exact_tip_amounts_and_refuse_ambiguous_input() {
         (".5", 50_000_000_000),
         (" 1 ", 100_000_000_000),
         ("184467440", 18_446_744_000_000_000_000),
-        // The last credit a u64 holds.
         ("184467440.73709551615", u64::MAX),
     ] {
         assert_eq!(
@@ -258,13 +237,10 @@ fn should_parse_exact_tip_amounts_and_refuse_ambiguous_input() {
         "1 000",
         "1,000.5",
         "1.000,5",
-        // Finer than one credit.
         "0.000000000001",
-        // Past u64 credits, by the whole part and by the fraction.
         "184467441",
         "184467440.73709551616",
         "1.2.3",
-        // Arabic-Indic three: a digit, but not an ASCII one.
         "\u{663}",
     ] {
         std::assert_matches!(
@@ -298,7 +274,6 @@ fn should_tell_a_new_an_unchanged_and_a_changed_recipient() {
         recipient_change(Some(current.clone()), &current),
         ShieldedTipRecipientChange::Unchanged
     );
-    // The name moved to another identity, or its profile to another address.
     for previous in [recipient(2, [4; 43]), recipient(1, [5; 43])] {
         assert_eq!(
             recipient_change(Some(previous.clone()), &current),
@@ -337,7 +312,6 @@ fn should_read_whom_an_unresolved_transfer_pays_from_its_saved_transition() {
         .unwrap()
         .is_empty());
 
-    // A restart restores the record, and the answer with it.
     drop(store);
     let mut store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     assert_eq!(
@@ -345,8 +319,6 @@ fn should_read_whom_an_unresolved_transfer_pays_from_its_saved_transition() {
         expected
     );
 
-    // Seen executed: the scan marks an input spent, which drops the record.
-    // The notes themselves are the host's to restore after a restart.
     store.save_note(id, &input_note(spent)).unwrap();
     assert!(store.mark_spent(id, &spent).unwrap());
     assert!(unresolved_transfer_recipients(&store, WALLET, &keys)
@@ -397,7 +369,6 @@ fn should_not_count_spends_that_pay_no_shielded_address() {
     store
         .arm_redrive(id, record_of(1, unshield, &actions))
         .unwrap();
-    // An identity-funded shield consumes no note, and pays this wallet.
     let identity_shield: StateTransition = ShieldFromIdentityTransitionV0 {
         identity_id: [0xB1; 32].into(),
         amount: 1_000,
@@ -427,7 +398,6 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
     let paid = keys_of(2, 0).default_address;
     let id = SubwalletId::new(WALLET, 0);
 
-    // A transition that does not decode.
     let (mut store, _) = store_at("tip_undecodable_transfer");
     store
         .arm_redrive(
@@ -446,7 +416,6 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
         })
     );
 
-    // A transfer none of whose outputs opens under its account's key.
     let (mut store, _) = store_at("tip_unopenable_transfer");
     store
         .arm_redrive(id, transfer_record(1, vec![output_to(paid, None)]))
@@ -458,14 +427,10 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
             ..
         })
     );
-    // The payment's ciphertext no longer opens while the change still does:
-    // the outputs the account reads are not the ones the record was saved
-    // with, so the change alone does not make it read as "pays nobody".
     let (mut store, _) = store_at("tip_damaged_recipient_output");
     let intact = transfer_paying(&payer, paid);
     let transition = StateTransition::deserialize_from_bytes_trusted(&intact.st_bytes).unwrap();
     let mut actions = shielded_actions(&transition).to_vec();
-    // epk(32) || enc_ciphertext(104) || out_ciphertext(80)
     for byte in &mut actions[0].encrypted_note[136..] {
         *byte ^= 0xFF;
     }
@@ -487,8 +452,6 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
         })
     );
 
-    // A transfer whose record lost its note list is not an identity-funded
-    // shield's record: it may still execute.
     let (mut store, _) = store_at("tip_transfer_without_nullifiers");
     store
         .arm_redrive(
@@ -507,7 +470,6 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
         })
     );
 
-    // The keys of another seed open nothing of an intact transfer either.
     let (mut store, _) = store_at("tip_keys_of_another_seed");
     store
         .arm_redrive(id, transfer_paying(&payer, paid))
@@ -526,8 +488,6 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
         })
     );
 
-    // A record that lists no notes and does not decode: it may be a
-    // transfer as well as an identity-funded shield.
     let (mut store, _) = store_at("tip_undecodable_without_nullifiers");
     store
         .arm_redrive(
@@ -547,7 +507,6 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
         })
     );
 
-    // A transfer paid from an account whose keys are not bound.
     let (mut store, _) = store_at("tip_unbound_payer");
     store
         .arm_redrive(
@@ -624,7 +583,6 @@ fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_walle
     );
     assert_eq!(store.confirmed_tip_recipient(WALLET, "b0b").unwrap(), None);
 
-    // A later confirmation replaces the earlier one.
     store
         .confirm_tip_recipient(WALLET, "a11ce", &second)
         .unwrap();
@@ -635,7 +593,6 @@ fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_walle
         Some(second)
     );
 
-    // What a shielded Clear purges.
     store.purge_all_subwallets().unwrap();
     store.reset_commitment_tree().unwrap();
     assert_eq!(
@@ -662,7 +619,6 @@ async fn should_admit_one_tip_at_a_time_and_only_on_its_own_wallet() {
         wallet.admit_shielded_tip(),
         Err(PlatformWalletError::ShieldedTipPending)
     );
-    // A clone of the handle is the same wallet.
     std::assert_matches!(
         wallet.clone().admit_shielded_tip(),
         Err(PlatformWalletError::ShieldedTipPending)
@@ -719,8 +675,6 @@ async fn should_refuse_a_name_that_belongs_to_another_identity_than_expected() {
         result,
         Err(PlatformWalletError::ShieldedTipRecipientMismatch { .. })
     );
-    // The expected identity is the reviewed one: the send goes on to its
-    // name lookup, which the test's SDK does not answer.
     let result = wallet
         .send_shielded_tip(
             wallet.admit_shielded_tip().unwrap(),
@@ -743,7 +697,6 @@ async fn should_report_a_moved_name_before_reading_its_new_owners_profile() {
     let (contact, new_owner) = (Identifier::from([1; 32]), Identifier::from([2; 32]));
     let address = keys_of(2, 0).default_address.to_raw_address_bytes();
 
-    // The new owner has no shielded address: the profile is never read.
     let result = resolve_recipient(
         "alice",
         Some(&contact),
@@ -755,7 +708,6 @@ async fn should_report_a_moved_name_before_reading_its_new_owners_profile() {
             result,
             Err(PlatformWalletError::ShieldedTipRecipientMismatch { expected, resolved })
                 if expected == contact && resolved == new_owner);
-    // The new owner has one: a mismatch all the same, not a changed recipient.
     let result = resolve_recipient(
         "alice",
         Some(&contact),
@@ -768,7 +720,6 @@ async fn should_report_a_moved_name_before_reading_its_new_owners_profile() {
         Err(PlatformWalletError::ShieldedTipRecipientMismatch { .. })
     );
 
-    // The name still belongs to the contact, or was typed: resolved as before.
     for expected in [Some(&contact), None] {
         let resolved = resolve_recipient(
             "alice",
@@ -786,7 +737,6 @@ async fn should_report_a_moved_name_before_reading_its_new_owners_profile() {
             }
         );
     }
-    // A typed name whose owner publishes no address, and a name not found.
     for result in [
         resolve_recipient(
             "alice",
@@ -825,8 +775,6 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
         )
         .await;
     std::assert_matches!(result, Err(PlatformWalletError::InvalidParameter(_)));
-    // Nor does a tip from an account that is not bound: it could never be
-    // paid, so it confirms nothing either.
     let result = wallet
         .send_resolved_shielded_tip(
             &coordinator,
@@ -862,7 +810,6 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     let account = shielded_identity_account_index(2).unwrap();
     assert!(!coordinator.clear_in_progress());
 
-    // A scan holds the store.
     let scan = coordinator.store().write().await;
     let busy = wallet
         .shielded_identity_balance_now(&coordinator, &id)
@@ -874,15 +821,12 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
         .try_admit_clear()
         .expect("a Clear is admitted while the read waits");
     assert!(coordinator.clear_in_progress());
-    // The scan ends with the Clear still admitted. Bounded here, so a read
-    // that came to wait for the Clear fails instead of hanging the test.
     drop(scan);
     let during = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
         .await
         .expect("the balance read finishes while the Clear is admitted");
     std::assert_matches!(during, Err(PlatformWalletError::ShieldedBalanceBusy));
 
-    // The Clear gave up without wiping anything: the preparation stands.
     drop(admission);
     assert!(!coordinator.clear_in_progress());
     assert_eq!(
@@ -892,14 +836,12 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
             .unwrap(),
         ShieldedIdentityBalance::Unavailable { account }
     );
-    // Asking whether a Clear is admitted takes nothing a Clear needs.
     drop(
         coordinator
             .try_admit_clear()
             .expect("a Clear is admitted after the reads"),
     );
 
-    // A Clear that ran ends the preparation.
     coordinator
         .try_admit_clear()
         .unwrap()
@@ -914,7 +856,6 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
             .unwrap(),
         ShieldedIdentityBalance::Unverified
     );
-    // An identity the wallet does not hold is not a busy store.
     std::assert_matches!(
         wallet
             .shielded_identity_balance_now(&coordinator, &Identifier::from([0x01; 32]))
@@ -962,8 +903,6 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
         None
     );
 
-    // Paid from another account of the wallet it is a payment like any
-    // other: admitted, and the spend then finds no notes to pay with.
     let result = wallet
         .send_resolved_shielded_tip(
             &coordinator,
@@ -1048,7 +987,6 @@ async fn should_refuse_a_bind_that_drops_the_account_of_an_unresolved_spend() {
         BTreeSet::from([paid.to_raw_address_bytes()])
     );
 
-    // Resolved (its anchor proven pruned, here): the account can go.
     assert!(coordinator
         .store()
         .write()
@@ -1070,7 +1008,6 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
     let gone = ShieldedTipSource::Identity(Identifier::from([0x01; 32]));
     let prover = CachedOrchardProver::new();
 
-    // With nothing to claim the transfer ends before the check.
     let result = wallet
         .send_resolved_shielded_tip(
             &coordinator,
@@ -1098,8 +1035,6 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
             },
         )
         .unwrap();
-    // An identity that is gone, then the account by its number while the
-    // fixture's identity holds its slot.
     let held_by_number = ShieldedTipSource::Account(identity_account);
     for source in [gone, held_by_number] {
         let result = wallet
@@ -1193,7 +1128,6 @@ async fn should_refuse_a_bind_that_drops_an_account_while_a_damaged_spend_record
             })
             .unwrap()
     };
-    // An anchor of the wrong width: the row no longer loads.
     rusqlite::Connection::open(&path)
         .unwrap()
         .execute("UPDATE shielded_pending_spends SET anchor = x'00'", [])
@@ -1231,7 +1165,6 @@ async fn should_read_the_recipient_of_a_transfer_the_builder_proved() {
         OrchardAddress::from_raw_bytes(&address.to_raw_address_bytes()).unwrap()
     };
 
-    // A note of the paying account, with a witness whose root is the anchor.
     let rho = Option::from(Rho::from_bytes(&[0u8; 32])).unwrap();
     let rseed = Option::from(RandomSeed::from_bytes([1u8; 32], &rho)).unwrap();
     let note: Note = Option::from(Note::from_parts(
@@ -1291,8 +1224,6 @@ async fn should_pay_an_identitys_tip_from_the_account_the_seed_proves() {
         identity_account
     );
 
-    // Recorded at slot 3, but carrying the MASTER key the seed derives at
-    // slot 4: the seed does not prove slot 3's account is its own.
     let misplaced = {
         let misplaced = Identifier::from([0x77; 32]);
         let mut wm = wallet.wallet_manager().write().await;
@@ -1329,7 +1260,6 @@ async fn should_pay_an_identitys_tip_from_the_account_the_seed_proves() {
         Err(PlatformWalletError::IdentityNotFound(_))
     );
 
-    // By number: refused while the slot holds an identity, whichever one.
     for held in [2, 3] {
         let account = shielded_identity_account_index(held).unwrap();
         std::assert_matches!(
@@ -1393,7 +1323,6 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
         )
         .await;
     std::assert_matches!(result, Err(PlatformWalletError::ShieldedTipPending));
-    // The name's recipient replaced its address since: still the same payee.
     coordinator
         .store()
         .write()
@@ -1429,8 +1358,6 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
         Some((paid.identity_id.to_buffer(), paid.address))
     );
 
-    // Another name, another recipient: admitted, and the spend then finds no
-    // notes to pay with.
     let result = wallet
         .send_resolved_shielded_tip(
             &coordinator,
@@ -1471,7 +1398,6 @@ async fn should_report_an_identitys_shielded_balance_only_once_it_is_known() {
             .await,
         Err(PlatformWalletError::IdentityNotFound(_))
     );
-    // A recorded index alone proves nothing about the account.
     assert_eq!(
         wallet
             .shielded_identity_balance(&coordinator, &id)
@@ -1485,7 +1411,6 @@ async fn should_report_an_identitys_shielded_balance_only_once_it_is_known() {
         .await
         .unwrap();
     let account = shielded_identity_account_index(2).unwrap();
-    // Proved, but neither restored nor scanned: not a known zero.
     assert_eq!(
         wallet
             .shielded_identity_balance(&coordinator, &id)
@@ -1494,7 +1419,6 @@ async fn should_report_an_identitys_shielded_balance_only_once_it_is_known() {
         ShieldedIdentityBalance::Unavailable { account }
     );
 
-    // Another identity's account being scanned says nothing about this one.
     let other = add_identity_at_slot(&wallet, &seed[..], 0x67, 3).await;
     wallet
         .prepare_shielded_identity_address(&seed[..], &other, &coordinator)

@@ -1,14 +1,6 @@
 use super::*;
 use grovedb_commitment_tree::SpendingKey;
 
-// Test vector 0 from zcash-test-vectors
-// (`orchard_key_components.py`), the same data the orchard
-// fork's own `keys::tests::test_vectors` checks against. Here
-// it runs through the `grovedb_commitment_tree` re-exports —
-// the exact dependency chain `OrchardKeySet::from_seed` uses —
-// so a grovedb or orchard bump that changes sk → FVK / IVK /
-// OVK / address derivation fails this test, not a wallet sync
-// in the field.
 const TV_SK: [u8; 32] = [
     0x5d, 0x7a, 0x8f, 0x73, 0x9a, 0x2d, 0x9e, 0x94, 0x5b, 0x0c, 0xe1, 0x52, 0xa8, 0x04, 0x9e, 0x29,
     0x4c, 0x4d, 0x6e, 0x66, 0xb1, 0x64, 0x93, 0x9d, 0xaf, 0xfa, 0x2e, 0xf6, 0xee, 0x69, 0x21, 0x48,
@@ -39,7 +31,6 @@ fn key_pipeline_matches_official_orchard_test_vector() {
         .expect("test vector spending key is valid");
     let fvk = FullViewingKey::from(&sk);
 
-    // Raw IVK encoding is dk ‖ ivk (Zcash protocol § 5.6.4.3).
     let ivk_bytes = fvk.to_ivk(Scope::External).to_bytes();
     assert_eq!(&ivk_bytes[..32], &TV_DK);
     assert_eq!(&ivk_bytes[32..], &TV_IVK);
@@ -47,9 +38,6 @@ fn key_pipeline_matches_official_orchard_test_vector() {
     let ovk = fvk.to_ovk(Scope::External);
     assert_eq!(ovk.as_ref(), &TV_OVK);
 
-    // Raw address encoding is d ‖ pk_d; the "default" address in
-    // the vectors is diversifier index 0, which is what
-    // `OrchardKeySet::from_seed` exposes as `default_address`.
     let raw = fvk.address_at(0u32, Scope::External).to_raw_address_bytes();
     assert_eq!(&raw[..11], &TV_DEFAULT_D);
     assert_eq!(&raw[11..], &TV_DEFAULT_PK_D);
@@ -78,8 +66,6 @@ fn from_seed_is_deterministic_and_domain_separated() {
         a.default_address.to_raw_address_bytes()
     );
 
-    // Devnet intentionally shares the testnet coin type (the
-    // `_ =>` arm in `from_seed`).
     let devnet = OrchardKeySet::from_seed(&seed, Network::Devnet, 0).unwrap();
     assert_eq!(
         devnet.default_address.to_raw_address_bytes(),
@@ -92,9 +78,7 @@ fn from_seed_is_deterministic_and_domain_separated() {
         a.default_address.to_raw_address_bytes()
     );
 
-    // ZIP-32 hardened child bounds: account indices are u31.
     assert!(OrchardKeySet::from_seed(&seed, Network::Testnet, 1 << 31).is_err());
-    // ZIP-32 master seed must be 32..=252 bytes.
     assert!(OrchardKeySet::from_seed(&[0u8; 16], Network::Testnet, 0).is_err());
 }
 
@@ -140,7 +124,6 @@ fn viewing_keys_round_trip_through_fvk_bytes() {
         original.default_address.to_raw_address_bytes()
     );
 
-    // Corrupt encodings are rejected, not silently accepted.
     assert!(AccountViewingKeys::from_fvk_bytes(&[0xFFu8; 96]).is_err());
 }
 
@@ -207,7 +190,6 @@ fn should_redraw_a_fresh_index_in_the_contact_range() {
     let views = OrchardKeySet::from_seed(&[0x42u8; 64], Network::Testnet, 0)
         .unwrap()
         .viewing_keys();
-    // 2^87, the first index of the range, then its last, then the last below it.
     let mut first = [0u8; 11];
     first[10] = 0x80;
     let mut below = [0xFFu8; 11];
@@ -226,7 +208,6 @@ fn should_redraw_a_fresh_index_in_the_contact_range() {
     assert_eq!(views.contact_index_of(&address), None);
     assert!(views.is_own_recipient(&address.to_raw_address_bytes()));
 
-    // Nothing the OS randomness gives lands in the range either.
     for _ in 0..64 {
         let fresh = views.fresh_address().unwrap();
         assert_eq!(views.contact_index_of(&fresh), None);
@@ -270,9 +251,6 @@ fn is_own_recipient_recognises_default_and_fresh_only() {
     assert!(!views.is_own_recipient(&[0xFFu8; 43]));
 }
 
-// The vectors of the DashPay shielded payment addresses DIP: the BIP-39 seed of
-// "abandon ... about" with an empty passphrase, and the shielded account of the
-// identity at index 0 (account 0x40000000).
 const DIP_SEED: &str = "5eb00bbddcf069084889a8ab9155568165f5c453ccb85e70811aaed6f6da5fc1\
      9a5ac40b389cd370d086206dec8aa6c43daea6690f20ad3d8d48b2d2ce9e38e4";
 const DIP_IDENTITY_ACCOUNT: u32 = 0x4000_0000;
@@ -350,7 +328,6 @@ fn should_give_each_contact_request_the_address_of_the_dip_vectors() {
     ] {
         let derived = keys.contact_address(&DIP_OWNER, &to_user_id, account_reference);
         assert_eq!(hex::encode(derived.to_raw_address_bytes()), address);
-        // The account's incoming viewing key finds the index the address sits at.
         assert_eq!(
             keys.contact_index_of(&derived).map(hex::encode),
             Some(index.to_string())
@@ -363,13 +340,10 @@ fn should_find_a_contact_index_only_for_this_accounts_contact_addresses() {
     let keys = dip_account(Network::Mainnet, DIP_IDENTITY_ACCOUNT);
     let to_bob = keys.contact_address(&DIP_OWNER, &DIP_BOB, 0x0123_4567);
 
-    // The profile address and a wallet-local one lie below the contact range.
     assert_eq!(keys.contact_index_of(&keys.default_address), None);
     let wallet_local = keys.full_viewing_key.address_at(7u32, Scope::External);
     assert_eq!(keys.contact_index_of(&wallet_local), None);
 
-    // Another identity's account derives another address for the same request and
-    // does not recognise this one.
     let other = dip_account(Network::Mainnet, DIP_IDENTITY_ACCOUNT + 1);
     assert_ne!(
         other

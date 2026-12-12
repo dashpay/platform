@@ -20,26 +20,15 @@ use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 use std::sync::Arc;
 
-/// English BIP-39 test vector (all-zero entropy). Same fixture the
-/// FFI-side derive tests and the `identity_handle` tests use, so the
-/// derivations here can be cross-checked against those if a
-/// regression ever appears on one side only.
 const TEST_MNEMONIC: &str =
     "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
 
-/// Build a key-resident `WalletType::Mnemonic` wallet on `network`
-/// from [`TEST_MNEMONIC`]. `WalletAccountCreationOptions::None`
-/// skips the BLS/EdDSA provider accounts the identity-auth derive
-/// never touches — it walks the master xpriv, not the per-account
-/// collection, so no accounts are needed.
 fn mnemonic_wallet(network: Network) -> Wallet {
     let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::None)
         .expect("from_mnemonic should build a Mnemonic wallet")
 }
 
-/// The BIP-32 master node for [`TEST_MNEMONIC`] on `network` — the
-/// same node `derive_extended_private_key` reconstructs internally.
 fn master_for(network: Network) -> ExtendedPrivKey {
     let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     let seed = mnemonic.to_seed("");
@@ -73,9 +62,6 @@ fn load_probe_master_matches_resident_across_networks_and_indices() {
                  (network={network:?}, identity_index={identity_index})"
             );
 
-            // And both must equal the slot `MASTER_KEY_INDEX` the
-            // discovery scan probes — pinning that loading and
-            // discovery target the same key.
             let direct =
                 derive_identity_auth_key_hash(&wallet, network, identity_index, MASTER_KEY_INDEX)
                     .expect("direct resident derive at MASTER_KEY_INDEX");
@@ -94,8 +80,6 @@ fn external_signable_load_probe_errors_but_master_succeeds() {
         let master = master_for(network);
 
         for identity_index in 0..3u32 {
-            // Reference hash from a key-resident wallet at the
-            // probed slot.
             let resident_wallet = mnemonic_wallet(network);
             let expected = derive_load_probe_hash(
                 ResolvedLoadKeyHashSource::ResidentWallet(&resident_wallet),
@@ -104,10 +88,6 @@ fn external_signable_load_probe_errors_but_master_succeeds() {
             )
             .expect("resident-wallet load probe should succeed");
 
-            // Downgrade a clone to ExternalSignable: same wallet id,
-            // but the key material is dropped — exactly the iOS
-            // Keychain-backed shape loaded into the in-process
-            // `WalletManager`.
             let mut external = mnemonic_wallet(network);
             external.downgrade_to_external_signable();
 
@@ -123,9 +103,6 @@ fn external_signable_load_probe_errors_but_master_succeeds() {
                 "error should be the External-signable no-private-key failure, got: {msg}"
             );
 
-            // The master-based load probe succeeds for the same slot
-            // and matches the key-resident reference hash — this is
-            // the loading fix.
             let from_master = derive_load_probe_hash(
                 ResolvedLoadKeyHashSource::Master(&master),
                 network,
@@ -139,9 +116,6 @@ fn external_signable_load_probe_errors_but_master_succeeds() {
                  (network={network:?}, identity_index={identity_index})"
             );
 
-            // Sanity: the master load probe is byte-identical to the
-            // `_from_master` helper the discovery scan uses at the
-            // same slot — loading and discovery never drift.
             let discovery_hash = derive_identity_auth_key_hash_from_master(
                 &master,
                 network,
@@ -164,8 +138,6 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
     let network = Network::Testnet;
     let master = ExtendedPrivKey::new_master(network, &SEED).unwrap();
     let identity_id = Identifier::from([0x5A; 32]);
-    // Registered at index 0 the way registration does it: MASTER, HIGH
-    // and CRITICAL auth keys at key ids 0..=2, all from the seed.
     let levels = [
         SecurityLevel::MASTER,
         SecurityLevel::HIGH,

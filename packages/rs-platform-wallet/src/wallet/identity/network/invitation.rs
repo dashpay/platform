@@ -1,17 +1,4 @@
 //! DashPay invitation create + claim flows (DIP-13 sub-feature 3').
-//!
-//! - [`create_invitation`](IdentityWallet::create_invitation) (inviter): fund a
-//!   one-time asset-lock voucher at the invitation derivation path, export the
-//!   voucher key, and package a `dashpay://invite` link.
-//! - [`claim_invitation`](IdentityWallet::claim_invitation) (invitee): register
-//!   a new identity funded by the imported voucher — ordinary identity
-//!   registration whose asset-lock signature uses the imported raw voucher key
-//!   instead of a wallet-derived one.
-//!
-//! The contact-bootstrap ("and now we're contacts") is intentionally NOT done
-//! here: after a successful claim the UI asks the invitee whether to establish
-//! contact with the sender and, if so, calls the existing contact-request path
-//! ([`send_contact_request_with_external_signer`](IdentityWallet::send_contact_request_with_external_signer)).
 
 use std::collections::BTreeMap;
 
@@ -55,7 +42,6 @@ pub struct Invitation {
 }
 
 impl std::fmt::Debug for Invitation {
-    /// Redacts the URI — it embeds the bearer voucher key.
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Invitation")
             .field("uri", &"<redacted>")
@@ -67,16 +53,6 @@ impl std::fmt::Debug for Invitation {
 }
 
 /// Extract the u32 funding index from an invitation funding path's tail.
-///
-/// The invitation funding address is drawn from the account's address pool, so
-/// the path's tail is a NORMAL (non-hardened) 32-bit index; the gate must accept
-/// it — a hardened-only requirement would drop every real invitation record,
-/// since real funding tails are never hardened. A hardened tail maps to the same
-/// index field and is accepted too. Returns `None` for a 256-bit index variant
-/// (never a u32 funding index, and never produced for an address-pool-derived
-/// path) or for an empty path; the caller then skips the local invitation record
-/// rather than failing the create — the link is already valid, and reclaim
-/// resumes by outpoint, so this index is display metadata, not the key source.
 fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
     match path.as_ref().last().copied() {
         Some(ChildNumber::Hardened { index }) | Some(ChildNumber::Normal { index }) => Some(index),
@@ -87,32 +63,6 @@ fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
 impl IdentityWallet {
     /// Record the inviter-side row of a voucher that is already funded, and
     /// answer `Ok` only once it is on disk.
-    ///
-    /// A flush that succeeded is not trusted by itself
-    /// (`WalletPersister::store_durably`): another flush of the wallet's
-    /// records may have taken the record and failed for good, dropping it,
-    /// and the link handed out afterwards would then be for a voucher no
-    /// restart could list or reclaim. The voucher is funded by now, so a
-    /// record another flush dropped, or still holds or put back, is stored
-    /// once more rather than given up: the row is keyed by outpoint, so
-    /// storing it again changes nothing where the first one did land, and
-    /// the flush that follows writes what was put back. Only when that
-    /// fails too is the failure reported, as a store or flush that failed
-    /// is.
-    ///
-    /// A store or flush of this call's own that the backend failed is not
-    /// tried again, as it never was here. There the outcome is known: a
-    /// flush that failed transiently kept the record buffered for a later
-    /// one to write, and any other failure is the backend refusing or
-    /// dropping what it was given, which its contract says not to retry
-    /// (`PlatformWalletPersistence::flush`). That outcome is this call's
-    /// flush's to tell only when no other flush could have taken the
-    /// record, and `store_durably` answers with its own flush's failure
-    /// only then: a flush that failed while another held the record, which
-    /// may drop it later with nothing left buffered, is one of the two
-    /// answers stored again. Those are the ones that leave it unknown
-    /// whether a record this call stored is on disk or still buffered, and
-    /// the second store is what settles that.
     fn record_funded_invitation(&self, entry: InvitationEntry) -> Result<(), PlatformWalletError> {
         let mut inv_cs = InvitationChangeSet::default();
         inv_cs.invitations.insert(entry.out_point, entry);
@@ -138,20 +88,9 @@ impl IdentityWallet {
     /// Create a DashPay invitation: fund a one-time asset-lock voucher at the
     /// DIP-13 invitation path and return a shareable `dashpay://invite` link.
     ///
-    /// `asset_lock_signer` funds + signs the asset lock (the funding-input P2PKH
-    /// signatures and the credit-output pubkey); `crypto_provider` exports the
-    /// one-time voucher **private** key at the funding path (path-gated to the
-    /// invitation sub-feature — see
-    /// [`ContactCryptoProvider::export_invitation_private_key`]). In the FFI both
-    /// are the same Keychain-resolver-backed signer.
-    ///
     /// `expiry_unix` is an advisory bound; the caller (FFI) is responsible for
     /// clamping it to `now + MAX_INVITATION_TTL`. `inviter` is `Some` only when
     /// the inviter opted in to the contact-bootstrap ("send a request back").
-    ///
-    /// The proof is kept as an **InstantSend** proof (owner decision) — fast, and
-    /// the embedded tx + islock make the link self-contained; staleness is
-    /// bounded by the short advisory expiry, not a CL upgrade.
     ///
     /// Requires every bit in [`PersistenceCapabilities::INVITATION_CREATION`]:
     /// atomic changesets, invitation writes, account-address-pool writes, and
@@ -192,11 +131,6 @@ impl IdentityWallet {
             ));
         }
 
-        // Require the complete invitation persistence contract. A generic
-        // atomic/durable assertion is insufficient: the backend might commit
-        // other changesets while silently dropping invitation rows or funding
-        // address-pool indices, or it might be unable to restore those indices.
-        // Checked before any funds move.
         let capabilities = self.persister.persistence_capabilities();
         let required = PersistenceCapabilities::INVITATION_CREATION;
         if !capabilities.contains(required) {
@@ -210,18 +144,6 @@ impl IdentityWallet {
             )));
         }
 
-        // Build + broadcast the voucher asset lock at the invitation funding
-        // account (the builder auto-selects the next unused funding index and
-        // returns its derivation path). The DASH backing it is POOLED across
-        // `ASSET_LOCK_FUNDING_SOURCES` — the BIP44 and BIP32 accounts at
-        // `funding_account_index` plus every DashPay contact-receiving account
-        // — so an invitation can be funded from a balance spread across
-        // accounts, with no sweep-then-lock hop.
-        // `identity_index` is unused for the
-        // `IdentityInvitation` funding type. Only the broadcast half runs here —
-        // the proof wait is deferred until AFTER the invitation record below is
-        // durably persisted, so an interruption during the (potentially long)
-        // proof wait cannot orphan the funded lock from the reclaim UI.
         let (path, out_point) = self
             .asset_locks
             .broadcast_funded_asset_lock(
@@ -233,22 +155,6 @@ impl IdentityWallet {
             )
             .await?;
 
-        // Persist the inviter-side invitation record NOW — immediately after the
-        // broadcast succeeds, BEFORE every later fallible or slow step (the proof
-        // wait, the InstantSend check, the voucher-key export, the URI encode).
-        // The broadcast has already spent the DASH into the OP_RETURN, so any
-        // voucher that fails a later step is still a *funded, reclaimable* lock;
-        // recording it first is what keeps it visible in the "Sent
-        // invitations"/reclaim UI. A ChainLock-confirmed voucher is rejected
-        // further below as a usable *link* (the invitee needs an InstantSend
-        // proof), but it remains a funded, reclaimable lock and is already
-        // recorded here rather than orphaned. The store + flush are REQUIRED,
-        // not best-effort: a funded voucher we cannot durably record is a hard
-        // failure to surface, not a silent success. No secret is stored — only
-        // the funding index (display metadata; reclaim resumes by outpoint). If
-        // the funding path carries no u32 index tail (a structural can't-happen
-        // for the invitation account), warn-skip: an untrackable row can't be
-        // reclaimed either way.
         if let Some(funding_index) = funding_index_from_path(&path) {
             self.record_funded_invitation(InvitationEntry {
                 out_point,
@@ -266,20 +172,11 @@ impl IdentityWallet {
             );
         }
 
-        // Wait for the funding proof. The row above is already durable, so a
-        // termination or failure inside this wait leaves a reclaimable, visible
-        // invitation rather than an orphaned lock.
         let proof = self
             .asset_locks
             .wait_for_funded_asset_lock_proof(&out_point, funding_account_index)
             .await?;
 
-        // The invitee's `validate_claimable` accepts only an InstantSend proof.
-        // The proof wait falls back to a ChainLock proof if the IS lock doesn't
-        // propagate within its 300s preference window — reject emitting a link
-        // the invitee would silently reject (a dead voucher: funds locked, no
-        // signal). The funding lock was recorded before the wait, so it stays
-        // tracked/reclaimable; the inviter retries.
         if !matches!(proof, AssetLockProof::Instant(_)) {
             return Err(PlatformWalletError::AssetLockTransaction(
                 "InstantSend lock did not confirm in time (a ChainLock proof was produced); \
@@ -288,18 +185,8 @@ impl IdentityWallet {
             ));
         }
 
-        // Export the one-time voucher private key at the funding path. This is
-        // the one deliberate raw-key export (the whole point of an invitation);
-        // it is path-gated to the invitation sub-feature inside the provider.
         let mut voucher_key = crypto_provider.export_invitation_private_key(&path).await?;
 
-        // Build the (secret) URI, then scrub the exported scalar on BOTH the
-        // success and the encode-error path. `secp256k1::SecretKey` has no
-        // Drop-zeroize, so wipe it explicitly; scrubbing before propagating an
-        // encode failure matters most there — on that path the key never
-        // legitimately left the device, so a lingering copy is the worst kind.
-        // The link carries the funding txid + islock (legacy query form), not
-        // the embedded proof; the invitee refetches the tx at claim.
         let network = self.core.sdk.network;
         let uri_result = encode_invitation_uri(&voucher_key, network, &proof, inviter.as_ref());
         voucher_key.non_secure_erase();
@@ -339,18 +226,6 @@ impl IdentityWallet {
 
     /// Claim a DashPay invitation: register a NEW identity for the invitee,
     /// funded by the imported voucher, then record it in this wallet.
-    ///
-    /// The claim itself — refetching the funding transaction, rebuilding the
-    /// asset-lock proof, the IS → ChainLock fallback (a stale islock, a claim
-    /// too large with the IS proof, or a funding transaction over the input
-    /// cap) and adopting an earlier claim that
-    /// already landed — is
-    /// [`dash_sdk::Sdk::claim_invitation`]. This adds the identity and its
-    /// keys to the wallet's identity manager at `identity_index`.
-    ///
-    /// The contact-bootstrap is a separate step: on success the UI asks the
-    /// invitee whether to establish contact with the sender and, if so, calls
-    /// the existing contact-request path.
     pub async fn claim_invitation<S>(
         &self,
         invitation: ParsedInvitation,

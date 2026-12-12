@@ -1,14 +1,4 @@
 //! A pending spend whose input another transition spent (dashpay/platform#6108).
-//!
-//! A spend the wallet could not confirm stays pending, with its notes
-//! reserved and its signed transition saved. When a second device on the same
-//! seed spends one of its inputs first, the saved transition can never
-//! execute. The scan tells that from the action it reads for the input: the
-//! note item holds the action's nullifier and its output commitment together,
-//! so an item that carries the input's nullifier with a commitment the saved
-//! transition does not pair it with is another transition's action.
-//!
-//! Feeds `sync_notes_from_stream` synthetic batches, so no network is used.
 
 use std::sync::Arc;
 
@@ -38,9 +28,7 @@ type Store = Arc<RwLock<FileBackedShieldedStore>>;
 
 const ANCHOR: [u8; 32] = [0x52; 32];
 const NOTE_VALUE: u64 = 1_000;
-/// The spend under test.
 const SPEND: [u8; 32] = [0xE1; 32];
-/// Another attempt of the same wallet.
 const OTHER_SPEND: [u8; 32] = [0xE2; 32];
 
 fn temp_tree_path(tag: &str) -> std::path::PathBuf {
@@ -64,20 +52,16 @@ fn subwallet() -> (SubwalletId, AccountViewingKeys) {
     (SubwalletId::new([0x11; 32], 0), views)
 }
 
-/// The nullifier of the wallet's note `n`.
 fn nullifier(n: u8) -> [u8; 32] {
     [n; 32]
 }
 
-/// A commitment the tree accepts: a small value is a valid Pallas element.
 fn cmx(n: u8) -> [u8; 32] {
     let mut cmx = [0u8; 32];
     cmx[0] = n;
     cmx
 }
 
-/// An action of a saved transition: it spends the note with `nullifier` and
-/// creates the note with commitment `cmx`.
 fn action(nullifier: [u8; 32], cmx: [u8; 32]) -> SerializedAction {
     SerializedAction {
         nullifier,
@@ -89,8 +73,6 @@ fn action(nullifier: [u8; 32], cmx: [u8; 32]) -> SerializedAction {
     }
 }
 
-/// A shielded transfer of `actions`. Only its bytes are saved, so it carries
-/// no proof.
 fn transfer(actions: Vec<SerializedAction>) -> StateTransition {
     ShieldedTransferTransitionV0 {
         actions,
@@ -102,9 +84,6 @@ fn transfer(actions: Vec<SerializedAction>) -> StateTransition {
     .into()
 }
 
-/// A token purchase from the shielded pool whose fee bundle, the one written
-/// to the credit pool, holds `fee_actions`. Its token bundle goes to the
-/// token's pool, which this scan does not read.
 fn purchase(fee_actions: Vec<SerializedAction>) -> StateTransition {
     StateTransition::TokenPurchaseFromShieldedPool(TokenPurchaseFromShieldedPoolTransition::V0(
         TokenPurchaseFromShieldedPoolTransitionV0 {
@@ -129,9 +108,6 @@ fn purchase(fee_actions: Vec<SerializedAction>) -> StateTransition {
     ))
 }
 
-/// The note item an executed action leaves in the commitment tree. Its empty
-/// ciphertext opens under no key, and the one subwallet drives the stream, so
-/// the scanner reads only the nullifier and the commitment.
 fn scanned(nullifier: [u8; 32], cmx: [u8; 32]) -> ShieldedEncryptedNote {
     ShieldedEncryptedNote {
         cmx: cmx.to_vec(),
@@ -141,7 +117,6 @@ fn scanned(nullifier: [u8; 32], cmx: [u8; 32]) -> ShieldedEncryptedNote {
     }
 }
 
-/// The whole pool as one batch from position 0.
 fn pool(notes: Vec<ShieldedEncryptedNote>) -> ShieldedChunkBatch {
     let total_count = notes.len() as u64;
     ShieldedChunkBatch {
@@ -184,8 +159,6 @@ fn pending_row(activity_id: [u8; 32], inputs: &[[u8; 32]]) -> ShieldedActivityEn
     }
 }
 
-/// What the host restores at a bind: the wallet's notes, unspent, and the
-/// spend's pending row. The file store keeps neither across a reopen.
 fn restore_notes_and_row(
     store: &mut FileBackedShieldedStore,
     id: SubwalletId,
@@ -202,9 +175,6 @@ fn restore_notes_and_row(
         .unwrap();
 }
 
-/// Leave the store as a spend of `inputs` that ended unconfirmed leaves it:
-/// its notes reserved under `activity_id`, its signed `transition` saved, its
-/// row pending.
 fn save_unconfirmed_spend(
     store: &mut FileBackedShieldedStore,
     id: SubwalletId,
@@ -280,7 +250,6 @@ fn unspent(store: &FileBackedShieldedStore, id: SubwalletId) -> Vec<[u8; 32]> {
     nullifiers
 }
 
-/// The statuses of `activity_id`'s row the pass handed the host.
 fn reported(
     result: &MultiSyncNotesResult,
     id: SubwalletId,
@@ -297,8 +266,6 @@ fn reported(
         .collect()
 }
 
-/// A spend of one note: its bundle is padded to two actions, the second
-/// spending no note of the wallet's.
 fn single_input_spend() -> StateTransition {
     transfer(vec![
         action(nullifier(0xA1), cmx(1)),
@@ -320,8 +287,6 @@ async fn should_fail_a_pending_spend_whose_single_input_another_transition_spent
         &[input],
     );
 
-    // The second device's spend of the same note: the same nullifier, with
-    // the commitment of a note that device created.
     let result = scan_pool(&store, vec![scanned(input, cmx(9))]).await;
 
     let store = store.read().await;
@@ -413,9 +378,6 @@ async fn should_drop_the_transition_of_a_failed_spend_whose_note_the_store_does_
         assert_eq!(store.pending_redrives(id).unwrap().len(), 1);
     }
 
-    // The competing action is in a range proved at 1000. The empty tail is
-    // proved at 999, and carries the highest count seen, as the SDK's stream
-    // emits it: no batch ends at its count, so the pass covers no height.
     let result = scan(
         &store,
         futures::stream::iter(vec![
@@ -471,7 +433,6 @@ async fn should_hold_the_other_notes_until_the_scan_covers_the_competing_spend()
         &[first, second],
     );
 
-    // The first range, proved at 1000, where the tree holds both actions.
     let fresh_head = ShieldedChunkBatch {
         start_index: 0,
         notes: vec![scanned(first, cmx(8))],
@@ -480,8 +441,6 @@ async fn should_hold_the_other_notes_until_the_scan_covers_the_competing_spend()
         is_partial: false,
         total_count: 2,
     };
-    // The second range, proved at 999, where the tree ends before it. It
-    // carries the highest count seen, as the SDK's stream emits it.
     let stale_tail = ShieldedChunkBatch {
         start_index: 1,
         notes: vec![],
@@ -593,7 +552,6 @@ async fn should_hold_the_other_notes_when_the_scan_covers_only_a_lower_height() 
     let result = scan(
         &store,
         futures::stream::iter(vec![
-            // Another wallet's action: the whole tree at 999.
             Ok(batch(
                 0,
                 vec![scanned(nullifier(0x0F), cmx(5))],
@@ -601,10 +559,7 @@ async fn should_hold_the_other_notes_when_the_scan_covers_only_a_lower_height() 
                 1,
                 false,
             )),
-            // The first competing action, at 1000, where the tree holds two
-            // more actions.
             Ok(batch(1, vec![scanned(first, cmx(8))], 1_000, 3, false)),
-            // The tail, proved at 999, with the highest count seen.
             Ok(batch(2, vec![], 999, 3, true)),
         ]),
     )

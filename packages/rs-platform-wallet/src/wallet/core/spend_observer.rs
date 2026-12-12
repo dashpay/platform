@@ -1,11 +1,5 @@
 //! Event handler that releases in-broadcast input fences when the wallet
 //! OBSERVES the fenced outpoints spent.
-//!
-//! This is the evidence half of the broadcast fence
-//! ([`WalletGeneration::pin_in_broadcast`](super::WalletGeneration::pin_in_broadcast)).
-//! The dispatch side installs a fence when a transaction may have reached the
-//! network; this side takes it down when the wallet can actually see that the
-//! outpoints are spent.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -89,7 +83,6 @@ use crate::wallet::PlatformWallet;
 /// One outcome stays terminal, deliberately: a wallet id that resolves to no
 /// entry in the map is unregistered — a resolution, not contention, with
 /// nothing to retry against.
-///
 pub struct SpendObservationHandler {
     pub(crate) targets: Arc<EventTargets>,
 }
@@ -119,8 +112,6 @@ impl EventHandler for SpendObservationHandler {
 
 impl PlatformEventHandler for SpendObservationHandler {}
 
-/// The wallet whose fences `event` can retire, or `None` for a variant that
-/// carries no spend.
 fn observing_wallet(event: &WalletEvent) -> Option<&WalletId> {
     match event {
         WalletEvent::TransactionDetected { wallet_id, .. }
@@ -133,27 +124,9 @@ fn observing_wallet(event: &WalletEvent) -> Option<&WalletId> {
     }
 }
 
-/// Project a [`WalletEvent`] into the outpoints of ours it reports spent.
-///
-/// Split out of the handler so the projection — which decides *what counts as
-/// observing a spend*, the fence's entire release condition — is unit-testable
-/// without standing up a `PlatformWallet` and a manager, and so the dispatch
-/// tests can drive the real projection rather than a hand-rolled stand-in.
-///
-/// Built on [`spent_outpoints`], the same per-record input walk that produces
-/// [`CoreChangeSet::spent_utxos`](crate::changeset::CoreChangeSet), so the
-/// fence and the persisted spent set cannot diverge.
 pub(crate) fn observed_spends(event: &WalletEvent) -> Vec<dashcore::OutPoint> {
     match event {
-        // First sighting — typically the mempool relay of the transaction this
-        // wallet just dispatched. On the DAPI path this is the moment the
-        // wallet learns its own send exists.
         WalletEvent::TransactionDetected { record, .. } => spent_outpoints(record).collect(),
-        // Spends arriving in a block, including a dispatch's own transaction
-        // confirming without ever having been seen in the mempool.
-        //
-        // `inserted` only: `updated` and `matured` re-emit records the wallet
-        // already holds, whose spends were observed when they first arrived.
         WalletEvent::BlockProcessed { inserted, .. } => {
             inserted.iter().flat_map(spent_outpoints).collect()
         }
@@ -164,16 +137,6 @@ pub(crate) fn observed_spends(event: &WalletEvent) -> Vec<dashcore::OutPoint> {
         WalletEvent::TransactionInstantLocked { .. }
         | WalletEvent::ChainLockProcessed { .. }
         | WalletEvent::SyncHeightAdvanced { .. } => Vec::new(),
-        // A sweep names dead transactions, and the coins it DOES report —
-        // `released_outpoints` — are the ones that came back free, the
-        // opposite of a spend. The inputs it kept spent are exactly the ones
-        // it does not name: the event carries txids, not records, so the held
-        // set cannot be derived here at all. When the winner that settled
-        // them is wallet-relevant, its own `TransactionDetected` /
-        // `BlockProcessed` reports those spends and retires the fence
-        // through the arms above; when it is not, this wallet never observes
-        // the spend from any event, which is a gap this handler cannot close
-        // without the loser's inputs travelling on the event.
         WalletEvent::TransactionsSwept { .. } => Vec::new(),
         // A truncation reports coins that became unspent again
         // (`restored_outpoints`), the opposite of a spend.

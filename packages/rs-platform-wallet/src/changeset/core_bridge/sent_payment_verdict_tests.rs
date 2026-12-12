@@ -1,10 +1,4 @@
 //! Coverage for the sent-payment verdicts the adapter owns.
-//!
-//! Nothing else in the wallet writes `PaymentStatus::Failed`, and the
-//! two events that prove one — a sweep, and the finality that can undo
-//! it — never re-emit once their round is durable. So these pin both
-//! terminals, and that the verdict comes back as a ready overlay for the
-//! same `store()` round rather than a separate write.
 
 use super::*;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
@@ -28,9 +22,6 @@ pub(super) fn owner() -> Identifier {
     Identifier::from(OWNER)
 }
 
-/// The spend whose payment entry every test below flips. A real
-/// `Transaction` rather than a bare txid, so the record used as finality
-/// evidence and the entry agree on the same key.
 pub(super) fn sent_transaction() -> Transaction {
     Transaction {
         version: 2,
@@ -44,8 +35,6 @@ pub(super) fn sent_transaction() -> Transaction {
     }
 }
 
-/// A wallet holding one identity with a single `Sent` payment at
-/// `status`, keyed by `sent_transaction()`'s txid.
 pub(super) async fn wallet_with_payment(
     direction: PaymentDirection,
     status: PaymentStatus,
@@ -86,8 +75,6 @@ pub(super) async fn wallet_with_payment(
             }
         };
         entry.status = status;
-        // The replay accessor: seeding through the live writer would run
-        // its own persist round, which is the very thing under test.
         info.identity_manager
             .managed_identity_mut(&owner())
             .unwrap()
@@ -127,8 +114,6 @@ pub(super) fn sweep_of(wallet_id: WalletId, txid: Txid) -> WalletEvent {
     }
 }
 
-/// A `BlockProcessed` re-emitting the spend as chain-locked — the
-/// evidence that reinstates a transaction a sweep removed.
 pub(super) fn chainlocked_reinstatement(wallet_id: WalletId) -> WalletEvent {
     let record = TransactionRecord::new(
         sent_transaction(),
@@ -160,11 +145,6 @@ pub(super) fn chainlocked_reinstatement(wallet_id: WalletId) -> WalletEvent {
     }
 }
 
-/// One row, so a test can assert the overlay is exactly the verdict and
-/// not a replay of the identity's whole payment history — and that it is
-/// the ONLY thing the round carries about the identity. A whole
-/// `IdentityEntry` alongside it is precisely the lost-update hazard the
-/// adapter must not reintroduce (dashpay/platform#4651).
 fn only_row(verdicts: &super::PaymentOverlay, txid: &str) -> PaymentEntry {
     assert_eq!(verdicts.len(), 1, "exactly one identity: {verdicts:?}");
     let rows = verdicts.get(&owner()).unwrap();

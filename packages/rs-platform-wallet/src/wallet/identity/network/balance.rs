@@ -94,7 +94,6 @@ impl IdentityWallet {
                 .ok_or_else(|| {
                     PlatformWalletError::WalletNotFound("Wallet info not found".to_string())
                 })?;
-            // Recheck after the network await: never recreate a removed identity.
             let managed = info
                 .identity_manager
                 .wallet_identity_mut(&self.core.wallet_id, identity_id)
@@ -115,7 +114,6 @@ impl IdentityWallet {
         Ok(current_balance)
     }
 
-    // The manager write lock must cover persistence and publication together.
     fn persist_refreshed_balance(
         &self,
         managed: &mut ManagedIdentity,
@@ -131,12 +129,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// owner. From protocol version 14 that proof holds the owner's balance
     /// after the write, a snapshot at the block of `metadata`; `None`, a proof
     /// made at an earlier version, leaves the balance as it is.
-    ///
-    /// Only an identity of this wallet takes it: the persister keeps the
-    /// balance watermark only for wallet-owned identities, and an identity
-    /// removed while the write was in flight is not recreated. The write has
-    /// already happened on Platform, so a cache failure is logged and the
-    /// snapshot retained for a retry, never returned as an error.
     pub(super) async fn persist_proven_owner_balance(
         &self,
         owner_id: &Identifier,

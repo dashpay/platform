@@ -27,12 +27,6 @@ impl PlatformWallet {
                 ))
             })?;
 
-        // Candidate discovery must include both the transient derived pool and
-        // persisted balances hydrated during wallet load. The latter can be
-        // populated before the derived pool after an app relaunch. Sorting
-        // happens in `plan_shield_inputs`, after conversion, because the
-        // resulting PlatformAddress order is what the BTreeMap and network use
-        // to identify input 0.
         let candidate_addresses = merge_platform_payment_candidate_addresses(
             account
                 .addresses
@@ -63,19 +57,6 @@ impl PlatformWallet {
 
     /// Return a cached capacity snapshot for shielding from one Platform
     /// Payment account.
-    ///
-    /// This uses the exact planner later executed by
-    /// [`shielded_shield_from_account`](Self::shielded_shield_from_account):
-    /// Platform addresses are sorted lexicographically, the leading prefix
-    /// through the first address able to retain the shared fee reserve is
-    /// analyzed once, later addresses below the versioned minimum input amount
-    /// are omitted, and the lexicographically earliest usable addresses are
-    /// capped at the versioned maximum input count. The reported maximum is
-    /// therefore executable under the wallet's deterministic ordering policy;
-    /// it is not a balance-optimized subset. It performs no DAPI request,
-    /// signing, proof construction, or broadcast. A normal no-capacity state is returned with
-    /// `can_shield == false`; only missing wallet/account state or arithmetic
-    /// overflow is an error.
     pub async fn shielded_shield_preflight(
         &self,
         payment_account: u32,
@@ -90,31 +71,11 @@ impl PlatformWallet {
     /// wallet's shielded pool, with the resulting note assigned
     /// to `shielded_account`'s default Orchard address.
     ///
-    /// `payment_account` selects the source Platform Payment
-    /// account (different concept from `shielded_account` — this
-    /// is the BIP-44-style funding account on the transparent
-    /// side, not the ZIP-32 Orchard account). Auto-selects input
-    /// addresses from that account in lexicographic Platform-address
-    /// order until the cumulative balance covers `amount` plus the
-    /// versioned fee reserve ([`shield_fee_reserve_credits`]; the
-    /// on-chain fee comes off input 0 via `DeductFromInput(0)`, so
-    /// that much balance stays unclaimed on input 0 for the
-    /// metered fee).
-    ///
-    /// The host supplies a `Signer<PlatformAddress>` — typically
-    /// `&VTableSigner` from `KeychainSigner.handle` — which signs
-    /// each input's pubkey-hash binding to the Orchard bundle.
-    ///
     /// Returns `ShieldedNotBound` if no shielded sub-wallet is
     /// bound, `AddressOperation` if the platform-payment account
     /// at `payment_account` doesn't exist, or
     /// `PlatformShieldCapacityExceeded` if the selected Platform-address set
     /// can't cover `amount` plus the fee reserve.
-    ///
-    /// Succeeds once the shield's verified result reads every input address
-    /// at or past the nonce the shield signed. The activity row stays pending
-    /// until the shielded scan observes the note on-chain: the result proves
-    /// the input addresses, not this shield or its note.
     ///
     /// Admitted for its whole run: a handle to a wallet removed, or
     /// re-created under the same id, since it was taken is refused with
@@ -171,9 +132,6 @@ impl PlatformWallet {
     /// restore's scan derives. Self-shields go through
     /// [`shielded_shield_from_account`](Self::shielded_shield_from_account).
     ///
-    /// `memo` is the 36-byte on-chain `DashMemo` encoding attached to
-    /// the recipient's note (all-zero = no memo).
-    ///
     /// Admitted for its whole run: a handle to a wallet removed, or
     /// re-created under the same id, since it was taken is refused with
     /// [`PlatformWalletError::WalletRemovedBeforeSend`], and one whose keys
@@ -221,8 +179,6 @@ impl PlatformWallet {
         .await
     }
 
-    /// Shared body of the two shield entry points above; `recipient`
-    /// `None` = the wallet's own default Orchard address.
     #[allow(clippy::too_many_arguments)]
     async fn shielded_shield_from_account_impl<S, P>(
         &self,
@@ -239,41 +195,20 @@ impl PlatformWallet {
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: OrchardProver,
     {
-        // Preserve the boundary behavior for non-Swift hosts and avoid taking
-        // the single-flight/account locks for a request that can never build.
         if amount == 0 {
             return Err(PlatformWalletError::ShieldedBuildError(
                 "amount must be > 0".to_string(),
             ));
         }
 
-        // The admission is held until the shield has settled, as a shielded
-        // transfer holds it.
-        //
-        // Single-flight: serialize shield-class ops on this wallet so
-        // two concurrent calls can't fetch + build with the same
-        // address nonce (the second would be rejected as a replay after
-        // a ~30 s proof). Held across selection → build → broadcast.
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
 
-        // Planning and amount selection are shared with the cached preflight.
-        // The helper drops the wallet-manager read lock before the expensive
-        // proof path, while the single-flight guard keeps two shields from
-        // planning and broadcasting against the same address nonce.
         let inputs = self
             .shielded_shield_plan_for_account(payment_account)
             .await?
             .select_inputs(amount)?;
 
-        // Clone the account's viewing keys and release the slot before
-        // the proof: `shield` runs a Halo 2 proof plus a broadcast, and
-        // holding the read guard across it would block the bind path's
-        // slot write for that whole window — which, because a bind holds
-        // the coordinator's lifecycle mutex while waiting for it, would
-        // stall wallet removal and Clear for every wallet on the network
-        // (tokio's RwLock is write-preferring, so queued readers pile up
-        // behind that write too).
         let keyset = {
             let guard = self.shielded().keys.read().await;
             let keys = guard
@@ -455,12 +390,6 @@ impl PlatformWallet {
             ));
         }
 
-        // The admission is held until the shield has settled, the local
-        // balance included, as a shielded transfer holds it: the identity read
-        // below, the debit and its activity and recovery rows are one wallet's.
-        //
-        // Single-flight with the address-funded shields: the identity nonce is
-        // fetched inside the operation, and two concurrent builds would race it.
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
 
@@ -506,10 +435,6 @@ impl PlatformWallet {
         )
         .await?;
 
-        // The operation only received a clone of the identity, so the managed
-        // identity still carries the pre-debit balance. Apply the proven
-        // post-debit balance and persist the snapshot (the pattern
-        // `transfer_credits_to_addresses_with_external_signer` follows).
         {
             let mut wm = self.wallet_manager().write().await;
             let managed = wm

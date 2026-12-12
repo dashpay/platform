@@ -1,50 +1,5 @@
 //! Apply a [`PlatformWalletChangeSet`] onto a [`PlatformWalletInfo`]
 //! during restore.
-//!
-//! Inverse of the mutation methods that emit changesets:
-//! given a persisted [`PlatformWalletChangeSet`], it replays each
-//! sub-changeset onto the in-memory state so the wallet converges to
-//! the same state the original mutations produced.
-//!
-//! # Invariants
-//!
-//! - **Idempotent.** Applying the same changeset N times produces the
-//!   same state as applying it once. Callers may re-run apply on
-//!   startup or after a partial write without additional bookkeeping.
-//! - **Monotonic asset-lock recovery.** A stale snapshot cannot erase an
-//!   operation UUID or regress a consumed tombstone. A conflicting UUID
-//!   cannot rebind the existing operation.
-//! - **No re-emission.** `apply_changeset` returns `Result<(), _>`, not
-//!   a new changeset. Mutation bookkeeping that internally produces
-//!   changesets (e.g. `update_balance`) discards them.
-//! - **Best-effort routing.** Contact entries whose owner identity
-//!   isn't present in the wallet are logged with `tracing::warn!` and
-//!   skipped — orphans usually mean a stale persisted entry from
-//!   before the owner identity was removed.
-//! - **Core is not replayed.** `cs.core` is dropped. `key_wallet` keeps
-//!   core state current at runtime, and boot restores it from the
-//!   persister's `ClientStartState`, not from changeset replay.
-//!
-//! # Ordering
-//!
-//! 1. `cs.core` — dropped (see the invariant above).
-//! 2. `cs.identities` — insert/update entries, then `removed`, then
-//!    primary identity fixup.
-//! 3. `cs.contacts` — sent/incoming inserts, tombstone removes,
-//!    established promotions (each routed to the owning `ManagedIdentity`).
-//! 4. `cs.platform_addresses` — direct map insert / remove on the
-//!    cached balance map.
-//! 5. `cs.asset_locks` — insert / remove tracked locks (with the
-//!    `AssetLockEntry` → `TrackedAssetLock` field rename).
-//! 6. `cs.token_balances` — drained but **not replayed** here. The
-//!    canonical home of token-balance state is the
-//!    [`IdentitySyncManager`](crate::manager::identity_sync::IdentitySyncManager)
-//!    cache, which is rebuilt by the next sync pass; the FFI persister
-//!    surfaces upserts/tombstones to the Swift side via its own
-//!    callback. There is nothing on `PlatformWalletInfo` to apply
-//!    them onto.
-//! 7. `update_balance()` — recompute the cached `WalletBalance` from
-//!    the current UTXO set; the returned changeset is discarded.
 
 use key_wallet::wallet::Wallet;
 
@@ -63,12 +18,6 @@ pub enum ApplyError {
     /// Re-applying the core (`key_wallet`) sub-changeset failed. Usually
     /// means the target wallet lacks the key material to re-derive an
     /// HD account, or the changeset is for a different network.
-    ///
-    /// Stored as `String` to keep the platform-wallet public API
-    /// decoupled from `key_wallet`'s error enum.
-    ///
-    /// Not constructed today: `apply_changeset` drops `cs.core` instead of
-    /// replaying it (see the module docs).
     #[error("core wallet apply failed: {0}")]
     CoreApply(String),
 
@@ -112,47 +61,18 @@ impl PlatformWalletInfo {
             invitations: _,
             dpns_name_states,
             identity_scan_state,
-            // The backfill record is persistence-only here: the reconcile
-            // sweep mutates `PlatformWalletInfo::dashpay_backfill` directly
-            // and the start-state path restores it at load. No replay hook.
             dashpay_backfill: _,
-            // Registration-round metadata / per-account specs /
-            // per-pool snapshots are persistence-only — the
-            // canonical in-memory wallet state is built up at
-            // creation time before this apply path ever runs.
-            // Drop them explicitly so future readers don't expect
-            // a replay hook here.
             wallet_metadata: _,
             account_registrations: _,
             provider_key_account_registrations: _,
             account_address_pools: _,
-            // The deferred contact-crypto queue is persistence-only here too:
-            // the in-memory queue is mutated directly at the enqueue (sweep)
-            // and drain (signer-present) sites, and restored at load via the
-            // start-state path. No changeset-replay hook in apply.
             pending_contact_crypto_added: _,
             pending_contact_crypto_cleared: _,
-            // Shielded deltas are owned by `ShieldedWallet` (which
-            // mutates its store directly during sync / spend); the
-            // canonical in-memory state lives there and the
-            // changeset is persistence-side only. Drop here.
             shielded: _,
         } = cs;
 
-        // 1. Core wallet state. In the new event-bus model, a
-        //    `CoreChangeSet` flows OUT (event adapter → persister) but
-        //    is never replayed back IN through this apply path —
-        //    upstream `key_wallet`'s `process_block` keeps the
-        //    in-memory `ManagedWalletInfo` up to date at runtime, and
-        //    boot-time state restoration goes through
-        //    `ClientStartState` (the persister's `load()` payload),
-        //    not through changeset replay. The core field on `cs` is
-        //    therefore informational here and intentionally not
-        //    applied; we drop it explicitly so future readers don't
-        //    expect a re-application path that does not exist.
         drop(core);
 
-        // 2. Identities.
         if let Some(id_cs) = identities {
             let crate::changeset::IdentityChangeSet {
                 identities,
@@ -162,31 +82,16 @@ impl PlatformWalletInfo {
             for (_id, entry) in identities {
                 self.identity_manager.apply_identity_entry(entry);
             }
-            // Best-effort removals across both buckets. Routed
-            // through `remove_for_apply` so the manager's side-index
-            // stays in lockstep with the buckets without us having to
-            // reach in and touch the index from out here.
             for removed_id in &removed {
                 self.identity_manager.remove_for_apply(removed_id);
             }
         }
 
-        // 2a'. Identity-scan verdict. Replayed rather than dropped: unlike the
-        //      registration metadata below it, this one has live in-memory
-        //      state on the identity manager, and it is read on the next
-        //      bring-up to decide whether the identity set may be treated as
-        //      settled. A verdict that survived to persistence and then got
-        //      dropped on the way back in would leave a partial scan looking
-        //      complete — the exact failure the verdict exists to prevent.
         if let Some(scan) = identity_scan_state {
             self.identity_manager
                 .record_identity_scan(wallet.wallet_id, scan);
         }
 
-        // 2a. DPNS name states (username marketplace): upserts land
-        //     first, then tombstones, into the in-memory working set —
-        //     same LWW-then-remove discipline as the rest of this
-        //     function.
         if let Some(dpns_cs) = dpns_name_states {
             let crate::changeset::DpnsNameStateChangeSet { names, removed } = dpns_cs;
             self.dpns_name_states.extend(names);
@@ -195,12 +100,6 @@ impl PlatformWalletInfo {
             }
         }
 
-        // 2b. Identity keys. Runs after the scalar identity pass so
-        //     the owning ManagedIdentity is guaranteed to exist before
-        //     we layer keys into it. Upserts land first, then removals,
-        //     matching the discipline used across the rest of this
-        //     function. Orphan entries (owner not in the wallet) are
-        //     logged and skipped by the per-entry apply helpers.
         if let Some(keys_cs) = identity_keys {
             let crate::changeset::IdentityKeysChangeSet { upserts, removed } = keys_cs;
             // Thread the wallet network through so the key-apply
@@ -271,8 +170,6 @@ impl PlatformWalletInfo {
                     managed.apply_removed_incoming(&key.sender_id);
                 }
             }
-            // Established promotions — drop any matching pending
-            // entries on both sides per the auto-establishment contract.
             for (key, established) in established {
                 match self.identity_manager.managed_identity_mut(&key.owner_id) {
                     Some(managed) => {
@@ -284,12 +181,6 @@ impl PlatformWalletInfo {
                     ),
                 }
             }
-            // Ignored senders (per-sender mute, local-only). Restore the
-            // in-memory suppression set so the sync ingest path won't
-            // resurrect an ignored sender's requests after a restart.
-            // `unignored` is applied AFTER `ignored` so an un-ignore in the
-            // same delta wins (the sender ends up not ignored). Orphan
-            // owners are logged and skipped.
             for (owner_id, sender_id) in ignored {
                 match self.identity_manager.managed_identity_mut(&owner_id) {
                     Some(managed) => {
@@ -306,8 +197,6 @@ impl PlatformWalletInfo {
                     managed.apply_unignored_sender(&sender_id);
                 }
             }
-            // The private contact request scan state: each owner's read
-            // position, and its contacts' shielded addresses, removals last.
             for (owner_id, position) in private_contact_requests_positions {
                 if let Some(managed) = self.identity_manager.managed_identity_mut(&owner_id) {
                     managed.apply_private_contact_requests_position(position);
@@ -325,9 +214,6 @@ impl PlatformWalletInfo {
             }
         }
 
-        // 3b. DashPay profile/payment overlays. Applied AFTER identities
-        //     so the target ManagedIdentity exists. Only touches dashpay
-        //     fields — does not require the identity blob.
         if let Some(profiles) = dashpay_profiles {
             for (id, profile) in profiles {
                 if let Some(managed) = self.identity_manager.managed_identity_mut(&id) {
@@ -343,13 +229,6 @@ impl PlatformWalletInfo {
             }
         }
 
-        // 4. Platform address balances. Each entry carries its own
-        //    account index so we route to the right
-        //    ManagedPlatformAccount instead of lumping everything
-        //    onto the first account. Callers are expected to pass a
-        //    wallet-scoped changeset; we don't double-check
-        //    `entry.wallet_id` because `PlatformWalletInfo` doesn't
-        //    know its own id.
         if let Some(addr_cs) = platform_addresses {
             for entry in addr_cs.addresses {
                 if let Some(account) = self
@@ -357,27 +236,10 @@ impl PlatformWalletInfo {
                     .platform_payment_managed_account_at_index_mut(entry.account_index)
                 {
                     account.set_address_credit_balance(entry.address, entry.funds.balance, None);
-                    // Nonce isn't stored on `ManagedPlatformAccount`;
-                    // callers that need it persist it via their own
-                    // store (see evo-tool's platform_address_balances
-                    // table which writes both `balance` and `nonce`
-                    // from the changeset).
                 }
             }
         }
 
-        // 5. Asset locks. Move each entry by value through the
-        //    `AssetLockEntry → TrackedAssetLock` mapping — the only
-        //    field difference is `amount_duffs` vs `amount`. The
-        //    `Transaction` inside the entry transfers ownership
-        //    directly into the wallet map with no clone.
-        //
-        //    `Consumed` is a terminal tombstone. Keep it in memory so
-        //    exact-outpoint retries produce `AssetLockAlreadyConsumed`
-        //    rather than the less truthful `AssetLockNotTracked`; proof
-        //    waiters and actionable-list consumers exclude it by status.
-        //    Replaying the persisted tombstone therefore preserves the
-        //    same classification after a restart.
         if let Some(al_cs) = asset_locks {
             for (out_point, mut entry) in al_cs.asset_locks {
                 if let Some(existing) = self.tracked_asset_locks.get_mut(&out_point) {
@@ -412,8 +274,6 @@ impl PlatformWalletInfo {
                 );
             }
             for out_point in al_cs.removed {
-                // Match changeset folding and durable stores: a stale removal
-                // cannot erase the terminal operation-recovery tombstone.
                 if self
                     .tracked_asset_locks
                     .get(&out_point)
@@ -425,19 +285,10 @@ impl PlatformWalletInfo {
             }
         }
 
-        // 6. Token balances. The persistent cache lives entirely on
-        //    the FFI / Swift side now; the in-memory canonical balance
-        //    state lives on `IdentitySyncManager`, which gets rebuilt
-        //    by the next sync pass rather than replayed from a
-        //    changeset. Drop the field explicitly so future readers
-        //    don't expect a mutation hook here.
         drop(token_balances);
 
-        // 7. Recompute cached UI balance from the now-restored UTXO set.
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         self.core_wallet.update_balance();
-        // Mirror the recomputed balance into the lock-free Arc that the
-        // UI reads.
         let core_balance = &self.core_wallet.balance;
         self.generation.set(
             core_balance.confirmed(),

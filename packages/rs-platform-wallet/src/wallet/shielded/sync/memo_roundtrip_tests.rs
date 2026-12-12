@@ -1,28 +1,6 @@
 //! Round-trip: a [`ShieldedMemo`] attached to a shielded output must
 //! survive encryption and come back out of both client-side recovery
 //! primitives — byte-for-byte, and back to its decoded text.
-//!
-//! Two complementary halves, mirroring the two scan-side primitives:
-//!
-//!   * IVK side — build a real Type 15 Shield transition (exactly as
-//!     `operations::shield` does: `OrchardKeySet::from_seed` →
-//!     `build_shield_transition` with the `&&prover` double-ref) carrying
-//!     a text memo, then assert the FULL incoming decryption
-//!     (`try_decrypt_note_with_memo`) under the recipient's IVK recovers
-//!     the note AND the exact memo bytes. The shield builder's serialized
-//!     actions are stored verbatim on-chain, so this is the real client
-//!     round trip with the chain cut out of the middle.
-//!
-//!   * OVK side — the shield/transfer builders encrypt `out_ciphertext`
-//!     with `ovk = None` (a per-output random OVK), so a transition's own
-//!     outputs are *not* recoverable under the wallet's OVK. The wallet's
-//!     send-history recovery (`try_recover_outgoing_note`) instead opens
-//!     notes a wallet encrypted with its OWN OVK. We construct such a note
-//!     directly (the same `OrchardNoteEncryption::new(Some(ovk), …)` shape
-//!     the OVK-recovery tests use) carrying the same memo bytes and assert
-//!     OVK recovery returns them. Building the note this way (rather than
-//!     via the transition builder) is required: there is no builder path
-//!     that emits an own-OVK-recoverable output.
 
 use dash_sdk::platform::shielded::{try_decrypt_note_with_memo, try_recover_outgoing_note};
 use dashcore::Network;
@@ -50,7 +28,6 @@ use std::collections::BTreeMap;
 use crate::wallet::shielded::keys::OrchardKeySet;
 use crate::wallet::shielded::prover::CachedOrchardProver;
 
-/// The Orchard note encryptor with Dash's 36-byte memo.
 type OrchardNoteEncryption = grovedb_commitment_tree::OrchardNoteEncryption<DashMemo>;
 
 /// Fake transparent-side signer (see `shield_decrypt_tests::DummySigner`):
@@ -84,14 +61,8 @@ impl Signer<PlatformAddress> for DummySigner {
     }
 }
 
-/// The memo text under test. Verified ≤ 32 bytes at the top of each test
-/// (the 🍕 is 4 bytes, so "thanks for lunch 🍕" is 17 + 4 = 21 bytes).
 const MEMO_TEXT: &str = "thanks for lunch 🍕";
 
-/// Build a real Orchard output encrypted to `recipient` with `ovk`
-/// set (the wallet's own OVK), returning the on-chain
-/// `ShieldedEncryptedNote` wire form. Mirrors `ovk_recovery_tests::
-/// make_outgoing_wire_note`.
 fn make_own_ovk_wire_note(
     recipient: Address,
     ovk: OutgoingViewingKey,
@@ -100,9 +71,6 @@ fn make_own_ovk_wire_note(
 ) -> ShieldedEncryptedNote {
     let mut rng = OsRng;
 
-    // In Orchard the output note's rho == the spent note's nullifier
-    // (the same 32-byte Pallas-base element). Draw one valid element and
-    // use it for both the wire `nullifier` field and the note's `rho`.
     let (nf, rho) = loop {
         let mut b = [0u8; 32];
         rng.fill_bytes(&mut b);
@@ -126,9 +94,6 @@ fn make_own_ovk_wire_note(
         .unwrap();
     let cmx = ExtractedNoteCommitment::from(note.commitment());
 
-    // A consistent value commitment point — the SAME `cv` feeds both the
-    // outgoing-ciphertext encryption and (stored as `cv_net`) the
-    // recovery's `derive_ock`.
     let rcv = loop {
         let mut b = [0u8; 32];
         rng.fill_bytes(&mut b);
@@ -143,8 +108,6 @@ fn make_own_ovk_wire_note(
     let enc = ne.encrypt_note_plaintext();
     let out = ne.encrypt_outgoing_plaintext(&cv, &cmx, &mut rng);
 
-    // Assemble the 216-byte wire `encrypted_note`:
-    //   epk(32) || enc_ciphertext(104) || out_ciphertext(80)
     let mut encrypted_note = Vec::with_capacity(216);
     encrypted_note.extend_from_slice(&epk.0);
     encrypted_note.extend_from_slice(enc.as_ref());
@@ -169,8 +132,6 @@ async fn shield_memo_round_trips_through_ivk_decryption() {
     let keys = OrchardKeySet::from_seed(&seed, Network::Testnet, 0)
         .expect("ZIP-32 derivation from a fixed seed should succeed");
 
-    // Recipient = the wallet's own default address, as `operations::shield`
-    // derives via `default_orchard_address`.
     let recipient = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes())
         .expect("default address must convert to OrchardAddress");
 
@@ -181,9 +142,6 @@ async fn shield_memo_round_trips_through_ivk_decryption() {
         (0u32, 500_000_000_000u64),
     );
 
-    // `OrchardProver` is impl'd for `&CachedOrchardProver`, so the
-    // builder's `&P` is a double reference — the same shape
-    // `operations::shield` passes.
     let prover = CachedOrchardProver::new();
     let st = build_shield_transition(
         &recipient,
@@ -204,8 +162,6 @@ async fn shield_memo_round_trips_through_ivk_decryption() {
         panic!("expected a Shield state transition");
     };
 
-    // Output-only bundles pad to exactly 2 actions; exactly one (the real
-    // recipient output) decrypts under our IVK.
     let ivk = keys.prepared_ivk();
     let recovered: Vec<(u64, [u8; 36])> = v0
         .actions
@@ -269,8 +225,6 @@ fn should_keep_identity_account_notes_and_ordinary_account_notes_apart() {
     let identity = OrchardKeySet::from_seed(&seed, Network::Testnet, identity_account).unwrap();
     let restored = OrchardKeySet::from_seed(&seed, Network::Testnet, identity_account).unwrap();
     let ordinary = OrchardKeySet::from_seed(&seed, Network::Testnet, 0).unwrap();
-    // Any address of the identity's account is found again from the seed, with no saved
-    // diversifier index, and the ordinary account's key reads none of them.
     for recipient in [identity.default_address, identity.address_at(17)] {
         let wire = make_own_ovk_wire_note(
             recipient,
@@ -281,7 +235,6 @@ fn should_keep_identity_account_notes_and_ordinary_account_notes_apart() {
         assert!(try_decrypt_note_with_memo(&restored.prepared_ivk(), &wire).is_some());
         assert!(try_decrypt_note_with_memo(&ordinary.prepared_ivk(), &wire).is_none());
     }
-    // Nor does the identity account's key read the ordinary account's notes.
     let ordinary_wire = make_own_ovk_wire_note(
         ordinary.default_address,
         ordinary.outgoing_viewing_key.clone(),

@@ -1,17 +1,4 @@
 //! Typed access to the deterministic masternode list (DML) for lookups.
-//!
-//! The SML entry dash-spv holds for each masternode carries its proTxHash,
-//! service address, operator BLS key, voting key id, validity and (for
-//! evonodes) the platform node id and HTTP port — but **not** the owner key
-//! hash, payout script, collateral or registration height; those live only
-//! in the provider transactions and on Platform's masternode identities.
-//! [`MasternodeListSummary`] is exactly what the list knows, typed
-//! (`SocketAddr`, not `"ip:port"`), and [`MasternodeListQuery`] is every way
-//! a host can ask the list for a masternode from a user-supplied locator.
-//!
-//! Lookups are pure over a snapshot (`Vec<MasternodeListSummary>`, ~4 k
-//! entries on mainnet) so they are unit-testable without a live engine and
-//! never hold the engine lock while a host iterates results.
 
 use std::net::{IpAddr, SocketAddr};
 
@@ -55,9 +42,6 @@ impl MasternodeListSummary {
     /// Lift the list entry into the typed summary.
     pub fn from_entry(entry: &MasternodeListEntry) -> Self {
         let mut pro_tx_hash = [0u8; 32];
-        // `pro_reg_tx_hash` on a consensus-decoded entry is the wire
-        // orientation (the DML map keys by the reversed/display form, so
-        // read it off the entry, never the map key).
         pro_tx_hash.copy_from_slice(entry.pro_reg_tx_hash.as_ref());
         let mut operator_public_key = [0u8; 48];
         operator_public_key.copy_from_slice(entry.operator_public_key.as_ref());
@@ -163,9 +147,6 @@ pub(crate) mod test_support {
     use dashcore::{PlatformNodeId, ProTxHash, PubkeyHash};
     use std::net::{IpAddr, Ipv4Addr, SocketAddr, SocketAddrV4};
 
-    /// A regular masternode at `10.0.0.<seed>:9999` whose proTxHash,
-    /// operator key and voting key id are all derived from `seed` so every
-    /// entry is distinct and recognizable.
     pub(crate) fn masternode(seed: u8) -> MasternodeListSummary {
         MasternodeListSummary {
             pro_tx_hash: [seed; 32],
@@ -183,8 +164,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// An evonode variant of [`masternode`] with a platform node id and
-    /// HTTP port.
     pub(crate) fn evonode(seed: u8) -> MasternodeListSummary {
         MasternodeListSummary {
             platform_http_port: Some(443),
@@ -198,8 +177,6 @@ pub(crate) mod test_support {
         IpAddr::V4(Ipv4Addr::new(10, 0, 0, seed))
     }
 
-    /// The raw list entry [`masternode`] summarizes: a version-2 regular
-    /// masternode with a legacy address.
     pub(crate) fn masternode_entry(seed: u8) -> MasternodeListEntry {
         MasternodeListEntry {
             version: 2,
@@ -216,7 +193,6 @@ pub(crate) mod test_support {
         }
     }
 
-    /// The raw list entry [`evonode`] summarizes.
     pub(crate) fn evonode_entry(seed: u8) -> MasternodeListEntry {
         MasternodeListEntry {
             mn_type: EntryMasternodeType::HighPerformance {

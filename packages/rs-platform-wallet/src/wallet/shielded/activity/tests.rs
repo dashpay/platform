@@ -33,34 +33,24 @@ fn addr(b: u8) -> Vec<u8> {
     vec![b; 43]
 }
 
-// ── id / dedupe ────────────────────────────────────────────────
-
 #[test]
 fn id_is_order_independent_and_dedupes_duplicates() {
     let a = [1u8; 32];
     let b = [2u8; 32];
     let c = [3u8; 32];
-    // Same set, different order → same id.
     assert_eq!(
         compute_activity_id(&[a, b, c]),
         compute_activity_id(&[c, a, b])
     );
-    // A duplicated cmx doesn't change the id.
     assert_eq!(
         compute_activity_id(&[a, b]),
         compute_activity_id(&[a, b, a])
     );
-    // A different set → different id.
     assert_ne!(compute_activity_id(&[a, b]), compute_activity_id(&[a, c]));
 }
 
 #[test]
 fn live_entry_then_scan_of_same_cluster_yields_one_entry() {
-    // Live recorder recorded a Sent for a bundle whose single visible
-    // output cmx is `7`. The scan later sees the same cluster (one
-    // outgoing note with cmx `7`). Because the cluster's cmx overlaps
-    // the stored entry's cmx (mapped to `live_id` in `existing_cmxs`),
-    // the scan produces NOTHING for it.
     let cmx = [7u8; 32];
     let live_id = compute_activity_id(&[cmx]);
     let mut existing = BTreeMap::new();
@@ -75,8 +65,6 @@ fn live_entry_then_scan_of_same_cluster_yields_one_entry() {
     assert!(derived.new_entries.is_empty());
     assert_eq!(derived.confirmations, vec![(live_id, 100)]);
 
-    // With no live entry on file, the same scan DOES produce one entry,
-    // and its id equals the live id (the dedupe contract).
     let derived2 = derive_activity_from_scan_data(&input, &BTreeMap::new());
     assert_eq!(derived2.new_entries.len(), 1);
     assert_eq!(derived2.new_entries[0].id, live_id);
@@ -85,12 +73,6 @@ fn live_entry_then_scan_of_same_cluster_yields_one_entry() {
 
 #[test]
 fn same_block_merge_of_two_live_ops_confirms_both_without_new_entries() {
-    // Two existing live entries own cmxs {A} and {B} respectively. A
-    // later scan sees a single same-block cluster whose visible cmxs
-    // are {A, B} (the documented same-block merge). The merged
-    // cluster's own id `H(A∪B)` matches NEITHER live id, but overlap
-    // dedupe catches both: no new (spuriously aggregate) entry, and a
-    // confirmation for each overlapped id at the observed height.
     let a = [0xA1u8; 32];
     let b = [0xB2u8; 32];
     let id_a = compute_activity_id(&[a]);
@@ -99,7 +81,6 @@ fn same_block_merge_of_two_live_ops_confirms_both_without_new_entries() {
     existing.insert(a, id_a);
     existing.insert(b, id_b);
 
-    // Cluster at height H carrying both cmxs as own received notes.
     let height = 500u64;
     let input = ScanDeriveInput {
         notes: vec![
@@ -111,15 +92,10 @@ fn same_block_merge_of_two_live_ops_confirms_both_without_new_entries() {
     };
     let derived = derive_activity_from_scan_data(&input, &existing);
     assert!(derived.new_entries.is_empty());
-    // `confirmations` carries both overlapped ids at H (BTreeSet order:
-    // id_a sorts before id_b since 0xA1.. < 0xB2.. when hashed? — assert
-    // membership rather than order to stay robust).
     assert_eq!(derived.confirmations.len(), 2);
     assert!(derived.confirmations.contains(&(id_a, height)));
     assert!(derived.confirmations.contains(&(id_b, height)));
 }
-
-// ── classification table (scan path) ───────────────────────────
 
 #[test]
 fn classifies_received_when_only_own_notes() {
@@ -133,15 +109,8 @@ fn classifies_received_when_only_own_notes() {
     assert_eq!(d[0].kind, ShieldedActivityKind::Received);
     assert_eq!(d[0].direction, ShieldedDirection::In);
     assert_eq!(d[0].amount, 1_000);
-    // Scan-derived entries carry NO height and NO record time — the
-    // note's stored height is the discovering batch's proof-anchor
-    // (scan-tip) height, not an inclusion height, and there is no
-    // wall-clock provenance for restored history. Both sentinels
-    // are device-independent (restored-history acceptance criteria).
     assert_eq!(d[0].block_height, None);
     assert_eq!(d[0].created_at_ms, 0);
-    // What they DO carry is the exact chain-order key: the received
-    // note's tree position.
     assert_eq!(d[0].min_note_position, Some(0));
 }
 
@@ -185,11 +154,6 @@ fn sent_with_own_change_in_same_cluster_excludes_change_from_amount() {
 
 #[test]
 fn self_change_only_cluster_is_shielded_spend() {
-    // An outgoing note paying one of our OWN addresses, nothing else,
-    // in a wallet that HAS spent notes: a spend whose output is all
-    // self-change → residual ShieldedSpend. (In a never-spent wallet
-    // the same shape collapses to Received — see
-    // `self_pay_in_never_spent_wallet_is_received`.)
     let own = addr(0x01);
     let spent_elsewhere = own_note(9, 0x99, 5, 7_000, true);
     let input = ScanDeriveInput {
@@ -206,8 +170,6 @@ fn self_change_only_cluster_is_shielded_spend() {
     assert!(e.fee.is_none());
 }
 
-// ── zero-value filler / memo exclusion ─────────────────────────
-
 #[test]
 fn zero_memo_is_not_attached() {
     let input = ScanDeriveInput {
@@ -222,19 +184,13 @@ fn zero_memo_is_not_attached() {
 
 #[test]
 fn empty_cluster_visible_set_is_skipped() {
-    // No notes, no outgoing → no clusters → no entries.
     let input = ScanDeriveInput::default();
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert!(d.is_empty());
 }
 
-// ── backfill over existing store (multiple heights) ────────────
-
 #[test]
 fn backfill_over_existing_notes_produces_one_entry_per_cluster() {
-    // A wallet that upgraded with existing state: receives at h=10,
-    // a send at h=20. Backfill (existing_ids empty) yields exactly two
-    // entries, one per height cluster.
     let input = ScanDeriveInput {
         notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
         outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
@@ -242,8 +198,6 @@ fn backfill_over_existing_notes_produces_one_entry_per_cluster() {
     };
     let d = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(d.len(), 2);
-    // One entry per batch cluster; both carry the honest unknown
-    // sentinels (no inclusion height / record time is recoverable).
     let sent = d
         .iter()
         .find(|e| e.kind == ShieldedActivityKind::Sent)
@@ -260,7 +214,6 @@ fn backfill_over_existing_notes_produces_one_entry_per_cluster() {
 
 #[test]
 fn backfill_skips_clusters_already_recorded() {
-    // h=10 already has a live entry; only h=20 should be derived.
     let input = ScanDeriveInput {
         notes: vec![own_note(0x70, 0x71, 10, 2_000, false)],
         outgoing: vec![outgoing(0x72, addr(0xEE), 20, 800, vec![])],
@@ -274,8 +227,6 @@ fn backfill_skips_clusters_already_recorded() {
     assert_eq!(d.new_entries[0].kind, ShieldedActivityKind::Sent);
     assert_eq!(d.confirmations, vec![(live_id, 10)]);
 }
-
-// ── ordering ───────────────────────────────────────────────────
 
 #[test]
 fn display_sort_floats_pendings_then_height_desc() {
@@ -342,10 +293,6 @@ fn display_sort_sinks_unknown_age_scan_derived_rows_in_chain_order() {
             spent_nullifiers: vec![],
         };
     let mut v = vec![
-        // Scan-derived rows with positions deliberately out of id
-        // order: id 9 holds the EARLIER position, so chain order
-        // (position desc) must place id 2 first — proving the sort
-        // keys on position, not id.
         mk(None, 0, Some(7), 9),
         mk(Some(100), 1, None, 1), // settled
         mk(None, 0, Some(41), 2),  // scan-derived, later in chain
@@ -366,8 +313,6 @@ fn scan_derivation_is_deterministic_across_devices() {
         own_addresses: vec![addr(0x01)],
     };
     let device_a = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
-    // "Second device": same persisted chain data, different scan
-    // moment — nothing in the derivation may read a clock.
     let device_b = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
     assert_eq!(device_a, device_b);
     for e in &device_a {
@@ -376,19 +321,8 @@ fn scan_derivation_is_deterministic_across_devices() {
     }
 }
 
-/// The identity the identity-bearing fixtures carry.
 const FIXTURE_IDENTITY: [u8; 32] = [0x5A; 32];
 
-/// Every kind with the tag hosts have stored for it, written out as
-/// literals: the tags are persisted, so the table is the record of what
-/// each stored byte means, not something to derive from `tag()`. A token
-/// unshield is listed with and without its identity; both store tag 12.
-///
-/// The `match` below has no wildcard arm, so adding a kind to the enum
-/// stops this compiling: it is a reminder to add the kind's row here,
-/// not a guarantee that the row was added. What does enforce it is
-/// `should_read_every_stored_tag_as_the_kind_it_was_written_for`, which
-/// fails for a tag the decoder knows and this table does not list.
 fn stored_kinds() -> Vec<(u8, ShieldedActivityKind)> {
     let identity_id = FIXTURE_IDENTITY;
     let kinds = vec![
@@ -439,8 +373,6 @@ fn stored_kinds() -> Vec<(u8, ShieldedActivityKind)> {
     kinds
 }
 
-/// The identity a kind carries and whether it carries one, as a host
-/// stores them beside the tag.
 fn stored_identity(kind: &ShieldedActivityKind) -> ([u8; 32], bool) {
     match kind {
         ShieldedActivityKind::IdentityCreate { identity_id }
@@ -493,10 +425,6 @@ fn should_read_a_token_unshield_without_an_identity_as_recipient_unknown() {
     );
 }
 
-// ── rho linkage (restore-path spend identification) ───────────
-
-/// Build a note whose `note_data` carries `rho` at the documented
-/// offset (recipient(43) || value(8) || rho(32) || rseed(32)).
 fn own_note_with_rho(
     cmx: u8,
     nullifier: u8,
@@ -519,10 +447,6 @@ fn own_note_with_rho(
 
 #[test]
 fn rho_linked_change_classifies_as_spend_with_exact_amount() {
-    // Spent note (0.4979) at h13; its spender's change (0.3979) lands
-    // at h113 with rho == the spent note's nullifier. The change also
-    // appears as a self-pay OVK note (same cmx) — the exact shape a
-    // restored wallet sees after an unshield / identity-create.
     let own = addr(0xAA);
     let spent = own_note(1, 7, 13, 49_787_148_800, true);
     let change = own_note_with_rho(2, 8, 113, 39_787_148_800, [7u8; 32]);
@@ -543,9 +467,6 @@ fn rho_linked_change_classifies_as_spend_with_exact_amount() {
 
 #[test]
 fn rho_linked_external_send_recovers_exact_fee() {
-    // Transfer: spend 0.5, send 0.1 to a foreign address, change back
-    // to self, rho links the change to the spent note → the exact fee
-    // (spent − sent − change) is recoverable on restore.
     let own = addr(0xAA);
     let foreign = addr(0xBB);
     let spent = own_note(1, 7, 10, 50_000_000_000, true);
@@ -594,9 +515,6 @@ fn unlinked_self_pay_is_self_transfer_when_wallet_has_spends() {
 
 #[test]
 fn self_pay_in_never_spent_wallet_is_received() {
-    // The same self-pay shape in a subwallet with ZERO spent notes:
-    // change-from-spend is impossible, so it is necessarily a shield
-    // to self and must read as inbound value, not a self-transfer.
     let own = addr(0xAA);
     let note = own_note(1, 7, 30, 1_000_000, false);
     let input = ScanDeriveInput {
@@ -613,8 +531,6 @@ fn self_pay_in_never_spent_wallet_is_received() {
 
 #[test]
 fn third_party_receive_stays_received() {
-    // A true receive: own new note with NO OVK pairing at all (we
-    // never hold the sender's OVK). `Received` is reliable here.
     let own = addr(0xAA);
     let note = own_note(1, 7, 40, 5_000_000_000, false);
     let input = ScanDeriveInput {

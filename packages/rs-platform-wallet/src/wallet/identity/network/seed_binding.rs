@@ -1,27 +1,4 @@
 //! Wrong-seed / wrong-wallet self-check for a seedless wallet at unlock.
-//!
-//! The persisted-restore path rehydrates every wallet external-signable —
-//! per-account xpubs only, no resident key material. Signing runs through the
-//! host's Keychain-backed signer rather than a seed grafted onto the wallet.
-//! Before trusting that signer, the host verifies it actually resolves *this*
-//! wallet's seed: derive the BIP44 account-0 extended public key through the
-//! signer and compare it to the wallet's persisted account xpub. A mis-mapped
-//! Keychain slot — the signer resolving some other wallet's mnemonic — derives
-//! a different xpub and is refused, so it can never sign for the wrong wallet.
-//! This is the wrong-seed detection without ever holding a resident seed.
-//!
-//! The check is also the gate in front of the deferred contact-crypto drain —
-//! see [`DashPayView::drain_pending_contact_crypto_verified`] and
-//! [`DashPayView::drain_auto_accepts_verified`], the two primitives every
-//! provider-deriving pass goes through so no caller can forget the check, and
-//! [`PlatformWallet::drain_pending_contact_crypto_verified`], the whole-wallet
-//! wrapper that runs both.
-//!
-//! Each primitive gates itself and returns a [`ProviderBinding`] — the
-//! provider it checked, tied to the wallet it checked it against — so a caller
-//! sequencing two of them carries the verified provider forward instead of
-//! re-deriving the conclusion from a queue probe that may since have gone
-//! stale.
 
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
@@ -75,21 +52,12 @@ pub enum SeedBindingVerification {
 /// binding earned for one from a binding earned for the other. A binding that
 /// does not match re-runs the check rather than being refused, which is the
 /// same fail-safe shape as an unestablished one.
-///
-/// It cannot be forged: the two constructors are private to this module, so
-/// only a primitive that actually ran (or skipped) the check can mint one.
 pub struct ProviderBinding<'a, C> {
-    /// The provider the check was run against — and the one the pass this
-    /// binding authorizes derives through.
     provider: &'a C,
-    /// The wallet the check was run for.
     wallet_id: WalletId,
-    /// What the check said.
     state: BindingState,
 }
 
-// Manual: a derive would bound `C: Debug`, and the provider is a host
-// Keychain handle that has no business being formatted anyway.
 impl<C> std::fmt::Debug for ProviderBinding<'_, C> {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProviderBinding")
@@ -110,7 +78,6 @@ enum BindingState {
 }
 
 impl<'a, C> ProviderBinding<'a, C> {
-    /// The provider passed the seed-binding check for `wallet_id`.
     fn verified(provider: &'a C, wallet_id: WalletId) -> Self {
         Self {
             provider,
@@ -119,7 +86,6 @@ impl<'a, C> ProviderBinding<'a, C> {
         }
     }
 
-    /// The check did not run.
     fn not_established(provider: &'a C, wallet_id: WalletId) -> Self {
         Self {
             provider,
@@ -134,9 +100,6 @@ impl<'a, C> ProviderBinding<'a, C> {
         matches!(self.state, BindingState::Verified)
     }
 
-    /// Whether this binding is evidence about `wallet_id` specifically. A
-    /// binding earned on another wallet proves nothing here, however verified
-    /// it is over there.
     fn proves(&self, wallet_id: &WalletId) -> bool {
         self.is_verified() && self.wallet_id == *wallet_id
     }
@@ -189,9 +152,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         marker: Option<&str>,
         keychain_stamp: Option<&str>,
     ) -> Result<(SeedBindingVerification, Option<String>), PlatformWalletError> {
-        // Read the binding xpub and its exact derivation path from the same
-        // account, so the two can never drift. Drop the lock before awaiting the
-        // signer — the guard is not held across `.await`.
         let (path, expected) = {
             let guard = self.core.wallet_manager.read().await;
             let wallet = guard.get_wallet(&self.core.wallet_id).ok_or_else(|| {
@@ -209,9 +169,6 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             (path, account.account_xpub)
         };
 
-        // The only marker that can match is the one for the CURRENT xpub and
-        // the CURRENT Keychain item stamp. No stamp → no candidate → the full
-        // check below always runs (fail-safe: cache disabled, not bypassed).
         let candidate = keychain_stamp.map(|stamp| format!("{expected}|{stamp}"));
         if let (Some(marker), Some(candidate)) = (marker, candidate.as_deref()) {
             if marker == candidate {
@@ -392,9 +349,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// the proof, and the mapping treats a verify failure as *permanent*: the
     /// valid proof is marked failed and dropped, so the sweep's enqueue gate
     /// never offers it again.
-    ///
-    /// So the fact of verification is returned rather than inferred. See
-    /// [`Self::drain_auto_accepts_verified`], which takes it.
     pub async fn drain_pending_contact_crypto_verified_reporting<'c, C>(
         &self,
         crypto: &'c C,
@@ -473,31 +427,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     /// The check itself, with the shared refusal log. Returns the binding so
     /// callers propagate evidence rather than re-deriving the conclusion.
-    ///
-    /// Bounded by the same `deadline` the pass it gates takes. The provider is
-    /// the host's Keychain / Keystore, so the derivation is a round trip out of
-    /// this process and can stall for as long as that host does — and the
-    /// startup sequence's whole reason for handing a deadline down is that no
-    /// Platform-wallet step may hold Core SPV past it. Unlike the drains, this
-    /// one is safe to abandon mid-await rather than between units of work: it
-    /// derives a public key and compares it, committing nothing on the way, so
-    /// dropping the future strands no work and leaves the queue exactly as it
-    /// found it. A deadline already spent refuses without consulting the
-    /// provider at all.
-    ///
-    /// # What the deadline does not bound
-    ///
-    /// It bounds the *await*, not the host. The timer only fires while the
-    /// wrapped future yields, and the production provider resolves the
-    /// mnemonic by calling out through the host's resolver — Keychain on iOS,
-    /// Keystore on Android — synchronously inside a single poll. A host
-    /// callback that blocks there blocks the whole task, timer included, so
-    /// the caller can be held past the budget this advertises. Bounding that
-    /// too would need an interruptible resolver protocol, which the current
-    /// pass-unretained handle cannot offer safely: detaching it to a worker
-    /// would open a use-after-free window. Callers that must not be held at
-    /// all should keep the check off their critical thread rather than trust
-    /// the deadline alone.
     async fn establish_provider_binding<'c, C>(
         &self,
         crypto: &'c C,

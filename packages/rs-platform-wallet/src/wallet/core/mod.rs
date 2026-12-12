@@ -3,7 +3,6 @@ pub mod balance_handler;
 mod broadcast;
 mod event_targets;
 pub mod generation;
-// Inherent `CoreWallet::sign_message` only — no types to re-export.
 mod sign_message;
 pub mod spend_observer;
 pub mod stored_coin;

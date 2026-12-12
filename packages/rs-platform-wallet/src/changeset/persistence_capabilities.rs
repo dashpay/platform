@@ -1,9 +1,4 @@
 //! Versioned, feature-specific persistence capability contract.
-//!
-//! Persistence implementations attest only the features they can actually
-//! round-trip. Callers compose the bits required by an operation and fail
-//! closed when any bit is absent; a generic "durable" boolean cannot express
-//! that an otherwise transactional backend is missing one feature callback.
 
 /// Version of the bit assignments in [`PersistenceCapabilities`].
 ///
@@ -287,13 +282,6 @@ impl PersistenceCapabilities {
     }
 }
 
-/// Ties `HIGHEST_DECLARED_BIT` to the bit that actually is the highest.
-///
-/// Bumping one without the other stops the build here instead of silently
-/// shrinking what `every_declared_bit_has_a_stable_name` walks — the test
-/// would then pass while a real bit sat outside its range, which is the
-/// failure the test exists to catch. Written as a module-level `const _` so
-/// it is evaluated in every build, test or not.
 const _: () = assert!(
     PersistenceCapabilities::PRIVATE_CONTACT_REQUEST_SCAN_STATE.bits()
         == 1u64 << PersistenceCapabilities::HIGHEST_DECLARED_BIT,
@@ -355,11 +343,6 @@ mod tests {
 
     #[test]
     fn every_declared_bit_has_a_stable_name() {
-        // Derived from the declared set, not hardcoded: a hardcoded bound
-        // stops at today's highest bit, so the NEXT bit added without a
-        // `KNOWN` entry would gate behaviour while staying invisible to
-        // every `names()`-based diagnostic — exactly what this test exists
-        // to prevent. Walking the whole width cannot go stale.
         for shift in 0..=PersistenceCapabilities::HIGHEST_DECLARED_BIT {
             let bit = PersistenceCapabilities::from_bits_retain(1u64 << shift);
             assert_eq!(
@@ -368,9 +351,6 @@ mod tests {
                 "bit 1 << {shift} is declarable but has no name in KNOWN"
             );
         }
-        // Keeps the bound honest: a bit added above without bumping
-        // `HIGHEST_DECLARED_BIT` would otherwise sit outside the loop and
-        // stay invisible, which is the very failure the loop guards.
         let above = PersistenceCapabilities::from_bits_retain(
             1u64 << (PersistenceCapabilities::HIGHEST_DECLARED_BIT + 1),
         );

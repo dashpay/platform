@@ -1,23 +1,4 @@
 //! Durable record of the DashPay coreHeight backfill (DIP-15 §12.6).
-//!
-//! `reconcile_dashpay_rescan` lowers the wallet's SPV `synced_height` to the
-//! earliest contact-request height among receival contacts whose addresses
-//! were not yet watched when those blocks were first scanned, so the filter
-//! scanner re-matches that range with the contact's addresses in the set.
-//! The guard that stops the recurring sweep from re-lowering the cursor every
-//! pass used to live only in memory (`DashPayState::rescan_triggered`), while
-//! the cursor it lowers is durable: the host persists every
-//! `SyncHeightAdvanced` the engine emits as the rescan climbs. A fresh process
-//! therefore restored a cursor *inside* the climb, saw no guard, and rewound
-//! again — one full re-walk per launch, forever (dashpay/platform#4302).
-//!
-//! [`DashPayBackfillRecord`] is the guard's durable half. It travels with the
-//! wallet's own changeset round (the one that also carries the lowered
-//! cursor), crosses the FFI as its own size-negotiated persistence slot and a
-//! wallet-restore field, and comes back through
-//! [`ClientWalletStartState::dashpay_backfill`].
-//!
-//! [`ClientWalletStartState::dashpay_backfill`]: crate::changeset::ClientWalletStartState::dashpay_backfill
 
 use dpp::prelude::Identifier;
 
@@ -117,10 +98,6 @@ pub struct DashPayBackfillRecord {
     /// climb back to for the backfill to be complete. `0` while no pass has
     /// rewound anything ([`has_extent`](Self::has_extent)).
     pub rewound_from: u32,
-    /// Receival accounts the backfill covers, sorted by `(owner, contact,
-    /// account_index)`, at most one entry per account. Private so nothing
-    /// outside this type can break that order, which `covered_from`'s binary
-    /// search relies on; read it through [`covered`](Self::covered).
     covered: Vec<DashPayBackfillCoveredContact>,
     /// In-memory only, never persisted or crossed over the FFI: a cursor a
     /// previous record round still owes the host because that round's
@@ -363,11 +340,6 @@ impl DashPayBackfillRecord {
         let Some(pass_floor) = floor else {
             return changed;
         };
-        // A first rewind takes the pass's extent as-is; a later one can only
-        // widen it — deeper floor, higher climb target. "First" is read off
-        // the extent, never off the cover set: `retain` can empty the set
-        // while the extent of the backfill those entries rode is still
-        // being climbed.
         let (new_floor, new_rewound_from) = if !self.has_extent() {
             (pass_floor, synced_height_before)
         } else {

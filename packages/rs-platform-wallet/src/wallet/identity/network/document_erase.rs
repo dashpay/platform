@@ -303,7 +303,6 @@ impl IdentityWallet {
                     *submitting_identity_id,
                 ))?
         };
-        // Signer callbacks may re-enter the wallet; the manager lock is released.
         let key = select_erase_key(&identity, &document_type, *contract_id, signer)?;
         submit(contract, key).await.map_err(|error| {
             preserve_signer_key_unavailable_or(error, |error| {

@@ -35,20 +35,15 @@ impl TokenPoolConnection for TestTables {
     }
 }
 
-/// Something to run while a chunk read is on the network.
 type ReadHook = Box<dyn FnOnce() + Send>;
 
 /// A token pool served from memory, one chunk per request.
 struct TestPool {
     notes: Mutex<Vec<ShieldedEncryptedNote>>,
     capacity: u32,
-    /// Notes the pool claims at the next requests from a start: the answer
-    /// a node one block behind gives, as many as the slice says.
     behind: Mutex<BTreeMap<u64, usize>>,
     failing: Mutex<bool>,
     requests: Mutex<Vec<u64>>,
-    /// Run once when the chunk at this start is read, before it is
-    /// answered: a purge landing while the scan is on the network.
     on_read: Mutex<Option<(u64, ReadHook)>>,
 }
 
@@ -104,7 +99,6 @@ impl TokenPoolNoteSource for TestPool {
         let notes = self.notes.lock().unwrap();
         let start = start_index as usize;
         let mut end = (start + count as usize).min(notes.len());
-        // A node a block behind proves a shorter tree, at a lower height.
         let (total_count, height) = match self.behind.lock().unwrap().remove(&start_index) {
             Some(short) => {
                 end = end.min(start + short);
@@ -153,9 +147,6 @@ fn random_rho() -> ([u8; 32], Rho) {
     }
 }
 
-/// A pool entry paying `value` to `to`'s default address. Its action spends
-/// `spends` when given (the entry reveals that nullifier), a random one
-/// otherwise. Returns the entry and the nullifier that spends the new note.
 fn note_to(
     to: &AccountViewingKeys,
     value: u64,
@@ -206,12 +197,10 @@ fn note_to(
     )
 }
 
-/// An entry no wallet here decrypts, revealing a random nullifier.
 fn foreign_entry() -> ShieldedEncryptedNote {
     let (nf, _) = random_rho();
     let mut cmx = [0u8; 32];
     OsRng.fill_bytes(&mut cmx);
-    // Below 2^254, so a valid Pallas base field element, as a commitment is.
     cmx[31] &= 0x3F;
     ShieldedEncryptedNote {
         cmx: cmx.to_vec(),
@@ -259,8 +248,6 @@ async fn should_find_a_wallet_s_token_notes_and_drop_the_ones_the_pool_shows_spe
     assert_eq!(row.scanned_note_count, Some(3));
     assert_eq!(row.pool_note_count, Some(3));
 
-    // A later action spends the first note: its nullifier shows up in the
-    // pool, and the change it pays back is found.
     let (change, _) = note_to(&mine, 30, Some(first_nf));
     pool.push(change);
     let summary = sync_token_pools(&pool, &tables, &accounts, &CancellationToken::new()).await;
@@ -290,7 +277,6 @@ async fn should_end_spent_a_note_received_and_spent_within_one_chunk() {
     assert_eq!((row.balance, row.unspent_note_count), (0, 0));
 }
 
-/// The gap #6109 is about: a chunk answered a block behind comes back short
 #[tokio::test]
 async fn should_not_scan_past_a_short_chunk_and_recover_its_notes_next_pass() {
     let tables = TestTables::new();
@@ -587,8 +573,6 @@ fn owned(id: SubwalletId, position: u64, value: u64) -> TokenPoolNote {
     }
 }
 
-/// Record that `token`'s pool was scanned up to `height`, as a completed scan
-/// would.
 fn record_scan(conn: &Connection, token_id: Identifier, height: i64) {
     conn.execute(
         "INSERT INTO shielded_token_pool_scans (token_id, pool_note_count, scanned_height) \
@@ -598,8 +582,6 @@ fn record_scan(conn: &Connection, token_id: Identifier, height: i64) {
     .unwrap();
 }
 
-/// The sweep as the coordinator runs it: find the orphaned reservations, then
-/// release them.
 fn sweep_all(
     conn: &Connection,
     owners: &BTreeSet<SubwalletId>,
@@ -963,8 +945,6 @@ async fn should_refuse_to_unwatch_a_pool_while_a_spend_holds_its_notes() {
         5
     );
 
-    // Another spend used the held note: the hold still links the sweep to
-    // the activity it settles, so the pool stays watched.
     tables
         .read()
         .await

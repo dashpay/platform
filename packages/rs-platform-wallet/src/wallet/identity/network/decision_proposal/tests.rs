@@ -29,11 +29,9 @@ use dpp::ProtocolError;
 use std::sync::Arc;
 
 const CREATED_AT: u64 = 1_700_000_000_000;
-/// The identity contract nonce Platform reports for the owner.
 pub(crate) const STORED_NONCE: u64 = 4;
 const NEW_TITLE: &str = "Raise the block size to 4 MB?";
 
-/// The owner identity `wallet_with_signing_keys_on` holds.
 pub(crate) fn owner() -> Identifier {
     Identifier::default()
 }
@@ -59,8 +57,6 @@ fn input() -> DecisionProposalInput {
     }
 }
 
-/// A proposal of `owner_id` built by rs-sdk, as Platform stores it at
-/// its first revision.
 fn stored_proposal(owner_id: Identifier) -> Document {
     let mut document = build_decision_proposal_document(
         &proposals_contract(),
@@ -124,16 +120,12 @@ impl dash_sdk::platform::ContextProvider for ProposalsContractProvider {
     }
 }
 
-/// The query rs-sdk reads the proposal `proposal_id` with.
 fn proposal_query(proposal_id: Identifier) -> DocumentQuery {
     DocumentQuery::new(proposals_contract(), PROPOSAL_DOCUMENT_TYPE_NAME)
         .unwrap()
         .with_document_id(&proposal_id)
 }
 
-/// A mock SDK at the latest protocol version that resolves the
-/// decision proposals contract. A request without an expectation
-/// fails.
 pub(crate) fn proposals_sdk() -> dash_sdk::Sdk {
     dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
@@ -142,8 +134,6 @@ pub(crate) fn proposals_sdk() -> dash_sdk::Sdk {
         .unwrap()
 }
 
-/// [`proposals_sdk`] answering a read of the proposal `proposal_id`
-/// with `stored`.
 async fn sdk_storing(proposal_id: Identifier, stored: Option<Document>) -> dash_sdk::Sdk {
     let mut sdk = proposals_sdk();
     sdk.mock()
@@ -153,7 +143,6 @@ async fn sdk_storing(proposal_id: Identifier, stored: Option<Document>) -> dash_
     sdk
 }
 
-/// Times the proposal `proposal_id` was read through `sdk`.
 async fn times_read(sdk: &mut dash_sdk::Sdk, proposal_id: Identifier) -> usize {
     let request: GetDocumentsRequest =
         Query::<GetDocumentsRequest>::query(&proposal_query(proposal_id), &sdk.query_settings())
@@ -277,9 +266,6 @@ async fn should_put_the_proposal_read_once_at_the_revision_after_it() {
     std::assert_matches!(error, PlatformWalletError::Sdk(_));
     assert_eq!(times_read(&mut sdk, proposal_id).await, 1);
 
-    // The proposal as the read returned it: the mock answers with the
-    // document re-encoded, so its integer values come back as Platform
-    // returns them rather than as the builder made them.
     let returned = sdk
         .fetch_decision_proposal(proposal_id)
         .await

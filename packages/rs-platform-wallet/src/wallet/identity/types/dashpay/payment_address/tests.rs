@@ -209,7 +209,6 @@ fn should_round_trip_a_shielded_address_and_refuse_another_network() {
     )
     .is_err());
 
-    // The same payload under the legacy Bech32 checksum is refused.
     let hrp = bech32::Hrp::parse("tdash").unwrap();
     let mut payload = vec![OrchardAddress::ORCHARD_TYPE];
     payload.extend_from_slice(&raw);

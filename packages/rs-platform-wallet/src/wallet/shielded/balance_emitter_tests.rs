@@ -1,11 +1,5 @@
 //! The balance emitter pushes a wallet's local balance state whenever it
 //! changes, and only then, whatever changed it.
-//!
-//! Drives a real coordinator over a SQLite store with no network: binds,
-//! hydration, scans against a mock pool, a failing scan, note reservations
-//! (including the release a dropped spend leaves to a spawned task), Clear
-//! and unregister. The last test runs the emitter the manager installs and
-//! checks that nothing is delivered once `shutdown` returned.
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -33,9 +27,7 @@ use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 use crate::wallet::platform_wallet::WalletId;
 use dash_async::WorkerStatus;
 
-/// How long a test waits for an update it expects.
 const DELIVERY: Duration = Duration::from_secs(10);
-/// How long a test waits to be satisfied that no update comes.
 const QUIET: Duration = Duration::from_millis(300);
 
 fn tree_path() -> PathBuf {
@@ -110,8 +102,6 @@ impl Emitter {
         Self::start_with(coordinator, |_| {})
     }
 
-    /// [`Self::start`] whose sink runs `before_delivery` on each update before
-    /// passing it on, on the emitter's task.
     fn start_with(
         coordinator: &Arc<NetworkShieldedCoordinator>,
         before_delivery: impl Fn(&ShieldedBalanceUpdate) + Send + Sync + 'static,
@@ -182,7 +172,6 @@ impl Pause {
         self.state.lock().unwrap().armed = true;
     }
 
-    /// Block here until released when armed; a later call passes.
     fn hold_if_armed(&self) {
         let mut state = self.state.lock().unwrap();
         if !state.armed {
@@ -205,8 +194,6 @@ impl Pause {
     }
 
     fn release(&self) {
-        // Also reached from `PauseRelease::drop` while a failed assertion
-        // unwinds, so a poisoned lock is taken over rather than unwrapped.
         let mut state = self
             .state
             .lock()
@@ -215,9 +202,6 @@ impl Pause {
         self.wake.notify_all();
     }
 
-    /// Release the pause when the returned guard drops, on every exit of the
-    /// test, a failed assertion included: a worker parked here would
-    /// otherwise keep the runtime, and the suite, from finishing.
     fn release_on_drop(self: &Arc<Self>) -> PauseRelease {
         PauseRelease(Arc::clone(self))
     }
@@ -290,9 +274,6 @@ async fn should_emit_the_balance_a_completed_scan_found() {
     emitter.stop().await;
 }
 
-/// A pool whose first chunk is full and served, and whose later chunks the
-/// mock has no answer for: a scan takes the store, commits the first chunk,
-/// then fails on the next fetch.
 async fn pool_failing_after_one_chunk() -> dash_sdk::Sdk {
     let mut sdk = dash_sdk::Sdk::new_mock();
     let count = 2048
@@ -343,7 +324,6 @@ async fn should_emit_once_a_failed_scan_releases_the_store() {
     pause.wait_entered().await;
     assert!(coordinator.store().try_write().is_err());
 
-    // Needs no store: the emitter wakes and waits for the scan's store.
     coordinator.mark_hydrated(wallet, true).await;
     emitter.assert_quiet().await;
 
@@ -356,7 +336,6 @@ async fn should_emit_once_a_failed_scan_releases_the_store() {
     assert_eq!(outcome.error_count(), 1, "the scan fails: {outcome:?}");
     emitter.assert_quiet().await;
 
-    // The failed scan left the emitter watching.
     coordinator
         .store()
         .write()
@@ -395,8 +374,6 @@ async fn should_emit_an_unregistered_wallet_before_bound_ones_wait_for_the_store
         }
     }
 
-    // Park the emitter in a delivery for the last wallet, unregister the
-    // middle one, then hold the store as a scan would.
     pause.arm();
     coordinator
         .store()
@@ -488,7 +465,6 @@ async fn should_emit_when_notes_are_reserved_and_when_each_kind_of_release_lands
     assert_eq!(ordinary_credits(&emitter.next().await), 100);
 
     let store = coordinator.store();
-    // Reserved, then released by `cancel`.
     let reservation = {
         let mut locked = store.write().await;
         mark_notes_pending(&mut *locked, store, id, &[note(1, 100)]).unwrap()
@@ -497,7 +473,6 @@ async fn should_emit_when_notes_are_reserved_and_when_each_kind_of_release_lands
     reservation.cancel().await;
     assert_eq!(ordinary_credits(&emitter.next().await), 100);
 
-    // Reserved, then released by a drop that finds the store free.
     let reservation = {
         let mut locked = store.write().await;
         mark_notes_pending(&mut *locked, store, id, &[note(1, 100)]).unwrap()
@@ -506,8 +481,6 @@ async fn should_emit_when_notes_are_reserved_and_when_each_kind_of_release_lands
     drop(reservation);
     assert_eq!(ordinary_credits(&emitter.next().await), 100);
 
-    // Reserved, then dropped while the store is held: the release runs on a
-    // spawned task with only the store in hand, once the store frees.
     let reservation = {
         let mut locked = store.write().await;
         mark_notes_pending(&mut *locked, store, id, &[note(1, 100)]).unwrap()
@@ -539,7 +512,6 @@ async fn should_emit_unbound_when_a_wallet_is_unregistered() {
     assert_eq!(update.state, ShieldedLocalBalanceState::Unbound);
     emitter.assert_quiet().await;
 
-    // Bound again: the revisions continue.
     register(&coordinator, wallet, &[0]).await;
     let rebound = emitter.next().await;
     assert_eq!(rebound.revision, 3);
@@ -627,7 +599,6 @@ async fn should_not_emit_again_when_the_state_did_not_change() {
     let mut emitter = Emitter::start(&coordinator);
     assert_eq!(ordinary_credits(&emitter.next().await), 100);
 
-    // Each of these raises the signal and leaves the state as it was.
     coordinator
         .store()
         .write()
@@ -667,8 +638,6 @@ async fn should_number_each_wallet_s_updates_on_its_own_strictly_increasing_revi
         .unwrap();
 
     let mut last: std::collections::BTreeMap<WalletId, (u64, u64)> = Default::default();
-    // Wait until both wallets show their final balances; updates may
-    // coalesce, but each wallet's revisions must rise by one each time.
     while last.get(&first).map(|(_, credits)| *credits) != Some(60)
         || last.get(&second).map(|(_, credits)| *credits) != Some(7)
     {
@@ -705,7 +674,6 @@ async fn should_report_an_unreadable_ledger_as_restore_incomplete_until_it_reads
     let mut emitter = Emitter::start(&coordinator);
     assert_eq!(ordinary_credits(&emitter.next().await), 50);
 
-    // One account's notes now sum past `u64`: the read fails.
     coordinator
         .store()
         .write()
@@ -721,7 +689,6 @@ async fn should_report_an_unreadable_ledger_as_restore_incomplete_until_it_reads
     );
     emitter.assert_quiet().await;
 
-    // Reserving the oversized note makes the ledger readable again.
     coordinator
         .store()
         .write()
@@ -784,7 +751,6 @@ async fn should_deliver_nothing_after_shutdown_returns() {
     );
     let delivered = recorder.count();
 
-    // The store and the registry keep changing after shutdown.
     coordinator.mark_hydrated(wallet, true).await;
     coordinator
         .store()
@@ -796,7 +762,6 @@ async fn should_deliver_nothing_after_shutdown_returns() {
     tokio::time::sleep(QUIET).await;
     assert_eq!(recorder.count(), delivered);
 
-    // A second shutdown finds the emitter gone.
     let again = manager.shutdown().await;
     assert_eq!(
         again.per_worker.get(&WalletWorker::ShieldedBalanceEmitter),
@@ -834,8 +799,6 @@ async fn should_join_the_emitter_on_a_later_shutdown_after_one_was_dropped_mid_j
     register(&coordinator, [0x31; 32], &[0]).await;
     pause.wait_entered().await;
 
-    // Run the first shutdown until it waits for the emitter's join, then
-    // drop it there, with the host callback still in progress.
     {
         let shutdown = manager.shutdown();
         tokio::pin!(shutdown);

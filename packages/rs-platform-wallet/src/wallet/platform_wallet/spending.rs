@@ -57,8 +57,6 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
     ) -> Result<(), PlatformWalletError> {
-        // Held until the transfer has settled: a removal of the wallet waits
-        // for it and a Clear does not purge the store under it.
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.shielded_transfer_once_claimed(
@@ -74,15 +72,6 @@ impl PlatformWallet {
         .await
     }
 
-    /// The transfer behind [`Self::shielded_transfer_to`], for a caller that
-    /// is admitted already (a tip holds the lifecycle gate, the
-    /// coordinator's operation admission and the account-set lock through
-    /// its spend, and none of them is reentrant). `keyset` is `account`'s,
-    /// from [`Self::derive_spend_keyset`]: the caller derives it once, a tip
-    /// before it records anything. `once_claimed` runs right after the
-    /// transfer's notes are reserved and before anything is built or sent
-    /// (`operations::transfer_once_claimed`): an `Err` from it releases the
-    /// notes and is returned, with nothing sent.
     #[allow(clippy::too_many_arguments)]
     pub(crate) async fn shielded_transfer_once_claimed<P, C, CFut>(
         &self,
@@ -151,11 +140,8 @@ impl PlatformWallet {
         amount: u64,
         prover: P,
     ) -> Result<(), PlatformWalletError> {
-        // Held until the unshield has settled, as the transfer holds it.
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
-        // The decoder is network-agnostic, so guard the recipient's HRP class
-        // against the wallet's network before decoding.
         check_recipient_hrp(to_platform_addr_bech32m, self.sdk().network)?;
         let to = dpp::address_funds::PlatformAddress::from_bech32m_string(to_platform_addr_bech32m)
             .map_err(|e| {
@@ -204,15 +190,6 @@ impl PlatformWallet {
         // A zero amount must not queue behind a long-running shielded operation.
         ensure_positive_amount(amount)?;
 
-        // The admission is held until the top-up has settled, the local
-        // balance included, as the transfer holds it.
-        //
-        // Single-flight with the other shield-class operations. The proof
-        // result carries the identity's absolute post-execution balance, so
-        // two top-ups (or a top-up and a shield-from-identity debit) whose
-        // waits completed out of execution order would let the older balance
-        // overwrite the newer one. Held across build -> broadcast -> wait ->
-        // reconcile.
         let (_admission, _shield_guard) =
             self.admit_single_flight_shielded_spend(coordinator).await?;
 
@@ -230,10 +207,6 @@ impl PlatformWallet {
         )
         .await?;
 
-        // The target may be one of this wallet's identities. Apply the proof-attested
-        // balance rather than adding `amount` locally: the fee is carved from the
-        // gross amount and a negative-credit identity absorbs part of a top-up, so
-        // only the proven value is right. A foreign identity is simply not managed.
         if let Some(balance) = proven_balance {
             let mut wm = self.wallet_manager().write().await;
             let managed = wm
@@ -260,11 +233,6 @@ impl PlatformWallet {
     /// sync finds the note ([`crate::wallet::shielded::token_pool`]). `seed` supplies the transient spend authority (see
     /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
     ///
-    /// An accepted purchase stays pending until a shielded sync confirms it
-    /// ([`ShieldedTokenPurchaseOutcome::Submitted`]); the manager's
-    /// [`shielded_token_purchase_from_pool`](crate::PlatformWalletManager::shielded_token_purchase_from_pool)
-    /// requests that sync.
-    ///
     /// Admitted for its whole run, through its settlement
     /// ([`Self::admit_shielded_payment`]): a removal of the wallet waits for a
     /// purchase in flight and a Clear is refused meanwhile. A handle to a
@@ -288,11 +256,6 @@ impl PlatformWallet {
         total_agreed_price: Credits,
         prover: P,
     ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
-        // Held until the purchase is settled, as a credit pool transfer holds
-        // it: a removal cannot complete in between, so a removed wallet's
-        // purchase never reserves notes, records activity or reaches the
-        // network, and a Clear does not purge the notes it reserved or the
-        // transition it saved while it proves and broadcasts.
         let _admission = self.admit_shielded_payment(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         token_purchase_from_pool(
@@ -317,12 +280,6 @@ impl PlatformWallet {
     /// (`TokenShieldedTransferWithShieldedFee`, type 26), paying the fee from
     /// the account's credit pool notes. `seed` supplies the transient spend
     /// authority (see [`shielded_transfer_to`](Self::shielded_transfer_to)).
-    ///
-    /// An accepted transfer stays pending until a shielded sync sees it
-    /// ([`ShieldedTokenSpendOutcome::Submitted`]). The lifecycle gate is held
-    /// as the purchase holds it, through settlement, and so is the
-    /// coordinator's operation guard, so a Clear is refused until the
-    /// transfer has returned.
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_token_transfer<P: OrchardProver>(
         &self,
@@ -339,11 +296,6 @@ impl PlatformWallet {
             _lifecycle,
             _operation,
         } = self.admit_current_generation(coordinator).await?;
-        // Bound on this coordinator, with no Clear since: the keys this
-        // handle holds outlive a Clear, and a caller may pass another
-        // coordinator. The config lock is held through settlement too: a bind
-        // or an added account writes under it, and a bind that dropped this
-        // account would purge the notes the transfer reserves and settles.
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
@@ -385,8 +337,6 @@ impl PlatformWallet {
             _lifecycle,
             _operation,
         } = self.admit_current_generation(coordinator).await?;
-        // Bound on this coordinator, with no Clear since, and the config lock
-        // held through settlement, as the transfer does.
         let _config = self.shielded().config.lock().await;
         self.ensure_shielded_bound_on(coordinator)?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
@@ -433,7 +383,6 @@ impl PlatformWallet {
         core_fee_per_byte: u32,
         prover: P,
     ) -> Result<(), PlatformWalletError> {
-        // Held until the withdrawal has settled, as the transfer holds it.
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         let network = self.sdk().network;
@@ -464,11 +413,6 @@ impl PlatformWallet {
     }
 
     /// Create a brand-new Platform identity funded directly from `account`'s shielded notes.
-    ///
-    /// Spends notes covering a fixed `denomination` (a member of the versioned exit-denomination
-    /// set); the whole denomination leaves the pool and the metered fee is taken from it, so the
-    /// new identity is created holding `denomination - total_fee`. Any excess re-enters the pool as
-    /// a change note to `account`'s default Orchard address.
     ///
     /// `public_keys` is the new identity's key set (each entry pairs the `IdentityPublicKey` with
     /// its `IdentityPublicKeyInCreation` form); `identity_signer` produces each key's
@@ -512,17 +456,8 @@ impl PlatformWallet {
         P: OrchardProver,
         IS: dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> + Send + Sync,
     {
-        // Held until the identity is registered locally, as the transfer
-        // holds it: a removed wallet creates no identity, and the
-        // registration below writes to the wallet the spend was checked on.
-        // It must stay out here, not inside the block that scopes the keyset:
-        // no unit test reaches the registration, which needs a spend the
-        // network accepted.
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let (identity_id, identity) = {
-            // Scope the transient keyset so its spend authority is dropped before we take the
-            // wallet-manager write lock below — it's only needed for the spend, not for the
-            // registration step.
             let keyset = self.derive_spend_keyset(seed, account).await?;
             operations::identity_create_from_shielded_pool(
                 &self.core().sdk,
@@ -540,12 +475,6 @@ impl PlatformWallet {
             .await?
         };
 
-        // Register the proof-verified identity in the local manager at its HD slot, exactly like
-        // `register_from_addresses`' Step 3 — this drives the host persister's
-        // `IdentityChangeSet` / `IdentityKeysChangeSet` emit so the app's identity row is created.
-        // The broadcast already succeeded; a registration failure here (e.g. the slot is already
-        // occupied locally) is logged and swallowed rather than surfaced as an error, since the
-        // identity exists on chain and the next sync heals the local view.
         {
             let mut wm = self.wallet_manager().write().await;
             match wm.get_wallet_info_mut(&self.wallet_id()) {

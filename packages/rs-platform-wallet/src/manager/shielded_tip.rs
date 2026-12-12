@@ -103,9 +103,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-/// Whether a tip that ended as `result` may be on the network without being
-/// confirmed, so a shielded sync should look for it. A refusal before
-/// anything was sent needs none.
 fn tip_needs_shielded_sync(result: &Result<(), PlatformWalletError>) -> bool {
     matches!(
         result,
@@ -113,9 +110,6 @@ fn tip_needs_shielded_sync(result: &Result<(), PlatformWalletError>) -> bool {
     )
 }
 
-/// Start one shielded sync pass on `sync` without waiting for it. A pass
-/// already in flight takes its place, and outside a runtime nothing starts:
-/// a later scheduled pass looks for the tip.
 fn request_shielded_sync(sync: &Arc<ShieldedSyncManager>) {
     let Ok(runtime) = tokio::runtime::Handle::try_current() else {
         debug!("shielded tip: no runtime to start a sync on; a later pass looks for it");

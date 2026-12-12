@@ -15,7 +15,6 @@ use crate::events::PlatformEventHandler;
 use crate::wallet::platform_wallet::WalletId;
 use crate::PlatformWalletManager;
 
-// Canonical all-`abandon` BIP-39 test vector.
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
 
@@ -53,7 +52,6 @@ async fn register_wallet_records_no_identity_scan_verdict() {
     let seed_bytes = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
     let wallet = manager.seeded_wallet(Network::Testnet, &seed_bytes).await;
 
-    // Read the verdict out before the await below (no std guard across it).
     let persisted_no_scan = persister
         .stores
         .lock()
@@ -77,13 +75,8 @@ async fn duplicate_register_wallet_returns_wallet_already_exists() {
     let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
     let seed_bytes = mnemonic.to_seed("");
 
-    // First registration succeeds. `Some(0)` skips the SPV-tip
-    // birth-height lookup so the test never consults SPV.
     manager.seeded_wallet(network, &seed_bytes).await;
 
-    // Second registration of the identical (seed, network) wallet
-    // collides on the network-scoped wallet id inside
-    // `WalletManager::insert_wallet`.
     let err = manager
         .create_wallet_from_seed_bytes(
             network,
@@ -101,7 +94,6 @@ async fn duplicate_register_wallet_returns_wallet_already_exists() {
     );
 }
 
-/// account set is certified for it (dashpay/platform#4302 review).
 #[tokio::test]
 async fn a_same_id_registration_inherits_the_removed_wallets_barrier() {
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
@@ -125,8 +117,6 @@ async fn a_same_id_registration_inherits_the_removed_wallets_barrier() {
     };
     let wallet_id = create(Arc::clone(&manager)).await.unwrap().wallet_id();
     let predecessor_generation = {
-        // Three advances emitted and not yet drained by the adapter, and
-        // a receival account registered.
         let mut wm = manager.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
         for _ in 0..3 {
@@ -173,7 +163,6 @@ async fn a_wallet_is_published_and_its_durable_cursor_seeded_in_one_step() {
     manager.remove_wallet(&wallet_id).await.unwrap();
 
     let mut gate = manager.durable_cursors.lock().await;
-    // What a removed registration might leave behind.
     gate.insert(wallet_id, crate::changeset::DurableCursor::at(777));
     let registering = tokio::spawn(create(Arc::clone(&manager)));
     tokio::time::sleep(std::time::Duration::from_millis(100)).await;
@@ -231,8 +220,6 @@ async fn a_recreated_wallet_inherits_the_pending_fences_of_the_generation_it_rep
     let wallet = manager.seeded_wallet(network, &seed_bytes).await;
     let wallet_id = wallet.wallet_id();
 
-    // One dispatch that reached the network and has NOT been observed
-    // spent — the state that must outlive the generation holding it.
     let funded = OutPoint {
         txid: Txid::from_slice(&[0x7E; 32]).unwrap(),
         vout: 0,
@@ -255,8 +242,6 @@ async fn a_recreated_wallet_inherits_the_pending_fences_of_the_generation_it_rep
         .settle_pending_spend();
     assert_eq!(wallet.generation().in_broadcast_conflict(&tx), Some(funded));
 
-    // Remove and re-create under the same id — the host-visible
-    // "delete and restore this wallet" round trip.
     manager.remove_wallet(&wallet_id).await.unwrap();
     let recreated = manager.seeded_wallet(network, &seed_bytes).await;
     assert_eq!(recreated.wallet_id(), wallet_id);
@@ -274,8 +259,6 @@ async fn fences_do_not_leak_between_different_wallets() {
     let manager = make_manager();
     let seed_bytes = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
 
-    // Same seed, DIFFERENT networks — key-wallet stamps a network-scoped
-    // id, so these are two distinct wallets in one manager.
     let first = manager.seeded_wallet(Network::Testnet, &seed_bytes).await;
     let second = manager
         .create_wallet_from_seed_bytes(

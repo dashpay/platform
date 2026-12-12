@@ -45,7 +45,6 @@ use super::{AssetLockBuildAmount, AssetLockOperationContext};
 fn coin_selection_shortfalls_map_to_typed_insufficient_funds() {
     use super::{map_builder_error, AssetLockError, BuilderError, SelectionError};
 
-    // Zero spendable candidates -> typed, available: 0, required = requested.
     match map_builder_error(
         AssetLockError::Builder(BuilderError::CoinSelection(
             SelectionError::NoUtxosAvailable,
@@ -62,8 +61,6 @@ fn coin_selection_shortfalls_map_to_typed_insufficient_funds() {
         other => panic!("expected typed AssetLockInsufficientFunds, got {other:?}"),
     }
 
-    // A partial shortfall keeps its own exact amounts; the requested arg is
-    // NOT substituted for the builder's carried values.
     match map_builder_error(
         AssetLockError::Builder(BuilderError::CoinSelection(
             SelectionError::InsufficientFunds {
@@ -83,7 +80,6 @@ fn coin_selection_shortfalls_map_to_typed_insufficient_funds() {
         other => panic!("expected typed AssetLockInsufficientFunds, got {other:?}"),
     }
 
-    // Coins that are not final yet -> typed, carrying the waiting amount.
     match map_builder_error(
         AssetLockError::Builder(BuilderError::FundsAwaitingFinality { waiting: 600 }),
         999,
@@ -127,38 +123,15 @@ struct CapturingPersistence {
     committed_stores: std::sync::atomic::AtomicUsize,
     fail_lock_store: std::sync::atomic::AtomicBool,
     failed_lock_stores: Mutex<Vec<PlatformWalletChangeSet>>,
-    /// Whether the backend also attests `ASSET_LOCK_SHIELDED_RECIPIENTS`.
     records_shielded_recipients: bool,
-    /// Once set, the next flush is overtaken: before it commits, a flush
-    /// through this persister fails for good, as one from another thread
-    /// would, dropping what was buffered; the overtaken flush then
-    /// succeeds over nothing.
     overtaken_by: Mutex<Option<WalletPersister>>,
-    /// Whether the overtaking flush fails transiently instead, putting
-    /// back what it took: the overtaken flush then writes it.
     overtaking_puts_back: std::sync::atomic::AtomicBool,
-    /// While set, a flush fails for good: the backend drops what it
-    /// buffered.
     flush_drops_buffer: std::sync::atomic::AtomicBool,
-    /// While set, a flush fails transiently: the backend keeps what it
-    /// buffered.
     flush_keeps_buffer: std::sync::atomic::AtomicBool,
-    /// Whether the overtaking flush succeeds instead, writing what was
-    /// buffered: the overtaken flush then fails.
     overtaking_commits: std::sync::atomic::AtomicBool,
-    /// A store of asset-lock rows writes them and then fails, as on a
-    /// host that does not roll a failed round back and whose later
-    /// callback failed.
     lock_store_fails_after_writing: bool,
-    /// Once set, the next flush finds what was buffered taken by a flush
-    /// through this persister, begun on another thread, that has not
-    /// returned: it succeeds over nothing. The other flush writes what
-    /// it took, behind anything written meanwhile, when it is let go
-    /// (`let_stalled_flush_write`, or the next flush that writes).
     stalled_by: Mutex<Option<WalletPersister>>,
-    /// Where the flush begun on the other thread stalls.
     stall_point: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
-    /// The stalled flush: how to let it go, and how to hear it returned.
     stalled_flush: Mutex<Option<(mpsc::Sender<()>, mpsc::Receiver<()>)>>,
 }
 
@@ -171,15 +144,11 @@ impl CapturingPersistence {
         let (wallet, info) = manager.get_wallet_and_info(&wallet_id).unwrap();
         Self {
             restored_wallet: Some((wallet.clone(), info.core_wallet.clone())),
-            // Drains admit inline-committing backends only; a test that
-            // needs the refused buffered mode overrides this explicitly.
             commits_inline: true,
             ..Default::default()
         }
     }
 
-    /// Outpoints queued for persisted-row deletion across all stored
-    /// changesets.
     fn removed_outpoints(&self) -> Vec<OutPoint> {
         self.stored
             .lock()
@@ -190,9 +159,6 @@ impl CapturingPersistence {
             .collect()
     }
 
-    /// Outpoints of the asset-lock rows on disk, which a restart would
-    /// load: what the committed changesets leave, each one's removals
-    /// applied after its rows.
     fn rows_on_disk(&self) -> Vec<OutPoint> {
         let mut rows = std::collections::BTreeSet::new();
         for locks in self
@@ -214,8 +180,6 @@ impl CapturingPersistence {
         rows.into_iter().collect()
     }
 
-    /// Lets a flush stalled on another thread write what it took, and
-    /// waits until it has returned. Does nothing when none is stalled.
     fn let_stalled_flush_write(&self) {
         let stalled = self.stalled_flush.lock().unwrap().take();
         if let Some((let_go, has_returned)) = stalled {
@@ -224,7 +188,6 @@ impl CapturingPersistence {
         }
     }
 
-    /// Outpoints of asset-lock rows stored across all changesets.
     fn stored_outpoints(&self) -> Vec<OutPoint> {
         self.stored
             .lock()
@@ -309,8 +272,6 @@ impl PlatformWalletPersistence for CapturingPersistence {
             .flushes
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
             + 1;
-        // The flush begun on another thread: it took what was buffered,
-        // and writes it only once it is let go.
         let stall_point = self.stall_point.lock().unwrap().take();
         if let Some((entered, let_go)) = stall_point {
             let taken = self.stored.lock().unwrap().clone();
@@ -339,7 +300,6 @@ impl PlatformWalletPersistence for CapturingPersistence {
             *self.stalled_flush.lock().unwrap() = Some((let_go, has_returned));
             return Ok(());
         }
-        // Taken in its own statement: the flush below comes back here.
         let overtaking = self.overtaken_by.lock().unwrap().take();
         if let Some(persister) = overtaking {
             if self
@@ -358,7 +318,6 @@ impl PlatformWalletPersistence for CapturingPersistence {
                 self.flush_keeps_buffer
                     .store(false, std::sync::atomic::Ordering::SeqCst);
                 assert!(overtook.is_err_and(|error| error.is_transient()));
-                // What it put back is written by this flush, below.
             } else {
                 self.flush_drops_buffer
                     .store(true, std::sync::atomic::Ordering::SeqCst);
@@ -391,8 +350,6 @@ impl PlatformWalletPersistence for CapturingPersistence {
             self.stored.lock().unwrap().len(),
             std::sync::atomic::Ordering::SeqCst,
         );
-        // A flush still stalled writes what it took behind this one, and
-        // has returned by the time this one does.
         self.let_stalled_flush_write();
         Ok(())
     }
@@ -502,9 +459,6 @@ impl TransactionBroadcaster for GatedBroadcaster {
     }
 }
 
-/// Run ordinary historical catch-up on the fixture wallet: advance both
-/// height clocks well past key-wallet's 24-block reservation TTL, so a
-/// reservation stamped before the call is swept by the next selection.
 async fn catch_up_past_the_reservation_ttl(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
@@ -517,7 +471,6 @@ async fn catch_up_past_the_reservation_ttl(
     info.core_wallet.update_synced_height(height);
 }
 
-/// The fixture's single spendable BIP-44 outpoint.
 async fn the_only_funded_outpoint(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
@@ -570,8 +523,6 @@ async fn a_suspended_asset_lock_fences_its_inputs_against_a_competing_build() {
     };
 
     let competitor = async {
-        // Parked inside `broadcast`: signed, guard dropped, nothing
-        // submitted — the window the fence has to cover.
         entered.wait().await;
         catch_up_past_the_reservation_ttl(&wallet_manager, wallet_id, 17_000).await;
 
@@ -605,8 +556,6 @@ async fn a_suspended_asset_lock_fences_its_inputs_against_a_competing_build() {
     );
 }
 
-/// Builds an `AssetLockManager` over the CoinJoin-funded fixture
-/// (CoinJoin account 0 holds a single 10_000_000-duff spendable UTXO).
 async fn coinjoin_funded_asset_lock_manager<B: TransactionBroadcaster>(
     broadcaster: Arc<B>,
 ) -> (
@@ -643,8 +592,6 @@ async fn undersized_drain_abandoned_before_broadcast() {
     let result = manager
         .broadcast_funded_asset_lock_with_funding(
             super::AssetLockBuildAmount::DrainAll {
-                // Far above the fixture balance: the built lock value
-                // (Σ inputs − fee < 10_000_000) must fail the floor.
                 minimum_lock_duffs: Some(u64::MAX),
             },
             &[AccountTypePreference::CoinJoin],
@@ -672,9 +619,6 @@ async fn undersized_drain_abandoned_before_broadcast() {
     }
     assert!(persistence.removed_outpoints().is_empty());
 
-    // The reservation was released through the owner token: a follow-up
-    // drain over the same single-UTXO CoinJoin account must be able to
-    // select the inputs immediately and broadcast.
     manager
         .broadcast_funded_asset_lock_with_funding(
             super::AssetLockBuildAmount::DrainAll {
@@ -882,10 +826,6 @@ async fn drain_shortfall_reports_the_minimum_lock_floor_as_required() {
     let (manager, signer, _persistence) =
         coinjoin_funded_asset_lock_manager(Arc::clone(&broadcaster)).await;
 
-    // Reserve the account's only UTXO. `_token` is a live binding, so the
-    // reservation cannot be released before the second build runs; `None`
-    // skips the floor check, which a build never applies anyway (it is
-    // judged downstream against the BUILT payload).
     let (_tx, _path, _token, _accounts) = manager
         .build_asset_lock_transaction_with_funding(
             super::AssetLockBuildAmount::DrainAll {
@@ -900,8 +840,6 @@ async fn drain_shortfall_reports_the_minimum_lock_floor_as_required() {
         .await
         .expect("first drain builds over the funded CoinJoin account");
 
-    // Second drain: zero spendable candidates over a CoinJoin account,
-    // which is exactly the whole-account form the shielded flow uses.
     let shortfall = manager
         .build_asset_lock_transaction_with_funding(
             super::AssetLockBuildAmount::DrainAll {
@@ -929,7 +867,6 @@ async fn drain_shortfall_reports_the_minimum_lock_floor_as_required() {
     assert_eq!(broadcaster.calls(), 0);
 }
 
-/// Builds an `AssetLockManager` over the shared BIP44-funded fixture.
 async fn funded_asset_lock_manager<B: TransactionBroadcaster>(
     broadcaster: Arc<B>,
 ) -> (
@@ -943,8 +880,6 @@ async fn funded_asset_lock_manager<B: TransactionBroadcaster>(
     (manager, signer, persistence)
 }
 
-/// Like [`funded_asset_lock_manager`] but over a caller-built persistence
-/// stub (e.g. one with `fail_flush` set).
 async fn funded_asset_lock_manager_with_persistence<
     B: TransactionBroadcaster,
     P: PlatformWalletPersistence + 'static,
@@ -1020,7 +955,6 @@ async fn rejected_asset_lock_broadcast_untracks_row_and_releases_reservation() {
         "rejected broadcast should surface as TransactionBroadcast, got {result:?}"
     );
 
-    // The Built row is gone in memory…
     {
         let wm = manager.core.wallet_manager.read().await;
         let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
@@ -1030,11 +964,8 @@ async fn rejected_asset_lock_broadcast_untracks_row_and_releases_reservation() {
             info.tracked_asset_locks
         );
     }
-    // …and its persisted row was queued for deletion.
     assert_eq!(persistence.removed_outpoints().len(), 1);
 
-    // The funding reservation was released: a fresh build over the same
-    // single-UTXO wallet can reselect the inputs immediately.
     let rebuild = manager
         .build_asset_lock_transaction(
             1_000_000,
@@ -1071,7 +1002,6 @@ async fn ambiguous_asset_lock_broadcast_keeps_reservation_and_built_row() {
         "ambiguous broadcast should surface as TransactionBroadcastUnconfirmed, got {result:?}"
     );
 
-    // The Built row survives for a later resume…
     {
         let wm = manager.core.wallet_manager.read().await;
         let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
@@ -1079,11 +1009,8 @@ async fn ambiguous_asset_lock_broadcast_keeps_reservation_and_built_row() {
         let lock = info.tracked_asset_locks.values().next().unwrap();
         assert_eq!(lock.status, AssetLockStatus::Built);
     }
-    // …no persisted-row deletion was queued…
     assert!(persistence.removed_outpoints().is_empty());
 
-    // …and the reservation is kept: a fresh build cannot reselect the
-    // single reserved UTXO and fails at input selection.
     let rebuild = manager
         .build_asset_lock_transaction(
             1_000_000,
@@ -1093,9 +1020,6 @@ async fn ambiguous_asset_lock_broadcast_keeps_reservation_and_built_row() {
             &signer,
         )
         .await;
-    // The reserved UTXO leaves zero spendable candidates, so this is the
-    // typed selection shortfall — a stronger assertion than the old generic
-    // build-error match, which any unrelated failure would also satisfy.
     std::assert_matches!(
         rebuild,
         Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
@@ -1173,7 +1097,6 @@ async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation()
          released reservation and a safe rebuild, got {result:?}"
     );
 
-    // The concurrently-advanced row survives the cleanup…
     {
         let wm = wallet_manager.read().await;
         let (_, info) = wm.get_wallet_and_info(&manager.core.wallet_id).unwrap();
@@ -1181,11 +1104,8 @@ async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation()
         let lock = info.tracked_asset_locks.values().next().unwrap();
         assert_eq!(lock.status, AssetLockStatus::Broadcast);
     }
-    // …no persisted-row deletion was queued…
     assert!(persistence.removed_outpoints().is_empty());
 
-    // …and the reservation was NOT released: a fresh build cannot
-    // reselect the single reserved UTXO.
     let rebuild = manager
         .build_asset_lock_transaction(
             1_000_000,
@@ -1195,7 +1115,6 @@ async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation()
             &signer,
         )
         .await;
-    // As above: zero spendable candidates is the typed selection shortfall.
     std::assert_matches!(
         rebuild,
         Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
@@ -1299,13 +1218,7 @@ struct GatedPoolPersistence {
     stored: Mutex<Vec<PlatformWalletChangeSet>>,
     first_pool_store: std::sync::Barrier,
     gate_used: std::sync::atomic::AtomicBool,
-    /// Total pool-bearing `store` calls seen (counted before parking or
-    /// pushing). Reaching 2 while the first store is parked proves the
-    /// second build persisted concurrently — the exact regression.
     pool_stores_seen: std::sync::atomic::AtomicUsize,
-    /// Set just before the first pool store parks at the barrier, so the
-    /// test can spawn the second build only once the first is provably
-    /// inside its persist.
     first_parked: std::sync::atomic::AtomicBool,
 }
 
@@ -1379,9 +1292,6 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
             .await
     });
 
-    // Spawn B only once A is provably parked inside its pool persist
-    // (holding `build_persist_serial`), so the interleaving is staged,
-    // not scheduled.
     while !persistence
         .first_parked
         .load(std::sync::atomic::Ordering::SeqCst)
@@ -1402,16 +1312,6 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
             .await
     });
 
-    // Release A only after B has provably reached the relevant stage —
-    // no scheduling assumption. Exactly one of two states must occur:
-    // - `pool_stores_seen >= 2`: B built and persisted its own (fuller)
-    //   snapshot while A was parked — the regression manifested (an
-    //   unserialized implementation always reaches this state, however
-    //   slowly, so the rollback assertion below fires deterministically);
-    // - `build_serial_gate >= 2`: B is queued at the build→persist
-    //   serialization gate while A still holds it, so B cannot have
-    //   collected a snapshot yet — the fixed behavior, verified
-    //   positively rather than by the absence of a store within a delay.
     loop {
         let regressed = persistence
             .pool_stores_seen
@@ -1697,7 +1597,6 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_i
     let persistence = Arc::new(CapturingPersistence {
         records_shielded_recipients: true,
         overtaking_puts_back: std::sync::atomic::AtomicBool::new(true),
-        // The row's flush, the one that overtakes it, then the removal's.
         fail_on_flush: Some(3),
         ..Default::default()
     });
@@ -1729,8 +1628,6 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_i
     assert!(manager.list_tracked_locks().await.is_empty());
     assert_eq!(persistence.rows_on_disk().len(), 1);
 
-    // The unsent transaction's inputs stay fenced as after a send that
-    // may have gone out, so a sweep of the reservation does not free them.
     let unsent = persistence
         .stored
         .lock()
@@ -1747,8 +1644,6 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_i
         assert!(info.generation.in_broadcast_conflict(&unsent).is_some());
     }
 
-    // The one coin the wallet holds stays reserved too, so the next
-    // funding finds nothing to select.
     let rebuild = fund().await;
     std::assert_matches!(
         rebuild,
@@ -1806,10 +1701,6 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_w
     assert_eq!(broadcaster.calls(), 0);
 }
 
-/// Funds a shielded recipient over a backend set up to fail, expecting
-/// the build to be abandoned with its outcome unknown and its inputs
-/// kept: nothing is sent or tracked, and the next funding finds the one
-/// coin the wallet holds still reserved.
 async fn expect_an_abandoned_shielded_funding_to_keep_its_inputs(
     manager: &AssetLockManager<CountingOkBroadcaster>,
     signer: &WalletSigner,
@@ -1866,7 +1757,6 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_row_anoth
     let persistence = Arc::new(CapturingPersistence {
         records_shielded_recipients: true,
         overtaking_commits: std::sync::atomic::AtomicBool::new(true),
-        // The row's flush, the one that overtakes it, then the removal's.
         fail_on_flush: Some(3),
         ..Default::default()
     });
@@ -1954,8 +1844,6 @@ async fn generic_resume_refuses_invitation_voucher_locks() {
     )
     .await;
 
-    // A real tracked invitation voucher, stopped at Broadcast (the
-    // broadcast half never attaches a proof).
     let (_path, out_point) = manager
         .broadcast_funded_asset_lock(
             1_000_000,
@@ -1967,7 +1855,6 @@ async fn generic_resume_refuses_invitation_voucher_locks() {
         .await
         .expect("invitation broadcast half succeeds");
 
-    // Unauthorized (generic) consume: refused by the gate, immediately.
     let refused = manager
         .resolve_funding_with_is_timeout_fallback(
             AssetLockFunding::FromExistingAssetLock {
@@ -1990,10 +1877,6 @@ async fn generic_resume_refuses_invitation_voucher_locks() {
         Ok(_) => panic!("expected the voucher-refusal error, got Ok(..)"),
     }
 
-    // Authorized (reclaim) consume: passes the gate. The lock has no
-    // proof yet, so the resolver proceeds into the proof wait — getting
-    // parked there (rather than an immediate refusal) is the positive
-    // signal that the gate admitted the call.
     for reclaim_target in [
         AssetLockFundingType::IdentityRegistration,
         AssetLockFundingType::IdentityTopUp,
@@ -2019,16 +1902,12 @@ async fn generic_resume_refuses_invitation_voucher_locks() {
                 panic!("authorized {reclaim_target:?} reclaim must pass the voucher gate")
             }
             Ok(other) => {
-                // Any other outcome also proves the gate admitted the call.
                 drop(other);
             }
         }
     }
 }
 
-// -- Pooled asset-lock funding ---------------------------------------
-
-/// Build an `AssetLockManager` over an already-built wallet manager.
 fn asset_lock_manager_over<B: TransactionBroadcaster>(
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
@@ -2060,7 +1939,6 @@ async fn pooled_asset_lock_spans_the_standard_families() {
         Arc::new(CountingOkBroadcaster::default()),
     );
 
-    // 1_000_000 exceeds either family's 700_000, so selection must pool.
     let (_path, out_point) = manager
         .broadcast_funded_asset_lock(
             1_000_000,
@@ -2082,7 +1960,6 @@ async fn pooled_asset_lock_spans_the_standard_families() {
     );
 }
 
-/// signs its inputs (DIP-15 `Normal256` path). Without this, every lookup
 #[tokio::test]
 async fn pooled_asset_lock_spends_dashpay_contact_funds() {
     let (wallet_manager, wallet_id, _generation, signer, _contact_account) =
@@ -2140,10 +2017,6 @@ async fn rejected_pooled_broadcast_releases_every_contributing_account() {
         assert!(info.tracked_asset_locks.is_empty());
     }
 
-    // Identical rebuild: only possible if BOTH accounts' inputs were
-    // released. A release that reached only the first funding account
-    // would strand the other family's coin, leaving 700_000 available
-    // against a 1_000_000 lock — insufficient funds, not a rebuild.
     let (rebuilt, _path) = manager
         .build_asset_lock_transaction(
             1_000_000,
@@ -2163,19 +2036,8 @@ async fn rejected_pooled_broadcast_releases_every_contributing_account() {
 
 /// Broadcaster double that sequences the initial build's definite
 /// rejection against a resume parked in the transport-readiness wait.
-///
-/// The first `broadcast` call is the build's: it announces that the
-/// `Built` row is tracked and the send is in flight, then waits for the
-/// test before returning the rejection that triggers the cleanup. Every
-/// later call is a resume's and receives the verdict selected by the
-/// test. `wait_until_ready` is the resume's park: it models a transport
-/// that comes up exactly when the test says so, which is the only way to
-/// hold a resume inside its dispatch window for the whole of the cleanup.
 struct RejectTheBuildAndParkTheResume {
     calls: std::sync::atomic::AtomicUsize,
-    /// Every transaction handed to the broadcaster with the verdict it
-    /// drew, in dispatch order — so a test can tell an attempt that was
-    /// refused before dispatch from one that actually went out.
     dispatched: Mutex<Vec<(Txid, bool)>>,
     at_broadcast: Arc<tokio::sync::Barrier>,
     reject_gate: Arc<tokio::sync::Barrier>,
@@ -2304,7 +2166,6 @@ fn instant_send_record(transaction: Transaction) -> TransactionRecord {
     )
 }
 
-/// The single tracked asset-lock outpoint on the fixture wallet.
 async fn the_only_tracked_outpoint(
     wallet_manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
@@ -2347,10 +2208,6 @@ async fn a_rejection_cleanup_cannot_release_inputs_under_a_parked_resume() {
             .await
     };
 
-    // Every rendezvous is bounded so that a regression which stops the
-    // build or the resume from reaching its half of the interleaving
-    // fails the test with the step it never got to, instead of hanging
-    // the suite on a barrier nobody will arrive at.
     let reach = |step: &'static str, wait| async move {
         tokio::time::timeout(Duration::from_secs(30), wait)
             .await
@@ -2358,14 +2215,9 @@ async fn a_rejection_cleanup_cannot_release_inputs_under_a_parked_resume() {
     };
 
     let coordinator = async {
-        // The build is inside `broadcast`: signed, tracked at `Built`,
-        // nothing decided yet.
         reach("the build's broadcast", broadcaster.at_broadcast.wait()).await;
         let out_point = the_only_tracked_outpoint(&wallet_manager, wallet_id).await;
 
-        // A resume of that same row snapshots it and parks in the
-        // transport wait, exactly as the launch catch-up does while the
-        // SPV client is still starting.
         let resume = tokio::spawn({
             let manager = Arc::clone(&manager);
             async move {
@@ -2380,8 +2232,6 @@ async fn a_rejection_cleanup_cannot_release_inputs_under_a_parked_resume() {
         )
         .await;
 
-        // Only now does the build's rejection — and its whole cleanup —
-        // run.
         reach("the build's rejection", broadcaster.reject_gate.wait()).await;
         (out_point, resume)
     };
@@ -2416,10 +2266,6 @@ async fn a_rejection_cleanup_cannot_release_inputs_under_a_parked_resume() {
         persistence.removed_outpoints()
     );
 
-    // The assertion the whole test exists for: at this point the cleanup
-    // has finished and the resume has not sent yet. If the inputs were
-    // reusable here, the send that follows would land beside whatever the
-    // host rebuilt from them.
     let rebuild = manager
         .build_asset_lock_transaction(
             1_000_000,
@@ -2438,8 +2284,6 @@ async fn a_rejection_cleanup_cannot_release_inputs_under_a_parked_resume() {
         ),
     }
 
-    // Bring the transport up and let the parked resume do exactly what it
-    // was always going to do.
     tokio::time::timeout(Duration::from_secs(30), broadcaster.transport_gate.wait())
         .await
         .expect("the resume must still be parked in the transport wait");
@@ -2783,8 +2627,6 @@ async fn a_released_dispatch_claim_lets_the_cleanup_remove_the_row() {
     let (manager, signer, _persistence) =
         funded_asset_lock_manager(Arc::new(AlwaysMaybeSentBroadcaster)).await;
 
-    // An ambiguous broadcast leaves the row tracked at `Built` — the
-    // state every rejection cleanup and every resume starts from.
     let _ = manager
         .create_funded_asset_lock_proof(
             1_000_000,
@@ -2834,8 +2676,6 @@ async fn should_wallet_drain_refuse_missing_durable_wallet_snapshot() {
         wallet_id,
         Arc::new(Notify::new()),
         broadcaster.clone(),
-        // Admitted backend (inline commit) with no restored wallet, so
-        // the refusal below comes from the durable read, not preflight.
         WalletPersister::new(
             wallet_id,
             Arc::new(CapturingPersistence {
@@ -2951,8 +2791,6 @@ async fn should_wallet_drain_retry_after_prebuild_load_failure() {
             .state,
         super::AssetLockOperationState::NotSent
     );
-    // Both a fresh context for the same UUID and a new explicit request
-    // can proceed once durable loading works again.
     for id in [[83; 16], [84; 16]] {
         let retry = Arc::new(super::AssetLockOperationContext::new(id));
         let _registration = manager.register_wallet_drain_operation(retry.clone());
@@ -3015,8 +2853,6 @@ async fn should_wallet_drain_pool_standard_families_without_change() {
             >= 2
     );
     assert_eq!(operation.snapshot().out_point, Some(outpoint));
-    // UUID replay resolves the existing lock, and a fresh UUID cannot
-    // bypass pending state even if the host lost its local marker.
     let replay = Arc::new(super::AssetLockOperationContext::new([11; 16]));
     let _replay_registration = manager.register_wallet_drain_operation(replay.clone());
     assert_eq!(
@@ -3031,7 +2867,6 @@ async fn should_wallet_drain_pool_standard_families_without_change() {
         super::AssetLockOperationState::NotSent
     );
     assert_eq!(manager.core.broadcaster.calls(), 1);
-    // Generic consumption cannot manufacture a proof-gated drain result.
     assert!(manager.consume_asset_lock(&outpoint).await.is_err());
     assert_eq!(
         manager
@@ -3130,8 +2965,6 @@ async fn should_wallet_drain_refuse_101_inputs_before_dispatch_and_allow_100() {
     }
 }
 
-/// A wallet of `coins` coins of 10 000 duffs each, under an asset-lock
-/// manager whose broadcaster counts and accepts every transaction.
 async fn small_coin_asset_lock_manager(
     coins: usize,
 ) -> (Arc<AssetLockManager<CountingOkBroadcaster>>, WalletSigner) {
@@ -3146,8 +2979,6 @@ async fn small_coin_asset_lock_manager(
     (manager, signer)
 }
 
-/// Builds and broadcasts an identity-registration lock of exactly
-/// `amount_duffs`, funded from the default asset-lock sources.
 async fn broadcast_exact_registration_lock(
     manager: &AssetLockManager<CountingOkBroadcaster>,
     signer: &WalletSigner,
@@ -3171,7 +3002,6 @@ async fn broadcast_exact_registration_lock(
 
 #[tokio::test]
 async fn should_refuse_a_fixed_amount_lock_over_100_inputs_before_dispatch() {
-    // 100 coins of 10 000 duffs cover 1 000 000 only before the fee.
     let (manager, signer) = small_coin_asset_lock_manager(120).await;
 
     let result = broadcast_exact_registration_lock(&manager, &signer, 1_000_000, 32).await;
@@ -3181,7 +3011,6 @@ async fn should_refuse_a_fixed_amount_lock_over_100_inputs_before_dispatch() {
             Err(PlatformWalletError::AssetLockTooManyInputs { count, max: 100 }) if count > 100);
     assert_eq!(manager.core.broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
-    // The refused build released its inputs: a smaller lock funds.
     let retry = broadcast_exact_registration_lock(&manager, &signer, 500_000, 33).await;
     assert!(retry.is_ok(), "{retry:?}");
     assert_eq!(manager.core.broadcaster.calls(), 1);
@@ -3216,7 +3045,6 @@ async fn should_hand_back_only_the_refused_funding_index() {
     let (published, _) = broadcast_exact_registration_lock(&manager, &signer, 100_000, 60)
         .await
         .expect("a small lock funds from a few coins");
-    // About 109 coins are left: 1 000 000 needs more than 100 of them.
     let refused = broadcast_exact_registration_lock(&manager, &signer, 1_000_000, 61).await;
     std::assert_matches!(
         refused,
@@ -3250,7 +3078,6 @@ async fn should_hand_back_only_the_refused_funding_index() {
 
 #[tokio::test]
 async fn should_broadcast_a_fixed_amount_lock_of_exactly_100_inputs() {
-    // 99 coins hold 990 000 duffs, short of 980 000 plus a 100-input fee.
     let (manager, signer) = small_coin_asset_lock_manager(100).await;
 
     let result = broadcast_exact_registration_lock(&manager, &signer, 980_000, 50).await;
@@ -3346,7 +3173,6 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
     let mut writer = Box::pin(wallet_manager.write());
     assert!(futures::poll!(&mut writer).is_pending());
     signer.resume.notify_one();
-    // The queued writer blocks tracking, but cannot interrupt persistence.
     assert!(futures::poll!(&mut future).is_pending());
     let blocker = writer.await;
     let outpoint = operation.snapshot().out_point.unwrap();
@@ -3481,8 +3307,6 @@ async fn assert_wallet_drain_pool_failure_can_retry(fail_store: bool) {
         operation.snapshot()
     );
 
-    // Retry immediately with the same operation ID and all three original
-    // inputs, including the second account family. No TTL sweep is needed.
     let retry = Arc::new(super::AssetLockOperationContext::new([41; 16]));
     let _registration = manager.register_wallet_drain_operation(retry.clone());
     assert_eq!(manager.begin_wallet_drain(&retry).await.unwrap(), None);
@@ -3505,8 +3329,6 @@ async fn assert_wallet_drain_pool_failure_can_retry(fail_store: bool) {
     let locks = manager.list_tracked_locks().await;
     assert_eq!(locks.len(), 1);
     assert_eq!(locks[0].transaction.input.len(), 3);
-    // The failed build consumed a key: successful retry must persist both
-    // used indices rather than rolling the funding pool backwards.
     assert!(persistence.stored.lock().unwrap().iter().any(|cs| {
         cs.account_address_pools.iter().any(|pool| {
             matches!(
@@ -3540,7 +3362,6 @@ async fn should_publish_not_sent_before_cancelled_rejection_cleanup() {
     let blocked_manager = Arc::new(Mutex::new(None));
     let blocker_slot = blocked_manager.clone();
     *persistence.before_remove.lock().unwrap() = Some(Box::new(move || {
-        // Untracking is complete; delay only reservation cleanup.
         *blocker_slot.lock().unwrap() = Some(wallet_manager.clone().try_write_owned().unwrap());
     }));
     let operation = Arc::new(super::AssetLockOperationContext::new([43; 16]));
@@ -3581,7 +3402,6 @@ async fn should_publish_not_sent_before_cancelled_rejection_cleanup() {
             .unwrap(),
         operation.snapshot()
     );
-    // Neither the same UUID nor another UUID is stranded by context_pending.
     for id in [[43; 16], [44; 16]] {
         let retry = Arc::new(super::AssetLockOperationContext::new(id));
         let _registration = manager.register_wallet_drain_operation(retry.clone());
@@ -3721,8 +3541,6 @@ async fn should_release_rejected_drain_only_when_removal_committed() {
                 let other = Arc::new(super::AssetLockOperationContext::new([54; 16]));
                 assert!(manager.begin_wallet_drain(&other).await.is_err());
             }
-            // Test actual input selection too: clearing only the operation
-            // snapshot would still leave the non-expiring spend fence.
             let rebuild = manager
                 .build_asset_lock_transaction(
                     1_000_000,
@@ -3894,7 +3712,6 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
         let other_registration = manager.register_wallet_drain_operation(other.clone());
         assert!(manager.begin_wallet_drain(&other).await.is_err());
         drop(other_registration);
-        // No ordinary spend or generic resume may race the unpublished row.
         assert!(manager
             .build_asset_lock_transaction(
                 1_000_000,
@@ -3913,8 +3730,6 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
         );
         assert_eq!(broadcaster.calls(), 0);
 
-        // A fresh caller/context for the same UUID finds the retained
-        // original checkpoint. Another rollback must retain it again.
         let retry = Arc::new(super::AssetLockOperationContext::new([56; 16]));
         let _registration = manager.register_wallet_drain_operation(retry.clone());
         std::assert_matches!(
@@ -4026,9 +3841,6 @@ async fn should_wallet_drain_failed_row_flush_never_publish_resumable_lock() {
             .state,
         super::AssetLockOperationState::Pending
     );
-    // On an inline-committing backend the row store already committed;
-    // the failed flush notification only kept it unpublished. Explicit
-    // retry re-establishes that exact row before tracking it.
     assert!(persistence.load().unwrap().wallets[&wallet_id]
         .unused_asset_locks
         .values()

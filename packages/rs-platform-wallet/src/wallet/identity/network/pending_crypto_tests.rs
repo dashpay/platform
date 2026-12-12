@@ -77,7 +77,6 @@ pub(super) async fn fixture() -> (
     }
     let wm = Arc::downgrade(&iw.core.wallet_manager);
     *backend.check.lock().unwrap() = Some(Box::new(move || {
-        // Removal needs this same write guard before it can persist the delete.
         assert!(wm.upgrade().unwrap().try_write().is_err());
     }));
     (iw, owner, backend)

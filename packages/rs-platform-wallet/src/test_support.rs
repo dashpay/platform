@@ -1,8 +1,5 @@
 //! Shared unit-test scaffolding: mock broadcasters, a seed-backed signer,
 //! and a funded in-memory wallet manager.
-//!
-//! Used by the broadcast-failure regression tests in `wallet::core::broadcast`
-//! and `wallet::asset_lock::build`.
 
 #[cfg(test)]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -23,9 +20,6 @@ use dpp::shielded::builder::OrchardProver;
 use grovedb_commitment_tree::ProvingKey;
 use key_wallet::account::account_type::StandardAccountType;
 use key_wallet::bip32::ExtendedPubKey;
-// Only the `#[cfg(test)]` CoinJoin fixture needs the trait (for
-// `next_address_with_info` on a non-standard account); gate it to match so a
-// `test-utils`-only build does not flag it unused.
 #[cfg(test)]
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::signer::{ExtendedPubKeySigner, Signer, SignerMethod};
@@ -211,7 +205,6 @@ impl Signer for WalletSigner {
             .wallet
             .derive_private_key(path)
             .map_err(|e| e.to_string())?;
-        // Match message-signing vectors without low-R nonce grinding.
         Ok((
             key.sign_recoverable(&sighash)
                 .signature()
@@ -235,10 +228,6 @@ impl ExtendedPubKeySigner for WalletSigner {
         &self,
         path: &DerivationPath,
     ) -> Result<ExtendedPubKey, Self::Error> {
-        // The test wallet is full-signable, so it can derive an extended
-        // public key at a hardened path from its root xpriv — mirroring
-        // what `MnemonicResolverCoreSigner` does via the Keychain mnemonic
-        // in production.
         self.wallet
             .derive_extended_public_key(path)
             .map_err(|e| e.to_string())
@@ -330,8 +319,6 @@ async fn funded_wallet_manager_of(
     Arc<WalletGeneration>,
     WalletSigner,
 ) {
-    // `new_random()` already derives a BIP44 receive address; only the
-    // BIP32 arm needs a hand-rolled derivation.
     let receive_address = match account_type {
         StandardAccountType::BIP44Account => ctx.receive_address.clone(),
         StandardAccountType::BIP32Account => {
@@ -375,15 +362,6 @@ async fn funded_wallet_manager_of(
 /// its outpoints — the real shape the spend-observation seam
 /// ([`SpendObservationHandler`](crate::wallet::core::SpendObservationHandler))
 /// consumes off the event fan-out.
-///
-/// `input_details` claims EVERY input as ours, which is what upstream
-/// populates for inputs that spent this wallet's outpoints — and the only
-/// part of the record either the in-broadcast fence or
-/// `CoreChangeSet::spent_utxos` reads.
-///
-/// Shared between the broadcast-fence release tests
-/// (`wallet::core::broadcast`) and the manager-level fan-out wiring test
-/// (`manager::tests`), so the two cannot drift onto different event shapes.
 #[cfg(test)]
 pub(crate) fn observed_spend_event(
     wallet_id: WalletId,
@@ -432,9 +410,6 @@ pub(crate) fn observed_spend_event(
 /// Funds BOTH standard families — BIP44 account 0 and BIP32 account 0 — each
 /// with its own chain-locked UTXO set, for the pooled-send tests: a spend
 /// larger than either family's balance must draw from both.
-///
-/// `cfg(test)`-gated like [`RejectFirstBroadcaster`]: only this crate's own
-/// unit tests consume it, so a `test-utils`-only build would flag it unused.
 #[cfg(test)]
 pub(crate) async fn funded_wallet_manager_dual_standard(
     bip44_outputs: &[u64],
@@ -542,8 +517,6 @@ pub(crate) async fn funded_wallet_manager_with_contact(
         account_xpub,
         is_watch_only: false,
     });
-    // DashPay accounts are non-standard: one external pool via
-    // `next_address_with_info`, not the standard receive/change split.
     let contact_address = managed
         .next_address_with_info(Some(&account_xpub), true)
         .expect("contact receive address")
@@ -598,10 +571,6 @@ pub(crate) async fn funded_wallet_manager_with_contact(
 /// UTXO. Lets the deferred-payment tests exercise a CoinJoin-funded reservation,
 /// which has no `StandardAccountType` yet must still be released immediately on
 /// rejection/abandon rather than stranded until the TTL backstop.
-///
-/// Only the crate's own `#[cfg(test)]` unit tests consume it, so it is gated on
-/// `cfg(test)` directly — under the `test-utils` feature alone (the FFI crate's
-/// build) it would compile with no user and trip `dead_code`.
 #[cfg(test)]
 pub(crate) async fn funded_coinjoin_wallet_manager() -> (
     Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
@@ -618,9 +587,6 @@ pub(crate) async fn funded_coinjoin_wallet_manager() -> (
         .get(&0)
         .expect("default wallet has CoinJoin account 0")
         .account_xpub;
-    // CoinJoin is a non-standard account type: its addresses come from the
-    // single external pool via `next_address_with_info`, not the standard
-    // receive/change split that `next_receive_address` serves.
     let receive_address = ctx
         .managed_wallet
         .first_coinjoin_managed_account_mut()
@@ -685,8 +651,6 @@ async fn credit_chain_locked(
 /// the wallet [`test_platform_wallet_manager`] created, and returns a signer
 /// over that wallet's seed. The manager keeps the wallet without private
 /// keys, so the signer is built from the same mnemonic.
-///
-/// `#[cfg(test)]` for the same reason as [`funded_coinjoin_wallet_manager`].
 #[cfg(test)]
 pub(crate) async fn fund_test_platform_wallet(
     wallet_manager: &RwLock<WalletManager<PlatformWalletInfo>>,
@@ -752,11 +716,6 @@ pub async fn funded_spv_core_wallet(
 /// current height ages enough to trip the software guard while its underlying
 /// reservation is provably still held (no key-wallet sweep yet). Returns the new
 /// height.
-///
-/// FFI lifecycle tests use this to exercise aged owner-guarded cleanup — the
-/// deinit/GC backstop and the broadcast/abandon failure paths that route their
-/// cleanup through `abandon_transaction`, which releases owner-guarded at any
-/// age (only a token-less build skips its by-outpoint release).
 pub async fn age_core_past_reservation_guard<B>(core: &crate::CoreWallet<B>) -> u32
 where
     B: crate::broadcaster::TransactionBroadcaster + ?Sized,
@@ -959,8 +918,6 @@ where
     let mnemonic =
         Mnemonic::from_phrase(TEST_PLATFORM_WALLET_MNEMONIC).expect("valid test mnemonic");
     let seed_bytes = mnemonic.to_seed("");
-    // `Some(0)` skips the SPV birth-height lookup so the create never hits the
-    // network.
     let wallet = manager
         .create_wallet_from_seed_bytes(
             Network::Testnet,
@@ -990,10 +947,6 @@ pub(crate) const MESSAGE_SIGNING_TEST_MNEMONIC: &str =
 /// prove key ownership rather than move value — signing a message needs a
 /// derivation path and a signer, never a UTXO. Returns the manager, the wallet
 /// id, a soft signer over the wallet's seed, and that first receive address.
-///
-/// `#[cfg(test)]` rather than `test-utils`-gated: only this crate's own unit
-/// tests consume it, so under the FFI crate's `test-utils` build it would
-/// compile with no user and trip `dead_code`.
 #[cfg(test)]
 pub(crate) async fn mnemonic_wallet_manager(
     phrase: &str,
@@ -1022,9 +975,6 @@ pub(crate) async fn mnemonic_wallet_manager(
         .get(&0)
         .expect("default options create BIP44 account 0")
         .account_xpub;
-    // `true` registers the address in the external pool, which is what makes it
-    // findable by `address_derivation_path` — an unregistered gap-limit address
-    // is deliberately not signable.
     let receive_address = managed_wallet
         .first_bip44_managed_account_mut()
         .expect("managed BIP44 account 0")
@@ -1201,11 +1151,6 @@ pub(crate) mod tracing_capture {
         pub(crate) fn install(recorder: RecordedEvents) -> Self {
             GLOBAL_ROUTER_INIT.get_or_init(|| {
                 let subscriber = tracing_subscriber::registry().with(RecorderRouter);
-                // `get_or_init` runs this exactly once, so the only way to
-                // fail is something outside it having installed a process-wide
-                // default first. Discarding that would leave the router
-                // uninstalled while this latch still reports success, and every
-                // guard below would capture nothing at all.
                 tracing::subscriber::set_global_default(subscriber).expect(
                     "the event-recording subscriber must become the process-wide default: \
                      another global subscriber is already installed, so no test can capture",

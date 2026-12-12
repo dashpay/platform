@@ -1,13 +1,4 @@
 //! Identity top-up convenience wrapper.
-//!
-//! The substantive top-up logic lives next to identity registration in
-//! [`super::registration`] — both flows share the same funding
-//! resolution, IS→CL fallback, and asset-lock cleanup machinery, so
-//! keeping them in one module avoids duplication.
-//!
-//! This file just hosts the convenience wrapper `top_up_identity`
-//! (defaults to wallet-balance funding) that delegates to the L2
-//! orchestrator `top_up_identity_with_funding`.
 
 use dpp::prelude::Identifier;
 

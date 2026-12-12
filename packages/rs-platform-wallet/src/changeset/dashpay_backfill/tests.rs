@@ -16,23 +16,16 @@ fn a_first_pass_sets_the_extent_and_a_later_one_only_widens_it() {
     assert!(record.is_pending(999));
     assert!(record.is_complete(1_000));
 
-    // A shallower rewind while climbing neither raises the floor nor
-    // lowers the climb target.
     assert!(record.record_pass(400, Some(300), [(id(1), id(3), 0, 300)]));
     assert_eq!((record.floor, record.rewound_from), (100, 1_000));
 
-    // A deeper rewind after completion lowers the floor and raises the
-    // climb target to the cursor it rewound from.
     assert!(record.record_pass(2_000, Some(50), [(id(1), id(4), 0, 50)]));
     assert_eq!((record.floor, record.rewound_from), (50, 2_000));
 
-    // A forward-covered pass (no rewind) records the contact without
-    // touching the extent it cannot widen.
     assert!(record.record_pass(1_500, None, [(id(1), id(5), 0, 1_700)]));
     assert_eq!((record.floor, record.rewound_from), (50, 2_000));
     assert_eq!(record.covered_from(&id(1), &id(5), 0), Some(1_700));
 
-    // An unchanged replay is reported as such.
     assert!(!record.record_pass(1_500, None, [(id(1), id(5), 0, 1_700)]));
 }
 
@@ -67,7 +60,6 @@ fn coverage_is_per_contact_and_keyed_on_the_recorded_checkpoint() {
     assert!(!record.covers(&id(1), &id(9), 0, 500));
     assert!(!record.covers(&id(7), &id(2), 0, 500));
 
-    // Re-recording a pair replaces its entry.
     assert!(record.record_pass(500, Some(40), [(id(1), id(2), 0, 40)]));
     assert_eq!(record.covered_from(&id(1), &id(2), 0), Some(40));
     assert_eq!(record.covered.len(), 2);

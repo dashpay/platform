@@ -18,7 +18,6 @@ fn key_derivation_is_deterministic_and_domain_separated() {
     assert_ne!(*keys_a.enc_to_user_id_key, *keys_b.enc_to_user_id_key);
 }
 
-/// DIP-15 round-trip across present/absent strings and empty/non-empty
 #[test]
 fn private_data_dip15_round_trips() {
     for data in [
@@ -41,7 +40,6 @@ fn private_data_dip15_round_trips() {
     }
 }
 
-/// The exact DIP-15 wire bytes for a fixed input — pins the cross-client
 #[test]
 fn private_data_wire_format_byte_vector() {
     let data = ContactInfoPrivateData {
@@ -79,9 +77,6 @@ fn private_data_pads_to_plaintext_floor() {
 
 #[test]
 fn private_data_over_cap_is_rejected_at_cap_is_accepted() {
-    // Fixed overhead around the note: version(4) + alias varstr(1, empty)
-    // + note varint prefix + displayHidden(1) + accepted count varint(1).
-    // A ~2100-byte note is safely over the 2031-byte plaintext cap.
     let over = ContactInfoPrivateData {
         alias_name: None,
         note: Some("x".repeat(2100)),
@@ -90,17 +85,12 @@ fn private_data_over_cap_is_rejected_at_cap_is_accepted() {
     };
     assert!(encode_private_data_bounded(&over).is_err());
 
-    // Boundary: size the note so the encoded plaintext lands EXACTLY on
-    // MAX_PLAINTEXT_LEN — must be accepted and round-trip.
     let mut at_cap = ContactInfoPrivateData {
         alias_name: None,
         note: Some(String::new()),
         display_hidden: false,
         accepted_accounts: Vec::new(),
     };
-    // Find the note length whose encoding hits the cap exactly: encode
-    // once to measure the fixed overhead of a 3-byte varstr prefix
-    // (lengths ≥ 253 use 0xFD + u16).
     let overhead = {
         let probe = ContactInfoPrivateData {
             alias_name: None,
@@ -116,7 +106,6 @@ fn private_data_over_cap_is_rejected_at_cap_is_accepted() {
     assert_eq!(decode_private_data(&encoded).unwrap(), at_cap);
 }
 
-/// the rest — DIP-15's minor-version rule.
 #[test]
 fn decode_ignores_trailing_higher_minor_fields() {
     let data = ContactInfoPrivateData {
@@ -126,7 +115,6 @@ fn decode_ignores_trailing_higher_minor_fields() {
         accepted_accounts: vec![7],
     };
     let mut wire = encode_private_data(&data);
-    // Append junk standing in for a future minor field after the v0 fields.
     wire.extend_from_slice(&[0xAB, 0xCD, 0xEF, 0x99, 0x01]);
     assert_eq!(decode_private_data(&wire).unwrap(), data);
 }
@@ -134,7 +122,6 @@ fn decode_ignores_trailing_higher_minor_fields() {
 #[test]
 fn decode_rejects_incompatible_major() {
     let mut wire = encode_private_data(&ContactInfoPrivateData::default());
-    // Set major = 1 (version = 1 << 16) — incompatible.
     wire[0..4].copy_from_slice(&(1u32 << 16).to_le_bytes());
     assert!(decode_private_data(&wire).is_err());
 }
@@ -142,7 +129,6 @@ fn decode_rejects_incompatible_major() {
 #[test]
 fn decode_truncated_errors() {
     assert!(decode_private_data(&[0x00, 0x00]).is_err());
-    // version ok, but aliasName claims 5 bytes that aren't there.
     assert!(decode_private_data(&[0x00, 0x00, 0x00, 0x00, 0x05, 0x41]).is_err());
 }
 

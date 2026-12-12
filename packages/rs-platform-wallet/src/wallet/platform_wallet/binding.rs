@@ -86,15 +86,8 @@ impl PlatformWallet {
     ) -> Result<(), PlatformWalletError> {
         ensure_ordinary_shielded_accounts(accounts)?;
         coordinator.ensure_network(self.sdk().network)?;
-        // Sampled before the first wait, so the install can tell that the
-        // snapshot predates a Clear this bind waited for.
         let snapshot_generation = coordinator.clear_generation();
-        // Fence generation teardown across attachment validation, host
-        // viewing-key persistence, and coordinator/handle installation.
         let _lifecycle = self.core().generation_payment_guard().await;
-        // And a Clear across the same span: one that completed between the
-        // host load and the host store would have this bind write viewing
-        // keys after the host wiped its rows.
         let _operation = coordinator.operation_guard().await;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
@@ -102,11 +95,6 @@ impl PlatformWallet {
             .await
     }
 
-    /// [`Self::bind_shielded`] for a caller that checked the coordinator's
-    /// network and already holds the generation lifecycle guard, the
-    /// coordinator's operation admission and `ShieldedSession::config`.
-    /// `snapshot_generation` is the coordinator's clear generation, sampled
-    /// before the caller waited for the admission.
     pub(crate) async fn bind_shielded_locked_unfenced(
         &self,
         seed: &[u8],
@@ -134,14 +122,10 @@ impl PlatformWallet {
         // dropped must not persist viewing keys the host can no longer
         // delete (see `ensure_shielded_attached`).
         self.ensure_shielded_attached()?;
-        // The keys bound here are the ones every shielded address of the
-        // wallet is derived from, so the seed must be the wallet's own.
         self.ensure_seed_of_this_wallet(seed)?;
         let network = self.sdk().network;
         let mut accounts: BTreeSet<u32> = accounts.iter().copied().collect();
         accounts.extend(self.discovered_tip_accounts().await?);
-        // Keep retired tip accounts scanning, including identities removed from
-        // the local manager after their address was published.
         let start = self
             .persister()
             .load()
@@ -159,24 +143,10 @@ impl PlatformWallet {
         );
         let mut account_views: BTreeMap<u32, AccountViewingKeys> = BTreeMap::new();
         for &account in &accounts {
-            // The full keyset (with its `SpendAuthorizingKey`) is dropped at the end of
-            // this iteration — only the viewing half survives.
             let ks = OrchardKeySet::from_seed(seed, network, account)?;
             account_views.insert(account, ks.viewing_keys());
         }
 
-        // Refuse to overwrite a persisted viewing key with a different
-        // one. The durable notes, activity and sync watermark this
-        // wallet already has are keyed by `(wallet_id, account_index)`
-        // alone — nothing records which key produced them — so a row
-        // written under the old key is indistinguishable from one
-        // written under the new. Upserting the new key would leave the
-        // old key's notes attributed to it (unspendable, yet counted)
-        // and its watermark in force (hiding the new key's own
-        // history). No legitimate flow re-keys an account in place, so
-        // treat it like the malformed-row case below: surface it rather
-        // than silently mixing two keys' state. The recovery is a
-        // shielded Clear, which drops both sides at once.
         for (account, views) in &account_views {
             let id = SubwalletId::new(self.wallet_id(), *account);
             if let Some(persisted) = start.shielded.viewing_keys.get(&id) {
@@ -212,11 +182,6 @@ impl PlatformWallet {
                 ))
             })?;
 
-        // Hand the snapshot loaded above to the install step. It predates
-        // the viewing-key upsert just made, which is safe precisely
-        // because the loop above proved the derived keys equal the
-        // persisted ones: the rows the restore filters on are unchanged
-        // by that write.
         self.install_shielded_views(account_views, coordinator, start, snapshot_generation)
             .await
     }
@@ -252,13 +217,8 @@ impl PlatformWallet {
     ) -> Result<bool, PlatformWalletError> {
         ensure_ordinary_shielded_accounts(accounts)?;
         coordinator.ensure_network(self.sdk().network)?;
-        // Sampled before the first wait, so the install can tell that the
-        // snapshot predates a Clear this bind waited for.
         let snapshot_generation = coordinator.clear_generation();
-        // Keep the generation alive from attachment validation through the
-        // persisted snapshot read and coordinator/handle installation.
         let _lifecycle = self.core().generation_payment_guard().await;
-        // A Clear is refused while this bind runs, as for a seed bind.
         let _operation = coordinator.operation_guard().await;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
@@ -284,9 +244,6 @@ impl PlatformWallet {
             .load()
             .map_err(PlatformWalletError::from_load_failure)?;
         let mut accounts: BTreeSet<u32> = accounts.iter().copied().collect();
-        // Newly discovered identities require their tip accounts too. Missing
-        // FVKs must trigger seed-backed binding: skipping them would report a
-        // successful restart while silently omitting recoverable tip history.
         accounts.extend(self.discovered_tip_accounts().await?);
         accounts.extend(
             start
@@ -313,8 +270,6 @@ impl PlatformWallet {
             })?;
             account_views.insert(account, AccountViewingKeys::from_fvk_bytes(fvk_bytes)?);
         }
-        // Hand the already-loaded snapshot to the install step so the
-        // restore doesn't pay a second full persister load.
         self.install_shielded_views(account_views, coordinator, start, snapshot_generation)
             .await?;
         Ok(true)
@@ -326,18 +281,6 @@ impl PlatformWallet {
     /// from `start` — the snapshot both callers have already loaded
     /// (one to reconstruct the viewing keys, the other to check them
     /// against the seed), so the restore never pays a second load.
-    ///
-    /// Runs as one coordinator install transaction, so a concurrent
-    /// bind, wallet removal or Clear either happens entirely before or
-    /// entirely after it — never between the key-slot write and the
-    /// registration (which would leave sync decrypting under one key
-    /// while addresses and spends use another), nor between the
-    /// restore's registration check and its store write.
-    ///
-    /// Once installed, the reservations of the private contact requests the
-    /// store holds unconfirmed payments for are restored into this wallet's
-    /// identities ([`Self::restore_private_contact_payments`]), with no host
-    /// call and no crypto provider.
     async fn install_shielded_views(
         &self,
         account_views: BTreeMap<u32, AccountViewingKeys>,
@@ -352,14 +295,10 @@ impl PlatformWallet {
             snapshot_generation,
         )
         .await?;
-        // After the install transaction: the restore takes the store and
-        // wallet locks on its own.
         self.restore_private_payments_or_defer(coordinator).await;
         Ok(())
     }
 
-    /// The body of [`Self::install_shielded_views`]: one coordinator install
-    /// transaction.
     async fn install_shielded_views_in_one_transaction(
         &self,
         account_views: BTreeMap<u32, AccountViewingKeys>,
@@ -367,8 +306,6 @@ impl PlatformWallet {
         start: ClientStartState,
         snapshot_generation: u64,
     ) -> Result<(), PlatformWalletError> {
-        // Serialize registration with identity-shield proof construction. Otherwise
-        // an account could disappear before that operation arms its durable guard.
         let _shield_guard = self.shielded().funding.lock().await;
         let install = coordinator.begin_install(self.wallet_id()).await;
 
@@ -384,17 +321,6 @@ impl PlatformWallet {
         // cannot interleave.
         self.ensure_shielded_attached()?;
 
-        // Refuse to re-key a bound account. Durable per-subwallet state
-        // (notes, activity, watermark) is keyed by
-        // `(wallet_id, account_index)` alone, so it cannot be attributed
-        // to the key that produced it: installing a different key for an
-        // account that already has state would leave notes the new
-        // spend key cannot spend, and a watermark that makes the scan
-        // skip the range where the new key's own notes live. There is no
-        // legitimate flow that changes an account's key in place — see
-        // `ShieldedChangeSet::viewing_keys` — so this is corruption or a
-        // derivation change, and the host has to Clear (which wipes both
-        // sides) before binding the new key.
         if let Some(account) = install.conflicting_account(&account_views).await {
             return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
                 "account {account} is already bound to a different shielded viewing key; \
@@ -402,34 +328,11 @@ impl PlatformWallet {
             )));
         }
 
-        // Compute idempotence BEFORE registering — after
-        // register_wallet the registration always matches.
         let identical = install.registration_matches(&account_views).await;
 
-        // (Re-)register on the coordinator. This is non-destructive
-        // by construction: the persister handle is replaced, never
-        // removed (a sync pass finishing mid-bind always finds one),
-        // and per-subwallet store state is purged only for accounts
-        // this registration DROPS or re-keys — accounts that remain
-        // bound with the same viewing key keep their in-memory notes
-        // and watermark. A re-bind racing an in-flight sync pass
-        // therefore cannot wipe the pass's results (an
-        // unregister-then-register cycle here would purge the whole
-        // wallet behind the pass's store lock and then restore a
-        // pre-pass snapshot — the "note discovered by sync is
-        // unspendable until app restart" / "every pass rescans from
-        // 0" failure). Registration also runs BEFORE the restore so
-        // the restore path's "is this account registered?" gate sees
-        // this wallet's subwallets.
         install
             .register(account_views.clone(), self.persister().clone())
             .await?;
-        // Record the coordinator before the next wait. A bind dropped while
-        // it waits for the key slot below leaves the wallet registered on
-        // `coordinator`, and the wallet must know it: a later bind on
-        // another coordinator is refused only for a recorded one. The bind
-        // holds the coordinator's operation admission, so no Clear runs
-        // between this read of its generation and the bind's return.
         *self
             .shielded()
             .binding
@@ -438,22 +341,8 @@ impl PlatformWallet {
             coordinator: Arc::downgrade(coordinator),
             clear_generation: coordinator.clear_generation(),
         });
-        // Publish wallet keys only after registration accepted the new shape.
         *self.shielded().keys.write().await = Some(account_views);
 
-        // Idempotent re-bind fast path: hosts re-run bind liberally
-        // (launch fires it twice — a direct call plus the wallet-set
-        // observer — and again on Sync Now / wallet navigation). When
-        // the registration is unchanged AND a prior hydration
-        // succeeded, the coordinator's in-memory state is strictly
-        // fresher than any persister snapshot (the snapshot's rows
-        // were produced FROM it), so re-running the restore could
-        // only re-apply older data — skip it. The hydration flag is
-        // load-bearing: a matching registration alone doesn't prove
-        // the store was ever hydrated (the first bind's load/restore
-        // may have failed transiently), and
-        // skipping on registration match alone would leave notes and
-        // the watermark absent until a full rescan or restart.
         if identical && install.is_hydrated().await {
             return Ok(());
         }
@@ -506,13 +395,6 @@ impl PlatformWallet {
     /// [`bind_shielded`](Self::bind_shielded), and is refused with the
     /// same error otherwise.
     ///
-    /// **Caveat**: notes belonging to `account` that already
-    /// landed on-chain before the bind call only become spendable
-    /// after a tree wipe + re-sync. Hosts that need to discover
-    /// historical funds for a freshly-added account should drop
-    /// the commitment-tree DB and call [`bind_shielded`] again
-    /// with the full account list.
-    ///
     /// Holds the wallet generation's lifecycle gate as
     /// [`bind_shielded`](Self::bind_shielded) does: a caller must not
     /// hold it.
@@ -523,17 +405,12 @@ impl PlatformWallet {
     /// `ShieldedNotBound` and stores nothing: the Clear dropped the wallet's
     /// registration, so the wallet is bound again first. A caller must not
     /// hold the admission.
-    ///
-    /// An account number of the range reserved for identity accounts is
-    /// refused, as in a bind.
     pub async fn shielded_add_account(
         &self,
         seed: &[u8],
         account: u32,
     ) -> Result<(), PlatformWalletError> {
         ensure_ordinary_shielded_accounts(&[account])?;
-        // The added account's keys are derived from `seed`, as a bind's are, so
-        // it must be the wallet's own (`ensure_seed_of_this_wallet`).
         self.ensure_seed_of_this_wallet(seed)?;
         let required = PersistenceCapabilities::SHIELDED_FVK_RESTART;
         let capabilities = self.persister().persistence_capabilities();
@@ -546,14 +423,7 @@ impl PlatformWallet {
                 missing.bits(),
             )));
         }
-        // Serialized with the binds: tip preparation rebinds a snapshot of
-        // the account set, which would drop an account inserted mid-way.
-        // The lifecycle gate spans attachment validation through host
-        // persistence and the final handle mutation.
         let _lifecycle = self.core().generation_payment_guard().await;
-        // A Clear is refused while this add runs, as it is for a bind: one
-        // completing between the host load and the host store below would
-        // have the viewing key written after the host wiped its rows.
         let coordinator = self
             .shielded_binding()
             .and_then(|binding| binding.coordinator.upgrade());
@@ -581,13 +451,6 @@ impl PlatformWallet {
             }
         }
         let views = OrchardKeySet::from_seed(seed, self.sdk().network, account)?.viewing_keys();
-        // This is the other writer of a subwallet's viewing-key row, so
-        // it owes the same refusal `bind_shielded` makes: an account
-        // absent from the in-memory map can still have durable rows from
-        // an earlier session, and overwriting its key would leave those
-        // notes and their watermark attributed to a key that did not
-        // produce them, undetectably (a later seedless bind derives its
-        // keys FROM this row, so nothing downstream can see the swap).
         let start = self
             .persister()
             .load()
@@ -602,9 +465,6 @@ impl PlatformWallet {
                 )));
             }
         }
-        // Persist the new account's viewing key alongside the
-        // in-memory insert, mirroring `bind_shielded`, so the
-        // seedless rebind path covers it on the next launch.
         let mut cs = ShieldedChangeSet::default();
         cs.record_viewing_key(
             SubwalletId::new(self.wallet_id(), account),
@@ -626,15 +486,7 @@ impl PlatformWallet {
         self.ensure_shielded_attached()?;
         let mut slot = self.shielded().keys.write().await;
         let keys = slot.as_mut().ok_or(PlatformWalletError::ShieldedNotBound)?;
-        // Idempotent against a bind that added this account while the
-        // host I/O above was in flight: same seed and index derive the
-        // same key, so re-inserting is a no-op either way.
         keys.insert(account, views);
-        // NOTE: this only updates the per-wallet keys slot — the
-        // coordinator's `accounts` registry isn't refreshed here.
-        // Hosts that add accounts after bind should re-call
-        // `bind_shielded` with the full account list so the
-        // coordinator's viewing-key registry stays in sync.
         Ok(())
     }
 
@@ -644,7 +496,6 @@ impl PlatformWallet {
         self.shielded().keys.read().await.is_some()
     }
 
-    /// The coordinator this handle's shielded keys were last installed on.
     fn shielded_binding(&self) -> Option<ShieldedBinding> {
         self.shielded()
             .binding
@@ -653,15 +504,6 @@ impl PlatformWallet {
             .clone()
     }
 
-    /// `ShieldedNotBound` unless the keys this handle holds are still the
-    /// ones installed on `admitted`, the coordinator whose operation
-    /// admission the caller holds, with no Clear since.
-    ///
-    /// Read under `ShieldedSession::config`, which every install holds, so the
-    /// binding cannot change while the caller acts on the answer. A handle
-    /// bound on another coordinator while the caller waited is refused too:
-    /// the admission it holds is not that coordinator's. A coordinator that
-    /// no longer exists cannot be cleared, so its binding stands.
     fn ensure_shielded_binding_stands(
         &self,
         admitted: Option<&Arc<NetworkShieldedCoordinator>>,
@@ -681,14 +523,6 @@ impl PlatformWallet {
         }
     }
 
-    /// Refuse `coordinator` while this handle's keys are installed on another
-    /// one that still exists. A wallet has one coordinator: the one it is
-    /// bound on holds its registration, its persister and its durable
-    /// records of spends whose outcome is unknown, and those cannot be left
-    /// behind (the first coordinator would go on scanning and persisting for
-    /// the wallet) nor dropped (the notes of an unresolved spend would be
-    /// spendable again). Called under `ShieldedSession::config`, which every
-    /// install holds.
     fn ensure_no_other_shielded_coordinator(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -707,13 +541,6 @@ impl PlatformWallet {
         Ok(())
     }
 
-    /// `ShieldedNotBound` unless this handle's keys were installed on
-    /// `coordinator` with no Clear of it since. Called by a caller holding
-    /// `coordinator`'s operation admission, so no Clear changes the answer
-    /// while the caller acts on it. A caller that also holds
-    /// `ShieldedSession::config` keeps a bind from changing it too; a payment
-    /// admitted by [`Self::admit_shielded_payment`] reads it without that
-    /// lock, for the reasons given there.
     pub(crate) fn ensure_shielded_bound_on(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
@@ -732,25 +559,6 @@ impl PlatformWallet {
         }
     }
 
-    /// `Err` once this wallet has been removed from the manager.
-    ///
-    /// The install transaction performs the authoritative check, but the
-    /// bind paths also write to the HOST persister (viewing-key rows)
-    /// before they get there, and hosts delete their own wallet data
-    /// after `remove_wallet` returns — so a bind that only failed at the
-    /// end would still leave a full viewing key on disk for a wallet the
-    /// user deleted, with the mnemonic already gone. An FVK discloses
-    /// every incoming and outgoing note of its account, so the bind
-    /// paths check here first, before writing anything.
-    ///
-    /// On its own this is a point-in-time observation. The bind paths and
-    /// `shielded_add_account` hold the generation's lifecycle gate from
-    /// this check through their host write, and the removal sets the flag
-    /// under the gate's exclusive side, so it cannot complete in between.
-    ///
-    /// A tip review asks too, after it read the wallet's confirmed
-    /// recipients under the store guard: the removal sets the flag before
-    /// it purges them, so a review that read purged rows sees it.
     pub(crate) fn ensure_shielded_attached(&self) -> Result<(), PlatformWalletError> {
         if self
             .shielded()
@@ -768,20 +576,6 @@ impl PlatformWallet {
     /// Mark this wallet as removed from the manager, so any handle that
     /// outlives the removal can no longer bind shielded state onto the
     /// coordinator.
-    ///
-    /// Must be called **before** the coordinator's
-    /// `unregister_wallet`: that call takes the same install
-    /// transaction a bind holds, so setting the flag first makes every
-    /// bind either commit fully before the unregister purges it, or see
-    /// the flag and refuse. Setting it afterwards would leave the
-    /// window this closes.
-    ///
-    /// Also drops the identity accounts prepared in this session. A removed
-    /// wallet is no longer registered or persisted, so a handle that
-    /// outlives the removal must not report an account as prepared. The
-    /// removal runs under the lifecycle gate's exclusive side and a
-    /// preparation records under its shared side, so none is recorded
-    /// afterwards.
     pub(crate) fn mark_shielded_detached(&self) {
         self.shielded()
             .detached
@@ -912,15 +706,6 @@ impl PlatformWallet {
     /// duration of one spend operation. The derived spend authority
     /// is dropped when the returned value goes out of scope — no
     /// `SpendAuthorizingKey` is ever resident on the wallet.
-    ///
-    /// Guards two invariants before handing the keyset back:
-    /// - `account` must be bound (viewing keys installed), so spend
-    ///   errors match the pre-split `ShieldedNotBound` /
-    ///   "account not bound" contract.
-    /// - the seed-derived FVK must equal the bound viewing key —
-    ///   a wrong seed (or a persisted-key / seed mismatch) fails
-    ///   loudly here instead of burning a ~30 s Halo 2 proof on a
-    ///   spend the chain would reject.
     pub(crate) async fn derive_spend_keyset(
         &self,
         seed: &[u8],

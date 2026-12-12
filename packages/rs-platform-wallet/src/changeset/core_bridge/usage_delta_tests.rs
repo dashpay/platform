@@ -27,8 +27,6 @@ fn in_block(height: u32) -> TransactionContext {
     ))
 }
 
-/// A P2PKH script the wallet does not monitor, for counterparty
-/// outputs. Built from the secp256k1 generator point.
 fn foreign_script() -> ScriptBuf {
     const TEST_PUBKEY_G: [u8; 33] = [
         0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87,
@@ -103,7 +101,6 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
         ..
     } = TestWalletContext::new_random();
 
-    // Fund the wallet at the receive address...
     let funding_outpoint = OutPoint {
         txid: Txid::from_slice(&[2u8; 32]).unwrap(),
         vout: 0,
@@ -114,9 +111,6 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
         .await;
     assert!(fund_result.is_relevant);
 
-    // ...then spend that UTXO entirely to a foreign address. After
-    // this call the funded outpoint is gone from the account's
-    // live UTXO set.
     let spend_tx = spend_to(
         OutPoint {
             txid: fund_tx.txid(),
@@ -130,9 +124,6 @@ async fn spent_input_address_is_captured_after_utxo_removal() {
         .await;
     assert!(spend_result.is_relevant);
 
-    // Derive usage deltas from the SPEND records only — the
-    // funding record is deliberately excluded, so the only path to
-    // the spent address is the record's own `input_details`.
     let records: Vec<&TransactionRecord> = spend_result
         .new_records
         .iter()

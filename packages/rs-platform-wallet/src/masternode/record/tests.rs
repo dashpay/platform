@@ -1,7 +1,6 @@
 use super::*;
 use dashcore::sml::masternode_list_entry::MasternodeNetInfo;
 
-/// ProRegTx provider payload is lifted from the DIP-3 special-tx
 #[test]
 fn provider_registration_payload_fields_extracted() {
     let raw = "0300010001ca9a43051750da7c5f858008f2ff7732d15691e48eb7f845c791e5dca78bab58010000006b483045022100fe8fec0b3880bcac29614348887769b0b589908e3f5ec55a6cf478a6652e736502202f30430806a6690524e4dd599ba498e5ff100dea6a872ebb89c2fd651caa71ed012103d85b25d6886f0b3b8ce1eef63b720b518fad0b8e103eba4e85b6980bfdda2dfdffffffff018e37807e090000001976a9144ee1d4e5d61ac40a13b357ac6e368997079678c888ac00000000fd1201010000000000ca9a43051750da7c5f858008f2ff7732d15691e48eb7f845c791e5dca78bab580000000000000000000000000000ffff010205064e1f3dd03f9ec192b5f275a433bfc90f468ee1a3eb4c157b10706659e25eb362b5d902d809f9160b1688e201ee6e94b40f9b5062d7074683ef05a2d5efb7793c47059c878dfad38a30fafe61575db40f05ab0a08d55119b0aad300001976a9144fbc8fb6e11e253d77e5a9c987418e89cf4a63d288ac3477990b757387cb0406168c2720acf55f83603736a314a37d01b135b873a27b411fb37e49c1ff2b8057713939a5513e6e711a71cff2e517e6224df724ed750aef1b7f9ad9ec612b4a7250232e1e400da718a9501e1d9a5565526e4b1ff68c028763";
@@ -61,9 +60,6 @@ fn non_provider_tx_has_no_provider_fields() {
     assert!(fields.voting_key_hash.is_none());
 }
 
-// rust-dashcore's own test vectors (see the payload extraction tests
-// above). Both are unrelated masternodes, so they aggregate into
-// distinct proTxHash buckets.
 const PROREG_HEX: &str = "0300010001ca9a43051750da7c5f858008f2ff7732d15691e48eb7f845c791e5dca78bab58010000006b483045022100fe8fec0b3880bcac29614348887769b0b589908e3f5ec55a6cf478a6652e736502202f30430806a6690524e4dd599ba498e5ff100dea6a872ebb89c2fd651caa71ed012103d85b25d6886f0b3b8ce1eef63b720b518fad0b8e103eba4e85b6980bfdda2dfdffffffff018e37807e090000001976a9144ee1d4e5d61ac40a13b357ac6e368997079678c888ac00000000fd1201010000000000ca9a43051750da7c5f858008f2ff7732d15691e48eb7f845c791e5dca78bab580000000000000000000000000000ffff010205064e1f3dd03f9ec192b5f275a433bfc90f468ee1a3eb4c157b10706659e25eb362b5d902d809f9160b1688e201ee6e94b40f9b5062d7074683ef05a2d5efb7793c47059c878dfad38a30fafe61575db40f05ab0a08d55119b0aad300001976a9144fbc8fb6e11e253d77e5a9c987418e89cf4a63d288ac3477990b757387cb0406168c2720acf55f83603736a314a37d01b135b873a27b411fb37e49c1ff2b8057713939a5513e6e711a71cff2e517e6224df724ed750aef1b7f9ad9ec612b4a7250232e1e400da718a9501e1d9a5565526e4b1ff68c028763";
 const PROUPSERV_HEX: &str = "03000200018f3fe6683e36326669b6e34876fb2a2264e8327e822f6fec304b66f47d61b3e1010000006b48304502210082af6727408f0f2ec16c7da1c42ccf0a026abea6a3a422776272b03c8f4e262a022033b406e556f6de980b2d728e6812b3ae18ee1c863ae573ece1cbdf777ca3e56101210351036c1192eaf763cd8345b44137482ad24b12003f23e9022ce46752edf47e6effffffff0180220e43000000001976a914123cbc06289e768ca7d743c8174b1e6eeb610f1488ac00000000b501003a72099db84b1c1158568eec863bea1b64f90eccee3304209cebe1df5e7539fd00000000000000000000ffff342440944e1f00e6725f799ea20480f06fb105ebe27e7c4845ab84155e4c2adf2d6e5b73a998b1174f9621bbeda5009c5a6487bdf75edcf602b67fe0da15c275cc91777cb25f5fd4bb94e84fd42cb2bb547c83792e57c80d196acd47020e4054895a0640b7861b3729c41dd681d4996090d5750f65c4b649a5cd5b2bdf55c880459821e53d91c9";
 
@@ -72,8 +68,6 @@ fn decode_tx(hex: &str) -> dashcore::Transaction {
     dashcore::consensus::encode::deserialize(&bytes).unwrap()
 }
 
-/// Stub DML lookup: the list is never available (⇒ every entity is
-/// `Unknown`). Mirrors "SPV not running / masternode sync incomplete".
 fn unavailable_dml(_pro_tx_hash: &[u8; 32]) -> ListMembership {
     ListMembership::ListUnavailable
 }
@@ -95,9 +89,6 @@ fn aggregate_single_registration() {
     assert!(mn.owner_key_hash.is_some());
     assert!(mn.voting_key_hash.is_some());
     assert!(mn.collateral.is_some());
-    // Key-ownership extraction: operator BLS key + payout script
-    // are lifted; the legacy (v1) fixture is a regular MN so it has no
-    // platform node id.
     assert!(mn.operator_public_key.is_some());
     assert!(mn.payout_script.as_ref().is_some_and(|s| !s.is_empty()));
     assert!(mn.platform_node_id.is_none());
@@ -154,7 +145,6 @@ fn aggregate_revocation_marks_revoked() {
         )),
     };
 
-    // A ProUpRevTx'd node is Absent from the DML here ⇒ Retired.
     let revoked_pro_tx = provider_hash_to_32(pro_tx_hash.as_ref());
     let lookup = |pt: &[u8; 32]| {
         if *pt == revoked_pro_tx {
@@ -164,7 +154,6 @@ fn aggregate_revocation_marks_revoked() {
         }
     };
 
-    // Revocation feed order shouldn't matter (height drives merges).
     let mns = aggregate_masternodes(
         [(300u32, 0u32, &rev), (100u32, 0u32, &reg)].into_iter(),
         lookup,
@@ -234,13 +223,9 @@ fn same_block_updates_resolve_by_position_not_txid() {
     use dashcore::blockdata::transaction::special_transaction::provider_update_service::ProviderUpdateServicePayload;
     use dashcore::transaction::TransactionPayload;
 
-    // Shared registration linkage ⇒ both updates land in one bucket.
     let pro_tx_hash = decode_tx(PROREG_HEX).txid();
     let group_key = provider_hash_to_32(pro_tx_hash.as_ref());
 
-    // Build a ProUpServTx directly (no raw-hex vector needed); `port`
-    // distinguishes the resulting service address, `inputs` perturbs the
-    // txid so the two txs are genuinely distinct.
     let make_upserv = |port: u16, inputs: u8| -> dashcore::Transaction {
         let payload = ProviderUpdateServicePayload {
             version: 1,
@@ -273,8 +258,6 @@ fn same_block_updates_resolve_by_position_not_txid() {
 
     for feed in [
         [(500u32, 0u32, &low), (500u32, 1u32, &high)],
-        // Reversed feed order (block-latest fed first): position, not feed
-        // order, must still pick the winner.
         [(500u32, 1u32, &high), (500u32, 0u32, &low)],
     ] {
         let mns = aggregate_masternodes(feed.into_iter(), unavailable_dml);
@@ -332,12 +315,10 @@ fn platform_http_port_follows_the_service_update() {
         )),
     };
 
-    // Registration alone ⇒ the ProRegTx port.
     let mns = aggregate_masternodes([(100u32, 0u32, &reg)].into_iter(), unavailable_dml);
     assert_eq!(mns.len(), 1);
     assert_eq!(mns[0].platform_http_port, Some(443));
 
-    // A later ProUpServTx replaces it along with the service address.
     let mns = aggregate_masternodes(
         [(100u32, 0u32, &reg), (200u32, 0u32, &upserv)].into_iter(),
         unavailable_dml,
@@ -407,7 +388,6 @@ fn should_follow_a_v3_payout_update() {
     let update = decode(PRO_UP_REG_TX);
     let updated_payout = "yT7ShTqEqPBskpTAiHzWaAggFmD4j1MCT3";
 
-    // The registration it updates, mined before it.
     let registration = decode(PRO_REG_TX_ONE_PAYOUT);
     let mns = aggregate_masternodes(
         [(15_146u32, 1u32, &registration), (15_190u32, 1u32, &update)].into_iter(),
@@ -417,7 +397,6 @@ fn should_follow_a_v3_payout_update() {
     let payout = mns[0].payout_script.as_deref().unwrap();
     assert_eq!(devnet_address(payout), updated_payout);
 
-    // A pre-v3 registration, which pays to `script_payout`.
     let legacy = decode_tx(PROREG_HEX);
     let mut legacy_update = update.clone();
     if let Some(TransactionPayload::ProviderUpdateRegistrarPayloadType(p)) =
@@ -433,8 +412,6 @@ fn should_follow_a_v3_payout_update() {
     let payout = mns[0].payout_script.as_deref().unwrap();
     assert_eq!(devnet_address(payout), updated_payout);
 
-    // An update that splits the reward with a second payee leaves no
-    // single payout.
     let Some(TransactionPayload::ProviderRegistrationPayloadType(p2sh)) =
         decode(PRO_REG_TX_P2SH_PAYOUT).special_transaction_payload
     else {
@@ -530,8 +507,6 @@ fn should_take_no_platform_port_from_an_https_entry_elsewhere() {
     assert_eq!(platform_http_port(&domain, None), None);
 }
 
-/// The version-3 ProUpServTx's extended addresses with `core_p2p` as its
-/// `CoreP2P` entries and `https` as its `PlatformHttps` entries.
 fn v3_service_address(core_p2p: Vec<NetInfoEntry>, https: Vec<NetInfoEntry>) -> MasternodeNetInfo {
     use super::core_v24_vectors::*;
     use dashcore::transaction::TransactionPayload;
@@ -558,7 +533,6 @@ fn v3_service_address(core_p2p: Vec<NetInfoEntry>, https: Vec<NetInfoEntry>) -> 
     service_address
 }
 
-/// An IPv4 service entry at `octets` with `port`.
 fn ipv4_entry(octets: [u8; 4], port: u16) -> NetInfoEntry {
     NetInfoEntry::Service {
         network: Bip155Network::Ipv4,
@@ -567,7 +541,6 @@ fn ipv4_entry(octets: [u8; 4], port: u16) -> NetInfoEntry {
     }
 }
 
-/// An IPv6 service entry holding the IPv4-mapped form of `octets`.
 fn ipv4_mapped_entry(octets: [u8; 4], port: u16) -> NetInfoEntry {
     NetInfoEntry::Service {
         network: Bip155Network::Ipv6,

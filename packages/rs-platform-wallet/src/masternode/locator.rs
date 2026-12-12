@@ -1,30 +1,4 @@
 //! Find a masternode from whatever the user has in hand.
-//!
-//! A host pastes one string — an IP (`1.2.3.4`, `1.2.3.4:9999`, a DAPI URL),
-//! a proTxHash, or a private key (owner / voting WIF or hex, operator BLS hex,
-//! Tenderdash node key in dashmate's base64 or hex) — and gets back the
-//! masternode(s) it names, plus, for a key, the role that key fills on each.
-//!
-//! Three layers, each pure and testable on its own:
-//!
-//! 1. [`parse_locator_input`] turns the text into *candidates*. A 64-hex
-//!    string is ambiguous (proTxHash, secp256k1 secret, BLS secret, ed25519
-//!    seed), so it yields every reading and the list decides.
-//! 2. [`locate_in_summaries`] resolves candidates against a DML snapshot:
-//!    proTxHash / IP directly; secrets by deriving the public side and
-//!    matching the list's voting key id, operator key (basic **and** legacy
-//!    serialization) or platform node id.
-//! 3. [`MasternodeLocator::locate`] adds the opt-in Platform step for secp256k1
-//!    keys: owner and payout keys are not on the list, but Platform's
-//!    masternode identities carry them (owner identity = proTxHash: key 0 =
-//!    payout address TRANSFER, key 1 = owner OWNER; operator identity:
-//!    operator payout TRANSFER), all registered non-unique, so
-//!    `getIdentityByNonUniquePublicKeyHash` finds them.
-//!
-//! [`verify_masternode_key`] is the same derive-and-compare used when a host
-//! attaches a key to a role: it answers `Matches` / `DoesNotMatch` or
-//! `Unverifiable` when the reference (owner key hash, payout hash) isn't known
-//! yet — never a false pass.
 
 use dashcore::base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
 use dashcore::base64::{alphabet, Engine};
@@ -51,10 +25,6 @@ use super::list::{find_in_summaries, MasternodeListQuery, MasternodeListSummary}
 use super::record::MasternodeRecord;
 use crate::spv::SpvRuntime;
 use crate::wallet::platform_wallet::WalletId;
-
-// ---------------------------------------------------------------------------
-// Roles
-// ---------------------------------------------------------------------------
 
 /// A private key's job on a masternode. The discriminants are the FFI wire
 /// values and line up with the Android wallet's `MasternodeKeyType` for the
@@ -105,10 +75,6 @@ impl MasternodeKeyRole {
         )
     }
 }
-
-// ---------------------------------------------------------------------------
-// Parsed input
-// ---------------------------------------------------------------------------
 
 /// Decoded secret material from the locator text. Zeroized on drop.
 #[derive(Clone)]
@@ -196,7 +162,6 @@ fn strip_url(text: &str) -> &str {
     } else {
         text
     };
-    // Cut at the first path / query separator, drop a trailing slash.
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     rest[..end].trim_end_matches('/')
 }
@@ -219,9 +184,6 @@ fn is_mainnet(network: Network) -> bool {
     matches!(network, Network::Mainnet)
 }
 
-/// The 32-byte secret candidates a raw 32-byte blob can be, on every curve
-/// it is a valid secret for. `Ecdsa` only when the scalar is in range, `Bls`
-/// only when below the group order; ed25519 accepts any 32 bytes as a seed.
 fn secret_candidates(bytes: &[u8; 32]) -> Vec<MasternodeLocatorInput> {
     let mut out = Vec::with_capacity(3);
     if SecpSecretKey::from_secret_bytes(*bytes).is_ok() {
@@ -241,8 +203,6 @@ fn secret_candidates(bytes: &[u8; 32]) -> Vec<MasternodeLocatorInput> {
     out
 }
 
-/// Split a 64-byte `seed ‖ public key` node key (dashmate / Tenderdash
-/// `node_key.json`) and check the public half against the seed.
 fn ed25519_seed_from_node_key(bytes: &[u8]) -> Result<[u8; 32], LocatorParseError> {
     let seed: [u8; 32] = bytes[..32]
         .try_into()
@@ -273,20 +233,15 @@ pub fn parse_locator_input(
         });
     }
 
-    // Hex: 64 chars is ambiguous, 128 is a seed‖pub node key.
     if trimmed.len().is_multiple_of(2) && trimmed.chars().all(|c| c.is_ascii_hexdigit()) {
         let bytes = hex::decode(trimmed).map_err(|_| LocatorParseError::Unrecognized)?;
         match bytes.len() {
             32 => {
                 let raw: [u8; 32] = bytes.as_slice().try_into().expect("len checked");
                 let mut candidates = Vec::with_capacity(5);
-                // Display-order proTxHash (explorers, dashmate, Tenderdash,
-                // `protx list`) — reverse to wire order.
                 let mut wire = raw;
                 wire.reverse();
                 candidates.push(MasternodeLocatorInput::ProTxHash(wire));
-                // The wire orientation itself, should a tool ever print it
-                // that way; harmless when the two coincide.
                 if wire != raw {
                     candidates.push(MasternodeLocatorInput::ProTxHash(raw));
                 }
@@ -305,7 +260,6 @@ pub fn parse_locator_input(
         }
     }
 
-    // WIF (owner / voting / payout keys as Core's `dumpprivkey` prints them).
     if let Ok(key) = PrivateKey::from_wif(trimmed) {
         if is_mainnet(key.network) != is_mainnet(network) {
             return Err(LocatorParseError::WrongNetworkKey {
@@ -321,7 +275,6 @@ pub fn parse_locator_input(
         });
     }
 
-    // base64: dashmate's 64-byte node key, or a bare 32-byte secret.
     {
         let decoder = GeneralPurpose::new(
             &alphabet::STANDARD,
@@ -351,10 +304,6 @@ pub fn parse_locator_input(
     Err(LocatorParseError::Unrecognized)
 }
 
-// ---------------------------------------------------------------------------
-// Public-side derivations
-// ---------------------------------------------------------------------------
-
 /// hash160 of the secp256k1 public key for `secret`, or `None` when the
 /// scalar is out of range.
 pub fn ecdsa_key_id(secret: &[u8; 32], compressed: bool) -> Option<[u8; 20]> {
@@ -372,18 +321,6 @@ pub fn ecdsa_key_id(secret: &[u8; 32], compressed: bool) -> Option<[u8; 20]> {
 /// entry carries `operator_public_key`, in the order to try them: the id
 /// derived from those bytes, then, when they read as a basic-scheme key, the
 /// id derived from the same key's legacy-scheme bytes.
-///
-/// Platform derives the operator identity id from the operator key bytes it
-/// stored, and keeps them when the listed bytes are the basic-scheme encoding
-/// of the key the stored bytes encode in the legacy scheme. So a masternode
-/// whose operator key was set in the legacy scheme keeps its legacy-derived
-/// operator identity after Dash Core re-encodes the key in the basic scheme,
-/// while the list then carries the basic bytes. When both identities exist,
-/// the first is the current one.
-///
-/// Legacy-scheme bytes with the top bit set also read as a basic-scheme key
-/// (of the negated point), so they get a second id too, which no identity of
-/// a legacy-scheme key holds.
 pub fn operator_identity_ids(
     pro_tx_hash_display: &[u8; 32],
     operator_public_key: &[u8; 48],
@@ -415,10 +352,6 @@ pub fn ed25519_node_id(seed: &[u8; 32]) -> [u8; 20] {
     let public = SigningKey::from_bytes(seed).verifying_key().to_bytes();
     EddsaPkHash::from(EddsaPkBytes::from_bytes(public)).to_canonical_bytes()
 }
-
-// ---------------------------------------------------------------------------
-// Resolution
-// ---------------------------------------------------------------------------
 
 /// How a match was found.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -600,7 +533,6 @@ pub fn locate_in_summaries(
         }
     }
 
-    // Keep the list's order so repeated lookups render stably.
     let order: HashMap<[u8; 32], usize> = summaries
         .iter()
         .enumerate()
@@ -640,7 +572,6 @@ pub fn platform_roles_from_identity(
     wire.reverse();
 
     if let Some(summary) = summaries.iter().find(|s| s.pro_tx_hash == wire) {
-        // Owner identity. Which of its keys is ours decides the role.
         let mut roles = BTreeSet::new();
         for key in identity.public_keys().values() {
             if key.data().as_slice() != key_id {
@@ -665,7 +596,6 @@ pub fn platform_roles_from_identity(
             .collect();
     }
 
-    // Operator identity of some listed node? Only its payout key is ours.
     if !identity
         .public_keys()
         .values()
@@ -686,9 +616,6 @@ pub fn platform_roles_from_identity(
         .collect()
 }
 
-/// Upper bound on identities paged through per key hash. Masternode keys
-/// are rarely shared by more than a handful of identities; this caps the
-/// round trips for a key that happens to be widely reused.
 const PLATFORM_LOOKUP_MAX_PAGES: usize = 16;
 
 /// The snapshot a locate runs against: SPV for the list, the SDK for the
@@ -801,10 +728,6 @@ impl MasternodeLocator {
         Ok(out)
     }
 }
-
-// ---------------------------------------------------------------------------
-// Verification
-// ---------------------------------------------------------------------------
 
 /// The on-chain / on-Platform references a key is checked against. Built
 /// from whatever the caller knows: the DML summary (voting / operator /
@@ -972,8 +895,6 @@ pub fn verify_masternode_key(
         (MasternodeKeyRole::PlatformNode, LocatorSecret::Ed25519(seed)) => {
             compare(reference.platform_node_id, Some(ed25519_node_id(seed)))
         }
-        // Curve mismatch: the caller parsed with `parse_secret_for_role`, so
-        // this only happens on misuse; it is simply not a match.
         _ => KeyVerification::DoesNotMatch,
     }
 }

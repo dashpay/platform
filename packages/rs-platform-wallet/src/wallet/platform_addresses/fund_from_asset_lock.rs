@@ -1,30 +1,4 @@
 //! Orchestrated platform-address funding from a Core asset lock.
-//!
-//! Mirrors `IdentityWallet::register_identity_with_funding` from the
-//! identity-side flow but credits Platform addresses with the asset
-//! lock's value via an `AddressFundingFromAssetLockTransition` instead
-//! of creating an identity.
-//!
-//! ## Pipeline
-//!
-//! 1. **Pre-flight** — exactly-one-`None`-recipient invariant; each
-//!    address must belong to the supplied platform-payment account.
-//! 2. **Resolve funding** — delegate to the shared
-//!    [`AssetLockManager::resolve_funding_with_is_timeout_fallback`].
-//!    `FromWalletBalance` builds an asset-lock tx out of the
-//!    `AssetLockAddressTopUp` BIP44 family and waits for IS/CL;
-//!    `FromExistingAssetLock` resumes from a tracked outpoint.
-//! 3. **Submit** — `addresses.top_up_with_signers(...)` inside the
-//!    shared `submit_with_cl_height_retry` wrapper. IS→CL fallback
-//!    fires both on Core-side timeout (resolver returns `IsTimeout`)
-//!    and on an unusable IS proof (`needs_chain_lock_proof`: Platform
-//!    rejected the IS lock, the IS proof made the transition too
-//!    large, or its funding transaction is over the input cap).
-//! 4. **Bookkeeping + cleanup** — write each recipient's new credit
-//!    balance into `ManagedPlatformAccount` and emit a
-//!    `PlatformAddressChangeSet`; then `consume_asset_lock` the
-//!    tracked outpoint so the row is marked `Consumed` (terminal)
-//!    and dropped from the in-memory tracked-lock map.
 
 use crate::wallet::asset_lock::orchestration::{
     out_point_from_proof, AssetLockFunding, FundingResolution, ResolvedFunding,
@@ -263,22 +237,6 @@ impl PlatformAddressWallet {
         .await
     }
 
-    /// Shared body behind [`PlatformAddressWallet::fund_from_asset_lock`]
-    /// and [`PlatformAddressWallet::fund_from_asset_lock_external`].
-    ///
-    /// `ownership` is the single point of divergence between the two
-    /// public entry points; everything from Step 2 onward is identical,
-    /// because nothing downstream of the pre-flight is
-    /// ownership-sensitive (the proof carries every output regardless of
-    /// who owns it, and reconciliation resolves whichever subset happens
-    /// to be ours).
-    ///
-    /// There is deliberately no separate `resume_*` variant at this
-    /// layer: resuming is expressed as
-    /// `AssetLockFunding::FromExistingAssetLock`, a value of the
-    /// `funding` parameter, so both public entry points already cover
-    /// fresh-build and resume. (The FFI layer does expose distinct
-    /// resume symbols, because a C ABI cannot take a Rust enum.)
     #[allow(clippy::too_many_arguments)]
     async fn fund_from_asset_lock_inner<S, AS>(
         &self,
@@ -295,31 +253,16 @@ impl PlatformAddressWallet {
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
-        // Step 1: pre-flight. Failing fast here avoids broadcasting
-        // an unfundable asset-lock tx.
         validate_recipient_addresses(self, platform_account_index, &addresses, ownership).await?;
 
-        // Step 1b: derive the fee strategy from the recipient map. This
-        // is deliberately NOT a caller-supplied value — see
-        // `remainder_fee_strategy` for why a positional index cannot be
-        // computed correctly outside this layer.
         let fee_strategy = remainder_fee_strategy(&addresses)?;
 
-        // Step 1c: a fresh L1 asset lock is single-use and
-        // non-refundable. Reject or floor it before build/broadcast if
-        // it cannot satisfy DPP's static admission fee for this
-        // address-funding transition shape.
         let funding = enforce_asset_lock_amount_covers_address_funding_floor(
             funding,
             addresses.len(),
             self.core().sdk.version(),
         )?;
 
-        // Step 2: resolve funding. `AssetLockAddressTopUp` selects the
-        // BIP44 funding family for the Core asset-lock tx. The
-        // `destination_index = 0` argument is unused by this funding
-        // type (the resolver only consults it for `IdentityTopUp`),
-        // so any value is fine.
         let ResolvedFunding {
             proof,
             path,
@@ -355,14 +298,7 @@ impl PlatformAddressWallet {
             }
         };
 
-        // Step 3: submit. Two Platform-side fallback layers (matches
-        // `register_identity_with_funding`): CL-height-too-low retries
-        // bump `user_fee_increase` to bypass Tenderdash's invalid-tx
-        // cache, and an unusable IS proof triggers an IS→CL upgrade on
-        // the same outpoint.
         let proof_out_point = out_point_from_proof(&proof);
-        // `proof_height` is the broadcast proof's committed block — the
-        // height pin for the reconciled absolutes below.
         let (submit_result, effective_proof) = self
             .asset_locks
             .submit_with_chain_lock_fallback(
@@ -393,54 +329,8 @@ impl PlatformAddressWallet {
             )
             .await?;
 
-        // Step 4: bookkeeping + cleanup. Write the proof-attested
-        // balances back into ManagedPlatformAccount, then consume the
-        // tracked asset lock (terminal — marks the row `Consumed` and
-        // drops it from the in-memory map).
-
-        // Post-condition: every requested recipient must appear in
-        // the proof-attested `address_infos` with a `Some(_)` info.
-        // A wholly-empty map, an absent recipient, or a
-        // `Some(addr) -> None` entry would each be a DAPI /
-        // proof-verifier contract violation, NOT a successful
-        // zero-credit funding. We fail loud rather than silently
-        // consume the asset lock with no recorded credits for some
-        // or all recipients.
         validate_address_infos_complete(&addresses, &address_infos)?;
 
-        // The shared seam applies the proof-attested balances to the
-        // managed accounts, updates the provider's sync seed, and
-        // persists — without the persist, rows for these recipients
-        // stay frozen at pre-top-up values until the next BLAST sync;
-        // on a process restart before that sync,
-        // `initialize_from_persisted` would seed
-        // `account.address_credit_balance` from the stale rows while
-        // the asset-lock record is already `Consumed`, leaving
-        // `auto_select_inputs` to under-budget and produce
-        // protocol-level rejections until a sync repairs them.
-        //
-        // The seam persists before returning, and the persist MUST
-        // happen before `consume_asset_lock` so we never have a
-        // Consumed lock paired with a stale balance row on disk.
-        // Persistence errors are logged inside the seam rather than
-        // propagated: Platform already accepted the transition, and a
-        // persistence hiccup shouldn't mask that.
-        //
-        // ADDR-09: every recipient of an asset-lock top-up is credited via
-        // an on-chain `AddBalanceToAddress` DELTA at exactly this proof's
-        // block height. The committed absolutes carry `proof_height` as
-        // their height pin (`AddressFunds::as_of_height`), so the sync's
-        // apply loops drop that delta (and any older one) instead of
-        // re-applying it on top → no `X + X = 2X` double-count, on
-        // incremental AND full-scan passes alike.
-        //
-        // Use the persistence-reporting variant: marking the lock
-        // `Consumed` below is irreversible, so it MUST be gated on the
-        // reconciled balances actually reaching disk. `persisted` is
-        // false ONLY when the in-memory balances were updated but the
-        // durable write failed — exactly the case where a Consumed lock
-        // would pair with stale rows and under-budget the next spend
-        // after a restart.
         let (cs, persisted) = self
             .reconcile_address_infos_with_persistence(
                 &address_infos,
@@ -451,15 +341,6 @@ impl PlatformAddressWallet {
 
         if let Some(out_point) = tracked_out_point {
             if !persisted {
-                // The proof-attested balances were applied in memory but
-                // did not reach disk. Leave the lock non-Consumed: it
-                // stays in the Resumable Funding list, and a user Resume
-                // gets Platform's deterministic "lock already consumed"
-                // rejection — the same benign recovery path as a failed
-                // consume below — while the next platform-address sync
-                // repairs the stale rows. Consuming here would strand the
-                // lock as Consumed over durable balances that under-report
-                // the credit.
                 tracing::error!(
                     outpoint = %out_point,
                     "skipping consume_asset_lock: the reconciled balance changeset \
@@ -512,14 +393,6 @@ impl PlatformAddressWallet {
 
 /// Which recipient outputs must belong to the sender's own managed
 /// platform account.
-///
-/// This is the sole behavioural difference between
-/// [`PlatformAddressWallet::fund_from_asset_lock`] and
-/// [`PlatformAddressWallet::fund_from_asset_lock_external`]. Consensus
-/// itself never validates output ownership, so both modes produce
-/// equally valid state transitions — the distinction exists purely to
-/// keep an accidental third-party payment from being indistinguishable
-/// from a deliberate one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RecipientOwnership {
     /// Every recipient — explicit-amount outputs and the remainder
@@ -535,42 +408,6 @@ pub(super) enum RecipientOwnership {
 
 /// Derive the fee strategy for an `AddressFundingFromAssetLock`
 /// transition from the recipient map itself.
-///
-/// ## Why this cannot be a caller-supplied value
-///
-/// `AddressFundsFeeStrategyStep::ReduceOutput(i)` is POSITIONAL, and
-/// consensus resolves `i` against the transition's `outputs`
-/// `BTreeMap<PlatformAddress, Option<Credits>>` — i.e. against
-/// `PlatformAddress`'s derived `Ord` (P2PKH before P2SH, then the
-/// 20-byte hash ascending). See
-/// `deduct_fee_from_outputs_or_remaining_balance_of_inputs_v0`, which
-/// snapshots `outputs.keys()` before mutating, and
-/// `AddressFundingFromAssetLockTransitionActionV0::resolved_outputs`,
-/// which preserves those keys verbatim.
-///
-/// A caller holding a flat array therefore cannot name the fee-paying
-/// output without reproducing `PlatformAddress`'s `Ord` exactly. Every
-/// binding that tried to do so from array position (the Swift SDK, the
-/// JNI `decode_funding_recipients`) got it wrong whenever the remainder
-/// was not also first lexicographically — silently charging the fee to
-/// an explicit-amount payee instead of the sender's change. With a
-/// third-party payee in the set that is a real misallocation, not a
-/// wash. Deriving it here, from the same map that becomes the outputs
-/// map, is the only place the answer is knowable without duplicating a
-/// consensus rule.
-///
-/// ## Why the remainder is always the right target
-///
-/// This flow never builds address inputs (`top_up_with_signers` passes
-/// `BTreeMap::new()` for them), so `DeductFromInput(_)` has nothing to
-/// resolve against and would leave the fee uncovered. Among the
-/// outputs, the explicit-amount entries are exact amounts the caller
-/// asked to deliver; only the `None` entry is a residual bucket
-/// (`total_available - Σ explicit`), so it is the one output that can
-/// absorb a fee without shortchanging a payee.
-///
-/// The `None` entry is unique — [`validate_recipient_shape`] rejects
-/// any other cardinality — so the returned strategy is a single step.
 fn remainder_fee_strategy(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
 ) -> Result<AddressFundsFeeStrategy, PlatformWalletError> {
@@ -578,20 +415,12 @@ fn remainder_fee_strategy(
         .values()
         .position(|amount| amount.is_none())
         .ok_or_else(|| {
-            // Unreachable in the orchestrated flow: `validate_recipient_shape`
-            // runs first and requires exactly one `None`. Kept as a typed
-            // error rather than an `expect` so a future caller that skips
-            // the pre-flight gets a diagnosable failure instead of a panic
-            // across the FFI boundary.
             PlatformWalletError::AddressOperation(
                 "fund_from_asset_lock requires exactly one remainder (None-amount) recipient to absorb the fee, found none"
                     .to_string(),
             )
         })?;
 
-    // `ReduceOutput` carries a u16. Guard the narrowing so a
-    // pathological recipient count cannot wrap the index onto a
-    // different — and possibly third-party — output.
     let index: u16 = index.try_into().map_err(|_| {
         PlatformWalletError::AddressOperation(format!(
             "Too many funding recipients: remainder index {} exceeds u16::MAX",
@@ -643,8 +472,6 @@ fn enforce_asset_lock_amount_covers_address_funding_floor(
     }
 }
 
-/// Minimum L1 asset-lock value that can pass DPP's count-based
-/// `AddressFundingFromAssetLock` admission-floor fee check.
 fn minimum_address_funding_asset_lock_duffs(
     output_count: usize,
     platform_version: &PlatformVersion,
@@ -660,27 +487,12 @@ fn ceil_credits_to_duffs(credits: Credits) -> u64 {
     credits / CREDITS_PER_DUFF + u64::from(!credits.is_multiple_of(CREDITS_PER_DUFF))
 }
 
-/// Pre-flight check for the recipient address map:
-/// - Non-empty
-/// - Exactly one `None`-amount entry (the remainder recipient)
-/// - All addresses are P2PKH
-/// - Ownership per `ownership` (see [`RecipientOwnership`])
-///
-/// Resolves the managed account once and delegates the actual rules to
-/// the pure [`validate_recipient_map`], which is where the unit tests
-/// live (no wallet construction needed to exercise the rules).
 async fn validate_recipient_addresses(
     wallet: &PlatformAddressWallet,
     platform_account_index: u32,
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
     ownership: RecipientOwnership,
 ) -> Result<(), PlatformWalletError> {
-    // Shape checks before the lock. `validate_recipient_map` re-runs
-    // them (it is self-contained so the tests can call it directly);
-    // running them here too is what preserves the pre-existing error
-    // precedence — a malformed recipient map is rejected with its own
-    // typed error even when the wallet handle or the account is gone,
-    // rather than being masked by `WalletNotFound` / `AddressSync`.
     validate_recipient_shape(addresses)?;
 
     let wm = wallet.core().wallet_manager.read().await;
@@ -707,15 +519,6 @@ async fn validate_recipient_addresses(
     })
 }
 
-/// Ownership-independent half of the pre-flight: cardinality and
-/// address-type rules that hold for every funding mode.
-///
-/// P2SH stays rejected for ALL recipients, including pure third-party
-/// payees under [`RecipientOwnership::ExternalExplicitOutputs`].
-/// Relaxing that for recipient-only outputs is a deliberate follow-up:
-/// the FFI's `TryFrom<PlatformAddressFFI> for PlatformAddress` rejects
-/// the P2SH discriminant outright, so lifting the restriction here
-/// alone would not actually make P2SH reachable from the SDKs.
 fn validate_recipient_shape(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
 ) -> Result<(), PlatformWalletError> {
@@ -744,12 +547,6 @@ fn validate_recipient_shape(
     Ok(())
 }
 
-/// Pure recipient-map pre-flight, generic over the ownership oracle so
-/// it can be unit-tested without standing up a `PlatformAddressWallet`.
-///
-/// `is_owned` answers "is this address a member of
-/// `platform_account_index`?"; in production it is
-/// `ManagedPlatformAccount::contains_platform_address`.
 fn validate_recipient_map<F>(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
     ownership: RecipientOwnership,
@@ -763,20 +560,12 @@ where
 
     for (addr, amount) in addresses {
         let PlatformAddress::P2pkh(hash) = addr else {
-            // Unreachable: `validate_recipient_shape` already rejected
-            // every non-P2PKH address above. Kept as a total match
-            // rather than an `unwrap` so a future third variant is a
-            // compile-time prompt, not a panic.
             return Err(PlatformWalletError::AddressOperation(
                 "Only P2PKH addresses are supported".to_string(),
             ));
         };
         let p2pkh = PlatformP2PKHAddress::new(*hash);
 
-        // `None` == the remainder/change bucket. It must be ours in
-        // BOTH modes: the asset lock is consumed in full, so this
-        // output receives everything left over after the explicit
-        // outputs and the fee.
         let is_remainder = amount.is_none();
         let must_be_owned = is_remainder || ownership == RecipientOwnership::AllOwned;
         if must_be_owned && !is_owned(&p2pkh) {
@@ -798,17 +587,6 @@ where
     Ok(())
 }
 
-/// Post-submit guard: confirm the proof-attested `address_infos` carry a
-/// usable `AddressInfo` for every requested recipient.
-///
-/// A wholly-empty map, an entry whose value is `None`, or a recipient
-/// not present in the map at all are each a DAPI / proof-verifier
-/// contract violation — Platform accepted the transition, but the
-/// proof omits credits for the caller's recipients. Returning `Ok`
-/// here would let `consume_asset_lock` terminally destroy the only
-/// resumable record for the L1 funding outpoint while one or more
-/// recipients silently lose credits, which (since asset locks are
-/// non-refundable) is permanent value loss.
 fn validate_address_infos_complete(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
     address_infos: &AddressInfos,

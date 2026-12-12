@@ -1,11 +1,4 @@
 //! Connected-peer tracking and masternode-list classification.
-//!
-//! dash-spv does not expose the addresses of currently connected peers as
-//! a query; it pushes them through `NetworkEvent::PeersUpdated` after every
-//! connect/disconnect. [`PeerTracker`] mirrors the latest snapshot so
-//! [`SpvRuntime`](super::SpvRuntime) can answer "who are we connected to?"
-//! at any time, and classification against the masternode list turns each
-//! address into Evonode / Masternode / Normal for display.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -41,19 +34,13 @@ pub struct SpvPeerInfo {
 }
 
 /// [`EventHandler`] that mirrors the most recent `PeersUpdated` snapshot.
-///
-/// Registered alongside the platform event manager on the SPV client's
-/// handler list; every other event uses the trait's no-op default.
 #[derive(Debug, Default)]
 pub(crate) struct PeerTracker {
     connected: Mutex<Vec<SocketAddr>>,
-    /// Woken (`notify_waiters`) after every `PeersUpdated` snapshot is
-    /// stored, so a readiness wait learns about peers without polling.
     updated: Arc<Notify>,
 }
 
 impl PeerTracker {
-    /// A tracker that wakes `updated`'s waiters after each new snapshot.
     pub(crate) fn new(updated: Arc<Notify>) -> Self {
         Self {
             connected: Mutex::default(),
@@ -61,15 +48,12 @@ impl PeerTracker {
         }
     }
 
-    /// Lock the snapshot, recovering from poisoning: it is only cloned,
-    /// cleared or replaced whole, so a panicking holder cannot tear it.
     fn connected(&self) -> MutexGuard<'_, Vec<SocketAddr>> {
         self.connected
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Addresses from the latest `PeersUpdated` event.
     pub(crate) fn snapshot(&self) -> Vec<SocketAddr> {
         self.connected().clone()
     }
@@ -85,22 +69,11 @@ impl EventHandler for PeerTracker {
     fn on_network_event(&self, event: &NetworkEvent) {
         if let NetworkEvent::PeersUpdated { addresses, .. } = event {
             *self.connected() = addresses.clone();
-            // After the store (guard dropped above): a woken waiter must see
-            // the new snapshot.
             self.updated.notify_waiters();
         }
     }
 }
 
-/// Classify peer addresses against a masternode list.
-///
-/// A peer is matched by exact `ip:port` only — the list advertises the
-/// P2P endpoint we dial, so a listed masternode we're connected to
-/// matches exactly. A bare-IP fallback would misclassify setups where
-/// one host runs both a masternode and an unrelated peer on another
-/// port (localhost regtest/devnet stacks in particular). `None`
-/// (masternode list not yet synced) classifies every peer
-/// [`SpvPeerNodeType::Unknown`].
 pub(crate) fn classify_peers(
     addresses: &[SocketAddr],
     list: Option<&MasternodeList>,

@@ -183,7 +183,6 @@ fn a_mixed_batch_summarizes_one_row_per_transition() {
     assert!(summary.is_signed);
     assert_eq!(summary.user_fee_increase, 1);
     assert_eq!(summary.serialized, transition.serialize_to_bytes().unwrap());
-    // The document data has no typed projection.
     assert!(!summary.is_complete());
 
     let StateTransitionSummaryKind::Batch {
@@ -762,7 +761,6 @@ fn labels_fixed_text_and_separators_are_charged() {
     );
     assert_eq!(budget.used, details.len());
 
-    // Exactly the two lines fit, but not the newline joining them.
     let mut budget = DetailsBudget {
         limit: details.len() - 1,
         used: 0,

@@ -19,24 +19,11 @@ use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 
 /// Core wallet providing UTXO, balance, and address functionality.
-///
-/// This is a lightweight handle — all mutable state lives in the shared
-/// `WalletManager<PlatformWalletInfo>` behind an `Arc<RwLock<…>>`.
-/// The handle holds `Arc` references and is cheaply `Clone`able.
-///
-/// `B` is the concrete transaction-broadcaster type. The generic
-/// parameter lets broadcast calls dispatch statically instead of
-/// through a `dyn` vtable.
 pub struct CoreWallet<B: TransactionBroadcaster + ?Sized> {
     pub(crate) sdk: Arc<dash_sdk::Sdk>,
     pub(crate) wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     pub(crate) wallet_id: WalletId,
-    /// Injected broadcaster — delegates to SPV or DAPI depending on how
-    /// the wallet was constructed by `PlatformWalletManager`.
     pub(crate) broadcaster: Arc<B>,
-    /// This handle's wallet *generation*: the lock-free balance the UI reads and
-    /// that generation's lifecycle gate, in the one `Arc` every handle to the
-    /// generation shares.
     generation: Arc<WalletGeneration>,
 }
 
@@ -88,13 +75,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     /// freed, so its address can never be reused for a different generation,
     /// which makes the pointer comparison sound (the same soundness argument the
     /// registry already relies on for `Arc::ptr_eq` on the manager).
-    ///
-    /// This is the single generation identity shared by BOTH deferred-payment
-    /// paths — the registry-token path
-    /// ([`SignedPaymentRegistry`](crate::SignedPaymentRegistry))
-    /// and the V2 finalized-transaction handle path —
-    /// so neither acts on a re-created wallet's `ReservationSet` while an old
-    /// handle still names the old generation.
     pub fn is_same_generation<O: TransactionBroadcaster + ?Sized>(
         &self,
         other: &CoreWallet<O>,
@@ -104,13 +84,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             && Arc::ptr_eq(&self.generation, &other.generation)
     }
 
-    /// This handle's [`WalletGeneration`] `Arc` — the generation-identity marker
-    /// (see [`is_same_generation`](Self::is_same_generation)). The manager stores
-    /// the same `Arc` in `PlatformWalletInfo.generation`, so a
-    /// reservation-cleanup path can, **under the manager lock**, compare this
-    /// against the wallet currently registered under `wallet_id` and act only if
-    /// they are the same generation — binding a validate-then-mutate to one lock
-    /// hold and refusing to touch a generation re-created under the same id.
     pub(crate) fn generation(&self) -> &Arc<WalletGeneration> {
         &self.generation
     }
@@ -172,11 +145,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
             PlatformWalletError::WalletNotFound("Wallet not found in wallet manager".to_string())
         })?;
 
-        // Gap limits are a per-account setting, so a set-naming DashPay
-        // selector (identity-wide / all) has no single target here.
-        // A caller-argument error, not a lookup miss — the FFI boundary rejects
-        // the same class with its invalid-parameter code, so classify it the
-        // same way here rather than telling a host the wallet is missing.
         let concrete = account_type.account_type(account_index).ok_or_else(|| {
             PlatformWalletError::InvalidParameter(format!(
                 "{account_type:?} names a set of accounts; set a gap limit per account"
@@ -290,19 +258,6 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         self.sdk.network
     }
 
-    /// Current last-processed block height for this wallet, or `None` if the
-    /// wallet is no longer present in the manager.
-    ///
-    /// This is the clock the funding reservation is actually stamped with:
-    /// `finalize_transaction` / `build_signed` reserve the selected inputs at
-    /// `set_current_height(last_processed_height())`, and key-wallet's
-    /// `ReservationSet` TTL sweeps entries relative to a later build's
-    /// `last_processed_height`. It is therefore the correct — and monotonic —
-    /// clock for the deferred-payment
-    /// [`SignedPaymentRegistry`](crate::SignedPaymentRegistry) to bound a token's
-    /// lifetime against that TTL. `synced_height` is a different clock that can
-    /// regress during a rescan, so measuring the reservation's age against it
-    /// could let a token outlive its reservation.
     pub(crate) async fn last_processed_height(&self) -> Option<u32> {
         let wm = self.wallet_manager.read().await;
         wm.get_wallet_and_info(&self.wallet_id)
@@ -346,9 +301,6 @@ impl<B: TransactionBroadcaster + ?Sized> std::fmt::Debug for CoreWallet<B> {
     }
 }
 
-// Manual `Clone` impl: the derive would add a `where B: Clone`
-// bound, but `Arc<B>` clones without cloning `B` itself, so we
-// don't want that bound. `B: ?Sized` is enough.
 impl<B: TransactionBroadcaster + ?Sized> Clone for CoreWallet<B> {
     fn clone(&self) -> Self {
         Self {
@@ -413,13 +365,10 @@ mod tests {
             Arc::clone(&generation),
         );
 
-        // A clone is an alias of the SAME generation (shares the generation Arc).
         let alias = generation_a.clone();
         assert!(generation_a.is_same_generation(&alias));
         assert!(alias.is_same_generation(&generation_a));
 
-        // A re-created generation: SAME manager Arc + SAME wallet_id, fresh
-        // per-generation `WalletGeneration` Arc.
         let generation_b = CoreWallet::new(
             sdk,
             Arc::clone(&manager),
@@ -428,9 +377,6 @@ mod tests {
             Arc::new(WalletGeneration::new()),
         );
         assert!(!generation_a.is_same_generation(&generation_b));
-        // Sanity: it is ONLY the generation Arc that differs — wallet_id and the
-        // manager Arc are identical, so those checks alone could not tell the
-        // two generations apart.
         assert_eq!(generation_a.wallet_id(), generation_b.wallet_id());
         assert!(Arc::ptr_eq(
             &generation_a.wallet_manager,

@@ -55,7 +55,6 @@ pub(crate) fn funding(script_pubkey: ScriptBuf, seed: u8, value: u64) -> Transac
     }
 }
 
-/// The rust-dashcore#992 shape: one input, one zero-value `OP_RETURN`.
 pub(crate) fn collateral_burn(coin: OutPoint) -> Transaction {
     Transaction {
         version: 2,
@@ -146,13 +145,11 @@ async fn pages_walk_every_coin_once_in_order_and_terminate() {
     expected.sort();
     assert_eq!(walked, expected);
 
-    // Limit 0 means the default page; an oversized limit is clamped.
     let (all, more) = wallet_utxos_page(&wm, &wallet_id, None, 0);
     assert_eq!(all.len(), 3);
     assert!(!more);
     let (all, _) = wallet_utxos_page(&wm, &wallet_id, None, WALLET_UTXO_PAGE_MAX * 4);
     assert_eq!(all.len(), 3);
-    // An unknown wallet is an empty terminal page.
     let (none, more) = wallet_utxos_page(&wm, &[0xEEu8; 32], None, 10);
     assert!(none.is_empty());
     assert!(!more);
@@ -163,7 +160,6 @@ async fn classifies_unspent_known_uncredited_not_owned_and_unknown() {
     let mut ctx = TestWalletContext::new_random();
     let script = ctx.receive_address.script_pubkey();
 
-    // A coin the engine holds.
     let held = funding(script.clone(), 21, 5_000);
     assert!(
         ctx.check_transaction(&held, in_block(100_000))
@@ -192,7 +188,6 @@ async fn classifies_unspent_known_uncredited_not_owned_and_unknown() {
             .is_relevant
     );
 
-    // A coin spent the ordinary way: funded, then burned while held.
     let spent = funding(script.clone(), 23, 7_000);
     let spent_coin = OutPoint {
         txid: spent.txid(),
@@ -209,8 +204,6 @@ async fn classifies_unspent_known_uncredited_not_owned_and_unknown() {
             .is_relevant
     );
 
-    // A coin spent only in the mempool: absent from `utxos`, funding
-    // known, spender unconfirmed.
     let mempool_spent = funding(script.clone(), 24, 9_000);
     let mempool_spent_coin = OutPoint {
         txid: mempool_spent.txid(),
@@ -229,7 +222,6 @@ async fn classifies_unspent_known_uncredited_not_owned_and_unknown() {
         .await
         .is_relevant
     );
-    // A ChainLock over the ordinary spend's block: the spend is final.
     ctx.managed_wallet.metadata.last_applied_chain_lock = Some(
         dashcore::ephemerealdata::chain_lock::ChainLock::dummy(100_005),
     );
@@ -245,14 +237,8 @@ async fn classifies_unspent_known_uncredited_not_owned_and_unknown() {
         query(bip44_account_0(), mempool_spent_coin, &script),
         query(bip44_account_0(), burned_coin, &foreign_script()),
         query(bip44_account_0(), never_seen, &script),
-        // The right coin filed under the wrong account: the CoinJoin
-        // account exists but its pools never monitored a BIP44 script,
-        // so ownership fails before the txid is even consulted.
         query(AccountType::CoinJoin { index: 0 }, burned_coin, &script),
-        // A coin filed under an account the wallet does not have at all.
         query(AccountType::CoinJoin { index: 7 }, burned_coin, &script),
-        // A held coin filed under a contact's watch-only chain: the
-        // guard answers before the unspent search does.
         query(
             AccountType::DashpayExternalAccount {
                 index: 0,
@@ -278,7 +264,6 @@ async fn classifies_unspent_known_uncredited_not_owned_and_unknown() {
             OutpointClass::Unknown,
         ]
     );
-    // An unknown wallet has no opinion about anything.
     assert_eq!(
         classify_outpoints(&wm, &[0xEEu8; 32], &queries[..2]),
         vec![OutpointClass::Unknown, OutpointClass::Unknown]
@@ -286,8 +271,6 @@ async fn classifies_unspent_known_uncredited_not_owned_and_unknown() {
     assert!(classify_outpoints(&wm, &wallet_id, &[]).is_empty());
 }
 
-/// A funded and spent coin: the funding and the spend both mined, the
-/// spend not yet covered by a ChainLock.
 async fn wallet_with_a_spent_coin() -> (
     WalletManager<PlatformWalletInfo>,
     WalletId,
@@ -375,9 +358,6 @@ async fn a_spend_first_seen_chain_locked_counts() {
         .is_relevant
     );
 
-    // With `keep-finalized-transactions` on the record stays, and no
-    // ChainLock in the wallet's metadata covers its block yet:
-    // `truncate_above` could still drop it, so it is no verdict.
     let expected = if cfg!(feature = "keep-finalized-transactions") {
         OutpointClass::Unknown
     } else {

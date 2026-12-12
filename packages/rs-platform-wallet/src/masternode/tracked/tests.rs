@@ -183,8 +183,6 @@ async fn interleaved_refresh_passes_keep_what_the_other_learned() {
     let (release_learner_tx, release_learner_rx) = tokio::sync::oneshot::channel();
     let (release_blind_tx, release_blind_rx) = tokio::sync::oneshot::channel();
 
-    // The pass that learns the registration, held mid-pass so the other
-    // one can start while it is still in its network half.
     let learner = {
         let (registry, persister) = (Arc::clone(&registry), Arc::clone(&persister));
         tokio::spawn(async move {
@@ -207,9 +205,6 @@ async fn interleaved_refresh_passes_keep_what_the_other_learned() {
         .await
         .expect("the learner starts its network half");
 
-    // The pass whose network half comes back empty: it keeps a field by
-    // not overwriting it, so it may only write a snapshot it read AFTER
-    // the learner's.
     let blind = {
         let (registry, persister) = (Arc::clone(&registry), Arc::clone(&persister));
         tokio::spawn(async move {
@@ -226,7 +221,6 @@ async fn interleaved_refresh_passes_keep_what_the_other_learned() {
             .await
         })
     };
-    // Let it get as far as it can while the learner still holds the row.
     tokio::task::yield_now().await;
 
     release_learner_tx.send(()).unwrap();
@@ -251,15 +245,10 @@ fn bare_identity(id: Identifier) -> Identity {
     .into()
 }
 
-/// The operator identity id derived from the listed key bytes, then the
-/// one derived from the same key's legacy-scheme bytes.
 fn operator_candidates() -> (Identifier, Identifier) {
     (Identifier::from([1u8; 32]), Identifier::from([2u8; 32]))
 }
 
-/// Run the operator identity lookup over `[listed, legacy]`, answering
-/// each fetch with `answer`. Returns the id of the identity it settled
-/// on (or its error) and every id it requested, in order.
 async fn lookup_operator_identity(
     answer: impl Fn(Identifier) -> Result<Option<Identity>, String>,
 ) -> (Result<Option<Identifier>, String>, Vec<Identifier>) {
@@ -308,7 +297,6 @@ async fn operator_identity_lookup_returns_a_fetch_error_without_trying_the_next_
 #[test]
 fn record_prefers_live_list_then_snapshot_then_registration() {
     let t = tracked();
-    // Live entry present and valid ⇒ Active, live fields win.
     let mut live = evonode(7);
     live.platform_http_port = Some(1443);
     let record = t.record(Some(Some(&live)));
@@ -316,23 +304,18 @@ fn record_prefers_live_list_then_snapshot_then_registration() {
     assert_eq!(record.platform_http_port, Some(1443));
     assert_eq!(record.source, MasternodeSource::Tracked);
     assert_eq!(record.label.as_deref(), Some("my node"));
-    // Platform payout key wins over the registered script.
     assert_eq!(record.payout_script, Some(p2pkh_script(&[6u8; 20])));
     assert_eq!(record.owner_key_hash, Some([1u8; 20]));
     assert!(record.has_registration);
     assert_eq!(record.registration_height, 1000);
 
-    // List available but node gone ⇒ Retired (snapshot fields still
-    // render).
     let record = t.record(Some(None));
     assert_eq!(record.status, MasternodeStatus::Retired);
     assert!(record.service_address.is_some());
 
-    // List unavailable ⇒ Unknown, never a fabricated Active.
     let record = t.record(None);
     assert_eq!(record.status, MasternodeStatus::Unknown);
 
-    // PoSe-banned live entry ⇒ Inactive.
     let mut banned = evonode(7);
     banned.is_valid = false;
     assert_eq!(
@@ -362,12 +345,9 @@ fn bare_tracked_row_models_everything_unknown() {
 #[test]
 fn key_reference_prefers_current_values() {
     let reference = tracked().key_reference();
-    // Voting / operator / node id come from the (current) list entry of
-    // `evonode(7)`, not the registration.
     assert_eq!(reference.voting_key_id, Some([7u8; 20]));
     assert_eq!(reference.operator_public_key, Some([7u8; 48]));
     assert_eq!(reference.platform_node_id, Some([7u8 ^ 0xFF; 20]));
-    // Owner / payout come from Platform.
     assert_eq!(reference.owner_key_hash, Some([1u8; 20]));
     assert_eq!(reference.payout_key_hash, Some([6u8; 20]));
     assert_eq!(reference.operator_payout_key_hash, Some([7u8; 20]));
@@ -411,7 +391,6 @@ fn numbering_is_per_type_in_order() {
 
 #[test]
 fn registration_details_lift_from_a_proregtx() {
-    // Reuse the aggregation fixture: rust-dashcore's testnet ProRegTx.
     let raw = "0300010001ca9a43051750da7c5f858008f2ff7732d15691e48eb7f845c791e5dca78bab58010000006b483045022100fe8fec0b3880bcac29614348887769b0b589908e3f5ec55a6cf478a6652e736502202f30430806a6690524e4dd599ba498e5ff100dea6a872ebb89c2fd651caa71ed012103d85b25d6886f0b3b8ce1eef63b720b518fad0b8e103eba4e85b6980bfdda2dfdffffffff018e37807e090000001976a9144ee1d4e5d61ac40a13b357ac6e368997079678c888ac00000000fd1201010000000000ca9a43051750da7c5f858008f2ff7732d15691e48eb7f845c791e5dca78bab580000000000000000000000000000ffff010205064e1f3dd03f9ec192b5f275a433bfc90f468ee1a3eb4c157b10706659e25eb362b5d902d809f9160b1688e201ee6e94b40f9b5062d7074683ef05a2d5efb7793c47059c878dfad38a30fafe61575db40f05ab0a08d55119b0aad300001976a9144fbc8fb6e11e253d77e5a9c987418e89cf4a63d288ac3477990b757387cb0406168c2720acf55f83603736a314a37d01b135b873a27b411fb37e49c1ff2b8057713939a5513e6e711a71cff2e517e6224df724ed750aef1b7f9ad9ec612b4a7250232e1e400da718a9501e1d9a5565526e4b1ff68c028763";
     let bytes = hex::decode(raw).unwrap();
     let tx: dashcore::Transaction = dashcore::consensus::encode::deserialize(&bytes).unwrap();
@@ -421,7 +400,6 @@ fn registration_details_lift_from_a_proregtx() {
     assert!(!details.is_evonode);
     assert_eq!(details.platform_node_id, None);
     assert!(p2pkh_script_hash(&details.payout_script).is_some());
-    // A non-provider tx lifts nothing.
     let plain = dashcore::Transaction {
         version: 2,
         lock_time: 0,

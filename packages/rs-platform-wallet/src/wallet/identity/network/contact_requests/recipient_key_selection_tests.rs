@@ -95,7 +95,6 @@ fn disabled_key(id: u32, key_type: KeyType, purpose: Purpose) -> IdentityPublicK
     })
 }
 
-/// chosen key receives the contact's DIP-15 compact xpub encrypted via
 #[test]
 fn skips_disabled_decryption_key_and_falls_back_to_enabled_encryption() {
     let recipient = identity_with_keys(vec![

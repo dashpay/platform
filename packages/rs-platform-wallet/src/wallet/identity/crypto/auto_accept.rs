@@ -48,13 +48,9 @@ use crate::error::PlatformWalletError;
 /// is the mitigation.
 pub const AUTO_ACCEPT_TTL_SECS: u32 = 3600;
 
-/// `key type` byte for an ECDSA_SECP256K1 auto-accept key/proof (DIP-15).
 const KEY_TYPE_ECDSA: u8 = 0x00;
-/// `key size` byte for a 32-byte secp256k1 private key in the `dapk` blob.
 const ECDSA_KEY_SIZE: u8 = 0x20;
-/// `signature size` byte for a 64-byte compact ECDSA signature in the proof.
 const ECDSA_SIG_SIZE: u8 = 0x40;
-/// Length of the ECDSA `dapk` key blob: `type(1)+timestamp(4)+size(1)+key(32)`.
 const KEY_BLOB_LEN: usize = 38;
 
 // ---------------------------------------------------------------------------
@@ -67,9 +63,6 @@ const KEY_BLOB_LEN: usize = 38;
 // re-derived key. Inverting these silently breaks verification.
 // ---------------------------------------------------------------------------
 
-/// Build the SHA-256 message that is signed / verified.
-///
-/// `SHA256(sender_id(32B) || recipient_id(32B) || account_reference(4B LE))`
 fn build_message_hash(
     sender_id: &Identifier,
     recipient_id: &Identifier,
@@ -124,10 +117,6 @@ pub fn derive_auto_accept_private_key(
         ))
     })
 }
-
-// ---------------------------------------------------------------------------
-// Public API
-// ---------------------------------------------------------------------------
 
 /// Sign an auto-accept proof with the `secret_key` handed out in the QR.
 ///
@@ -246,13 +235,6 @@ pub fn verify_auto_accept_proof_with_pubkey(
 }
 
 /// Verify an auto-accept proof by re-deriving the expected key from `wallet`.
-///
-/// Owner-side convenience that derives the auto-accept key at
-/// `m/9'/coin'/16'/expiry'` from a resident `Wallet` and delegates to
-/// [`verify_auto_accept_proof_with_pubkey`]. **Seedless wallets cannot use this**
-/// (there is no resident `Wallet`); the drain derives the public key via the
-/// `ContactCryptoProvider` and calls the pubkey variant directly. Kept for
-/// owner-side tests. Does not check expiry.
 pub fn verify_auto_accept_proof(
     wallet: &Wallet,
     network: Network,
@@ -274,10 +256,6 @@ pub fn verify_auto_accept_proof(
         account_reference,
     ))
 }
-
-// ---------------------------------------------------------------------------
-// QR `dapk` key blob + `dash:?du=…&dapk=…` URI codecs
-// ---------------------------------------------------------------------------
 
 fn invalid(msg: impl Into<String>) -> PlatformWalletError {
     PlatformWalletError::InvalidIdentityData(msg.into())
@@ -346,7 +324,6 @@ pub fn parse_dashpay_contact_uri(uri: &str) -> Result<(String, Vec<u8>), Platfor
     let rest = uri
         .strip_prefix("dash:")
         .ok_or_else(|| invalid("not a dash: URI"))?;
-    // Query is everything after the first '?'; an address may precede it.
     let query = rest.split_once('?').map(|(_, q)| q).unwrap_or(rest);
 
     let mut username: Option<String> = None;
@@ -381,10 +358,6 @@ pub fn parse_dashpay_contact_uri(uri: &str) -> Result<(String, Vec<u8>), Platfor
         .map_err(|e| invalid(format!("dapk is not valid base58: {e}")))?;
     Ok((username, key_blob))
 }
-
-// ---------------------------------------------------------------------------
-// Tests
-// ---------------------------------------------------------------------------
 
 #[cfg(test)]
 mod tests;

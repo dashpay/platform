@@ -36,7 +36,6 @@ async fn should_remove_a_managed_identity_and_report_an_unmanaged_one() {
         let info = wm.get_wallet_info(&wallet_id).unwrap();
         assert!(info.identity_manager.identity(&id).is_none());
     }
-    // Removing again, or an identity no wallet holds, changes nothing.
     assert!(!manager.remove_identity_from_device(&id).await.unwrap());
     assert!(!manager
         .remove_identity_from_device(&Identifier::from([9u8; 32]))
@@ -102,8 +101,6 @@ async fn should_refuse_and_keep_an_identity_whose_wallet_has_no_published_handle
             .add_identity(identity(1), 0, wallet_id, &persister)
             .unwrap();
     }
-    // The wallet is registered in `wallet_manager` but not published, as
-    // while it loads (or after a same-id replacement dropped its handle).
     let published = manager.wallets.load_full();
     manager.wallets.store(Arc::new(BTreeMap::new()));
 
@@ -127,8 +124,6 @@ async fn should_refuse_and_keep_an_identity_whose_published_handle_is_another_ge
         info.identity_manager
             .add_identity(identity(1), 0, wallet_id, &persister)
             .unwrap();
-        // The info now belongs to a newer generation than the published
-        // handle, as after a same-id replacement.
         info.generation = Arc::new(WalletGeneration::new());
     }
 

@@ -34,14 +34,12 @@ impl<F: Fn(&IdentityPublicKey) -> bool + Send + Sync> Signer<IdentityPublicKey> 
     }
 }
 
-/// A signer available only for the listed key ids.
 pub(crate) fn available(
     ids: &[u32],
 ) -> KeyFilter<impl Fn(&IdentityPublicKey) -> bool + Send + Sync + '_> {
     KeyFilter(move |key| ids.contains(&key.id()))
 }
 
-/// A signer with no available keys that asserts the wallet manager lock is free.
 pub(crate) fn lock_checking_signer(
     wallet: &super::super::IdentityWallet,
 ) -> KeyFilter<impl Fn(&IdentityPublicKey) -> bool + Send + Sync + '_> {
@@ -250,12 +248,10 @@ impl crate::changeset::PlatformWalletPersistence for CapturingStore {
 }
 
 impl CapturingStore {
-    /// Every changeset stored so far, removed from the record.
     pub(crate) fn take(&self) -> Vec<crate::changeset::PlatformWalletChangeSet> {
         std::mem::take(&mut *self.0.lock().unwrap())
     }
 
-    /// The last key row stored for `key_id`.
     pub(crate) fn stored_key(
         &self,
         identity_id: Identifier,
@@ -279,8 +275,6 @@ pub(crate) async fn wallet_with_signing_keys() -> std::sync::Arc<crate::Platform
     .await
 }
 
-/// [`wallet_with_signing_keys`] on a given SDK and store, for a test
-/// that sets mock expectations first or reads what was persisted.
 pub(crate) async fn wallet_with_signing_keys_on<P>(
     sdk: dash_sdk::Sdk,
     persistence: std::sync::Arc<P>,

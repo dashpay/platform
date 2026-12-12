@@ -42,9 +42,6 @@ pub struct AssetLockOperationContext {
     started: AtomicBool,
     registrations: AtomicUsize,
     snapshot: Mutex<AssetLockOperationSnapshot>,
-    // An unpublished Built row cannot enter the live manager: generic resume
-    // could dispatch it before durability. Retain it here so explicit retries
-    // can repeat the checkpoint after a rolled-back or uncertain write.
     checkpoint: Mutex<Option<TrackedAssetLock>>,
 }
 
@@ -135,8 +132,6 @@ fn snapshot_for_lock(lock: &TrackedAssetLock) -> AssetLockOperationSnapshot {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
-    /// Keep queued/active callers' leases, but do not retain terminal contexts
-    /// for the manager's lifetime. Durable DrainCompleted remains authoritative.
     fn publish_completed_operation(&self, operation_id: [u8; 16], out_point: OutPoint) {
         let mut operations = self
             .operations
@@ -221,14 +216,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .map_err(|e| PlatformWalletError::Persistence(e.to_string()))
     }
 
-    /// A drain needs the `WALLET_DRAIN` capabilities **and** a backend whose
-    /// successful `store` is already durable. Every drain write (checkpoint,
-    /// rejection removal, completion) treats "store returned Ok" as "committed"
-    /// and publishes live state on that basis; a buffered backend could instead
-    /// retain a changeset whose flush failed and commit it through a later,
-    /// unrelated flush, leaving live and durable state disagreeing with no
-    /// caller left to reconcile them. The shipped FFI and SQLite persisters
-    /// commit inline; buffered backends are refused before any Core funds move.
     pub(crate) fn require_wallet_drain_persistence(&self) -> Result<(), PlatformWalletError> {
         let capabilities = self.persister.persistence_capabilities();
         let required = PersistenceCapabilities::WALLET_DRAIN;
@@ -267,9 +254,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let persisted = self.persister.load().map_err(|error| {
             PlatformWalletError::Persistence(format!("cannot read drain operation: {error}"))
         })?;
-        // A successful global load may omit a wallet whose metadata/accounts
-        // could not be restored. That is not evidence that its operation never
-        // reached the network; require the requested wallet's snapshot too.
         let persisted_wallet = persisted.wallets.get(&self.core.wallet_id).ok_or_else(|| {
             PlatformWalletError::Persistence(
                 "cannot read drain operation: wallet missing from durable snapshot".into(),
@@ -296,8 +280,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .get(&operation_id)
             .filter(|context| !ignore_context.is_some_and(|ignored| Arc::ptr_eq(context, ignored)))
             .map(|context| context.snapshot());
-        // Terminal evidence always wins, including a generic exact-outpoint
-        // resume completing while the original context still says Pending.
         for snapshot in [live, durable, context].into_iter().flatten() {
             if snapshot.state == AssetLockOperationState::Completed {
                 if let Some(out_point) = snapshot.out_point {
@@ -341,9 +323,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// Retry an unpublished checkpoint or repair the gap between durability
-    /// and live tracking. Status remains read-only; only an explicit retry
-    /// can make the exact operation's missing row durable and resumable.
     #[cfg(any(feature = "shielded", test))]
     async fn hydrate_wallet_drain(
         &self,
@@ -404,14 +383,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     lock.out_point == out_point && lock.operation_id == Some(operation_id)
                 })
                 .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
-            // No replacement transaction or funding key is created. Keep the
-            // candidate and spend fence if this retry also fails/cancels.
             self.persist_drain_lock_snapshot(&candidate)?;
             candidate
         };
         let mut info = self.core.write_info_by_id().await?;
-        // A live advance wins over the loaded snapshot. In particular, never
-        // replace a newer proof or consumption state.
         let current = info
             .tracked_asset_locks
             .entry(out_point)
@@ -465,9 +440,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
             AssetLockOperationState::NotSent => {}
         }
-        // A concurrent invocation may have registered the same UUID first and
-        // just resolved to NotSent. Its guard still owns the slot until drop;
-        // an unregistered contender must retry instead of building invisibly.
         if !self
             .operations
             .drain_operations
@@ -481,8 +453,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     .into(),
             ));
         }
-        // A second UUID is not a bypass around an unresolved drain. This
-        // check also covers another SDK caller or a host that lost its marker.
         let persisted = self.persister.load().map_err(|error| {
             PlatformWalletError::Persistence(format!("cannot read pending drains: {error}"))
         })?;
@@ -527,8 +497,6 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     && context.snapshot().state == AssetLockOperationState::Pending
             });
         if durable_pending || live_pending || context_pending {
-            // This UUID did not dispatch anything. Preserve the existing
-            // operation, whose own status/outpoint must be resolved first.
             operation.set(AssetLockOperationState::NotSent, None);
             return Err(PlatformWalletError::AssetLockTransaction(
                 "another wallet drain is pending; resume that transfer before starting a new one"

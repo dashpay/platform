@@ -1,12 +1,4 @@
 //! Masternodes / evonodes as the wallet layer sees them.
-//!
-//! * [`record`] — the pure aggregation model ([`MasternodeRecord`]) and the
-//!   DML-membership → status mapping.
-//! * [`PlatformWalletManager::wallet_masternodes_blocking`] — the one
-//!   library entry point that lists a wallet's masternodes: aggregation,
-//!   status against the DML snapshot, and derive-and-compare ownership of
-//!   the operator / platform-node keys. Both FFI crates and the withdrawal
-//!   path read through it, so every host renders the same records.
 
 pub mod list;
 pub mod locator;
@@ -88,10 +80,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         let mut records =
             aggregate_masternodes(txs.iter().map(|(h, p, tx)| (*h, *p, tx)), membership);
-        // The check was possible iff the wallet's derived platform-node index
-        // had entries to compare against. Empty index ⇒ no platform pool / not
-        // yet rehydrated ⇒ ownership is "unchecked", and a persister must
-        // retain any prior value rather than clobber it.
         let platform_ownership_checked = !platform_index.is_empty();
         for (idx, mn) in records.iter_mut().enumerate() {
             mn.order_index = idx as u32;

@@ -1,9 +1,4 @@
 //! Coverage for the one subtractive arm of [`build_core_changeset`].
-//!
-//! A sweep carries txids and no records, so it has to survive the
-//! `is_empty_no_records` filter on the strength of the txids alone —
-//! that filter is what decides whether the persister is called at all,
-//! and a sweep that never reaches it leaves the dead rows on disk.
 
 use super::*;
 use dashcore::Txid;
@@ -29,8 +24,6 @@ fn outpoint(byte: u8, vout: u32) -> OutPoint {
     }
 }
 
-/// A minimal record for `txid` — only its identity matters here, since
-/// the merge keys reinstatement on the txid alone.
 fn record_for(txid: Txid) -> TransactionRecord {
     let tx = dashcore::Transaction {
         version: 2,
@@ -56,7 +49,6 @@ fn record_for(txid: Txid) -> TransactionRecord {
     record
 }
 
-/// Mined height every block-context sweep event in these tests carries.
 const WINNER_HEIGHT: u32 = 700;
 
 fn swept(txids: Vec<Txid>) -> WalletEvent {
@@ -75,7 +67,6 @@ fn swept_releasing(txids: Vec<Txid>, released_outpoints: Vec<OutPoint>) -> Walle
     }
 }
 
-/// Pins the gap tracked in #5380: a truncation reaches the bridge but
 #[tokio::test]
 async fn should_persist_nothing_for_a_chain_truncation() {
     let event = WalletEvent::ChainTruncated {
@@ -177,7 +168,6 @@ async fn a_record_arriving_after_its_sweep_survives_the_round() {
     .await;
     assert_eq!(cs.sweeps.len(), 1);
 
-    // The wallet records it again, which is the newer fact.
     let mut later = CoreChangeSet::default();
     later.records.push(record_for(reinstated));
     cs.merge(later);
@@ -215,8 +205,6 @@ async fn a_later_sweep_that_keeps_a_coin_spent_outlives_an_earlier_release() {
         &swept_releasing(vec![txid(1)], vec![freed]),
     )
     .await;
-    // The second sweep removes the transaction that took `freed` and
-    // releases nothing: its own winner consumed that coin.
     let second =
         build_core_changeset(&test_manager(), &swept_releasing(vec![txid(2)], vec![])).await;
 

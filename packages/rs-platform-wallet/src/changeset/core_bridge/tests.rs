@@ -111,20 +111,11 @@ fn fault_state_scopes_store_rejection_per_wallet() {
     let mut fault = AdapterFaultState::default();
     assert!(!fault.is_faulted(&a) && !fault.is_faulted(&b));
 
-    // store() rejection for A: A frozen, B untouched.
     fault.fault_wallet(a, &signal);
     assert!(fault.is_faulted(&a));
     assert!(!fault.is_faulted(&b));
     assert!(signal.load(std::sync::atomic::Ordering::Relaxed));
 }
-
-// ── Adapter-loop integration tests ──
-//
-// These drive `run_wallet_event_adapter` with a real lossless
-// `mpsc::UnboundedSender` and a probe persister so the LOOP — not just
-// the `freeze_synced_height_if_faulted` helper — is exercised: a large
-// lossless burst, a rejected `store()`, the per-wallet freeze, and
-// per-wallet batch folding.
 
 use super::{
     run_wallet_event_adapter, AdapterFaultState, PaymentOverlay, ADAPTER_STORE_BATCH_LIMIT,
@@ -153,21 +144,8 @@ struct StoreObserved {
     n_records: usize,
     n_asset_locks: usize,
     n_asset_locks_removed: usize,
-    /// Swept transactions the round carries — the core change a verdict
-    /// must be coupled to, since the sweep never re-emits once its round
-    /// is durable.
     n_sweeps: usize,
-    /// The round's `dashpay_payments_overlay` verbatim — `None` when the
-    /// round carried none, which is also what a payments-blind persister
-    /// must see after the capability gate has withheld one.
     dashpay_payments: Option<PaymentOverlay>,
-    /// The payment maps carried by the round's identity snapshots.
-    /// `None` when the round carried no `identities` sub-changeset at
-    /// all, which is what a verdict round must look like: the adapter
-    /// captures its flips under a lock it has long released by the time
-    /// `store()` runs, so a whole-identity snapshot here would be a
-    /// stale wholesale replace (dashpay/platform#4651). Durability for
-    /// the overlay rows is the persister's job, not a second carrier's.
     dashpay_identity_payments: Option<PaymentOverlay>,
     rejected: bool,
 }
@@ -179,19 +157,10 @@ struct StoreObserved {
 struct ProbePersister {
     obs: UnboundedSender<StoreObserved>,
     fail_once: Mutex<HashSet<WalletId>>,
-    /// Wallets whose NEXT `store()` panics instead of returning. Models a
-    /// backend that dies mid-write — which surfaces as a `JoinError`
-    /// instead of unwinding the whole adapter task.
     panic_once: Mutex<HashSet<WalletId>>,
-    /// Held closed to keep a `store()` call parked. The SQLite backend
-    /// commits a real transaction per call, so a slow disk parks the caller
-    /// for real; this makes that duration controllable.
     block_until: Mutex<Option<std::sync::mpsc::Receiver<()>>>,
-    /// Raised as soon as a blocked `store()` is entered, so a test can wait
-    /// for the block to be in effect rather than sleeping and hoping.
     blocked: Arc<AtomicBool>,
     capabilities: crate::changeset::PersistenceCapabilities,
-    /// When set, `store` only buffers: the backend commits at `flush`.
     buffered: AtomicBool,
 }
 
@@ -207,9 +176,6 @@ impl ProbePersister {
             buffered: AtomicBool::new(false),
         }
     }
-    /// A probe that additionally attests `capabilities` — used by the
-    /// `CORE_SWEEP_REMOVAL` gate tests, which need a persister on record
-    /// as (not) supporting the sweep contract.
     fn with_capabilities(
         obs: UnboundedSender<StoreObserved>,
         capabilities: crate::changeset::PersistenceCapabilities,
@@ -219,8 +185,6 @@ impl ProbePersister {
             ..Self::new(obs)
         }
     }
-    /// Park the next `store()` until the returned sender is dropped or
-    /// signalled. `blocked` reports when the park is actually in effect.
     fn block_next(&self) -> (std::sync::mpsc::Sender<()>, Arc<AtomicBool>) {
         let (tx, rx) = std::sync::mpsc::channel();
         *self.block_until.lock().unwrap() = Some(rx);
@@ -251,9 +215,6 @@ impl PlatformWalletPersistence for ProbePersister {
         let core = changeset.core.as_ref();
         if let Some(gate) = self.block_until.lock().unwrap().take() {
             self.blocked.store(true, Ordering::Relaxed);
-            // Blocks the calling thread outright — the whole point is to
-            // model a synchronous backend, so an async wait would prove
-            // nothing.
             let _ = gate.recv();
             self.blocked.store(false, Ordering::Relaxed);
         }
@@ -302,16 +263,10 @@ fn test_manager() -> Arc<RwLock<WalletManager<PlatformWalletInfo>>> {
     )))
 }
 
-/// A bare watermark event — the ONLY event whose height reaches the
-/// persisted `syncedHeight`, and therefore the one the guard strips.
 fn sync_height_event(wallet_id: WalletId, height: u32) -> WalletEvent {
     WalletEvent::SyncHeightAdvanced { wallet_id, height }
 }
 
-/// Register a fresh test wallet (cursor 0) in `manager`. The adapter
-/// persists advances only for a wallet the manager holds
-/// (dashpay/platform#4302 review), so a test feeding it bare events needs
-/// the wallet present.
 async fn insert_test_wallet(manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>) -> WalletId {
     use key_wallet::test_utils::TestWalletContext;
 
@@ -324,8 +279,6 @@ async fn insert_test_wallet(manager: &Arc<RwLock<WalletManager<PlatformWalletInf
         .unwrap()
 }
 
-/// Feed `tx` a sync-height advance the way the engine emits one: the
-/// in-memory cursor moves and the wallet's barrier counts the emission.
 async fn emit_advance(
     manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     tx: &UnboundedSender<WalletEvent>,
@@ -341,7 +294,6 @@ async fn emit_advance(
     tx.send(sync_height_event(wallet_id, height)).unwrap();
 }
 
-/// disk vouching for it (dashpay/platform#4302 review). The in-memory
 #[tokio::test]
 async fn a_sync_height_advance_queued_before_a_rewind_is_dropped() {
     use key_wallet::test_utils::TestWalletContext;
@@ -357,7 +309,6 @@ async fn a_sync_height_advance_queued_before_a_rewind_is_dropped() {
         .insert_wallet(ctx.wallet, info)
         .unwrap();
 
-    // In step with the engine: the advance the engine just applied.
     let cs = super::build_core_changeset(&manager, &sync_height_event(wallet_id, 1_000)).await;
     assert_eq!(cs.synced_height, Some(1_000));
 
@@ -374,16 +325,13 @@ async fn a_sync_height_advance_queued_before_a_rewind_is_dropped() {
     assert_eq!(stale.synced_height, None);
     assert!(crate::changeset::Merge::is_empty(&stale));
 
-    // The rescan's own advances carry the cursor from the floor up.
     let fresh = super::build_core_changeset(&manager, &sync_height_event(wallet_id, 100)).await;
     assert_eq!(fresh.synced_height, Some(100));
 
-    // An unknown wallet has no cursor to compare against: unchanged.
     let unknown = super::build_core_changeset(&manager, &sync_height_event([9u8; 32], 7)).await;
     assert_eq!(unknown.synced_height, Some(7));
 }
 
-/// below the live cursor pass through (dashpay/platform#4302 review).
 #[tokio::test]
 async fn the_commit_drops_an_advance_projected_before_a_rewind() {
     use key_wallet::test_utils::TestWalletContext;
@@ -399,12 +347,10 @@ async fn the_commit_drops_an_advance_projected_before_a_rewind() {
         .insert_wallet(ctx.wallet, info)
         .unwrap();
 
-    // Projected while the wallet was at 1000.
     let projected =
         super::build_core_changeset(&manager, &sync_height_event(wallet_id, 1_000)).await;
     assert_eq!(projected.synced_height, Some(1_000));
 
-    // The rescan rewinds before the commit.
     manager
         .write()
         .await
@@ -438,9 +384,6 @@ async fn the_commit_drops_an_advance_projected_before_a_rewind() {
     assert_eq!(rewind[&wallet_id].core.synced_height, Some(500));
 }
 
-/// A wallet at `synced_height` with the manager's lossless persistence
-/// receiver installed, so advances go through the engine's real
-/// emission path (and the [`RewindBarrier`] hook counting it).
 async fn engine_wallet(
     synced_height: u32,
 ) -> (
@@ -464,7 +407,6 @@ async fn engine_wallet(
     (manager, receiver, wallet_id)
 }
 
-/// The scan cursor as the engine advances it: in memory, and emitted.
 async fn engine_advance(
     manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
@@ -477,8 +419,6 @@ async fn engine_advance(
         .update_wallet_synced_height(&wallet_id, height);
 }
 
-/// The scan cursor as `reconcile_dashpay_rescan` lowers it: in memory
-/// only, arming the barrier under the same write lock.
 async fn rewind(
     manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
@@ -505,7 +445,6 @@ async fn project(
     batch
 }
 
-/// dashpay/platform#4302 review: an advance the engine emitted before a
 #[tokio::test]
 async fn an_advance_queued_before_a_rewind_is_dropped_after_the_rescan_climbs_past_it() {
     let (manager, mut receiver, wallet_id) = engine_wallet(0).await;
@@ -515,13 +454,11 @@ async fn an_advance_queued_before_a_rewind_is_dropped_after_the_rescan_climbs_pa
     engine_advance(&manager, wallet_id, 500).await;
     engine_advance(&manager, wallet_id, 1_000).await; // the rescan is back at 1000
 
-    // The adapter drains the pre-rewind advance on its own.
     let mut stale = project(&manager, &durable, &mut receiver, 1).await;
     assert_eq!(stale[&wallet_id].core.synced_height, None);
     super::drop_watermarks_above_the_live_cursor(&manager, &mut stale).await;
     assert_eq!(stale[&wallet_id].core.synced_height, None);
 
-    // The rescan's own advances flow, behind the rows they imply.
     let mut fresh = project(&manager, &durable, &mut receiver, 2).await;
     super::drop_watermarks_above_the_live_cursor(&manager, &mut fresh).await;
     assert_eq!(fresh[&wallet_id].core.synced_height, Some(1_000));
@@ -540,14 +477,11 @@ async fn the_commit_drops_an_advance_a_rewind_overtook_after_the_rescan_climbs_p
     super::drop_watermarks_above_the_live_cursor(&manager, &mut projected).await;
     assert_eq!(projected[&wallet_id].core.synced_height, None);
 
-    // The rescan's advance, in the next batch, is stored.
     let mut next = project(&manager, &durable, &mut receiver, 1).await;
     super::drop_watermarks_above_the_live_cursor(&manager, &mut next).await;
     assert_eq!(next[&wallet_id].core.synced_height, Some(1_200));
 }
 
-/// The engine following a fork at `fork` after processing blocks up to
-/// `processed`: the wallet is truncated under the manager's write lock.
 async fn follow_fork(
     manager: &Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     wallet_id: WalletId,
@@ -581,13 +515,11 @@ async fn advances_from_before_a_chain_truncation_are_dropped_after_the_new_branc
     super::drop_watermarks_above_the_live_cursor(&manager, &mut queued).await;
     assert_eq!(queued[&wallet_id].core.synced_height, None);
 
-    // The truncation itself, then the new branch's advance, which is stored.
     let mut fresh = project(&manager, &durable, &mut receiver, 2).await;
     super::drop_watermarks_above_the_live_cursor(&manager, &mut fresh).await;
     assert_eq!(fresh[&wallet_id].core.synced_height, Some(1_002));
 }
 
-/// the successor's own advances flow (dashpay/platform#4302 review).
 #[tokio::test]
 async fn a_same_id_successor_drops_its_predecessors_queued_and_projected_advances() {
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
@@ -600,7 +532,6 @@ async fn a_same_id_successor_drops_its_predecessors_queued_and_projected_advance
     engine_advance(&manager, wallet_id, 1_000).await; // still queued
     engine_advance(&manager, wallet_id, 1_100).await; // still queued
 
-    // Removed: the barrier is retired under the id.
     let (wallet, predecessor_generation) = {
         let (wallet, info) = manager.write().await.remove_wallet(&wallet_id).unwrap();
         let generation = WalletInfoInterface::account_generation(&info);
@@ -611,15 +542,12 @@ async fn a_same_id_successor_drops_its_predecessors_queued_and_projected_advance
     };
     assert_eq!(durable.retired()[&wallet_id].in_flight, 2);
 
-    // While nothing holds the id: the projected advance is stripped at
-    // commit, and a queued one is dropped at projection and counted off.
     super::drop_watermarks_above_the_live_cursor(&manager, &mut projected).await;
     assert_eq!(projected[&wallet_id].core.synced_height, None);
     let absent = project(&manager, &durable, &mut receiver, 1).await;
     assert_eq!(absent[&wallet_id].core.synced_height, None);
     assert_eq!(durable.retired()[&wallet_id].in_flight, 1);
 
-    // Registered again under the same id.
     let retired = durable.retired().remove(&wallet_id).unwrap();
     let mut successor = PlatformWalletInfo::fixture(ManagedWalletInfo::from_wallet(&wallet, 0));
     successor.rewind_barrier.inherit(retired);
@@ -642,7 +570,6 @@ async fn a_same_id_successor_drops_its_predecessors_queued_and_projected_advance
     assert_eq!(own[&wallet_id].core.synced_height, Some(1_200));
 }
 
-/// (dashpay/platform#4302 review).
 #[test]
 fn a_panicking_commit_records_accepted_cursors_and_faults_before_the_lock_is_released() {
     let (obs_tx, _obs_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -702,7 +629,6 @@ fn a_panicking_commit_records_accepted_cursors_and_faults_before_the_lock_is_rel
     assert!(sync_fault.load(Ordering::Relaxed));
 }
 
-/// measure against (dashpay/platform#4302 review).
 #[test]
 fn a_buffering_backends_accepted_advance_is_not_recorded_as_durable() {
     let (obs_tx, _obs_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -761,10 +687,6 @@ async fn a_batch_spanning_a_rewind_keeps_the_rescans_height_not_the_higher_stale
     assert_eq!(batch[&wallet_id].core.synced_height, Some(400));
 }
 
-/// A record-bearing (non-watermark) event: carries
-/// `last_processed_height` but no `synced_height`, so it survives the
-/// freeze untouched. Used both as a sentinel to prove loop progress and
-/// to prove records still persist after the guard activates.
 fn block_processed_event(wallet_id: WalletId, height: u32) -> WalletEvent {
     WalletEvent::BlockProcessed {
         wallet_id,
@@ -785,7 +707,6 @@ async fn lossless_burst_never_freezes_and_watermark_reaches_tip() {
     const BURST: u32 = 3000; // >> the old broadcast ring (1000)
     let wallet_id = insert_test_wallet(&manager).await;
     let (tx, rx) = unbounded_channel::<WalletEvent>();
-    // Pre-buffer the whole burst; an unbounded mpsc cannot drop it.
     for h in 1..=BURST {
         emit_advance(&manager, &tx, wallet_id, h).await;
     }
@@ -803,8 +724,6 @@ async fn lossless_burst_never_freezes_and_watermark_reaches_tip() {
         cancel.clone(),
     ));
 
-    // Close the channel so the adapter drains the entire burst (across as
-    // many batches as `ADAPTER_STORE_BATCH_LIMIT` requires) and exits.
     drop(tx);
     handle.await.unwrap();
 
@@ -835,8 +754,6 @@ async fn cancellation_commits_the_events_already_buffered() {
     let (obs_tx, mut obs_rx) = unbounded_channel();
     let persister = Arc::new(ProbePersister::new(obs_tx));
     let cancel = CancellationToken::new();
-    // Already cancelled when the loop starts: the shape a cancelled
-    // manager leaves behind.
     cancel.cancel();
 
     run_wallet_event_adapter(
@@ -855,7 +772,6 @@ async fn cancellation_commits_the_events_already_buffered() {
     assert_eq!(observed.wallet_id, wallet_id);
     assert_eq!(observed.synced_height, Some(42));
     assert!(obs_rx.try_recv().is_err());
-    // Held to the end so the exit is the cancel path, not a closed channel.
     drop(tx);
 }
 
@@ -865,7 +781,6 @@ async fn a_cancelled_drain_holds_the_persister_until_its_backlog_is_committed() 
     use std::time::{Duration, Instant};
 
     let wallet_id = insert_test_wallet(&manager).await;
-    // One past the limit: the tail event cannot ride the first chunk.
     let backlog = ADAPTER_STORE_BATCH_LIMIT as u32 + 1;
     let (tx, rx) = unbounded_channel::<WalletEvent>();
     for height in 1..=backlog {
@@ -887,9 +802,6 @@ async fn a_cancelled_drain_holds_the_persister_until_its_backlog_is_committed() 
         cancel,
     ));
 
-    // Park inside the first chunk's `store()`, then release the only
-    // strong reference outside the adapter — the manager's own drop,
-    // landing while the drain is under way.
     let deadline = Instant::now() + Duration::from_secs(5);
     while !blocked.load(Ordering::Relaxed) {
         assert!(Instant::now() < deadline);
@@ -911,7 +823,6 @@ async fn a_cancelled_drain_holds_the_persister_until_its_backlog_is_committed() 
 
     handle.await.unwrap();
     assert!(probe.upgrade().is_none());
-    // Held to the end so the exit is the cancel path, not a closed channel.
     drop(tx);
 }
 
@@ -933,7 +844,6 @@ async fn rejected_store_freezes_wallet_and_strips_watermark() {
         cancel.clone(),
     ));
 
-    // 1) Record-bearing event whose store() is rejected → faults wallet.
     tx.send(block_processed_event(wallet_id, 10)).unwrap();
     let first = obs_rx
         .recv()
@@ -942,9 +852,7 @@ async fn rejected_store_freezes_wallet_and_strips_watermark() {
     assert!(first.rejected);
     assert_eq!(first.last_processed_height, Some(10));
 
-    // 2) Watermark-only event → stripped, never delivered.
     tx.send(sync_height_event(wallet_id, 200)).unwrap();
-    // 3) Sentinel proving the loop moved past the watermark.
     tx.send(block_processed_event(wallet_id, 20)).unwrap();
 
     let sentinel = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
@@ -979,11 +887,9 @@ async fn record_bearing_changesets_persist_after_guard_activates() {
         cancel.clone(),
     ));
 
-    // Trip the guard.
     tx.send(block_processed_event(wallet_id, 10)).unwrap();
     let _ = obs_rx.recv().await.unwrap();
 
-    // A later record-bearing event must STILL be persisted.
     tx.send(block_processed_event(wallet_id, 30)).unwrap();
     let later = obs_rx
         .recv()
@@ -1002,7 +908,6 @@ async fn record_bearing_changesets_persist_after_guard_activates() {
 async fn events_emitted_before_task_poll_are_received() {
     let wallet_id = [3u8; 32];
     let (tx, rx) = unbounded_channel::<WalletEvent>();
-    // Emit BEFORE the task is spawned / polls.
     tx.send(block_processed_event(wallet_id, 77)).unwrap();
 
     let (obs_tx, mut obs_rx) = unbounded_channel();
@@ -1036,7 +941,6 @@ async fn events_emitted_before_task_poll_are_received() {
 async fn buffered_events_fold_into_one_store_per_wallet() {
     let manager = test_manager();
     let wallet_id = insert_test_wallet(&manager).await;
-    // Comfortably larger than the burst, so nothing is dropped.
     let (tx, rx) = unbounded_channel::<WalletEvent>();
     for h in 1..=5u32 {
         emit_advance(&manager, &tx, wallet_id, h).await;
@@ -1064,9 +968,6 @@ async fn buffered_events_fold_into_one_store_per_wallet() {
     drop(tx);
     handle.await.unwrap();
 
-    // Exactly one store for the whole burst — five events, one
-    // round-trip. Drained after the task has exited so no further
-    // store can still be in flight.
     assert!(obs_rx.try_recv().is_err());
 }
 
@@ -1076,7 +977,6 @@ async fn batch_folds_per_wallet_not_across_wallets() {
     let wallet_a = insert_test_wallet(&manager).await;
     let wallet_b = insert_test_wallet(&manager).await;
     let (tx, rx) = unbounded_channel::<WalletEvent>();
-    // Interleaved on purpose.
     emit_advance(&manager, &tx, wallet_a, 10).await;
     emit_advance(&manager, &tx, wallet_b, 20).await;
     emit_advance(&manager, &tx, wallet_a, 11).await;
@@ -1129,12 +1029,7 @@ async fn a_panicking_commit_freezes_the_batch_wallets() {
         cancel.clone(),
     ));
 
-    // The store for this batch panics: no observation is emitted, and the
-    // adapter must fault the wallet rather than carry on unaffected.
     tx.send(block_processed_event(wallet_id, 10)).unwrap();
-    // Bounded, so a regression fails the test instead of hanging it: with
-    // the fault-on-panic path removed, `sync_fault` is simply never raised
-    // and an unbounded spin would wedge CI with no diagnosis.
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !sync_fault.load(Ordering::Relaxed) {
             tokio::task::yield_now().await;
@@ -1143,8 +1038,6 @@ async fn a_panicking_commit_freezes_the_batch_wallets() {
     .await
     .expect("a panicked commit must raise the hard-fault signal");
 
-    // The adapter must still be alive — the point of moving the commit off
-    // the runtime is that one bad batch does not take the writer with it.
     assert!(!handle.is_finished());
 
     // A later watermark for the same wallet must not reach the store.
@@ -1191,7 +1084,6 @@ fn a_blocked_store_does_not_park_the_runtime() {
         cancel.clone(),
     ));
 
-    // Park the commit inside a synchronous `store()`.
     tx.send(block_processed_event(wallet_id, 10)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !blocked.load(Ordering::Relaxed) {
@@ -1199,10 +1091,6 @@ fn a_blocked_store_does_not_park_the_runtime() {
         std::thread::sleep(Duration::from_millis(10));
     }
 
-    // The discriminator: a SPAWNED task has to be scheduled on the
-    // runtime's single worker. With the commit on `spawn_blocking` the
-    // worker is free and this arrives at once; with it inline the worker is
-    // sitting inside `store()` and this times out.
     let (sentinel_tx, sentinel_rx) = std_mpsc::channel();
     runtime.spawn(async move {
         let _ = sentinel_tx.send(());
@@ -1211,7 +1099,6 @@ fn a_blocked_store_does_not_park_the_runtime() {
         .recv_timeout(Duration::from_secs(5))
         .expect("a blocked store must not hold the runtime's only worker");
 
-    // Release, then let the drain finish so the adapter shuts down cleanly.
     drop(release);
     runtime.block_on(async {
         let observed = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
@@ -1226,7 +1113,6 @@ fn a_blocked_store_does_not_park_the_runtime() {
     });
 }
 
-/// `store()` returns (issue #4133).
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_in_flight_commit_holds_a_strong_persister_reference() {
     use std::time::{Duration, Instant};
@@ -1249,8 +1135,6 @@ async fn an_in_flight_commit_holds_a_strong_persister_reference() {
 
     assert_eq!(Arc::strong_count(&persister), 1);
 
-    // Park the commit inside `store()`, and wait until the park is in
-    // effect so the count below is read during the commit, not before it.
     tx.send(block_processed_event(wallet_id, 10)).unwrap();
     let deadline = Instant::now() + Duration::from_secs(5);
     while !blocked.load(Ordering::Relaxed) {
@@ -1274,14 +1158,9 @@ async fn an_in_flight_commit_holds_a_strong_persister_reference() {
 #[tokio::test]
 async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
     let manager = test_manager();
-    // `BTreeMap` order decides who is committed first, so the ids are
-    // chosen to put the healthy wallet ahead of the panicking one.
     let healthy = insert_test_wallet(&manager).await;
     let doomed = insert_test_wallet(&manager).await;
-    // Sorts after `doomed`, so the commit unwinds before it is reached.
     let unreached = insert_test_wallet(&manager).await;
-    // `BTreeMap` order decides who is committed first: sort the random ids
-    // so the roles keep that order.
     let (healthy, doomed, unreached) = {
         let mut ids = [healthy, doomed, unreached];
         ids.sort();
@@ -1303,9 +1182,6 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
         cancel.clone(),
     ));
 
-    // All three in one drain: `healthy` stores, `doomed` panics, and
-    // `unreached` never gets its turn. Sent before any is observed so they
-    // fold into a single batch.
     tx.send(block_processed_event(healthy, 10)).unwrap();
     tx.send(block_processed_event(doomed, 10)).unwrap();
     tx.send(block_processed_event(unreached, 10)).unwrap();
@@ -1318,11 +1194,8 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
     .await
     .expect("the panicked commit must raise the hard-fault signal");
 
-    // Drain what the panicking batch managed to observe.
     while obs_rx.try_recv().is_ok() {}
 
-    // The healthy wallet's watermark must still advance: its store
-    // returned, so its rows are accounted for.
     emit_advance(&manager, &tx, healthy, 900).await;
     // Bounded: on a regression the healthy wallet is frozen, its
     // watermark-only changeset collapses to nothing, and no store is
@@ -1335,7 +1208,6 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
     assert_eq!(after_healthy.wallet_id, healthy);
     assert_eq!(after_healthy.synced_height, Some(900));
 
-    // The wallet whose store panicked must be frozen.
     tx.send(block_processed_event(doomed, 60)).unwrap();
     emit_advance(&manager, &tx, doomed, 900).await;
     let after_doomed = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
@@ -1345,11 +1217,6 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
     assert_eq!(after_doomed.wallet_id, doomed);
     assert_eq!(after_doomed.synced_height, None);
 
-    // The wallet the commit never reached must be frozen too: its changes
-    // went down with the unwind without a `store()` ever being attempted,
-    // so its rows are exactly as unaccounted-for as the panicking
-    // wallet's. A handler that faults only the direct casualty leaves this
-    // one free to advance past rows that never landed.
     tx.send(block_processed_event(unreached, 60)).unwrap();
     emit_advance(&manager, &tx, unreached, 900).await;
     let after_unreached = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
@@ -1371,9 +1238,6 @@ async fn watermark_is_still_stripped_after_a_fault() {
 
     let (obs_tx, mut obs_rx) = unbounded_channel();
     let persister = Arc::new(ProbePersister::new(obs_tx));
-    // Fault the wallet via a rejected store — the trigger with a known
-    // outcome. The other one, a commit panic, is covered by
-    // `a_panicking_commit_freezes_the_batch_wallets`.
     persister.fail_next(wallet_id);
     let sync_fault = Arc::new(AtomicBool::new(false));
     let cancel = CancellationToken::new();
@@ -1386,7 +1250,6 @@ async fn watermark_is_still_stripped_after_a_fault() {
         cancel.clone(),
     ));
 
-    // Trip the fault and wait until it has latched.
     tx.send(block_processed_event(wallet_id, 10)).unwrap();
     let _ = obs_rx.recv().await.unwrap();
     while !sync_fault.load(Ordering::Relaxed) {
@@ -1413,17 +1276,13 @@ async fn watermark_is_still_stripped_after_a_fault() {
     drop(tx);
     handle.await.unwrap();
 
-    // Any further store (if the watermark arrived unfolded) must also have
-    // been stripped — never a bare advancing watermark.
     while let Ok(observed) = obs_rx.try_recv() {
         assert_eq!(observed.synced_height, None);
     }
 }
 
-/// Mined height every block-context sweep event in this module carries.
 const WINNER_HEIGHT: u32 = 700;
 
-/// A `TransactionsSwept` event for a helper below.
 fn swept_event(wallet_id: WalletId, txid_byte: u8, superseded_by_byte: u8) -> WalletEvent {
     WalletEvent::TransactionsSwept {
         wallet_id,
@@ -1436,13 +1295,11 @@ fn swept_event(wallet_id: WalletId, txid_byte: u8, superseded_by_byte: u8) -> Wa
     }
 }
 
-/// dashpay/platform#4406 (finding 2): sweeps reach an FFI host only
 #[tokio::test]
 async fn sweep_without_declared_capability_freezes_the_wallet_despite_a_successful_store() {
     let wallet_id = [21u8; 32];
     let (tx, rx) = unbounded_channel::<WalletEvent>();
     let (obs_tx, mut obs_rx) = unbounded_channel();
-    // No capabilities declared — the pre-`CORE_SWEEP_REMOVAL` shape.
     let persister = Arc::new(ProbePersister::new(obs_tx));
     let sync_fault = Arc::new(AtomicBool::new(false));
     let cancel = CancellationToken::new();
@@ -1472,8 +1329,6 @@ async fn sweep_without_declared_capability_freezes_the_wallet_despite_a_successf
          though store() itself reported success",
     );
 
-    // A later watermark-only event must be stripped just like it would
-    // be after a real store() rejection.
     tx.send(sync_height_event(wallet_id, 500)).unwrap();
     tx.send(block_processed_event(wallet_id, 40)).unwrap();
     let sentinel = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
@@ -1492,13 +1347,10 @@ async fn sweep_without_declared_capability_freezes_the_wallet_despite_a_successf
 async fn a_coalesced_sweep_and_watermark_never_commits_the_height() {
     let wallet_id = [23u8; 32];
     let (tx, rx) = unbounded_channel::<WalletEvent>();
-    // Buffered before the adapter starts, so both events are guaranteed
-    // to land in the same drain rather than racing it.
     tx.send(swept_event(wallet_id, 0x61, 0x62)).unwrap();
     tx.send(sync_height_event(wallet_id, 900)).unwrap();
 
     let (obs_tx, mut obs_rx) = unbounded_channel();
-    // No capabilities declared — the pre-`CORE_SWEEP_REMOVAL` shape.
     let persister = Arc::new(ProbePersister::new(obs_tx));
     let sync_fault = Arc::new(AtomicBool::new(false));
     let cancel = CancellationToken::new();
@@ -1511,10 +1363,6 @@ async fn a_coalesced_sweep_and_watermark_never_commits_the_height() {
         cancel.clone(),
     ));
 
-    // Bounded like the neighbouring capability tests below: both the
-    // adapter and `ProbePersister` hold their own sender, so a
-    // regression that stops the folded round from reaching `store()`
-    // would otherwise hang this test instead of failing its assertion.
     let observed = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
         .await
         .expect("the folded round reaches store() within the timeout")
@@ -1555,16 +1403,9 @@ async fn sweep_with_declared_capability_does_not_freeze() {
     ));
 
     tx.send(swept_event(wallet_id, 0x61, 0x62)).unwrap();
-    // A watermark-bearing event right behind it, folded or not — either
-    // way it must reach the store untouched while the capability holds.
     emit_advance(&manager, &tx, wallet_id, 700).await;
 
     let mut last_synced = None;
-    // Drain until a store carries the watermark. Each receive is bounded:
-    // the adapter and the probe both hold the sender alive, so a plain
-    // `recv()` would never report the channel quiet — a regression that
-    // stops the watermark would hang here until the suite's own timeout
-    // instead of failing on the assertion below.
     for _ in 0..10 {
         match tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv()).await {
             Ok(Some(observed)) => {
@@ -1605,9 +1446,6 @@ async fn block_processed_asset_lock_record_reconstructs_and_persists() {
     use crate::wallet::asset_lock::tracked::AssetLockStatus;
     use crate::wallet::persister::WalletPersister;
 
-    // A wallet whose identity-registration funding account has a
-    // real address pool, plus an asset-lock tx whose credit output
-    // pays into it (built by the production builder).
     let (wallet_manager, wallet_id, _generation, signer) =
         funded_wallet_manager(StandardAccountType::BIP44Account).await;
     let sdk = Arc::new(mock_testnet());
@@ -1633,7 +1471,6 @@ async fn block_processed_asset_lock_record_reconstructs_and_persists() {
         .await
         .unwrap();
 
-    // The record a restore scan would file under the funding account.
     let record = TransactionRecord::new(
         tx.clone(),
         AccountType::IdentityRegistration,
@@ -1758,10 +1595,6 @@ async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
     );
 
     let (obs_tx, mut obs_rx) = unbounded_channel();
-    // Attested for sweeps AND payments — a fully capable backend. Only
-    // the sweep half matters to this test's assertions; the payments bit
-    // keeps the fixture from silently withholding a sent-payment verdict
-    // if this event ever carries one.
     let persister = Arc::new(ProbePersister::with_capabilities(
         obs_tx,
         crate::changeset::PersistenceCapabilities::CORE_SWEEP_REMOVAL
@@ -1779,7 +1612,6 @@ async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
         cancel.clone(),
     );
 
-    // Track the lock the same way a restore scan would.
     event_tx
         .send(WalletEvent::BlockProcessed {
             wallet_id,
@@ -1796,7 +1628,6 @@ async fn transactions_swept_removes_the_tracked_asset_lock_it_funded() {
     let observed = obs_rx.recv().await.unwrap();
     assert_eq!(observed.n_asset_locks, 1);
 
-    // The funding tx is swept.
     event_tx
         .send(WalletEvent::TransactionsSwept {
             wallet_id,
@@ -1887,14 +1718,11 @@ async fn a_reinstating_reconstruction_folded_after_a_sweep_cancels_its_tombstone
     );
     let out_point = dashcore::OutPoint::new(tx.txid(), 0);
 
-    // Track the lock the way a restore scan would.
     let tracked =
         reconstruction::reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&record])
             .await;
     assert_eq!(tracked.asset_locks.len(), 1);
 
-    // The sweep's own changeset, then the reinstating record's — the
-    // two events a single folded drain can carry back to back.
     let mut folded = reconstruction::remove_tracked_asset_locks_for_swept(
         &wallet_manager,
         &wallet_id,
@@ -1991,8 +1819,6 @@ async fn chain_lock_processed_event_upgrades_reconstructed_lock() {
         cancel.clone(),
     );
 
-    // Scan sighting in a not-yet-chain-locked block → tracked at
-    // the pre-finality Broadcast status, no proof.
     event_tx
         .send(WalletEvent::BlockProcessed {
             wallet_id,
@@ -2144,9 +1970,6 @@ fn asset_locks_only_batch_reaches_store() {
 
 use super::{commit_batch, AssetLockChangeSet, BatchDiagnostics, SweepBatch, WalletBatch};
 
-/// A changeset that both proposes a watermark and carries a record-bearing
-/// field, so it survives `is_empty_no_records()` and actually reaches
-/// `store()`.
 fn watermark_with_rows(synced: u32, processed: u32) -> CoreChangeSet {
     CoreChangeSet {
         synced_height: Some(synced),
@@ -2169,8 +1992,6 @@ fn one_wallet_batch(wallet_id: WalletId, core: CoreChangeSet) -> BTreeMap<Wallet
     batch
 }
 
-/// The overlay half of [`one_verdict`], on its own — what a round's
-/// `dashpay_payments_overlay` must look like.
 fn one_verdict_overlay(status: crate::wallet::identity::PaymentStatus) -> super::PaymentOverlay {
     use crate::wallet::identity::PaymentEntry;
     let mut entry = PaymentEntry::new_sent(Identifier::from([0xBB; 32]), 50_000, None);
@@ -2229,7 +2050,6 @@ fn a_verdict_is_withheld_from_a_persister_without_dashpay_payments() {
     use crate::wallet::identity::PaymentStatus;
     let wallet_id = [0x32u8; 32];
     let (obs_tx, mut obs_rx) = unbounded_channel();
-    // No capabilities declared — the payments-blind host.
     let persister = ProbePersister::new(obs_tx);
     let sync_fault = AtomicBool::new(false);
     let mut fault = AdapterFaultState::default();
@@ -2342,7 +2162,6 @@ fn a_verdict_alone_still_reaches_a_capable_store() {
 fn undeclared_sweep_capability_reports_the_watermark_as_frozen_not_rejected() {
     let wallet_id = [9u8; 32];
     let (obs_tx, mut obs_rx) = unbounded_channel();
-    // No capabilities declared, store() succeeds.
     let persister = ProbePersister::new(obs_tx);
     let sync_fault = AtomicBool::new(false);
     let mut fault = AdapterFaultState::default();
@@ -2427,12 +2246,10 @@ fn rejected_store_is_not_reported_as_persisted() {
         &mut Vec::new(),
     );
 
-    // The height was genuinely offered to the store...
     let observed = obs_rx.try_recv().unwrap();
     assert!(observed.rejected);
     assert_eq!(observed.synced_height, Some(500));
 
-    // ...and the store rejected it, so it is NOT on disk.
     assert_eq!(diag.persisted, None);
     assert_eq!(diag.rejected, Some(500));
     assert_eq!(diag.frozen, None);
@@ -2453,8 +2270,6 @@ fn rejected_store_is_not_reported_as_persisted() {
         "logcat line must surface the rejected height: {line}"
     );
 
-    // The fail-closed guard itself is untouched: the wallet is faulted, the
-    // host-visible signal is latched, and the one-shot frozen marker fired.
     assert!(fault.is_faulted(&wallet_id));
     assert!(sync_fault.load(Ordering::Relaxed));
     assert!(freeze_logged.load(Ordering::Relaxed));
@@ -2467,7 +2282,6 @@ fn guard_stripped_watermark_is_reported_as_frozen_not_persisted() {
     let persister = ProbePersister::new(obs_tx);
     let sync_fault = AtomicBool::new(false);
     let mut fault = AdapterFaultState::default();
-    // Pre-fault the wallet, as an earlier drain's rejection would have.
     fault.fault_wallet(wallet_id, &sync_fault);
     let freeze_logged = AtomicBool::new(true); // one-shot already spent
 
@@ -2486,8 +2300,6 @@ fn guard_stripped_watermark_is_reported_as_frozen_not_persisted() {
     assert_eq!(diag.rejected, None);
     assert_eq!(diag.faulted, 1);
 
-    // Guard behaviour unchanged: the store never saw the height, while the
-    // record-bearing field still persisted.
     let observed = obs_rx
         .try_recv()
         .expect("record-bearing rows still persist while frozen");
@@ -2570,7 +2382,6 @@ fn repeat_rejection_of_a_faulted_wallet_counts_once() {
     persister.fail_next(wallet_id);
     let sync_fault = AtomicBool::new(false);
     let mut fault = AdapterFaultState::default();
-    // Pre-fault the wallet, as an earlier drain's rejection would have.
     fault.fault_wallet(wallet_id, &sync_fault);
     let freeze_logged = AtomicBool::new(true);
 
@@ -2614,30 +2425,12 @@ fn diagnostic_line_format_is_stable() {
     );
 }
 
-// ── Verdicts through the real adapter drain ──
-//
-// The unit tests above call `sent_payment_verdicts` directly, and the
-// `commit_batch` tests inject a ready `SentPaymentVerdicts` into a
-// `WalletBatch`. Neither notices if the call disappears from one of the
-// two fold sites in `run_wallet_event_adapter`, or if its result is
-// dropped on the floor. These drive the loop itself and assert on what
-// reaches the store.
-//
-// Determinism comes from buffering: every event is queued on the
-// unbounded channel and the sender is dropped BEFORE the adapter is
-// spawned, so the first `recv` and the `try_recv` fold that follows see
-// the whole sequence and commit it as exactly one round. No sleeping, no
-// racing the drain.
-
 use super::sent_payment_verdict_tests::{
     chainlocked_reinstatement, owner, sent_transaction, stored_status, sweep_of,
     wallet_with_payment,
 };
 use crate::wallet::identity::{PaymentDirection, PaymentStatus};
 
-/// A probe that attests both bits this round needs: `CORE_SWEEP_REMOVAL`
-/// so the sweep half is not withheld (which would fault the wallet and
-/// strip the watermark), and `DASHPAY_PAYMENTS` so the verdict is not.
 fn sweep_and_payments_probe(obs: UnboundedSender<StoreObserved>) -> Arc<ProbePersister> {
     Arc::new(ProbePersister::with_capabilities(
         obs,
@@ -2646,8 +2439,6 @@ fn sweep_and_payments_probe(obs: UnboundedSender<StoreObserved>) -> Arc<ProbePer
     ))
 }
 
-/// Run `events` through the real adapter as one buffered drain and
-/// return the single `store()` it produced.
 async fn one_drained_round(
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     events: Vec<WalletEvent>,
@@ -2656,8 +2447,6 @@ async fn one_drained_round(
     for event in events {
         tx.send(event).unwrap();
     }
-    // Dropped before the adapter starts: the backlog is already buffered,
-    // so the drain folds all of it and then exits on `Disconnected`.
     drop(tx);
 
     let (obs_tx, mut obs_rx) = unbounded_channel();
@@ -2680,9 +2469,6 @@ async fn one_drained_round(
     observed
 }
 
-/// The row the round must carry, with the assertion that there is exactly
-/// one of it and nothing else: a verdict is a status flip, never a replay
-/// of the identity's payment history.
 fn sole_verdict_row(observed: &StoreObserved, txid: &str) -> PaymentStatus {
     let overlay = observed
         .dashpay_payments

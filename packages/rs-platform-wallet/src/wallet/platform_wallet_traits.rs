@@ -1,7 +1,4 @@
 //! Trait implementations for `PlatformWalletInfo`.
-//!
-//! Implements [`WalletInfoInterface`], [`WalletTransactionChecker`], and
-//! [`ManagedAccountOperations`] by delegating to the inner `ManagedWalletInfo`.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,10 +22,6 @@ use key_wallet::wallet::managed_wallet_info::TransactionRecord;
 use key_wallet::{Network, Utxo, Wallet, WalletCoreBalance};
 
 use super::platform_wallet::PlatformWalletInfo;
-
-// ---------------------------------------------------------------------------
-// WalletInfoInterface — delegate to `self.core`
-// ---------------------------------------------------------------------------
 
 impl WalletInfoInterface for PlatformWalletInfo {
     fn from_wallet(wallet: &Wallet, birth_height: CoreBlockHeight) -> Self {
@@ -92,11 +85,6 @@ impl WalletInfoInterface for PlatformWalletInfo {
     fn birth_height(&self) -> CoreBlockHeight {
         self.core_wallet.birth_height()
     }
-
-    // `first_loaded_at` lives on `WalletMetadata` and is read/written
-    // directly there; `WalletInfoInterface` has no accessors for it and
-    // `ManagedWalletInfo` has no backing methods, so nothing is
-    // delegated here.
 
     fn update_last_synced(&mut self, timestamp: u64) {
         self.core_wallet.update_last_synced(timestamp);
@@ -162,11 +150,6 @@ impl WalletInfoInterface for PlatformWalletInfo {
     /// platform wallet — so a batch in flight across a contact-account
     /// registration could certify coverage the DashPay backfill record then
     /// vouched for (dashpay/platform#4302 review).
-    ///
-    /// Also offset past a removed same-id predecessor's final generation
-    /// (see `RewindBarrier::inherit`): both counters restart with the wallet,
-    /// so without the offset a batch reconciled against the predecessor's
-    /// account set could match this wallet's generation and be certified.
     fn account_generation(&self) -> u64 {
         self.core_wallet
             .account_generation()
@@ -183,21 +166,11 @@ impl WalletInfoInterface for PlatformWalletInfo {
             .update_last_processed_height(current_height);
     }
 
-    /// The engine's only caller is `update_wallet_synced_height`, which emits
-    /// a `SyncHeightAdvanced` straight after this returns, under the same
-    /// manager write lock — so this is where emissions are counted for the
-    /// [`RewindBarrier`](crate::changeset::core_bridge::RewindBarrier).
-    /// Platform code that moves the cursor calls `core_wallet` directly and
-    /// emits nothing.
     fn update_synced_height(&mut self, current_height: u32) {
         self.rewind_barrier.note_emitted();
         self.core_wallet.update_synced_height(current_height);
     }
 
-    /// Forwarded, then noted like any other in-memory rewind (see
-    /// `note_in_memory_rewind`) when it lowered the scan cursor: the persister
-    /// does not mirror `ChainTruncated`, so the host still holds the replaced
-    /// branch's cursor. A refused truncation changes nothing and notes nothing.
     fn truncate_above(&mut self, height: CoreBlockHeight) -> Result<Truncation, key_wallet::Error> {
         let before = self.core_wallet.metadata.synced_height;
         let truncation = self.core_wallet.truncate_above(height)?;
@@ -258,23 +231,10 @@ impl WalletInfoInterface for PlatformWalletInfo {
         self.core_wallet.monitor_revision()
     }
 
-    // Delegate the chain-lock methods to the inner `ManagedWalletInfo`.
-    //
-    // Without these delegations, `WalletInfoInterface`'s default impls
-    // kick in (no-op `apply_chain_lock` returning an empty BTreeMap;
-    // `last_applied_chain_lock` returning `None`). That's the bug behind
-    // "stuck asset lock #10": upstream's
-    // `spawn_chainlock_wallet_dispatch` task receives every validated
-    // `ChainLockReceived` event and calls
-    // `wallet.write().await.apply_chain_lock(...)`, but our
-    // `PlatformWalletInfo` was hitting the trait default — promotion
-    // never fired and `metadata.last_applied_chain_lock` stayed `None`.
     fn last_applied_chain_lock(&self) -> Option<&ChainLock> {
         self.core_wallet.last_applied_chain_lock()
     }
 
-    /// Before forwarding, keeps what the records the ChainLock is about to
-    /// drop spent — see [`PlatformWalletInfo::finalized_spends`].
     fn apply_chain_lock(&mut self, chain_lock: ChainLock) -> ApplyChainLockOutcome {
         use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 
@@ -305,26 +265,13 @@ impl WalletInfoInterface for PlatformWalletInfo {
         outcome
     }
 
-    /// During the initial sync dash-spv holds chainlocks back and passes on
-    /// only their heights. The trait default ignores them, which would leave
-    /// the inner wallet's observed spends unpruned until the sync completes;
-    /// forwarded, they are pruned as the sync goes.
     fn note_chain_lock_height(&mut self, height: CoreBlockHeight) {
         self.core_wallet.note_chain_lock_height(height);
     }
 }
 
-/// Whether key-wallet drops a record once a ChainLock covers it, keeping
-/// only its txid (the `keep-finalized-transactions` feature off).
 const DROPS_FINALIZED_RECORDS: bool = cfg!(not(feature = "keep-finalized-transactions"));
 
-/// The outpoints of this wallet's coins that `records` spend. A record's
-/// `input_details` name the inputs whose coin its account held (key-wallet
-/// adds one when a funding arrives after its spender), so the foreign
-/// inputs of a payment the wallet received, and the other outputs of a
-/// transaction that paid it, are left out. A contact's watch-only chain
-/// holds the contact's coins, not ours. Each record names only its own
-/// account's inputs, so every outpoint comes once.
 fn owned_spends<'a, I>(records: I) -> impl Iterator<Item = OutPoint> + 'a
 where
     I: IntoIterator<Item = &'a TransactionRecord>,
@@ -344,10 +291,6 @@ where
         })
 }
 
-// ---------------------------------------------------------------------------
-// WalletTransactionChecker — delegate to `self.core`
-// ---------------------------------------------------------------------------
-
 #[async_trait]
 impl WalletTransactionChecker for PlatformWalletInfo {
     async fn check_core_transaction(
@@ -363,13 +306,6 @@ impl WalletTransactionChecker for PlatformWalletInfo {
             .core_wallet
             .check_core_transaction(tx, context, wallet, update_state, update_balance)
             .await;
-        // A transaction first seen, or confirmed, in a ChainLocked block is
-        // dropped on the spot: keep what it spent, as `apply_chain_lock`
-        // does for the records it promotes. Gate on each record's own
-        // context, not this call's: a funding that arrives after its
-        // spender hands the spender back in `updated_records` with its own
-        // context unchanged, possibly mempool, and such a spender is not
-        // final.
         if DROPS_FINALIZED_RECORDS && update_state && result.is_relevant {
             self.finalized_spends.extend(owned_spends(
                 result
@@ -382,10 +318,6 @@ impl WalletTransactionChecker for PlatformWalletInfo {
         result
     }
 }
-
-// ---------------------------------------------------------------------------
-// ManagedAccountOperations — delegate to `self.core`
-// ---------------------------------------------------------------------------
 
 impl ManagedAccountOperations for PlatformWalletInfo {
     fn add_managed_account(
@@ -488,10 +420,6 @@ impl PlatformWalletInfo {
         }
     }
 }
-
-// ---------------------------------------------------------------------------
-// Debug
-// ---------------------------------------------------------------------------
 
 impl std::fmt::Debug for PlatformWalletInfo {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {

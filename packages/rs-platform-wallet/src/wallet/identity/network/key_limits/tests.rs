@@ -56,8 +56,6 @@ fn authentication_key(id: KeyID, security_level: SecurityLevel) -> IdentityPubli
     })
 }
 
-/// MASTER key 0, an unlimited HIGH key 1, a HIGH key 2 with a budget, a HIGH key 3 with an
-/// expiry, and a HIGH key 4 with both.
 fn identity() -> Identity {
     let keys = [
         authentication_key(0, SecurityLevel::MASTER),
@@ -202,8 +200,6 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
     .expect("expected the reviewed preview to be submitted");
     assert_eq!(submitted, reviewed);
 
-    // The held key's total moved from 1_000 to 1_200 after the review: the same
-    // increment would now sign 1_700, which the user never saw.
     let mut moved = identity();
     let raised = moved.public_keys()[&2]
         .clone()
@@ -222,8 +218,6 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
             &result,
             Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("changed since they were reviewed"));
 
-    // Key 5 has exactly the limits key 2 had: its preview differs only in its target,
-    // which is part of the comparison, so key 2's preview cannot raise key 5.
     let mut twin = identity();
     twin.public_keys_mut().insert(
         5,
@@ -240,7 +234,6 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
     );
     std::assert_matches!(&result, Err(PlatformWalletError::InvalidIdentityData(_)));
 
-    // Same limits, another signing key: refused too.
     let mut critical = identity();
     critical
         .public_keys_mut()
@@ -286,7 +279,6 @@ fn should_derive_the_change_a_reviewed_preview_stands_for() {
 fn should_keep_a_later_raise_or_disable_when_a_delayed_proof_is_applied() {
     let proved =
         authentication_key(2, SecurityLevel::HIGH).with_limits(Some(1_500), Some(EXPIRES_AT));
-    // The cache took a further raise and a disable while the proof was on its way.
     let mut held =
         authentication_key(2, SecurityLevel::HIGH).with_limits(Some(2_000), Some(EXPIRES_AT + 5));
     held.set_disabled_at(7);
@@ -295,7 +287,6 @@ fn should_keep_a_later_raise_or_disable_when_a_delayed_proof_is_applied() {
     assert_eq!(merged.expires_at(), Some(EXPIRES_AT + 5));
     assert_eq!(merged.disabled_at(), Some(7));
 
-    // An older held key takes the proved limits.
     let older =
         authentication_key(2, SecurityLevel::HIGH).with_limits(Some(1_000), Some(EXPIRES_AT - 5));
     let merged = merge_proved_key(Some(&older), proved.clone());
@@ -305,7 +296,6 @@ fn should_keep_a_later_raise_or_disable_when_a_delayed_proof_is_applied() {
 
     assert_eq!(merge_proved_key(None, proved.clone()), proved);
 
-    // Both disabled: the later stamp is kept, whichever side carries it.
     let mut proved_disabled = proved.clone();
     proved_disabled.set_disabled_at(3);
     let merged = merge_proved_key(Some(&held), proved_disabled.clone());
@@ -318,11 +308,9 @@ fn should_keep_a_later_raise_or_disable_when_a_delayed_proof_is_applied() {
 
 #[test]
 fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
-    // Key 3 expires at EXPIRES_AT; the wallet proved a block 10 ms after it.
     let proved_time = Some(EXPIRES_AT + 10);
     let signer = master_signer();
 
-    // An extension that is later than the expiry but not past the proved block.
     let result = preview_key_limits_update(
         &identity(),
         3,
@@ -334,10 +322,8 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
     std::assert_matches!(
             &result,
             Err(PlatformWalletError::InvalidIdentityData(message)) if message.contains("still be expired"));
-    // A budget top-up of key 4, which expires at EXPIRES_AT too, leaves it expired.
     let result = preview_key_limits_update(&identity(), 4, Some(10), None, proved_time, &signer);
     assert!(result.is_err(), "{result:?}");
-    // So does a reviewed submission of such an extension.
     let result = preview_to_submit(
         &identity(),
         3,
@@ -349,7 +335,6 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
     );
     assert!(result.is_err(), "{result:?}");
 
-    // An extension past the proved block revives the key.
     let preview = preview_key_limits_update(
         &identity(),
         3,
@@ -360,7 +345,6 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
     )
     .unwrap();
     assert_eq!(preview.new_expires_at, Some(EXPIRES_AT + 20));
-    // Asked with no change, the expired key is still answered.
     let preview =
         preview_key_limits_update(&identity(), 3, None, None, proved_time, &signer).unwrap();
     assert_eq!(preview.current_expires_at, Some(EXPIRES_AT));
@@ -368,7 +352,6 @@ fn should_refuse_a_change_that_leaves_the_key_expired_at_a_proved_block() {
 
 #[test]
 fn should_refuse_a_signer_that_holds_no_key_allowed_to_raise_limits() {
-    // Key 1 is HIGH and key 4 is limited: neither may sign a key limits update.
     let result = preview_key_limits_update(
         &identity(),
         2,
@@ -437,7 +420,6 @@ async fn should_refuse_a_signature_that_returns_after_the_wallet_was_removed() {
         signed = &mut signing => panic!("the host signed without being released: {signed:?}"),
         _ = host.reached.notified() => {}
     }
-    // The host's prompt holds no gate, so the removal completes while it is open.
     manager.remove_wallet(&wallet_id).await.unwrap();
     host.release.notify_one();
 

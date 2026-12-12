@@ -30,10 +30,6 @@ impl PlatformWalletPersistence for RecordingPersister {
     noop_persistence!(flush, load);
 }
 
-/// Build a manager wired to a no-op persister. The SDK is
-/// constructed via `SdkBuilder::new_mock` so we don't need a
-/// running runtime for the registry/lifecycle tests below; none
-/// of them exercise the network path.
 fn make_manager() -> Arc<IdentitySyncManager<NoopPersister>> {
     let sdk = Arc::new(dash_sdk::Sdk::new_mock());
     let persister = Arc::new(NoopPersister);
@@ -82,16 +78,12 @@ async fn register_and_read_identity_state() {
         .all(|t| t.contract_id == Identifier::default()));
     assert!(row_a.tokens.iter().all(|t| t.identity_contract_nonce == 0));
 
-    // last_sync_unix_for_identity reports None until a pass
-    // completes (placeholder rows have last_sync_unix == 0).
     assert_eq!(mgr.last_sync_unix_for_identity(&id_a).await, None);
 
-    // Unknown identity → None on every read API.
     let unknown = Identifier::from([99u8; 32]);
     assert!(mgr.state_for_identity(&unknown).await.is_none());
     assert_eq!(mgr.last_sync_unix_for_identity(&unknown).await, None);
 
-    // all_state returns both rows.
     let all = mgr.all_state().await;
     assert_eq!(all.len(), 2);
     assert!(all.contains_key(&id_a));
@@ -107,7 +99,6 @@ async fn register_identity_is_idempotent() {
     let token_z = Identifier::from([12u8; 32]);
 
     mgr.register_identity(id_a, [token_x, token_y]).await;
-    // Re-register with a different token set.
     mgr.register_identity(id_a, [token_z]).await;
 
     let row = mgr.state_for_identity(&id_a).await.unwrap();
@@ -168,8 +159,6 @@ async fn interval_round_trip() {
 async fn quiesce_blocks_until_in_flight_pass_drains() {
     let mgr = make_manager();
 
-    // Stand in for an in-flight `sync_now`: take the `is_syncing`
-    // slot exactly as the real pass does, hold it, then release.
     let holder = Arc::clone(&mgr);
     let pass = tokio::spawn(async move {
         assert!(holder
@@ -181,8 +170,6 @@ async fn quiesce_blocks_until_in_flight_pass_drains() {
         holder.control.is_syncing.store(false, Ordering::Release);
     });
 
-    // Give the holder task a chance to take the slot before we
-    // start draining.
     while !mgr.is_syncing() {
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
@@ -190,20 +177,16 @@ async fn quiesce_blocks_until_in_flight_pass_drains() {
     let quiesce_fut = mgr.quiesce();
     tokio::pin!(quiesce_fut);
 
-    // While the pass holds the flag, quiesce must stay pending.
     tokio::select! {
         _ = &mut quiesce_fut => panic!("quiesce returned while a pass was in flight"),
         _ = tokio::time::sleep(Duration::from_millis(50)) => {}
     }
     assert!(mgr.is_syncing());
 
-    // Once the pass drains, quiesce must return (well within a
-    // generous bound — it polls every 20ms).
     tokio::time::timeout(Duration::from_secs(2), &mut quiesce_fut)
         .await
         .expect("quiesce did not return after the pass drained");
 
-    // The gate is reopened before quiesce returns.
     assert!(!mgr.control.quiescing.is_closed());
     assert!(!mgr.is_syncing());
     pass.await.unwrap();
@@ -240,14 +223,10 @@ async fn sync_now_bails_when_quiescing() {
     let token_x = Identifier::from([10u8; 32]);
     mgr.register_identity(id_a, [token_x]).await;
 
-    // Raise the gate as an in-flight `quiesce()` would (a drain holds
-    // the gate from its first instruction).
     let gate_hold = mgr.control.quiescing.hold();
 
     mgr.sync_now().await;
 
-    // No persister store happened, and the slot was released so a
-    // later (post-quiesce) pass can still run.
     assert_eq!(persister.stores.load(AtomicOrdering::SeqCst), 0);
     assert!(!mgr.is_syncing());
     drop(gate_hold);
@@ -263,9 +242,6 @@ async fn update_watched_tokens_round_trip() {
 
     mgr.register_identity(id_a, [token_x, token_y]).await;
 
-    // Mutate the row in place to simulate a populated balance for
-    // token_x — we want to verify update_watched_tokens preserves
-    // it across the swap.
     {
         let mut state = mgr.state.write().await;
         let row = state.get_mut(&id_a).unwrap();
@@ -277,7 +253,6 @@ async fn update_watched_tokens_round_trip() {
         }
     }
 
-    // New set: keep token_x, drop token_y, add token_z.
     mgr.update_watched_tokens(id_a, [token_x, token_z]).await;
 
     let row = mgr.state_for_identity(&id_a).await.unwrap();
@@ -285,19 +260,15 @@ async fn update_watched_tokens_round_trip() {
 
     let by_id: BTreeMap<Identifier, IdentityTokenSyncInfo> =
         row.tokens.iter().map(|t| (t.token_id, *t)).collect();
-    // Preserved.
     let kept = by_id.get(&token_x).unwrap();
     assert_eq!(kept.balance, 12_345);
     assert_eq!(kept.identity_contract_nonce, 7);
-    // Dropped.
     assert!(!by_id.contains_key(&token_y));
-    // Added with placeholders.
     let added = by_id.get(&token_z).unwrap();
     assert_eq!(added.balance, 0);
     assert_eq!(added.identity_contract_nonce, 0);
     assert_eq!(added.contract_id, Identifier::default());
 
-    // Unknown identity: no-op (does not promote to register).
     let unknown = Identifier::from([99u8; 32]);
     mgr.update_watched_tokens(unknown, [token_x]).await;
     assert!(mgr.state_for_identity(&unknown).await.is_none());
@@ -329,7 +300,6 @@ async fn should_not_persist_a_result_for_a_token_no_longer_watched() {
     let token_x = Identifier::from([10u8; 32]);
     let token_y = Identifier::from([11u8; 32]);
     mgr.register_identity(id_a, [token_x]).await;
-    // The watch list changed after the pass snapshotted [token_x].
     mgr.register_identity(id_a, [token_y]).await;
 
     let mut fresh = BTreeMap::new();
@@ -349,7 +319,6 @@ async fn should_not_persist_a_result_after_the_gate_is_sealed() {
     let id_a = Identifier::from([1u8; 32]);
     let token_x = Identifier::from([10u8; 32]);
     mgr.register_identity(id_a, [token_x]).await;
-    // A pass is still reading when shutdown gives up on the drain.
     mgr.control.is_syncing.store(true, Ordering::Release);
     assert!(!mgr.quiesce_sealed_within(Duration::from_millis(50)).await);
 
@@ -400,7 +369,6 @@ async fn should_report_no_pass_when_the_gate_closes_while_waiting() {
     let closer = {
         let mgr = Arc::clone(&mgr);
         tokio::spawn(async move {
-            // Close the gate while the manual sync is already waiting.
             tokio::time::sleep(Duration::from_millis(100)).await;
             mgr.control.quiescing.seal();
         })
@@ -420,9 +388,6 @@ async fn should_not_start_a_pass_after_the_wait_budget() {
     let releaser = {
         let mgr = Arc::clone(&mgr);
         tokio::spawn(async move {
-            // Released between the waiter's last poll before the
-            // deadline and its first poll at it, so the waiter first sees
-            // the slot free once the budget has run out.
             tokio::time::sleep(COORDINATOR_DRAIN_BUDGET - Duration::from_millis(10)).await;
             mgr.control.is_syncing.store(false, Ordering::Release);
         })
@@ -441,8 +406,6 @@ async fn should_retry_when_another_caller_takes_the_slot_first() {
     let other = {
         let mgr = Arc::clone(&mgr);
         tokio::spawn(async move {
-            // Release, then immediately hold the slot again as a second
-            // caller would, for another stretch.
             tokio::time::sleep(Duration::from_millis(40)).await;
             mgr.control.is_syncing.store(false, Ordering::Release);
             mgr.control.is_syncing.store(true, Ordering::Release);
@@ -493,7 +456,6 @@ async fn should_keep_watching_a_token_proved_absent() {
     assert_eq!(by_id.get(&token_x).map(|t| t.balance), Some(0));
     assert_eq!(by_id.get(&token_y).map(|t| t.balance), Some(5));
 
-    // The next balance arrives for the still-watched token.
     let mut later = BTreeMap::new();
     later.insert(token_x, Some(7u64));
     mgr.apply_fresh_balances(id_a, later).await;

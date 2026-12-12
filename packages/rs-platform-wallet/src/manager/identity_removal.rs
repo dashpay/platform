@@ -38,20 +38,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ) -> Result<bool, PlatformWalletError> {
         let removed = {
             let mut wm = self.wallet_manager.write().await;
-            // Holders come from the wallet infos the write lock guards, so a
-            // wallet registered in `wallet_manager` but not yet published to
-            // `wallets` is not missed. Each needs its own persister, from the
-            // published map read under the same lock.
             let published = self.wallets.load_full();
             let mut holders = Vec::new();
             for (wallet_id, info) in wm.get_all_wallet_infos() {
                 if info.identity_manager.identity(identity_id).is_none() {
                     continue;
                 }
-                // The published handle must be this info's own generation: a
-                // same-id replacement can leave the old handle published after
-                // the old info was dropped, and its persister would answer for
-                // the wrong wallet.
                 let wallet = published
                     .get(wallet_id)
                     .filter(|wallet| Arc::ptr_eq(wallet.generation(), &info.generation))
@@ -73,9 +65,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
             !holders.is_empty()
         };
-        // Accepted either way: drop the token-sync watch too, including for an
-        // identity no wallet holds (one the host watched on its own), so the
-        // next pass cannot write back balances the host is deleting.
         self.identity_sync_manager
             .unregister_identity(identity_id)
             .await;

@@ -1,12 +1,6 @@
 //! Splitting pasted or imported contract JSON into the sections a data
 //! contract update takes (`IdentityWallet::preview_data_contract_update` and
 //! `update_data_contract_with_signer`).
-//!
-//! Each section is returned as JSON text in source order. The order of an
-//! object's members is part of a document type's schema (protocol version 15
-//! refuses a reordering of a stored object's members), so a host must not
-//! re-serialize a section through a JSON reader that sorts or loses keys.
-//! This crate's `serde_json` keeps member order (`preserve_order`).
 
 use crate::error::PlatformWalletError;
 
@@ -31,8 +25,6 @@ pub struct ContractUpdateSource {
     pub carries_shared_definitions: bool,
 }
 
-/// The section names an object is read for, in the order the error lists
-/// them.
 const SECTION_NAMES: [&str; 8] = [
     "documents",
     "documentSchemas",
@@ -149,8 +141,6 @@ pub fn split_contract_update_source(
     })
 }
 
-/// Whether `value` looks like a document type schema: an object with
-/// `properties`, or with `type` equal to `object`.
 fn looks_like_document_schema(value: &serde_json::Value) -> bool {
     let Some(schema) = value.as_object() else {
         return false;

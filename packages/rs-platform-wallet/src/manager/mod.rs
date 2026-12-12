@@ -74,12 +74,6 @@ use crate::wallet::PlatformWallet;
 
 /// Registry key identifying each background worker the manager joins at
 /// shutdown.
-///
-/// The periodic sync coordinators run their `!Send` loops on OS
-/// threads the shared [`ThreadRegistry`] spawns and owns end to end: it
-/// installs each loop's cancellation token, and
-/// [`shutdown`](PlatformWalletManager::shutdown) cancels and joins them —
-/// surfacing a panicked loop — before the host drops the tokio runtime.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum WalletWorker {
     /// Platform-address (BLAST / DIP-17) balance sync coordinator.
@@ -124,48 +118,14 @@ pub enum WalletWorker {
     ShieldedBalanceEmitter,
 }
 
-// `dash_async::RegistryKey` is a blanket impl over
-// `Copy + Ord + Eq + Debug + Send + Sync + 'static`, which the derives above
-// satisfy — no explicit impl needed.
-
-/// Deadline for a coordinator `quiesce()` drain — how long we wait for an
-/// in-flight pass (its `is_syncing` slot) to fall before giving up and
-/// reporting the coordinator non-clean. Without a bound, a pass wedged in
-/// a network / persister / host-callback await blocks `shutdown()` (and
-/// therefore the FFI's `destroy`) forever, *before* the registry's
-/// per-worker join budget ever gets a chance to run. A timed-out drain is
-/// surfaced as [`WorkerStatus::Timeout`](dash_async::WorkerStatus::Timeout)
-/// so `all_clean()` fails and the host keeps its callback context alive.
 pub(crate) const COORDINATOR_DRAIN_BUDGET: Duration = Duration::from_secs(10);
 
-/// Deadline for draining the DashPay payment-hook tasks at shutdown.
-/// After it lapses each straggler is aborted and given
-/// [`PAYMENT_ABORT_GRACE`] to confirm termination; anything still alive
-/// is kept tracked and reported non-clean.
 pub(crate) const PAYMENT_DRAIN_BUDGET: Duration = Duration::from_secs(10);
 
-/// Post-abort confirmation grace for one payment-hook task. An abort only
-/// takes effect at the task's next await point, so a task stuck inside a
-/// synchronous persister call cannot be interrupted — after this grace it
-/// is left tracked (for a retry to re-join) and reported non-clean.
 pub(crate) const PAYMENT_ABORT_GRACE: Duration = Duration::from_secs(1);
 
-/// Deadline for joining the wallet-event adapter task at shutdown. The
-/// adapter exits promptly on cancellation; the bound exists so a persister
-/// `store` it is blocked in cannot hang `destroy`. On timeout the live
-/// handle is re-parked so a destroy retry re-joins it, and the report
-/// carries [`WorkerStatus::Timeout`](dash_async::WorkerStatus::Timeout).
 const EVENT_ADAPTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
 
-/// Deadline for joining the shielded balance emitter at shutdown. The emitter
-/// observes its cancellation at every await, including the wait for a store a
-/// scan holds, so only a host callback it is inside can hold it up; the bound
-/// keeps such a callback from hanging `destroy`. The handle stays in its slot
-/// until a join completes, so a timeout or a dropped `shutdown` future leaves
-/// it for a later `shutdown` on the same manager to re-join, and the report
-/// carries [`WorkerStatus::Timeout`](dash_async::WorkerStatus::Timeout). The
-/// FFI context of a straggler stays alive until `release_fn` runs, which is
-/// after the straggler ends.
 #[cfg(feature = "shielded")]
 const SHIELDED_BALANCE_EMITTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
 
@@ -181,34 +141,12 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// update their lock-free balance atomics from event-handler
     /// context, without touching the SPV-contended `wallet_manager`
     /// lock.
-    ///
-    /// An [`arc_swap::ArcSwap`] rather than a lock: readers take a
-    /// wait-free snapshot that can never fail or block, which the
-    /// balance handler depends on — the event bus neither retries nor
-    /// coalesces, so a snapshot dropped during a lifecycle write would
-    /// be lost for good (see `BalanceUpdateHandler`). Writers are the
-    /// rare manager lifecycle paths (create/remove/load) and publish
-    /// via `rcu`. That closure can run more than once under a
-    /// concurrent-writer retry, and only the invocation whose
-    /// compare-and-swap succeeds is published — so captured state it
-    /// writes must be OVERWRITTEN per attempt, never accumulated across
-    /// them. `remove_wallet`'s generation verdict and the load rollback's
-    /// reclaimed-id list both rely on exactly that: each attempt recomputes
-    /// its answer from the map the closure was handed, which is the same
-    /// map the CAS compares against.
     pub(super) wallets:
         Arc<arc_swap::ArcSwap<std::collections::BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     event_targets: Arc<EventTargets>,
-    /// Notified on InstantLock / ChainLock events for `AssetLockManager` waiters.
     pub(super) lock_notify: Arc<Notify>,
     pub(super) spv_manager: Arc<SpvRuntime>,
-    /// Periodic platform-address (BLAST) balance sync coordinator.
-    /// Not auto-started — call `start` after wallets are registered.
     pub(super) platform_address_sync_manager: Arc<PlatformAddressSyncManager>,
-    /// Periodic per-identity token state sync coordinator. Refreshes
-    /// the per-(identity, token) balance cache on every registered
-    /// wallet. Not auto-started — call `start` after wallets are
-    /// registered. See [`IdentitySyncManager`].
     pub(super) identity_sync_manager: Arc<IdentitySyncManager<P>>,
     /// Periodic DashPay sync coordinator. Drives `dashpay_sync()`
     /// (contact requests + profiles) on **every** registered wallet
@@ -218,32 +156,10 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// auto-started — call `start` after wallets are registered. See
     /// [`DashPaySyncManager`].
     pub(super) dashpay_sync_manager: Arc<DashPaySyncManager>,
-    /// Periodic DPNS username-marketplace sync coordinator. Drives
-    /// `sync_dpns_marketplace()` (owned-name sale state + departure
-    /// detection) on **every** registered wallet each sweep; shares the
-    /// same `wallets` map as [`DashPaySyncManager`]. Not auto-started —
-    /// call `start` after wallets are registered. See [`DpnsSyncManager`].
     pub(super) dpns_sync_manager: Arc<DpnsSyncManager>,
-    /// Tracks asynchronous payment hooks so manager shutdown can close
-    /// admission and drain every task before host callback contexts are freed.
     pub(super) dashpay_payment_handler: Arc<DashPayPaymentHandler>,
-    /// Periodic shielded (Orchard) note sync coordinator (spends are
-    /// detected during the note scan, no separate nullifier pass).
-    /// Iterates every wallet that has been bound via
-    /// [`PlatformWallet::bind_shielded`](crate::wallet::PlatformWallet::bind_shielded);
-    /// unbound wallets are skipped silently. Not auto-started — call
-    /// `start` after wallets are registered.
     #[cfg(feature = "shielded")]
     pub(super) shielded_sync_manager: Arc<ShieldedSyncManager>,
-    /// Network-scoped shielded coordinator. `None` until
-    /// `configure_shielded` opens the per-network SQLite tree;
-    /// once `Some`, every wallet's `bind_shielded` reuses the
-    /// same `Arc<RwLock<FileBackedShieldedStore>>` (held inside
-    /// the coordinator) so there's exactly one SQLite handle per
-    /// network manager. Phase 2 will move the sync loop here
-    /// from the per-wallet `ShieldedSyncManager` iteration; Phase
-    /// 4 deletes `ShieldedWallet` outright and the coordinator
-    /// owns the spend surface too.
     #[cfg(feature = "shielded")]
     pub(super) shielded_coordinator:
         Arc<RwLock<Option<Arc<crate::wallet::shielded::NetworkShieldedCoordinator>>>>,
@@ -257,39 +173,15 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     pub(super) shielded_balance_emitter_cancel: CancellationToken,
     #[cfg(feature = "shielded")]
     pub(super) shielded_balance_emitter_join: tokio::sync::Mutex<Option<JoinHandle<()>>>,
-    /// Notified when `shutdown` starts waiting for the emitter's join, so a
-    /// test can drop a `shutdown` future at exactly that point.
     #[cfg(all(test, feature = "shielded"))]
     pub(crate) shielded_balance_emitter_join_reached: Notify,
-    /// Shared `PlatformEventManager` — held on the manager so
-    /// `configure_shielded` can install a per-chunk progress handler
-    /// onto the freshly-created `NetworkShieldedCoordinator` that
-    /// forwards into `on_shielded_sync_progress`. Sub-managers
-    /// (`SpvRuntime`, `PlatformAddressSyncManager`, etc.) hold their
-    /// own clones already, so `configure_shielded` is the only
-    /// production reader of this retained handle — hence it is gated to
-    /// `shielded`, plus `test` so the handler-wiring test can dispatch
-    /// an event through the manager's own fan-out.
     #[cfg(any(test, feature = "shielded"))]
     pub(super) event_manager: Arc<PlatformEventManager>,
     pub(super) persister: Arc<P>,
-    /// Tracked (wallet-independent) masternodes for this manager's
-    /// network, keyed by wire proTxHash, plus the per-node gates that
-    /// serialize their refreshes. Hydrated from the persister at
-    /// `load_from_persistor`; every mutation writes the whole set back
-    /// (see `masternode::tracked`).
     pub(crate) tracked_masternodes:
         std::sync::Arc<crate::masternode::tracked::TrackedMasternodeRegistry>,
-    /// Cancellation token + join handle for the wallet-event adapter
-    /// task. Held so [`shutdown`] can stop it cleanly when the manager
-    /// is torn down.
     pub(super) event_adapter_cancel: CancellationToken,
     pub(super) event_adapter_join: tokio::sync::Mutex<Option<JoinHandle<()>>>,
-    /// Shared lifecycle registry for the periodic coordinator threads.
-    /// Each coordinator spawns its loop through `registry.start_thread` at
-    /// `start`, handing the registry ownership of the OS thread and its
-    /// cancellation token; [`shutdown`](Self::shutdown) cancels, joins, and
-    /// reports per-worker terminal status.
     pub(super) registry: Arc<ThreadRegistry<WalletWorker>>,
     /// Host-visible hard sync-fault latch. Set
     /// (and never cleared for this manager instance's lifetime) by the
@@ -300,37 +192,13 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// failed / rescan pending" state rather than re-freezing silently on
     /// the next launch.
     pub(super) sync_fault: Arc<std::sync::atomic::AtomicBool>,
-    /// The durable sync cursor each wallet's host last accepted, shared by
-    /// the wallet-event adapter and the DashPay rescan reconcile — the lock
-    /// that orders their cursor writes. See [`DurableCursors`].
     pub(super) durable_cursors: DurableCursors,
     /// Per-WALLET in-broadcast fence maps, handed to every
     /// [`WalletGeneration`](crate::wallet::core::WalletGeneration) registered
     /// under each id.
-    ///
-    /// A fence describes a signed transaction that may be live on the network.
-    /// That fact outlives the wallet *instance* that dispatched it: if removing
-    /// a wallet and re-creating it under the same id minted a generation with
-    /// an empty map, the re-created wallet would restore the persisted UTXO
-    /// with nothing holding it — not the fence, not key-wallet's memory-only
-    /// reservation — and could sign a conflicting spend of an outpoint the
-    /// original transaction still spends. Keying the map here makes the
-    /// replacement inherit it.
-    ///
-    /// **Deliberately never pruned.** A removed wallet's entry stays, because a
-    /// removal is exactly when the protection must survive; dropping it on
-    /// removal would reopen the recreate-after-remove hazard this exists to
-    /// close. Growth is bounded by the number of distinct wallet ids
-    /// this process has registered, and each entry reaps its own cleared rows
-    /// on read.
-    ///
-    /// A `std::sync::Mutex`: touched only at wallet registration and load, for
-    /// one map lookup, and never held across an await.
     pub(super) in_broadcast_fences: std::sync::Mutex<
         std::collections::BTreeMap<WalletId, Arc<crate::wallet::core::InBroadcastFences>>,
     >,
-    /// The SDK provider slot this manager serves SPV quorum keys into, held
-    /// from [`Self::serve_spv_quorums`] until [`Self::shutdown`].
     #[cfg(feature = "spv-context")]
     pub(super) spv_quorum_lease: std::sync::Mutex<Option<dash_context_provider::SpvSourceLease>>,
     /// The host TXO-store reconcile's steady-state edge, runs in flight and
@@ -341,14 +209,6 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
 
 /// Keep `record`'s coverage only for the DashPay receival accounts `core`
 /// actually holds, and report whether anything was dropped.
-///
-/// Coverage vouches that an account's scripts were watched; for an account
-/// the published wallet does not hold, nothing watches them, and a scan the
-/// wallet commits before the account is registered again would sit inside
-/// coverage that never saw it. Both publish paths apply this before
-/// [`PlatformWalletManager::settle_published_backfill`], which replaces the
-/// host's record when it reports a drop. Dropping the last entry also drops
-/// the extent: nothing is left for it to describe.
 pub(crate) fn retain_coverage_for_held_accounts(
     record: &mut DashPayBackfillRecord,
     core: &ManagedWalletInfo,
@@ -392,35 +252,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// Create a new PlatformWalletManager.
-    ///
-    /// `app_handler` receives all SPV and platform events by reference.
-    /// Internally, a `LockNotifyHandler` is also registered to wake
-    /// `AssetLockManager` async waiters on lock events.
-    ///
-    /// The count of `persister`'s flushes per wallet id belongs to the
-    /// backend instance, not to this manager, and lives as long as the
-    /// instance does: every handle made over it counts there, so a flush
-    /// through a handle an earlier manager gave out that drops the backend's
-    /// buffer is seen by this manager and its wallets
-    /// (`WalletPersister::new`).
-    ///
-    /// The order of durable cursor writes ([`DurableCursors`]) is still kept
-    /// per manager, so two managers that both sync wallets over one backend
-    /// instance are not supported. A host that replaces its manager gives
-    /// the new one its own backend instance, as the FFI does, or stops the
-    /// earlier manager first.
     pub fn new(
         sdk: Arc<dash_sdk::Sdk>,
         persister: Arc<P>,
         app_handler: Arc<dyn PlatformEventHandler>,
     ) -> Self {
-        // Take the manager's lossless, unbounded persistence receiver BEFORE
-        // the manager is wrapped in the shared `Arc<RwLock>` and handed to any
-        // producer. A broadcast subscription would drop events emitted during
-        // startup; an `mpsc::UnboundedReceiver` buffers them instead, so
-        // there is no subscribe-before-publish race and — being unbounded —
-        // it can never `Lagged` and freeze the durable sync watermark. The
-        // receiver is taken here, once, and moved into the adapter task below.
         let mut wallet_manager_inner = WalletManager::new(sdk.network);
         let event_receiver = wallet_manager_inner
             .take_persistence_receiver()
@@ -430,18 +266,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             std::collections::BTreeMap::new(),
         ));
         let lock_notify = Arc::new(Notify::new());
-        // Shared registry that owns the coordinators' loop-thread join
-        // handles for a clean, panic-aware shutdown join.
         let registry = ThreadRegistry::<WalletWorker>::new();
 
-        // Host-visible hard sync-fault latch. The
-        // adapter raises it the first time it freezes a durable watermark.
         let sync_fault = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let durable_cursors = DurableCursors::default();
 
-        // Spawn the wallet-event adapter that translates upstream
-        // `WalletEvent`s into `CoreChangeSet`s and forwards them to
-        // the persister.
         let event_adapter_cancel = CancellationToken::new();
         let event_adapter_join = spawn_wallet_event_adapter_with_durable_cursors(
             Arc::clone(&wallet_manager),
@@ -454,11 +283,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         let lock_handler = Arc::new(LockNotifyHandler::new(Arc::clone(&lock_notify)));
         let event_targets = EventTargets::new(Arc::clone(&wallets));
-        // DashPayPaymentHandler records incoming DashPay payments and
-        // confirms sent ones off the wallet-event fan-out, keeping that
-        // domain logic out of the generic core-changeset bridge. It holds
-        // the wallet-manager (for the in-memory payment state it mutates)
-        // and the persister (to write the resulting payment rows).
         let dashpay_payment_handler = Arc::new(DashPayPaymentHandler::new(
             Arc::clone(&wallet_manager),
             Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
@@ -489,14 +313,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             Arc::clone(&persister),
             Arc::clone(&registry),
         ));
-        // DashPay sync shares the `wallets` map (not the token
-        // registry) so DashPay-only identities sync on every sweep.
         let dashpay_sync = Arc::new(DashPaySyncManager::new(
             Arc::clone(&wallets),
             Arc::clone(&registry),
         ));
-        // DPNS marketplace sync also sweeps the `wallets` map; it takes
-        // the event manager to dispatch its pass-completion event.
         let dpns_sync = Arc::new(DpnsSyncManager::new(
             Arc::clone(&wallets),
             Arc::clone(&registry),
@@ -579,37 +399,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// published under `wallet_id`, holding the durable-cursor lock
     /// (`durable_cursors`), and return the record the wallet carries in
     /// memory.
-    ///
-    /// `record` is what the wallet would carry — its snapshot's record,
-    /// already filtered to the receival accounts it holds — and `own_cursor`
-    /// the scan cursor it starts from. `snapshot_cursor` is the host cursor
-    /// the pre-lock snapshot saw; an entry in `durable_cursors` wins over it.
-    /// `dropped` says the filter removed coverage from the snapshot's record.
-    ///
-    /// The host's record is replaced, before the wallet is visible to the
-    /// scanner, when it may disagree with what the wallet carries:
-    /// - the filter dropped coverage for accounts this wallet does not hold;
-    /// - an entry shows a same-id wallet was published in this process — it
-    ///   may have stored or invalidated coverage after the snapshot was read;
-    /// - the backend cannot hold the record durably and the snapshot held one.
-    ///
-    /// A replacement that puts coverage on the host while this wallet's cursor
-    /// is below the host's carries that cursor, as a rewind, in the same
-    /// round. Otherwise a crash right after it would restore the coverage
-    /// beside a cursor the wallet never scanned up to with those accounts
-    /// watched. The entry follows the cursor only once the round is
-    /// committed, so a lower cursor owed later is measured against it.
-    ///
-    /// A backend that cannot hold the record durably
-    /// ([`persists_backfill_coverage`](crate::changeset::persists_backfill_coverage):
-    /// not inline, or not atomic) gets no record at all, the same as the
-    /// rescan sweep gives it: only an empty one is written — committed with a
-    /// `flush` where `store` only buffers — before the wallet is published,
-    /// so a record an earlier run left cannot outlive this one. That flush is
-    /// trusted as a wallet's handle trusts its own
-    /// ([`WalletPersister::store_durably`]): not when another flush of the
-    /// wallet id's records may have taken the empty record and failed, in
-    /// which case the wallet is not published.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn settle_published_backfill(
         &self,
@@ -628,10 +417,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         } else {
             DashPayBackfillRecord::default()
         };
-        // A backend that cannot hold the record durably never had one
-        // written by this process, so only a record it handed back can need
-        // invalidating; one that can is replaced when the snapshot's record
-        // may disagree with what the wallet carries.
         let replace = if durable {
             dropped || predecessor
         } else {
@@ -663,14 +448,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             dashpay_backfill: Some(record.clone()),
             ..PlatformWalletChangeSet::default()
         };
-        // Stored as a handle of the wallet stores a record it then acts on
-        // (`WalletPersister::store_durably`), in the wallet id's flush ledger,
-        // where every flush of its records is counted. A flush that fails for
-        // good here drops what a handle of an earlier wallet under the id
-        // still had buffered, and that handle learns of it from the ledger.
-        // And a flush that succeeds here is not trusted by itself: a flush
-        // by such a handle may have taken the replacement first and failed,
-        // which the ledger shows, and the wallet is then not published.
         let persister = WalletPersister::new(
             wallet_id,
             Arc::clone(&self.persister) as Arc<dyn PlatformWalletPersistence>,
@@ -690,11 +467,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         Ok(record)
     }
 
-    /// Hand a newly published wallet the barrier state a removed wallet of
-    /// the same id left behind, so advances that wallet emitted — still
-    /// queued in, or already projected by, the shared adapter — are dropped
-    /// rather than stored against the new wallet's scan. Called inside the
-    /// critical section that publishes the wallet.
     pub(super) fn inherit_rewind_barrier(
         &self,
         wm: &mut WalletManager<PlatformWalletInfo>,
@@ -706,13 +478,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
     }
 
-    /// The in-broadcast fence map for `wallet_id`, creating it on first use.
-    ///
-    /// Every [`WalletGeneration`](crate::wallet::core::WalletGeneration) this
-    /// manager mints for a wallet is built from this, so a generation that
-    /// replaces another under the same id inherits its pending-spend fences —
-    /// see the [`in_broadcast_fences`](Self#structfield.in_broadcast_fences)
-    /// field docs.
     pub(super) fn in_broadcast_fences_for(
         &self,
         wallet_id: &WalletId,
@@ -756,15 +521,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// per-wallet bind looks up the coordinator from the manager
     /// and errors out if it hasn't been configured.
     ///
-    /// Once the store is open, restores the reservations of the unconfirmed
-    /// private contact request payments of every wallet the manager holds
-    /// whose public contact requests a load or a re-creation held for them,
-    /// or whose id the store's journal keeps payments of, with no keys
-    /// ([`Self::restore_private_contact_payment_holds`]). Call it right after
-    /// [`Self::load_from_persistor`] for a wallet that bound a shielded
-    /// account before: until then, its public contact requests are refused
-    /// with [`PlatformWalletError::PrivateContactPaymentsNotRestored`].
-    ///
     /// Subsequent calls with the **same** `db_path` are a no-op
     /// (configuration is idempotent at the path level). A second
     /// call with a **different** path returns
@@ -785,8 +541,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             if existing.db_path() == db_path.as_path() {
                 let existing = Arc::clone(existing);
                 drop(slot);
-                // A repeat call, on the main thread of a host binding again:
-                // a scan may hold the store, so nothing waits on it.
                 self.restore_private_payments_without_waiting(&existing, false)
                     .await;
                 return Ok(());
@@ -800,10 +554,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             ));
         }
 
-        // The store opens (and creates if missing) the SQLite
-        // file synchronously. 100 = shardtree's max retained
-        // checkpoints; matches the prior per-wallet default at
-        // `PlatformWallet::bind_shielded`.
         let store = FileBackedShieldedStore::open_path(&db_path, 100)
             .map_err(crate::error::PlatformWalletError::from)?;
 
@@ -813,11 +563,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             db_path,
             store,
         ));
-        // Bridge sync-internal chunk progress (~every 2048 notes)
-        // into the public `PlatformEventHandler::on_shielded_sync_progress`
-        // event so UI clients can render a live counter / progress
-        // bar during long cold syncs. Cheap closure — just forwards
-        // two u64s to the event manager.
         let event_manager_for_progress = Arc::clone(&self.event_manager);
         coordinator.install_progress_handler(Some(Arc::new(
             move |cumulative_scanned: u64, block_height: u64| {
@@ -825,14 +570,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .on_shielded_sync_progress(cumulative_scanned, block_height);
             },
         )));
-        // Bridge sync-internal tree-commit progress (once per
-        // committed batch) into the public
-        // `PlatformEventHandler::on_shielded_tree_progress` event — the
-        // second "checked / committed-to-tree" signal, distinct from
-        // the "downloaded" counter above. `leaves_committed` is the
-        // cumulative tree leaf count; `total_target` is the on-chain
-        // MMR total (0 ⇒ indeterminate). Lets UI clients render a dual
-        // ProgressView ("downloaded" vs "checked") during cold syncs.
         let event_manager_for_tree_progress = Arc::clone(&self.event_manager);
         coordinator.install_tree_progress_handler(Some(Arc::new(
             move |leaves_committed: u64, total_target: u64| {
@@ -840,10 +577,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .on_shielded_tree_progress(leaves_committed, total_target);
             },
         )));
-        // Push every wallet's local balance state to the event handlers
-        // whenever it changes (`on_shielded_balance_changed`). Spawned under
-        // the join mutex and only while shutdown has not cancelled the
-        // token, so `shutdown` always finds the handle it has to join.
         {
             let mut join = self.shielded_balance_emitter_join.lock().await;
             if self.shielded_balance_emitter_cancel.is_cancelled() {
@@ -868,19 +601,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         Ok(())
     }
 
-    /// Restore from `coordinator`'s store, just opened, with no keys, the
-    /// reservations of the unconfirmed private contact request payments of
-    /// every wallet this manager holds whose contact requests wait for them,
-    /// or whose id the store's journal keeps payments of
-    /// ([`PlatformWallet::restore_private_contact_payments`]): a wallet
-    /// published before the store was configured with a persister that keeps
-    /// the private scan state, one loaded after binding a shielded account in
-    /// an earlier process, one with an identity marking a private payment that
-    /// may be unresolved ([`PlatformWallet::private_payments_held`]), or one
-    /// whose id another process journaled payments under. Nothing else holds a
-    /// store just opened, so this waits for nothing long. A wallet whose
-    /// restoration fails stays held, until a bind, a contact request's own
-    /// retry or a later call restores it.
     #[cfg(feature = "shielded")]
     pub(crate) async fn restore_private_contact_payment_holds(
         &self,
@@ -904,15 +624,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
     }
 
-    /// [`Self::restore_private_contact_payment_holds`] for a store configured
-    /// before, which a shielded scan may hold for minutes: none waits on the
-    /// store ([`PlatformWallet::restore_private_payments_or_defer`]), a busy
-    /// store deferring it to a task, the wallet held until it runs. The
-    /// wallets still held are restored, and with `journaled_too` those whose
-    /// id the journal may keep payments of
-    /// (`NetworkShieldedCoordinator::may_journal_private_payments_of`, a busy
-    /// store counting as may): a load passes it, a repeat configure does not,
-    /// so a configure during a scan holds no wallet that was not held.
     #[cfg(feature = "shielded")]
     pub(crate) async fn restore_private_payments_without_waiting(
         &self,
@@ -960,10 +671,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         }
     }
 
-    /// After `wallet` is published: a store configured since
-    /// [`Self::hold_or_restore_private_payments`] found none restored the
-    /// wallets published then, which this one was not yet, so it is restored
-    /// here, without waiting on the store, while it is still held.
     #[cfg(feature = "shielded")]
     pub(crate) async fn restore_private_payments_configured_since(&self, wallet: &PlatformWallet) {
         if let Some(coordinator) = self.shielded_coordinator().await {
@@ -1044,28 +751,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     ///     crate::error::PlatformWalletError::ShieldedOperationInProgress
     #[cfg(feature = "shielded")]
     pub async fn clear_shielded(&self) -> Result<(), crate::error::PlatformWalletError> {
-        // Asked before the quiesce, so a refused Clear leaves the sync loop
-        // running, and held through the wipe: an operation that arrives while
-        // the pass drains waits for this Clear instead of overtaking it.
         let coordinator = self.shielded_coordinator().await;
         let admission = coordinator
             .as_deref()
             .map(NetworkShieldedCoordinator::try_admit_clear)
             .transpose()?;
-        // Hold the registry's per-key clearing latch across the WHOLE
-        // quiesce -> wipe. While it is up, `ShieldedSyncManager::start`
-        // (and any registry (re)start) is a no-op, so no fresh pass can
-        // slip between the quiesce and the wipe and re-persist notes into
-        // the store `coord.clear()` is about to reset. The guard's Drop
-        // releases the latch on every exit path (including `?` and panic).
         let _clearing = self.registry.hold_clearing(WalletWorker::ShieldedSync);
-        // Hold sync admission shut for the WHOLE quiesce -> wipe as well.
-        // The clearing latch only bars registry (re)starts; a direct
-        // `sync_now` / `sync_wallet` on a host thread does not consult it,
-        // and a plain `quiesce()` reopens admission the instant it returns
-        // — so such a pass could snapshot the old account set and refill
-        // the commitment tree right after `coord.clear()` reset it. The
-        // guard's Drop reopens admission on every exit path (`?`, panic).
         let Some(_quiesced) = self.shielded_sync_manager.quiesce_held().await else {
             // Fail closed: a pass is still holding `is_syncing` after the
             // drain budget, so wiping the store now would race its
@@ -1094,33 +785,13 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// Reset the platform-address (BLAST/DIP-17) incremental-sync
     /// watermark and drop every cached balance across **all**
     /// registered wallets, forcing a full rescan on the next sync.
-    ///
-    /// Backs the SwiftExampleApp "Clear" button. Manager-level (not
-    /// per-wallet) to match [`clear_shielded`](Self::clear_shielded):
-    /// the host's persistence delete is global, so a per-wallet reset
-    /// would leave sibling wallets' in-memory watermarks to
-    /// re-populate the deleted rows on the next sync.
-    ///
-    /// Quiesces the platform-address sync manager first so no in-flight
-    /// pass can call `update_sync_state` and re-write the watermark (or
-    /// re-seed balances) *after* the reset. Does NOT restart the loop —
-    /// manual "Sync Now" works without it, and leaving it stopped is
-    /// the desired UX: data stays cleared until the user explicitly
-    /// resyncs. `quiesce` leaves the manager stopped-but-restartable.
     pub async fn reset_platform_address_sync_state(
         &self,
     ) -> Result<(), crate::error::PlatformWalletError> {
-        // Same two-part exclusion as `clear_shielded`: the registry's
-        // clearing latch bars a loop (re)start, and the held quiesce guard
-        // bars a direct `sync_now` / `sync_wallet` for the whole
-        // quiesce -> reset section. Both Drops run on every exit path.
         let _clearing = self
             .registry
             .hold_clearing(WalletWorker::PlatformAddressSync);
         let Some(_quiesced) = self.platform_address_sync_manager.quiesce_held().await else {
-            // Fail closed, mirroring `clear_shielded`: resetting the
-            // watermark while a wedged pass still holds `is_syncing`
-            // would let its tail re-write the state this reset clears.
             return Err(crate::error::PlatformWalletError::ShutdownIncomplete(
                 "platform-address sync pass did not drain within the quiesce budget; \
                  reset aborted — retry once sync is idle"
@@ -1128,9 +799,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             ));
         };
 
-        // Snapshot Arc clones from the wait-free map; clone out rather
-        // than holding the `ArcSwap` guard across the per-wallet
-        // `.await`s below.
         let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
 
         for wallet in wallets {
@@ -1229,9 +897,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         };
 
-        // Close payment-hook admission and join the admitted tasks —
-        // they clone the FFI persister, so a straggler is exactly the
-        // callback-after-destroy hazard the report exists to catch.
         let payments_drained = self
             .dashpay_payment_handler
             .quiesce_within(PAYMENT_DRAIN_BUDGET)
@@ -1273,10 +938,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                 .quiesce_sealed_within(COORDINATOR_DRAIN_BUDGET),
         );
 
-        // Hard-join the coordinator loop threads now that every in-flight
-        // pass has drained. This is the barrier `quiesce` cannot give:
-        // it waits for the actual OS thread to terminate before the host
-        // drops the runtime.
         let mut report = self.registry.shutdown().await;
 
         // Fold drain timeouts in. A timed-out drain means a pass —
@@ -1305,19 +966,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
         report.per_worker.insert(WalletWorker::Spv, spv_status);
 
-        // The shielded balance emitter fires host callbacks, so it is
-        // cancelled and joined here: once it has joined, no balance update
-        // is delivered again. Cancelling first also stops a
-        // `configure_shielded` racing this shutdown from spawning a new one.
         #[cfg(feature = "shielded")]
         {
             self.shielded_balance_emitter_cancel.cancel();
             let emitter_status = {
                 let mut slot = self.shielded_balance_emitter_join.lock().await;
-                // Joined in place: the handle leaves the slot only once the
-                // join completed. A timed-out join, or a caller that drops
-                // this future mid-join while a host callback is still
-                // running, leaves it there for the next shutdown to join.
                 match slot.as_mut() {
                     None => WorkerStatus::NotRunning,
                     Some(handle) => {
@@ -1359,11 +1012,6 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             },
         );
 
-        // The wallet-event adapter is the sink the coordinators' stores
-        // feed into, so it drains AFTER them. It is a plain tokio task,
-        // not a registry worker; on a join timeout the live handle is
-        // re-parked so a destroy retry can re-join it rather than
-        // silently detaching the task.
         self.event_adapter_cancel.cancel();
         let adapter_status = {
             let mut slot = self.event_adapter_join.lock().await;
@@ -1396,37 +1044,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 
 /// Stops the wallet-event adapter task, which a dirty drop would otherwise
 /// leave running against a torn-down manager.
-///
-/// Dropping the manager releases its own persister references. The idle adapter
-/// holds only a `Weak<P>`, but a drain, wallet handle, worker or in-flight read
-/// can retain a strong reference. Reopening the same storage path must wait
-/// until all such references are released; this drop does not guarantee it.
-///
-/// **Buffered events are best-effort on this path.** Cancelling is all a `Drop`
-/// can do: if dropping the fields releases the last `Arc<P>` before the adapter
-/// claims it, the adapter exits with the backlog uncommitted. Nothing
-/// durable breaks — a wallet's sync watermark rides the same `store()` as the
-/// rows it implies, so the next SPV pass re-derives both. Use
-/// [`shutdown`](PlatformWalletManager::shutdown) for a lossless drain: it holds
-/// the manager, and with it the persister, alive while it joins the task, and
-/// reports a status back.
-///
-/// Having a `Drop` at all changes teardown for every holder of this public
-/// type: a plain drop stops the adapter instead of detaching it, and the type's
-/// fields can no longer be moved out.
 impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
     fn drop(&mut self) {
         self.event_targets.detach();
-        // As in `shutdown`: stop serving SPV quorum keys first. Until the lease
-        // goes, the SDK's slot keeps this manager's SPV runtime alive.
         #[cfg(feature = "spv-context")]
         self.withdraw_spv_quorums();
-        // Cancel and detach, never `abort`: the task observes the token at its
-        // next `recv` and exits after committing whatever its drain claimed the
-        // persister for. Aborting stops it at whatever await it is parked on,
-        // dropping a claimed batch mid-commit.
         self.event_adapter_cancel.cancel();
-        // The balance emitter exits at its next await once cancelled.
         #[cfg(feature = "shielded")]
         self.shielded_balance_emitter_cancel.cancel();
     }

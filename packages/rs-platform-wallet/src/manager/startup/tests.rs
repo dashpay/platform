@@ -119,13 +119,10 @@ fn proven_absence_has_no_identity_to_sync_for() {
     assert!(!tally.has_identity());
 }
 
-/// `Ready`. `Ready` promises the DIP-15 addresses exist before Core SPV
 #[test]
 fn a_degraded_contact_pass_is_not_ready_even_with_an_empty_queue() {
     let mut tally = StartupTally::default();
     tally.record_discovered(identity());
-    // Deliberately no `record_sync_ran` — this is what startup does when
-    // the report comes back degraded.
     tally.record_drain(0, 0);
 
     assert_eq!(tally.status(), WalletStartupStatus::PartialAccountsPending);
@@ -159,9 +156,6 @@ fn an_unverified_seed_binding_reaches_the_outcome() {
 
 #[test]
 fn a_failed_rescan_reports_the_scan_gap_without_reopening_the_identity() {
-    // The scenario the name describes: the prior verdict said incomplete,
-    // which is the only reason a rescan ran at all, and it is still
-    // incomplete afterwards.
     let mut unreachable = StartupTally::default();
     unreachable.record_local_identity(identity());
     unreachable.record_unreachable();
@@ -244,19 +238,8 @@ async fn within_budget_skips_once_the_deadline_has_passed() {
     assert_eq!(within_budget(deadline, async { "ran" }).await, None);
 }
 
-// ---------------------------------------------------------------------
-// End-to-end: the seed-binding gate in front of the drain.
-//
-// Driven through the real `start_wallet_subsystems` over a mock SDK, so
-// what is asserted is the sequence's actual behaviour rather than a
-// restatement of the tally rules above.
-// ---------------------------------------------------------------------
-
-/// Canonical all-`abandon` BIP-39 vector — the seed
-/// `test_platform_wallet_manager` builds its wallet from.
 const OWNING_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
-/// A different valid BIP-39 vector: the mis-mapped Keychain slot.
 const FOREIGN_MNEMONIC: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
@@ -303,10 +286,6 @@ fn test_identity(id_byte: u8) -> dpp::identity::Identity {
     })
 }
 
-/// A manager holding one wallet that owns one identity with a single
-/// queued `RegisterReceiving` op — the smallest state in which the drain
-/// has real work, and the op that derives a contact receiving xpub
-/// straight from the provider with no network round trip.
 async fn manager_with_queued_contact_crypto() -> (
     std::sync::Arc<crate::PlatformWalletManager<crate::test_support::NoopTestPersister>>,
     WalletId,
@@ -317,7 +296,6 @@ async fn manager_with_queued_contact_crypto() -> (
     .await
 }
 
-/// [`manager_with_queued_contact_crypto`] over a caller-supplied backend.
 async fn manager_with_queued_contact_crypto_on<P>(
     backend: std::sync::Arc<P>,
 ) -> (std::sync::Arc<crate::PlatformWalletManager<P>>, WalletId)
@@ -356,10 +334,6 @@ where
     (manager, wallet_id)
 }
 
-/// Count the DashPay receiving accounts the wallet is watching. The thing
-/// a wrong-seed drain would corrupt: `register_contact_account` keys its
-/// existence check on `(index, us, them)` and NOT on the xpub, so an
-/// account written from the wrong seed is never revisited.
 async fn receiving_account_count(
     manager: &crate::PlatformWalletManager<crate::test_support::NoopTestPersister>,
     wallet_id: &WalletId,
@@ -468,8 +442,6 @@ async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
             .contains(&contact));
     }
 
-    // Advance the scan past the contact's funding height. The mark must
-    // hold: no rewind, because the full scan already covered it.
     {
         let mut wm = manager.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
@@ -494,9 +466,6 @@ async fn the_post_drain_sweep_marks_the_drained_contact_covered() {
     );
 }
 
-/// Give the queued contact both requests, ours and its reply (funded at
-/// 100), so the pair auto-establishes the relationship. The rescan sweep
-/// only handles an ESTABLISHED contact, from its request pair's height.
 async fn establish_queued_contact<P>(manager: &crate::PlatformWalletManager<P>, wallet_id: WalletId)
 where
     P: crate::changeset::PlatformWalletPersistence + 'static,
@@ -539,12 +508,8 @@ where
 /// past the startup deadline — a slow host transaction.
 #[derive(Default)]
 struct DurableStartupBackend {
-    /// Coverage carried by each stored round that had a backfill record.
     backfill_rounds: std::sync::Mutex<Vec<crate::changeset::DashPayBackfillRecord>>,
-    /// Whether a round carrying an account registration was stored.
     account_round_stored: std::sync::atomic::AtomicBool,
-    /// When set, the next account round blocks this long before
-    /// committing.
     stall_account_round: std::sync::Mutex<Option<Duration>>,
 }
 
@@ -671,7 +636,6 @@ async fn the_post_drain_sweep_starts_no_store_once_the_budget_is_spent() {
             .contains(&contact));
     }
 
-    // The next sweep picks it up.
     wallet
         .test_dashpay()
         .reconcile_dashpay_rescan()
@@ -686,7 +650,6 @@ async fn an_empty_queue_skips_the_gate_entirely() {
     use crate::wallet::identity::network::SeedCryptoProvider;
 
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
-    // Empty the queue so the drain has nothing to do.
     {
         let mut wm = manager.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
@@ -721,7 +684,6 @@ async fn an_empty_queue_skips_the_gate_entirely() {
     assert!(!outcome.seed_binding_unverified);
 }
 
-/// reported `Ready` — the status that promises every contact's DIP-15
 #[tokio::test]
 async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
     use crate::wallet::identity::network::SeedCryptoProvider;
@@ -729,7 +691,6 @@ async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
     let (manager, wallet_id) = manager_with_queued_contact_crypto().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
 
-    // The pass itself: one identity attempted, none reached.
     let report = wallet
         .test_dashpay()
         .sync_contact_requests_reporting()
@@ -752,8 +713,6 @@ async fn a_contact_pass_that_reached_nobody_is_not_a_completed_sync() {
         "expected ContactSyncUnreachable, got: {err:?}"
     );
 
-    // The cursors stayed put, so the next sweep re-requests the same
-    // range — this is what makes the failure retried rather than buried.
     {
         let wm = manager.wallet_manager.read().await;
         let managed = wm
@@ -799,9 +758,6 @@ async fn a_recorded_incomplete_scan_reaches_the_outcome() {
     let owning =
         SeedCryptoProvider::from_seed(*seed_for(OWNING_MNEMONIC), key_wallet::Network::Testnet);
 
-    // The wallet arrives with an unanswered index on record — the verdict
-    // an abandoned scan leaves behind (index 0 probed, unanswered),
-    // recorded the way the scans record theirs.
     let covered_through;
     {
         let mut wm = manager.wallet_manager.write().await;
@@ -842,9 +798,6 @@ async fn a_recorded_incomplete_scan_reaches_the_outcome() {
     {
         let mut wm = manager.wallet_manager.write().await;
         let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
-        // Coverage matters: a verdict only clears the gaps it walked, so
-        // this stand-in for a clean rescan has to span the same indices
-        // the planted verdict left unanswered.
         info.identity_manager.record_identity_scan(
             wallet_id,
             IdentityScanStateEntry::completed(0, covered_through),
@@ -882,10 +835,6 @@ fn outcome_carries_the_tally_through() {
     assert_eq!(outcome.contact_accounts_drained, 1);
     assert_eq!(outcome.elapsed, Duration::from_secs(3));
 }
-// ---------------------------------------------------------------------
-// Discovery mutates identity state incrementally, so a fault raised
-// part-way through does not mean the wallet owns nothing.
-// ---------------------------------------------------------------------
 
 /// Persister handing back one already-persisted wallet, the way a restored
 /// launch hydrates. Its wallet is `ExternalSignable` — the Keychain-backed
@@ -926,9 +875,6 @@ struct RestoreEventHandler;
 impl crate::events::EventHandler for RestoreEventHandler {}
 impl crate::events::PlatformEventHandler for RestoreEventHandler {}
 
-/// A hydrated manager holding one external-signable wallet: a scan on it
-/// cannot derive from resident key material, so `discover` returns a local
-/// fault instead of an unanswered-probe one.
 async fn manager_whose_scan_faults_locally() -> (
     std::sync::Arc<crate::PlatformWalletManager<RestoredWalletPersister>>,
     WalletId,
@@ -961,7 +907,6 @@ async fn a_local_scan_fault_still_reports_an_identity_the_scan_had_already_folde
 
     let (manager, wallet_id) = manager_whose_scan_faults_locally().await;
 
-    // What the scan had already done before its persist failed.
     {
         let persister = WalletPersister::new(wallet_id, std::sync::Arc::new(NoPlatformPersistence));
         let mut wm = manager.wallet_manager.write().await;

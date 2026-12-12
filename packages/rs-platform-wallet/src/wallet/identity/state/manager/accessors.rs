@@ -1,8 +1,4 @@
 //! Read accessors for [`IdentityManager`].
-//!
-//! Typed getters that scan both buckets, plus aggregated balance and
-//! a derived gap-limit watermark helper. Mutating methods live in
-//! [`super::lifecycle`].
 
 use super::{IdentityLocation, IdentityManager, RegistrationIndex};
 use crate::wallet::identity::state::managed_identity::ManagedIdentity;
@@ -95,9 +91,6 @@ impl IdentityManager {
 
     /// Mutable counterpart to [`Self::identity`]. Same O(log n) shape.
     pub fn identity_mut(&mut self, identity_id: &Identifier) -> Option<&mut ManagedIdentity> {
-        // Pull the location out by value first so the immutable borrow
-        // on `location_index` ends before we take the mutable borrow on
-        // the bucket.
         match self.location_index().get(identity_id).copied()? {
             IdentityLocation::InWallet {
                 wallet_id,
@@ -223,14 +216,6 @@ impl IdentityManager {
     }
 
     /// Whether a scan is known to have left indices unanswered.
-    ///
-    /// The question the warm-launch shortcut asks, phrased so that only
-    /// positive evidence of an incomplete scan can force a rescan. Deliberately
-    /// **not** `!is_complete()`: an absent verdict means nobody recorded one —
-    /// a host that does not persist it, or a wallet whose identities predate
-    /// this bookkeeping — and treating "unknown" as "incomplete" would make
-    /// every launch on such a host pay for a full scan plus its Keychain round
-    /// trip, which is the cost the warm-launch shortcut exists to avoid.
     pub fn identity_scan_is_incomplete(&self, wallet_id: &WalletId) -> bool {
         self.identity_scan_states
             .get(wallet_id)

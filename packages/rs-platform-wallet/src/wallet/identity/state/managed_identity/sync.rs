@@ -9,9 +9,6 @@ use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::prelude::TimestampMillis;
 
 impl ManagedIdentity {
-    /// Replay a persisted snapshot selected by the manager's revision policy.
-    /// Its balance and watermark replace the old pair together, including any
-    /// uncommitted snapshot superseded by the accepted persisted entry.
     pub(crate) fn restore_persisted_balance(
         &mut self,
         balance: u64,
@@ -22,8 +19,6 @@ impl ManagedIdentity {
         self.pending_balance_snapshot = None;
     }
 
-    /// The pending balance also rides unrelated scalar snapshots so a later
-    /// profile/key-sync write cannot queue the old balance behind a failed flush.
     pub(crate) fn balance_snapshot_for_persistence(&self) -> (u64, Option<BlockTime>) {
         if let Some((balance, block_time)) = self.pending_balance_snapshot {
             if self
@@ -40,10 +35,6 @@ impl ManagedIdentity {
     }
 
     fn balance_snapshot_is_newer(&self, block_time: BlockTime) -> bool {
-        // Both Fetch<IdentityBalance> and the transaction affected-state waits
-        // verify a GroveDB root AND its quorum-signed StateId. Their heights
-        // identify committed snapshots of the same chain, not independent node
-        // clocks. Equal heights cannot order two transaction completions.
         let (_, previous) = self.balance_snapshot_for_persistence();
         if let Some(previous) = previous {
             if block_time.height < previous.height {
@@ -88,10 +79,6 @@ impl ManagedIdentity {
         Ok(())
     }
 
-    /// Take a verified balance when its proof's block is above the cache's
-    /// balance watermark (see `balance_snapshot_is_newer`). Memory only: the
-    /// balance is queued, so the next store carries it (see
-    /// `store_keys_and_balance`) and a failed store keeps it queued.
     pub(crate) fn take_fetched_balance(&mut self, balance: u64, block_time: BlockTime) {
         if self.balance_snapshot_is_newer(block_time) {
             self.identity.set_balance(balance);
@@ -100,12 +87,6 @@ impl ManagedIdentity {
         }
     }
 
-    /// Store `keys_cs` with the identity's scalar snapshot (status, revision
-    /// and any queued balance) as one changeset. The store's failure is
-    /// returned. A store that commits inline has committed the queued
-    /// balance, which is then cleared; a buffered one keeps it queued, so it
-    /// rides later snapshots until a balance write flushes it (see
-    /// `retry_pending_balance`), and no flush runs here.
     pub(crate) fn store_keys_and_balance(
         &mut self,
         keys_cs: IdentityKeysChangeSet,
@@ -149,9 +130,6 @@ impl ManagedIdentity {
         persister: &WalletPersister,
     ) -> u64 {
         self.take_fetched_balance(balance, block_time);
-        // A transaction response can confirm the exact pending query snapshot
-        // whose cache write failed. Publish that verified value now, while
-        // retaining the same write obligation if storage is still unavailable.
         if self.pending_balance_snapshot == Some((balance, block_time)) {
             self.identity.set_balance(balance);
             self.last_updated_balance_block_time = Some(block_time);

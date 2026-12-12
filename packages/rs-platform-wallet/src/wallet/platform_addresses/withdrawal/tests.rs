@@ -1,7 +1,5 @@
 use super::*;
 
-/// `PlatformAddress::P2pkh` is `Ord`-derived, so a smaller leading byte sorts
-/// first in the BTreeMap and becomes the `DeductFromInput(0)` target.
 fn addr(first_byte: u8) -> PlatformAddress {
     let mut bytes = [0u8; 20];
     bytes[0] = first_byte;
@@ -29,8 +27,6 @@ fn reserves_fee_headroom_on_single_input() {
         plan.fee_strategy,
         vec![AddressFundsFeeStrategyStep::DeductFromInput(0)]
     );
-    // The plan's reported figures: the net is the full balance minus the
-    // reserved fee, and `estimated_fee` matches the schedule for 1 input.
     assert_eq!(plan.estimated_fee, fee);
     assert_eq!(plan.net_withdrawable, balance - fee);
 }
@@ -39,8 +35,6 @@ fn reserves_fee_headroom_on_single_input() {
 fn reserves_fee_on_largest_input_even_when_lex_smallest_is_tiny() {
     let pv = PlatformVersion::latest();
     let fee = estimated_fee(2, pv);
-    // Small lex-smallest input: too small to absorb the fee on its own
-    // (would have failed the old index-0 path), but withdrawn in full here.
     let small = dpp::dash_to_credits!(0.001);
     let large = dpp::dash_to_credits!(10.0);
 
@@ -57,8 +51,6 @@ fn reserves_fee_on_largest_input_even_when_lex_smallest_is_tiny() {
         plan.fee_strategy,
         vec![AddressFundsFeeStrategyStep::DeductFromInput(1)]
     );
-    // The net withdrawable is the aggregate minus the reserved fee, the
-    // figure a UI preflight would display.
     assert_eq!(plan.estimated_fee, fee);
     assert_eq!(plan.net_withdrawable, small + large - fee);
 }
@@ -97,10 +89,7 @@ fn errors_when_largest_input_too_small_to_absorb_fee() {
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
     let min_withdrawal = min_withdrawal_amount_for(1, pv);
 
-    // Largest input leaves < min_input after the fee is reserved.
     let large = fee + min_input - 1;
-    // Two equal peers, each smaller than `large` so it stays the maximum,
-    // sized so the aggregate clears `min_withdrawal_amount + fee`.
     let peer = large / 2;
 
     let mut inputs = BTreeMap::new();
@@ -108,8 +97,6 @@ fn errors_when_largest_input_too_small_to_absorb_fee() {
     inputs.insert(addr(5), peer);
     inputs.insert(addr(9), large);
 
-    // Sanity: the aggregate clears the withdrawal minimum, so the only
-    // remaining failure path is the largest-input headroom check.
     let accumulated = peer + peer + large;
     assert!(accumulated.saturating_sub(fee) >= min_withdrawal);
 
@@ -130,13 +117,6 @@ fn errors_when_total_below_fee() {
         .expect_err("balance below the fee must error");
     std::assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
-
-// ---- Planner-shaped tests for the new `WithdrawalPlan` contract ----
-//
-// These exercise the planning phase the UI preflight and the real
-// `withdraw(...)` path share, focusing on the three figures the preflight
-// surfaces: a fee-covering success returns the expected net, and the two
-// genuine "can't-fund" cases the FFI must report as `can_withdraw = false`.
 
 #[test]
 fn plan_covers_fee_returns_expected_net() {
@@ -162,11 +142,7 @@ fn plan_largest_input_below_min_plus_fee_cant_fund() {
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
     let min_withdrawal = min_withdrawal_amount_for(1, pv);
 
-    // Largest input leaves < min_input after the fee is reserved on it.
     let large = fee + min_input - 1;
-    // A peer (smaller than `large`, so `large` stays the maximum) sized so
-    // the aggregate-after-fee clears the withdrawal minimum, isolating the
-    // per-input headroom failure from the aggregate gate.
     let peer = min_withdrawal + min_input; // ≥ min_input, < large
     assert!(peer < large);
 
@@ -174,8 +150,6 @@ fn plan_largest_input_below_min_plus_fee_cant_fund() {
     inputs.insert(addr(2), peer);
     inputs.insert(addr(8), large);
 
-    // Sanity: the aggregate clears the withdrawal minimum after the fee, so
-    // the only remaining failure path is the largest-input headroom check.
     let accumulated = peer + large;
     assert!(accumulated.saturating_sub(fee) >= min_withdrawal);
 
@@ -191,11 +165,7 @@ fn plan_aggregate_below_min_withdrawal_cant_fund() {
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
     let min_withdrawal = min_withdrawal_amount_for(1, pv);
 
-    // Net = balance − fee = min_withdrawal − 1, i.e. one credit short of
-    // the withdrawal floor while still clearing the fee.
     let balance = fee + min_withdrawal - 1;
-    // The input itself clears the per-input minimum, so this is genuinely
-    // the aggregate-below-min_withdrawal gate, not the dust filter.
     assert!(balance >= min_input);
     assert!(balance > fee);
 
@@ -254,14 +224,10 @@ fn zero_rate_floors_like_the_minimum_rate() {
 fn plan_more_than_max_inputs_cant_fund() {
     let pv = PlatformVersion::latest();
     let max_inputs = pv.dpp.state_transitions.max_address_inputs as usize;
-    // One input per address, one more than the cap. Each input is large
-    // enough that the only thing wrong is the count.
     let per_input = dpp::dash_to_credits!(1.0);
 
     let mut inputs = BTreeMap::new();
     for i in 0..=max_inputs {
-        // Distinct addresses via the leading two bytes; max_inputs is 16 on
-        // the real versions, so a u8 first byte is plenty.
         let mut bytes = [0u8; 20];
         bytes[0] = i as u8;
         inputs.insert(PlatformAddress::P2pkh(bytes), per_input);
@@ -285,8 +251,6 @@ fn plan_aggregate_above_max_withdrawal_cant_fund() {
     let fee = estimated_fee(1, pv);
     let max_withdrawal = pv.system_limits.max_withdrawal_amount;
 
-    // Net = balance − fee = max_withdrawal + 1, i.e. one credit over the
-    // maximum while a single input keeps the count gate satisfied.
     let balance = fee + max_withdrawal + 1;
 
     let mut inputs = BTreeMap::new();
@@ -377,10 +341,6 @@ fn select_withdrawable_inputs_no_funds_errors_generic() {
 // the same on-chain `AddressInfo::fetch_many` proof the spend re-checks,
 // so the values fed here are the authoritative ones.
 
-/// Assert the plan is spendable: for every input, the planned withdraw
-/// amount is ≤ the balance that input was selected with. `balances` maps
-/// each address to the full balance passed into
-/// `reserve_withdrawal_fee_on_largest_input`.
 fn assert_plan_spendable(plan: &WithdrawalPlan, balances: &BTreeMap<PlatformAddress, Credits>) {
     for (addr, &requested) in plan.inputs.iter() {
         let balance = balances
@@ -402,8 +362,6 @@ fn plan_min_input_amount_input_is_spendable_at_full_balance() {
     let fee = estimated_fee(2, pv);
     let min_input = pv.dpp.state_transitions.address_funds.min_input_amount;
 
-    // The exactly-minimum input, and a larger fee-source input that can
-    // absorb the fee while clearing every minimum.
     let min_amount = min_input;
     let large = fee + dpp::dash_to_credits!(1.0);
 
@@ -414,10 +372,7 @@ fn plan_min_input_amount_input_is_spendable_at_full_balance() {
     let plan = reserve_withdrawal_fee_on_largest_input(balances.clone(), 1, pv)
         .expect("an exactly-minimum input beside a fundable fee source must plan");
 
-    // The exactly-minimum input is withdrawn at its FULL balance — not
-    // reduced (it isn't the fee source) and never doubled.
     assert_eq!(plan.inputs.get(&addr(1)).copied(), Some(min_amount));
-    // The fee is reserved on the larger input.
     assert_eq!(plan.inputs.get(&addr(9)).copied(), Some(large - fee));
     assert_eq!(
         plan.fee_strategy,
@@ -435,9 +390,7 @@ fn plan_does_not_over_request_small_recipient_input() {
     let pv = PlatformVersion::latest();
     let fee = estimated_fee(2, pv);
 
-    // Addr#1: the ADDR-02 transfer recipient, 0.001 DASH.
     let recipient_balance: Credits = 100_000_000;
-    // Addr#0: the topped-up origin, comfortably the largest → fee source.
     let origin_balance = fee + dpp::dash_to_credits!(0.0488);
 
     let mut balances = BTreeMap::new();
@@ -457,8 +410,6 @@ fn plan_does_not_over_request_small_recipient_input() {
         Some(origin_balance - fee)
     );
 
-    // Every input is spendable against its balance — the exact property
-    // the spend path's `ensure_address_balance` enforces.
     assert_plan_spendable(&plan, &balances);
 }
 
@@ -478,7 +429,6 @@ fn plan_every_input_is_spendable_and_only_fee_source_is_reduced() {
 
     assert_plan_spendable(&plan, &balances);
 
-    // The fee source (addr(7), the largest) is the only reduced input.
     let fee_source = addr(7);
     for (addr, &requested) in plan.inputs.iter() {
         let balance = balances[addr];

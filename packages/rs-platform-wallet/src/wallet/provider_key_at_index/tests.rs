@@ -4,14 +4,9 @@ use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 
-// Canonical all-`abandon` BIP-39 test vector — deterministic, so the
-// derived key material below is a stable golden vector.
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
 
-// A second, distinct BIP-39 vector (the standard `0x7f7f…` entropy
-// test mnemonic) whose seed does NOT correspond to `TEST_MNEMONIC`'s
-// account xpub — used for the operator cross-check negative path.
 const TEST_MNEMONIC_B: &str =
     "legal winner thank year wave sausage worth useful legal winner thank yellow";
 
@@ -25,8 +20,6 @@ fn second_seed_bearing_wallet(network: Network) -> Wallet {
     Wallet::from_mnemonic(mnemonic, network, WalletAccountCreationOptions::Default).unwrap()
 }
 
-/// rust-dashcore #884) at every index, all indices distinct, the
-/// snapshot's per-index public key corresponds to the #881 seed entry
 #[test]
 fn platform_node_keys_are_consistent_and_pinned() {
     let wallet = seed_bearing_wallet(Network::Mainnet);
@@ -57,22 +50,16 @@ fn platform_node_keys_are_consistent_and_pinned() {
         );
     }
 
-    // All indices produce distinct keys (hardened SLIP-10 children).
     let mut pubs: Vec<[u8; 32]> = keys.iter().map(|k| k.public_key).collect();
     pubs.sort();
     pubs.dedup();
     assert_eq!(pubs.len(), 20);
 
-    // Golden vector — mainnet platform-node key 0 secret scalar
-    // (`m/9'/5'/3'/4'/0'`), pinned to the SLIP-10 reference in
-    // key-wallet `provider_key_derivation_tests.rs`. This is the value
-    // DashSync/dashwallet-ios produce.
     let sk0 = EdDSAAccount::platform_node_key_at(&*seed, Network::Mainnet, 0).unwrap();
     assert_eq!(
         hex::encode(sk0.to_bytes()),
         "5fa238b12be77347abf9b5957bd902d16c6aaca28d25c4267ffacbd7458dceb1"
     );
-    // The snapshot's index-0 public key corresponds to that golden secret.
     assert_eq!(
         keys[0].public_key,
         EddsaSecretKey::from(&sk0).public_key().to_bytes()
@@ -90,10 +77,8 @@ fn platform_node_keys_are_consistent_and_pinned() {
     );
 }
 
-/// DashSync/dashwallet-ios produce — on both networks, via the #881
 #[test]
 fn operator_keys_match_dashbls_reference_and_cross_check() {
-    // --- Mainnet (`m/9'/5'/3'/3'/0`) ---
     let wallet = seed_bearing_wallet(Network::Mainnet);
     let seed = wallet.wallet_seed_bytes().unwrap();
     let account = wallet
@@ -117,8 +102,6 @@ fn operator_keys_match_dashbls_reference_and_cross_check() {
         hex::encode(sk0.to_bytes()),
         "11122e1ad656d0610ce0f80d40da874d67ea656a3e66ed371c915ec3a488a43a"
     );
-    // The always-on cross-check the adapter runs: the seed-derived
-    // secret's public key must equal the account-xpub-derived public.
     assert_eq!(
         sk0.as_scheme(BlsScheme::Modern)
             .public_key()
@@ -127,7 +110,6 @@ fn operator_keys_match_dashbls_reference_and_cross_check() {
         xpub0.public_key.to_bytes()
     );
 
-    // --- Testnet (`m/9'/1'/3'/3'/0`) ---
     let wallet_t = seed_bearing_wallet(Network::Testnet);
     let seed_t = wallet_t.wallet_seed_bytes().unwrap();
     let account_t = wallet_t
@@ -155,7 +137,6 @@ fn operator_keys_match_dashbls_reference_and_cross_check() {
 
 #[test]
 fn operator_cross_check_rejects_mismatched_seed() {
-    // Account xpub from mnemonic A.
     let wallet_a = seed_bearing_wallet(Network::Mainnet);
     let account_a = wallet_a
         .accounts
@@ -168,12 +149,10 @@ fn operator_cross_check_rejects_mismatched_seed() {
         .to_vec();
     let seed_a = wallet_a.wallet_seed_bytes().unwrap();
 
-    // A distinct wallet whose seed does not match A's xpub.
     let wallet_b = second_seed_bearing_wallet(Network::Mainnet);
     let seed_b = wallet_b.wallet_seed_bytes().unwrap();
     assert_ne!(seed_a, seed_b);
 
-    // Mismatch: A's xpub, B's seed → the guard must reject.
     let err =
         checked_operator_private_bytes_at(&xpub_a_modern, &*seed_b, Network::Mainnet, 0, true)
             .expect_err("a seed not matching the account xpub must be rejected");
@@ -183,7 +162,6 @@ fn operator_cross_check_rejects_mismatched_seed() {
         "cross-check mismatch must surface as KeyDerivation, got {err:?}"
     );
 
-    // Control: A's own seed passes and yields the golden secret.
     let ok = checked_operator_private_bytes_at(&xpub_a_modern, &*seed_a, Network::Mainnet, 0, true)
         .expect("the matching seed must pass the cross-check");
     assert_eq!(
@@ -203,7 +181,6 @@ fn platform_node_keys_are_stable_across_calls() {
     );
 }
 
-/// the same mnemonic (network-scoped DIP-9 coin type).
 #[test]
 fn platform_node_keys_differ_across_networks() {
     let mainnet = derive_platform_node_public_keys(
@@ -254,9 +231,6 @@ fn populate_platform_node_pool_lands_typed_eddsa_rows() {
             Some(PublicKeyType::EdDSA(bytes)) => assert_eq!(bytes.as_slice(), &k.public_key),
             other => panic!("expected a typed EdDSA row, got {other:?}"),
         }
-        // The row address is the P2PKH payload of the node id, so a
-        // scan recomputing SHA256[..20] from the pubkey maps back to
-        // this index.
         let expected_node_id =
             EddsaPkHash::from(EddsaPkBytes::from_bytes(k.public_key)).to_canonical_bytes();
         assert_eq!(k.node_id, expected_node_id);
@@ -293,7 +267,6 @@ fn populate_platform_node_pool_validates_batch_before_mutating() {
     assert!(pool.addresses.is_empty());
 }
 
-/// The secp256k1 (owner / voting) families must derive at the DIP-3
 #[test]
 fn ecdsa_provider_keys_derive_at_the_dip3_path() {
     use key_wallet::bip32::{DerivationPath, ExtendedPrivKey};
@@ -376,8 +349,6 @@ fn ecdsa_provider_keys_derive_for_a_watch_only_account() {
             .to_watch_only();
         assert!(watch_only.is_watch_only);
 
-        // The gated wrapper refuses this account — pinned so a future
-        // change back to it fails here rather than on a device.
         assert!(watch_only
             .derive_from_seed_private_key_at(&*seed, 19)
             .is_err());

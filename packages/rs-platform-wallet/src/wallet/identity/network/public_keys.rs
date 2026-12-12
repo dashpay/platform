@@ -18,12 +18,6 @@ pub struct FetchedIdentityPublicKeys {
     /// The block time, in milliseconds, of the response's metadata: the
     /// time of the Platform state the keys were proved against.
     ///
-    /// It is part of what the proof verifies: the SDK hashes it into the
-    /// Tenderdash `StateId` (with the height, core chain-locked height,
-    /// protocol version and the proved root hash) whose precommit the
-    /// validator quorum signed, so a node cannot report another time without
-    /// failing verification.
-    ///
     /// It is a lower bound on Platform's current time, not the current time:
     /// the SDK accepts a proof whose time is up to its time tolerance behind
     /// the local clock, and any proof on a builder without one, so a caller
@@ -47,15 +41,6 @@ impl FetchedIdentityPublicKeys {
 
 /// Every public key of `identity_id` as Platform proves it, disabled keys
 /// included, with the block time of the proof.
-///
-/// Runs the proved keys-only query (all keys, no limit), which is lighter
-/// than fetching the whole identity and proves the same key set. It reads
-/// nothing from and writes nothing to any wallet or managed identity.
-///
-/// An identity always holds at least one key, so a proved answer with no
-/// keys means the identity does not exist: `keys` is `None`, and the block
-/// time is still the proof's. Entries the proof marks absent are dropped;
-/// an all-keys request has none.
 pub async fn fetch_identity_public_keys(
     sdk: &Sdk,
     identity_id: Identifier,
@@ -164,7 +149,6 @@ mod tests {
 
     #[tokio::test]
     async fn should_return_the_sdk_error_when_the_query_fails() {
-        // No expectation: the mock transport fails the request.
         let sdk = SdkBuilder::new_mock().build().unwrap();
 
         let result = fetch_identity_public_keys(&sdk, Identifier::from([6u8; 32])).await;

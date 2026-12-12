@@ -1,9 +1,4 @@
 //! Per-wallet portion of [`ClientStartState`](crate::changeset::ClientStartState).
-//!
-//! Everything a single wallet contributes to the startup snapshot: the
-//! key-wallet [`Wallet`] + [`ManagedWalletInfo`] pair, a lean
-//! identity-manager snapshot, and still-unused asset locks bucketed by
-//! account index.
 
 use std::collections::BTreeMap;
 

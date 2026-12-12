@@ -1,16 +1,4 @@
 //! Raising the limits of one of an identity's authentication keys (protocol version 14).
-//!
-//! A key registered with a budget or an expiry is topped up, or has its expiry moved later,
-//! with an `IdentityKeyLimitsUpdate` transition rather than replaced. The wallet computes the
-//! absolute values from the key it holds, signs with the identity's MASTER key (or a CRITICAL
-//! authentication key without limits and without contract bounds) through the supplied
-//! signer, and lays the key as stored after the update over its cache so the client's key
-//! row follows through the persister.
-//!
-//! A form asks [`IdentityWallet::preview_identity_key_limits_update`] first: whether the key
-//! can be raised at all, which key would sign, and what the update would set. The update runs
-//! the same preview, and when it is handed the preview the user reviewed it refuses to sign
-//! anything else, so a cache that moved in between cannot raise a limit further than shown.
 
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::update_identity_key_limits::{
@@ -56,9 +44,6 @@ pub struct IdentityKeyLimitsUpdatePreview {
     pub new_expires_at: Option<TimestampMillis>,
 }
 
-/// The preview of raising the limits of the key `key_id` of `identity`, signed through
-/// `signer`. Refuses a key that is missing or disabled, a key without any limit, a change
-/// [`raised_key_limits`] refuses, and a signer that holds no key allowed to sign the update.
 fn preview_key_limits_update<S>(
     identity: &Identity,
     key_id: KeyID,
@@ -73,8 +58,6 @@ where
     let (new_total_budget, new_expires_at) =
         raised_key_limits(identity, key_id, add_budget, expires_at)
             .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))?;
-    // `raised_key_limits` found the key, so `None` here cannot be a missing key; it is
-    // answered the same way as a key without limits rather than indexed.
     let key = identity
         .public_keys()
         .get(&key_id)
@@ -84,12 +67,8 @@ where
                 "key {key_id} has no budget and no expiry: limits can be raised, not added"
             ))
         })?;
-    // A change whose resulting key is already expired at a block the wallet proved would be
-    // refused by Platform (40219) and charged for. Asked with no change, the key is still
-    // answered, so an expired key can be revived by a late enough extension.
     if add_budget.is_some() || expires_at.is_some() {
         if let Some(proved_time) = proved_time {
-            // A limit the change leaves alone (`None`) keeps its current value.
             let resulting = key.clone().with_limits(
                 new_total_budget.or(key.total_budget()),
                 new_expires_at.or(key.expires_at()),
@@ -117,12 +96,6 @@ where
     })
 }
 
-/// The preview an update of the key `key_id` of `identity` signs. Unlike the preview a form
-/// asks for, it needs a change: an update that raises nothing would be refused by Platform
-/// (10539). When `reviewed` is the preview the caller showed, any difference from what would
-/// be signed now (another total, another expiry, another signing key, because the held
-/// identity moved in between) is refused before a nonce is taken, so the caller can show the
-/// new preview instead.
 fn preview_to_submit<S>(
     identity: &Identity,
     key_id: KeyID,
@@ -163,16 +136,6 @@ impl IdentityWallet {
     /// What [`Self::update_identity_key_limits_with_external_signer`] would do for the same
     /// arguments, without signing or sending anything: the key that would sign, the limits
     /// the key carries, and the limits the update would set.
-    ///
-    /// With neither `add_budget` nor `expires_at` it answers whether the key can be raised at
-    /// all and by which key, which is what a client asks before it offers the action. A
-    /// refusal carries the reason as text: the key is missing or disabled, it has no limits,
-    /// the change is not a raise, or the signer holds no MASTER key and no CRITICAL
-    /// authentication key without limits and without contract bounds.
-    ///
-    /// The answer is computed from the identity as the wallet holds it. A change that leaves
-    /// the key expired at the latest block time the wallet proved is refused; one that expires
-    /// between that block and inclusion can only be refused by Platform.
     pub async fn preview_identity_key_limits_update<S>(
         &self,
         identity_id: &Identifier,
@@ -195,9 +158,6 @@ impl IdentityWallet {
         )
     }
 
-    /// The identity as this handle's wallet generation holds it, with the latest block time
-    /// the wallet proved for it (its balance or keys), if any: a wallet removed and imported
-    /// again under the same id is another generation and is not read.
     async fn held_identity(
         &self,
         identity_id: &Identifier,
@@ -230,12 +190,6 @@ impl IdentityWallet {
     /// the identity's MASTER key or a CRITICAL authentication key without limits and without
     /// contract bounds. No identity revision is claimed or bumped, so the cached identity only
     /// needs to hold the signing key.
-    ///
-    /// Resolves to the key as stored after the update, which is also laid over the cached
-    /// identity and upserted through the persister, as
-    /// [`Self::update_identity_with_external_signer`] does for an added key. A client that
-    /// showed a preview first signs with
-    /// [`Self::update_identity_key_limits_as_reviewed_with_external_signer`] instead.
     pub async fn update_identity_key_limits_with_external_signer<S>(
         &self,
         identity_id: &Identifier,
@@ -295,7 +249,6 @@ impl IdentityWallet {
             .await
     }
 
-    /// Sign and send what `preview` describes, then lay the proved key over the cached one.
     async fn submit_key_limits_update<S>(
         &self,
         identity: Identity,
@@ -310,10 +263,6 @@ impl IdentityWallet {
     {
         let signing_key = identity.public_keys().get(&preview.signing_key_id);
 
-        // The host signs outside the wallet's lifecycle gate; the signature takes the gate
-        // and checks the wallet is still this generation before it can leave, and the gate
-        // is held through the broadcast and the local apply below (to the end of this call).
-        // A wallet removed or replaced while the host signed gets nothing broadcast.
         let gated = GatedSigner {
             signer,
             wallet: self,
@@ -337,16 +286,9 @@ impl IdentityWallet {
                 false => PlatformWalletError::from(error),
             })?;
 
-        // Post-broadcast local apply, fenced to this handle's wallet generation. A refresh
-        // may have folded a later state of the key (a further raise, a disable) while this
-        // update waited for its proof, so the proved key is merged into the held one rather
-        // than laid over it; the client's key row follows through the persister.
         {
             let mut wm = self.core.wallet_manager.write().await;
             let info = self.current_wallet_info_mut(&mut wm)?;
-            // The identity can have been removed from the wallet while the update waited for
-            // its proof. The requested limits were proved on Platform all the same, so this is
-            // not reported as success, and not as a refusal that invites sending it again.
             let managed = info
                 .identity_manager
                 .managed_identity_mut(identity_id)
@@ -371,8 +313,6 @@ impl IdentityWallet {
     }
 }
 
-/// The change a reviewed preview stands for: the budget to add (its new total less the total
-/// the key carried) and the new expiry. A preview that sets neither raises nothing.
 fn reviewed_change(
     key_id: KeyID,
     reviewed: &IdentityKeyLimitsUpdatePreview,
@@ -393,11 +333,6 @@ fn reviewed_change(
     Ok((add_budget, reviewed.new_expires_at))
 }
 
-/// The key to hold after a key limits update proved `proved`, given the key the cache holds
-/// now. Limits only go up and a disable is permanent, so a later state the cache took in
-/// while the update waited for its proof (a further raise, a disable) is kept: the higher
-/// of each limit, and the later of the two disables (a key disabled again carries the newer
-/// stamp).
 fn merge_proved_key(
     held: Option<&IdentityPublicKey>,
     proved: IdentityPublicKey,
@@ -405,8 +340,6 @@ fn merge_proved_key(
     let Some(held) = held else {
         return proved;
     };
-    // The limits follow the refresh fold's rule (`with_raised_limits`); the disable keeps
-    // the later stamp, where the fold keeps the cache's.
     let disabled_at = held.disabled_at().max(proved.disabled_at());
     let mut merged = with_raised_limits(proved, held);
     if let Some(disabled_at) = disabled_at {

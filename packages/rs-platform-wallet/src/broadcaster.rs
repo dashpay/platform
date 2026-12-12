@@ -1,16 +1,4 @@
 //! Transaction broadcasting abstraction.
-//!
-//! Network acceptance, not a socket write, is what counts as success for the
-//! production path:
-//!
-//! - [`SpvBroadcaster`] (production, SPV wallets): pure P2P via dash-spv's
-//!   acceptance detection (rust-dashcore#913) — the transaction is sent to a
-//!   subset of peers while withheld from the rest, and a withheld peer
-//!   announcing the txid back, an InstantSend lock, or a confirmation proves
-//!   the network accepted it. Trustless; no DAPI involvement.
-//! - [`DapiBroadcaster`] (fallback for wallets without an SPV runtime):
-//!   submission via DAPI's gRPC endpoint, with every failure conservatively
-//!   classified as [`BroadcastError::MaybeSent`].
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -92,10 +80,6 @@ pub trait TransactionBroadcaster: Send + Sync + 'static {
     /// the FFI's `runtime().block_on(...)`, on host threads the host also
     /// needs in order to *start* the very transport being waited for; a wait
     /// with no ceiling there is a deadlock, not a delay.
-    ///
-    /// The default is "always ready" — correct for any broadcaster with no
-    /// startup phase of its own, such as [`DapiBroadcaster`], whose gRPC
-    /// requests carry their own connection handling.
     async fn wait_until_ready(&self, _timeout: Duration) -> bool {
         true
     }
@@ -129,17 +113,6 @@ impl TransactionBroadcaster for DapiBroadcaster {
             bypass_limits: false,
         };
 
-        // Every DAPI failure is classified `MaybeSent`: `sdk.execute` retries
-        // across nodes internally (RequestSettings::default()), so the error
-        // surfaced here is only the *last* attempt's — an earlier attempt may
-        // have delivered the transaction even though the response was lost
-        // (the classic shape being a node that accepts the tx while its gRPC
-        // response times out, followed by a retry that fails differently).
-        // Distinguishing a genuinely pre-send rejection would require
-        // disabling the internal retries and inspecting transport errors;
-        // until then the conservative classification keeps reserved inputs
-        // safe from double-spends at the cost of holding them for the
-        // reservation TTL.
         let _response = self
             .sdk
             .execute(request, RequestSettings::default())
@@ -210,12 +183,6 @@ impl SpvChannel for SpvRuntime {
 }
 
 /// Broadcasts purely over the SPV P2P network — no DAPI involvement.
-///
-/// dash-spv sends the transaction to a subset of connected peers while
-/// withholding it from the rest; a withheld peer announcing the txid back
-/// (or an InstantSend lock / confirmation) proves the network accepted it.
-/// dash-spv also injects the transaction into its local mempool pipeline,
-/// so the wallet sees it immediately without a separate relay step.
 pub struct SpvBroadcaster {
     spv: Arc<dyn SpvChannel>,
 }
@@ -244,20 +211,11 @@ impl TransactionBroadcaster for SpvBroadcaster {
                 );
                 Ok(txid)
             }
-            // The p2p network has no negative signal (modern Dash Core
-            // removed BIP61 reject), so no-echo is the only failure shape —
-            // and the transaction DID go out to SPV peers, so the outcome
-            // must stay ambiguous. dash-spv keeps rebroadcasting it, and a
-            // later echo/IS-lock/confirmation or the reservation-TTL
-            // backstop reconciles the reservation.
             Ok(BroadcastResult::Uncertain) => Err(BroadcastError::MaybeSent {
                 reason:
                     "SPV broadcast saw no acceptance signal before dash-spv's acceptance timeout"
                         .to_string(),
             }),
-            // Provably never sent (per the SpvChannel error contract): no
-            // bytes reached the network, so the reservation is safe to
-            // release for an immediate retry.
             Err(never_sent @ BroadcastError::Rejected { .. }) => Err(never_sent),
             Err(other) => Err(other),
         }
@@ -288,7 +246,6 @@ mod tests {
     struct AcceptanceSpy {
         calls: AtomicUsize,
         verdict: Mutex<Option<Result<BroadcastResult, BroadcastError>>>,
-        /// Every readiness budget the channel was handed, in call order.
         readiness_budgets: Mutex<Vec<Duration>>,
     }
 

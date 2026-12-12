@@ -18,8 +18,6 @@ use key_wallet::account::StandardAccountType;
 use key_wallet::wallet::managed_wallet_info::fee::FeeRate;
 use std::sync::{Arc, Mutex};
 
-/// A fixed valid BLS12-381 secret scalar (big-endian, below the group
-/// order) so the test keypair is deterministic.
 const OPERATOR_SECRET: [u8; 32] = [7u8; 32];
 
 fn operator_entry(seed: u8, evo: bool) -> MasternodeListEntry {
@@ -52,8 +50,6 @@ impl RecordingBroadcaster {
     }
 }
 
-/// A BIP44-funded core wallet holding one UTXO per value in `outputs`,
-/// with a broadcaster that records what it is given.
 async fn core_with_outputs(
     outputs: &[u64],
 ) -> (
@@ -81,9 +77,6 @@ fn regular_placeholder() -> ProviderUpdateServicePayload {
         .unwrap()
 }
 
-/// The version-3 ProUpServTx Dash Core v24 mined for evonode
-/// `a9cbebcd…`: CoreP2P 68.67.122.237:20001, PlatformP2P port 26656,
-/// PlatformHttps port 1443, no operator payout.
 fn core_v3_update() -> ProviderUpdateServicePayload {
     let Some(TransactionPayload::ProviderUpdateServicePayloadType(payload)) =
         decode(EVO_PRO_UP_SERV_TX).special_transaction_payload
@@ -93,8 +86,6 @@ fn core_v3_update() -> ProviderUpdateServicePayload {
     payload
 }
 
-/// The version-3 list entry that update leaves behind, operated by the
-/// test operator key.
 fn core_v3_evonode_entry() -> MasternodeListEntry {
     let update = core_v3_update();
     MasternodeListEntry {
@@ -142,13 +133,8 @@ fn should_find_the_entry_in_wire_order_and_read_v24_from_the_whole_list() {
         "got {err:?}");
 }
 
-/// The vector's operator sign hash in wire order (`27fb283c…a21c72b6`
-/// in display order): SHA256d of Core's base payload bytes, computed
-/// outside dashcore.
 const CORE_V3_SIGN_HASH: &str = "b6721ca2ba4de4face21a4db3eae09590049149307057456019ed2323c28fb27";
 
-/// A legacy form of the vector's evonode, as before V24, at the address
-/// the version-3 update keeps as its CoreP2P entry.
 fn legacy_core_evonode_entry(service_address: &str) -> MasternodeListEntry {
     MasternodeListEntry {
         version: 2,
@@ -165,11 +151,6 @@ fn base_payload_bytes(payload: &ProviderUpdateServicePayload) -> Vec<u8> {
     bytes
 }
 
-/// The placeholder, committed to the vector's inputs, is the payload
-/// Core produced: the same bytes Core signed (the payload is the
-/// transaction's last 220 bytes, ending in the 96-byte signature), the
-/// same sign hash, and the same payload field by field, so a scalar
-/// port the version-3 encoding skips cannot hide.
 fn assert_matches_core_v3_vector(mut placeholder: ProviderUpdateServicePayload) {
     let core = core_v3_update();
     placeholder.inputs_hash = core.inputs_hash;
@@ -192,9 +173,6 @@ fn assert_matches_core_v3_vector(mut placeholder: ProviderUpdateServicePayload) 
     );
 }
 
-/// The payload signature verifies under the basic scheme against the
-/// operator public key, over base_payload_hash — the exact convention
-/// `verify_message_digest` checks real mainnet signatures with.
 fn assert_operator_signature(payload: &ProviderUpdateServicePayload) {
     let secret = BlsSecretKey::from_be_bytes(&OPERATOR_SECRET).unwrap();
     let public_key = BlsPublicKey::from(&secret);
@@ -268,8 +246,6 @@ fn should_hold_a_mainnet_legacy_evonode_conversion_to_port_26656() {
     assert_eq!(before_v24.version, ProTxVersion::BasicBLS as u16);
 }
 
-/// The V24 conversion of the vector's evonode, legacy at the given Core
-/// P2P and Platform HTTPS ports, with the caller's Platform P2P port.
 fn convert(
     core_p2p_port: u16,
     platform_p2p_port: u16,
@@ -294,7 +270,6 @@ fn convert(
 
 #[test]
 fn should_refuse_a_legacy_evonode_conversion_with_a_port_core_v24_refuses() {
-    // The system ports and Dash Core's list of well-known ports.
     let core_refused = [
         1, 80, 1023, 1719, 1720, 1723, 2049, 3659, 4045, 5060, 5061, 6000, 6566, 6665, 6666, 6667,
         6668, 6669, 6697, 8332, 8333, 10080, 18332, 18333,
@@ -314,7 +289,6 @@ fn should_refuse_a_legacy_evonode_conversion_with_a_port_core_v24_refuses() {
     }
     assert_refused(convert(20001, 0, 1443), "PlatformP2P", 0);
 
-    // Mainnet evonodes serve Platform HTTPS on 443.
     let converted = convert(20001, 26656, 443).unwrap();
     assert_eq!(converted.version, ProTxVersion::ExtAddr as u16);
     convert(1024, 1025, 1026).expect("ports above the system ports are accepted");
@@ -462,7 +436,6 @@ fn should_keep_version_2_for_a_legacy_regular_masternode_after_v24() {
     );
 }
 
-/// A coinbase payload of `version` as a masternode list diff carries it.
 fn coinbase(version: u16) -> CoinbasePayload {
     CoinbasePayload {
         version,
@@ -477,14 +450,10 @@ fn coinbase(version: u16) -> CoinbasePayload {
     }
 }
 
-/// A coinbase the build must not read: the payload does not depend on
-/// V24.
 async fn coinbase_not_read() -> Option<CoinbasePayload> {
     panic!("the coinbase must not be read for this payload")
 }
 
-/// The placeholder for `entry` as the wallet builds it for the list's
-/// view of V24 and the SPV client's latest coinbase.
 async fn placeholder_for(
     entry: &MasternodeListEntry,
     list_shows_v24: bool,
@@ -673,7 +642,6 @@ fn should_refuse_an_entry_with_nothing_to_reassert() {
         version: 1,
         purposes: vec![],
     });
-    // An address-less registration reads back as `[::]:0`.
     let legacy = |address: &str| MasternodeListEntry {
         service_address: MasternodeNetInfo::Legacy(address.parse().unwrap()),
         ..operator_entry(0x33, false)
@@ -816,7 +784,6 @@ fn operator_secret_matches_basic_or_legacy_serialization_only() {
         .expect_err("a different operator key must be refused");
     std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
-    // 0xFF.. exceeds the BLS12-381 scalar field order.
     let err = verify_operator_secret(&basic, &[0xFF; 32])
         .expect_err("an out-of-range scalar must be refused");
     std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
@@ -939,7 +906,6 @@ fn operator_reward_binds_the_fetched_transaction_to_the_request() {
         .expect_err("a transaction that does not hash to the request must be refused");
     std::assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
 
-    // The right txid but not a ProRegTx payload.
     let mut not_registration = registration_transaction(0);
     not_registration.special_transaction_payload = None;
     let plain_txid = not_registration.txid().to_byte_array();
