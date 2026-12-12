@@ -233,6 +233,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         /// private key, which Rust checks against the requested key type and
         /// data. Completes with `SigningKeyUnavailable`.
         case breadcrumbKeyTypeDiffers(requestedKeyType: UInt8, storedKeyType: UInt8)
+        /// The key's derivation breadcrumb did not sign (`derivationFailure`,
+        /// the resolver's error) and no private key is stored for the key
+        /// either, so the wallet holds no private key for it. Completes with
+        /// `SigningKeyUnavailable`, as a key with neither a breadcrumb nor a
+        /// stored private key does (`publicKeyNotFound`).
+        indirect case noPrivateKeyAfterDerivationFailed(derivationFailure: Error)
 
         public var errorDescription: String? {
             switch self {
@@ -278,6 +284,10 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 let stored = KeyType(rawValue: storedKeyType)?.name ?? "type \(storedKeyType)"
                 return "The signer was asked to sign for a key of type \(requested), but the key stored "
                     + "with these bytes is of type \(stored), so the wallet does not sign for it at its stored path."
+            case .noPrivateKeyAfterDerivationFailed(let derivationFailure):
+                let reason = derivationFailure.errorDescription ?? derivationFailure.diagnosticName
+                return "The wallet holds no private key for this key: no private key is stored for it, "
+                    + "and deriving it at its stored path failed: \(reason)"
             }
         }
     }
@@ -893,11 +903,12 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             )
         }
 
-        switch signIdentityKeyOnDemand(
+        let derivedResult = signIdentityKeyOnDemand(
             publicKey: publicKey,
             keyType: keyType,
             data: data
-        ) {
+        )
+        switch derivedResult {
         case .success(let sig)?:
             return .success(sig)
         case .failure(let err)?:
@@ -917,6 +928,14 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
 
         var privateKey: Data
         switch lookupIdentityPrivateKey(publicKey: publicKey, keyType: keyType) {
+        case .failure(.publicKeyNotFound):
+            // Nothing is stored for the key. When its breadcrumb failed, that
+            // failure is why the key cannot sign, so it is what the caller
+            // sees, not a bare "no row".
+            if case .failure(let derivationFailure)? = derivedResult {
+                return .failure(.noPrivateKeyAfterDerivationFailed(derivationFailure: derivationFailure))
+            }
+            return .failure(.publicKeyNotFound)
         case .failure(let err):
             return .failure(err)
         case .success(let priv):
@@ -1911,8 +1930,9 @@ enum KeychainSignerCompletionErrorCode {
 }
 
 /// Classify a `KeychainSigner.Error` for the completion's structured
-/// `error_code`: the "no usable key" outcomes (missing row/scalar, a keychain
-/// entry the identifier no longer resolves, a stored private key Rust found
+/// `error_code`: the "no usable key" outcomes (missing row/scalar, a key whose
+/// breadcrumb did not sign and that has nothing stored, a keychain entry the
+/// identifier no longer resolves, a stored private key Rust found
 /// is not the key's or not of its type's size, or a breadcrumb stored for
 /// another key type than the one requested) are `signingKeyUnavailable`;
 /// everything else, a failed signature (`ffiSignFailed`) included, stays
@@ -1920,7 +1940,7 @@ enum KeychainSignerCompletionErrorCode {
 func keychainSignerCompletionErrorCode(for error: KeychainSigner.Error) -> Int32 {
     switch error {
     case .publicKeyNotFound, .privateKeyMissingFromKeychain, .storedPrivateKeyUnusable,
-        .breadcrumbKeyTypeDiffers:
+        .breadcrumbKeyTypeDiffers, .noPrivateKeyAfterDerivationFailed:
         return KeychainSignerCompletionErrorCode.signingKeyUnavailable
     default:
         return KeychainSignerCompletionErrorCode.generic
@@ -1950,6 +1970,8 @@ extension KeychainSigner.Error {
         case .derivedKeyNotTheKey: return "derivedKeyNotTheKey"
         case .breadcrumbKeyTypeDiffers(let requested, let stored):
             return "breadcrumbKeyTypeDiffers(requested: \(requested), stored: \(stored))"
+        case .noPrivateKeyAfterDerivationFailed(let derivationFailure):
+            return "noPrivateKeyAfterDerivationFailed(\(derivationFailure.diagnosticName))"
         }
     }
 }

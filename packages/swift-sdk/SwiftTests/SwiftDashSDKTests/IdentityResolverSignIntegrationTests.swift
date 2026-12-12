@@ -143,6 +143,74 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
         XCTAssertEqual(keyType, KeyType.ecdsaSecp256k1.rawValue)
     }
 
+    /// A key whose breadcrumb does not derive it and that has no private key
+    /// stored fails with the breadcrumb's failure, not a bare
+    /// `publicKeyNotFound`: the row exists, and the derivation is why the key
+    /// cannot sign. The completion code stays `signingKeyUnavailable`, so key
+    /// selection treats the key as one this signer cannot use, as before.
+    func testSignOnDemandReportsTheBreadcrumbFailureWhenNothingIsStored() throws {
+        let container = try DashModelContainer.createInMemory()
+        let walletId = Data(repeating: 0x7F, count: 32)
+
+        let truePath = try KeyDerivation.getIdentityAuthenticationPath(
+            network: .testnet, identityIndex: 3, keyIndex: 2)
+        let pubkey = try derivePublicKey(path: truePath)
+        let wrongPath = try KeyDerivation.getIdentityAuthenticationPath(
+            network: .testnet, identityIndex: 0, keyIndex: 1)
+
+        let storage = InMemoryWalletStorage()
+        try storage.storeMnemonic(mnemonic, for: walletId)
+
+        let ctx = ModelContext(container)
+        let row = PersistentPublicKey(
+            keyId: 1, purpose: .authentication, securityLevel: .high,
+            keyType: .ecdsaSecp256k1, publicKeyData: pubkey, identityId: "id1")
+        row.walletId = walletId
+        row.identityDerivationPath = wrongPath
+        ctx.insert(row)
+        try ctx.save()
+
+        let signer = KeychainSigner(modelContainer: container, network: .testnet, storage: storage)
+        let result = signer.signOnDemand(
+            publicKey: pubkey, keyType: KeyType.ecdsaSecp256k1.rawValue, data: Data("x".utf8))
+
+        guard case .failure(let error) = result,
+            case .noPrivateKeyAfterDerivationFailed(.derivedKeyNotTheKey(let keyType, _)) = error
+        else {
+            return XCTFail("expected noPrivateKeyAfterDerivationFailed(derivedKeyNotTheKey), got \(result)")
+        }
+        XCTAssertEqual(keyType, KeyType.ecdsaSecp256k1.rawValue)
+        XCTAssertEqual(
+            keychainSignerCompletionErrorCode(for: error),
+            KeychainSignerCompletionErrorCode.signingKeyUnavailable
+        )
+        XCTAssertEqual(error.diagnosticName, "noPrivateKeyAfterDerivationFailed(derivedKeyNotTheKey)")
+    }
+
+    /// A key with no breadcrumb and nothing stored still fails with
+    /// `publicKeyNotFound`: there is no derivation failure to report.
+    func testSignOnDemandReportsPublicKeyNotFoundWithoutABreadcrumb() throws {
+        let container = try DashModelContainer.createInMemory()
+        let path = try KeyDerivation.getIdentityAuthenticationPath(
+            network: .testnet, identityIndex: 3, keyIndex: 2)
+        let pubkey = try derivePublicKey(path: path)
+
+        let ctx = ModelContext(container)
+        ctx.insert(PersistentPublicKey(
+            keyId: 1, purpose: .authentication, securityLevel: .high,
+            keyType: .ecdsaSecp256k1, publicKeyData: pubkey, identityId: "id1"))
+        try ctx.save()
+
+        let signer = KeychainSigner(
+            modelContainer: container, network: .testnet, storage: InMemoryWalletStorage())
+        let result = signer.signOnDemand(
+            publicKey: pubkey, keyType: KeyType.ecdsaSecp256k1.rawValue, data: Data("x".utf8))
+
+        guard case .failure(.publicKeyNotFound) = result else {
+            return XCTFail("expected publicKeyNotFound, got \(result)")
+        }
+    }
+
     /// Every key type the resolver signs for: a breadcrumb row whose data and
     /// path are the ones Rust derives and formats for its type at a slot (no
     /// stored private key) signs through the resolver, with a signature of
