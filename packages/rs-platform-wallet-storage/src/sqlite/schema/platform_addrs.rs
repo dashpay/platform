@@ -367,7 +367,7 @@ pub(crate) fn validate_wallet_ids(conn: &Connection) -> Result<(), WalletStorage
         (
             "SELECT length(wallet_id), wallet_id FROM platform_address_sync \
              WHERE length(wallet_id) != 32 OR typeof(wallet_id) != 'blob' LIMIT 1",
-            "platform_addresses.wallet_id",
+            "platform_address_sync.wallet_id",
         ),
         (
             "SELECT length(wallet_id), wallet_id FROM platform_addresses \
@@ -377,7 +377,7 @@ pub(crate) fn validate_wallet_ids(conn: &Connection) -> Result<(), WalletStorage
         (
             "SELECT length(wallet_id), wallet_id FROM platform_p2pqkh_addresses \
              WHERE length(wallet_id) != 32 OR typeof(wallet_id) != 'blob' LIMIT 1",
-            "platform_addresses.wallet_id",
+            "platform_p2pqkh_addresses.wallet_id",
         ),
         (
             "SELECT length(wallet_id), wallet_id FROM account_registrations \
@@ -535,7 +535,7 @@ fn all_sync_state(conn: &Connection) -> Result<PerWallet<(u64, u64, u64)>, Walle
         let (wid_bytes, h, t, recent) = r?;
         // A wallet id that is not 32 bytes belongs to no wallet, so there is
         // nobody to attribute it to: it stays file-fatal, like `list_ids`.
-        let wallet_id = wallet_id_from_bytes(&wid_bytes)?;
+        let wallet_id = wallet_id_from_bytes("platform_address_sync.wallet_id", &wid_bytes)?;
         let watermarks = (|| {
             Ok((
                 safe_cast::i64_to_u64("platform_address_sync.sync_height", h)?,
@@ -578,7 +578,7 @@ fn all_address_rows(
         let nonce: i64 = row.get(6)?;
         let as_of_height: i64 = row.get(7)?;
         // Same rule as the sync scan: an unattributable id stays file-fatal.
-        let wallet_id = wallet_id_from_bytes(&wid_bytes)?;
+        let wallet_id = wallet_id_from_bytes("platform_addresses.wallet_id", &wid_bytes)?;
         let decoded = blob::check_fixed_width(
             address_width,
             20,
@@ -646,7 +646,7 @@ fn p2pqkh_rows(
         // part of that wallet's result, so a column that does not read (text
         // in a number column, say) costs that wallet and no other.
         let wid_bytes: Vec<u8> = row.get(0)?;
-        let wallet_id = wallet_id_from_bytes(&wid_bytes)?;
+        let wallet_id = wallet_id_from_bytes("platform_p2pqkh_addresses.wallet_id", &wid_bytes)?;
         let decoded = (|| {
             let account_index: i64 = row.get(1)?;
             let key_class: i64 = row.get(2)?;
@@ -785,13 +785,17 @@ fn decode_address_row(
     })
 }
 
-fn wallet_id_from_bytes(bytes: &[u8]) -> Result<WalletId, WalletStorageError> {
-    super::id32("platform_addresses.wallet_id", bytes)
+fn wallet_id_from_bytes(
+    column: &'static str,
+    bytes: &[u8],
+) -> Result<WalletId, WalletStorageError> {
+    super::id32(column, bytes)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::sqlite::migrations;
 
     /// `decode_address_row`'s three `u32` boundary casts (nonce,
     /// account_index, address_index) must stamp `SafeCastTarget::U32`: each
@@ -826,6 +830,49 @@ mod tests {
                     );
                 }
                 other => panic!("expected IntegerOverflow for {label}, got {other:?}"),
+            }
+        }
+    }
+
+    /// A malformed `wallet_id` must be reported against the table it was
+    /// found in, or recovery sends an operator to the wrong table.
+    #[test]
+    fn validate_wallet_ids_names_the_table_holding_the_bad_id() {
+        let short = [0x5Au8; 31];
+        for (insert, expected) in [
+            (
+                "INSERT INTO platform_address_sync \
+                     (wallet_id, sync_height, sync_timestamp, last_known_recent_block) \
+                 VALUES (?1, 0, 0, 0)",
+                "platform_address_sync.wallet_id",
+            ),
+            (
+                "INSERT INTO platform_addresses \
+                     (wallet_id, account_index, address_index, address, balance, nonce) \
+                 VALUES (?1, 0, 0, X'01', 0, 0)",
+                "platform_addresses.wallet_id",
+            ),
+            (
+                "INSERT INTO platform_p2pqkh_addresses \
+                     (wallet_id, account_index, key_class, key_type, address_index, address) \
+                 VALUES (?1, 0, 0, 5, 0, zeroblob(32))",
+                "platform_p2pqkh_addresses.wallet_id",
+            ),
+        ] {
+            let mut conn = Connection::open_in_memory().unwrap();
+            migrations::run(&mut conn).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
+                .unwrap();
+            conn.execute(insert, params![&short[..]]).unwrap();
+            match validate_wallet_ids(&conn).unwrap_err() {
+                WalletStorageError::InvalidWalletIdLength { column, actual } => {
+                    assert_eq!(
+                        column, expected,
+                        "the error must name the table holding the row"
+                    );
+                    assert_eq!(actual, 31);
+                }
+                other => panic!("expected InvalidWalletIdLength for {expected}, got {other:?}"),
             }
         }
     }
