@@ -508,9 +508,14 @@ pub unsafe extern "C" fn asset_lock_manager_recover(
     PlatformWalletFFIResult::ok()
 }
 
-/// The result a failed catch-up resume reports: the double-spend verdicts and
-/// the input-cap refusal keep their typed codes, everything else folds into
-/// `ErrorWalletOperation`; every arm keeps the error's payment class.
+/// The result a failed catch-up resume reports: the double-spend verdicts,
+/// the input-cap refusal and a broadcast whose outcome is unknown keep their
+/// typed codes, everything else folds into `ErrorWalletOperation`; every arm
+/// keeps the error's payment class.
+///
+/// `ErrorWalletOperation` is what a host may leave unreported: it is the code
+/// of the ordinary catch-up that ends with the lock still waiting for its
+/// proof (`FinalityTimeout`). The typed codes are the ones a host has to show.
 fn catch_up_error_result(e: PlatformWalletError) -> PlatformWalletFFIResult {
     // Read through the payment-class wrapper: a contested lock the
     // resume names no held lock for keeps its typed code.
@@ -534,6 +539,13 @@ fn catch_up_error_result(e: PlatformWalletError) -> PlatformWalletFFIResult {
         PlatformWalletError::AssetLockInputConflict { .. }
         | PlatformWalletError::AssetLockInputContested { .. }
         | PlatformWalletError::AssetLockTooManyInputs { .. } => e.into(),
+        // The lock could not be sent again, or was sent with no answer
+        // (no peers after the readiness wait, a re-broadcast refused before
+        // dispatch), and an earlier attempt may still be on the network.
+        // That is not a proof wait that merely ran out: folded into
+        // ErrorWalletOperation it would read as one, and the host would
+        // show nothing for a registration or top-up that is not moving.
+        PlatformWalletError::TransactionBroadcastUnconfirmed(..) => e.into(),
         // The fold keeps the error's payment-delivery class, so a
         // proof wait that timed out still names the lock it holds.
         _ => PlatformWalletFFIResult::err_from_wallet_error(
@@ -730,6 +742,42 @@ mod tests {
         assert_eq!(
             result.payment_delivery,
             crate::error::PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+    }
+
+    /// A lock that could not be re-broadcast after a restart must not read
+    /// as an ordinary proof wait: the host leaves that one unreported.
+    #[test]
+    fn should_keep_an_unconfirmed_broadcast_typed_in_the_catch_up_result() {
+        use platform_wallet::PlatformWalletError;
+        let result = catch_up_error_result(PlatformWalletError::TransactionBroadcastUnconfirmed(
+            "no peers".to_string(),
+        ));
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorTransactionBroadcastUnconfirmed
+        );
+        assert_eq!(
+            result.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+    }
+
+    /// The ordinary end of a catch-up, a proof wait that reached its
+    /// deadline, keeps the shared code a host may leave unreported, and
+    /// still names the lock it holds.
+    #[test]
+    fn should_fold_a_proof_deadline_into_the_wallet_operation_code() {
+        use platform_wallet::PlatformWalletError;
+        let out_point = OutPoint::new(Txid::from_byte_array([4u8; 32]), 0);
+        let result = catch_up_error_result(PlatformWalletError::FinalityTimeout(out_point));
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorWalletOperation
+        );
+        assert_eq!(
+            result.payment_delivery,
+            crate::error::PlatformWalletFFIPaymentDelivery::LockHeld
         );
     }
 

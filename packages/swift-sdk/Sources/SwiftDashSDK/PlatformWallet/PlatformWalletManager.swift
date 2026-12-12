@@ -2651,6 +2651,9 @@ public class PlatformWalletManager: ObservableObject {
                     // and would otherwise take the one slot ahead of a
                     // sibling's double-spend verdict on every launch.
                     var capRefusal: PlatformWalletError?
+                    // The first failure that is neither of those, held
+                    // back the same way.
+                    var otherFailure: PlatformWalletError?
                     // Seed the group with up to `maxConcurrent` tasks.
                     // Each `group.addTask` closure captures
                     // `assetLockManager` — that retain keeps the
@@ -2690,15 +2693,27 @@ public class PlatformWalletManager: ObservableObject {
                     // refused again on every pass, so nothing is lost by
                     // the wait, while a contested lock's verdict is what
                     // stops its UI from spinning.
+                    //
+                    // Any other failure (a lock that could not be sent
+                    // again, say) is the last fallback, behind both: it
+                    // must not take the slot from a verdict that explains
+                    // why a different lock is stuck.
                     while let outcome = await group.next() {
-                        if let verdict = outcome {
-                            if case .assetLockTooManyInputs = verdict {
-                                if capRefusal == nil {
-                                    capRefusal = verdict
+                        if let failure = outcome {
+                            switch failure {
+                            case .assetLockInputContested, .assetLockInputConflict:
+                                if !published {
+                                    published = true
+                                    await publishConflict(failure)
                                 }
-                            } else if !published {
-                                published = true
-                                await publishConflict(verdict)
+                            case .assetLockTooManyInputs:
+                                if capRefusal == nil {
+                                    capRefusal = failure
+                                }
+                            default:
+                                if otherFailure == nil {
+                                    otherFailure = failure
+                                }
                             }
                         }
                         if nextIndex < outpoints.count {
@@ -2709,8 +2724,8 @@ public class PlatformWalletManager: ObservableObject {
                             nextIndex += 1
                         }
                     }
-                    if !published, let refusal = capRefusal {
-                        await publishConflict(refusal)
+                    if !published, let fallback = capRefusal ?? otherFailure {
+                        await publishConflict(fallback)
                     }
                 }
             }
@@ -2770,17 +2785,18 @@ public class PlatformWalletManager: ObservableObject {
     /// there is nothing to report.
     ///
     /// Only two results are dropped: success, and `errorWalletOperation`.
-    /// That code is the one Rust folds an ordinary failed catch-up into
+    /// That code is the one Rust gives an ordinary failed catch-up
     /// (`catch_up_error_result`): a proof wait that timed out because SPV
     /// has not reached the funding block or the chain lock has not fired
     /// yet. It happens on normal launches, the lock stays tracked, and the
     /// next catch-up resumes it, so publishing it would put an error on
-    /// screen for a lock that is merely still waiting.
+    /// screen for a lock that is merely still waiting. Rust chooses which
+    /// failures get that code; this function only reads it.
     ///
-    /// Every other code is surfaced: the double-spend verdicts and the
-    /// input-cap refusal, and also anything Rust reports that is not an
-    /// ordinary wait, such as `errorTransactionBroadcastUnconfirmed` (the
-    /// catch-up panicked and the lock's broadcast is unknown).
+    /// Every other code is surfaced: the double-spend verdicts, the
+    /// input-cap refusal, and `errorTransactionBroadcastUnconfirmed`, which
+    /// Rust reports when the lock could not be sent again or was sent with
+    /// no answer (no peers after a restart, for one).
     /// `errorInvalidHandle` is additionally logged: each task retains its
     /// own `assetLockManager` wrapper, so an invalid handle is a programmer
     /// error an operator running without `tracing` capture should still see.

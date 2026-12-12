@@ -55,7 +55,8 @@ final class AssetLockCatchUpFailureTests: XCTestCase {
         }
     }
 
-    /// The catch-up panicked: whether the lock was broadcast is unknown.
+    /// The code Rust's catch-up gives a lock it could not send again (no
+    /// peers after a restart): whether an earlier send went out is unknown.
     func testShouldSurfaceAnUnconfirmedBroadcast() {
         guard case .transactionBroadcastUnconfirmed(let message, _)? = failure(
             code: PLATFORM_WALLET_FFI_RESULT_CODE_ERROR_TRANSACTION_BROADCAST_UNCONFIRMED)
