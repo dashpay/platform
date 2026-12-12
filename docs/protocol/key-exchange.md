@@ -18,8 +18,10 @@ recipient, pair index or reference to an exchange. The bucket, block, number
 of entries and encrypted bytes are public. An observer can correlate these
 with other activity, including a public document identifying the parties.
 
-A sender uses `PrivateDocumentCreateFromShieldedPool` version 1 to name the
-bucket. Version 0 always appends to bucket 0. A regular document Batch is
+A sender uses the hybrid exchange writer and `PrivateDocumentCreateFromShieldedPool`
+version 1 to name the bucket. The generic wallet writer supports only
+single-bucket types. It uses a different envelope and version 0, which
+always appends to bucket 0. A regular document Batch is
 refused with `DocumentTypePrivateError`. The private transition checks the
 proof, payment, bucket and entry size. It cannot determine whether the bytes
 are a valid exchange. The private entry fee applies with no identity-key read.
@@ -62,30 +64,45 @@ added later. This example leaves the SDK's registration defaults unchanged.
 1. Before signing, check that both keys exist, are enabled, have not expired
    and meet the requirements above. The parties must be different identities.
    `requiresIdentityDecryptionBoundedKey: 2` permits multiple recipient keys
-   and keeps a pointer to the newest. A client can look up the bound keys with
-   `getIdentitiesContractKeys`.
+   and keeps a pointer to the latest registration. `getIdentitiesContractKeys`
+   returns only that current reference for each identity and purpose, even
+   if the key has since been disabled. If it is ineligible, enumerate the
+   keys in the recipient's proved identity and check each candidate's type,
+   purpose, bounds and status. Stop if none qualifies.
 2. Encapsulate to the recipient's key. The initiator and recipient obtain
    the same 32-byte secret `ss` by encapsulation and decapsulation. Authenticate
    the parties, their key IDs, the encapsulation, the format, the bucket and
    the private exchange ID with the composite signature.
-3. After decryption, look up the exact signing key ID from the envelope in
-   the sender's proved identity state. Verify both halves of the signature,
-   the intended recipient and the identified recipient key. Ignore malformed
-   entries, replays and signatures that fail either check. Never substitute
-   the newest key. If key material or a proof is unavailable, defer acceptance.
-4. For both keys, evaluate disablement and expiry at the **entry's append
-   time**. A verified `getPrivateDocumentEntries` page proves the stored
-   `PrivateDocumentEntry.block_height` and `block_time_ms` in Drive's 16-byte
-   header. Reject the entry if either key has `disabled_at <= block_time_ms`
-   or `expires_at <= block_time_ms`. A later disablement or expiry leaves
+3. A verified `getPrivateDocumentEntries` page proves the entry's
+   `block_height` and `block_time_ms` in Drive's 16-byte header. After
+   decryption, require a proof for **each identity** at or after that
+   `block_height`. Retry or defer the entry if either proof is older or if
+   a proof or key is unavailable. A proof from the preceding block can
+   miss a key change.
+4. Look up the exact signing and recipient key IDs from the envelope in
+   those proved states. Never substitute the latest key. Check both keys
+   against the requirements above, verify the intended recipient and verify
+   both halves of the signature. Ignore malformed entries, replays and
+   invalid signatures. Retain historical keys needed for recovery.
+5. Reject the entry if either key's proved `disabled_at` or `expires_at`
+   is at or before the entry's `block_time_ms`. A later disablement leaves
    earlier entries readable. Never use the query response time or a
-   sender-supplied timestamp. Retain historical keys needed for recovery.
+   sender-supplied timestamp.
+
+These checks use the **currently proved expiry**. An identity can extend an
+expired signing key. If the new expiry falls after the entry time, a restored
+wallet can accept an entry that an earlier scan rejected. Current identity
+state also lacks a registration timestamp for each key. It cannot establish
+when a key was added or the order of registration and append within a block.
+The reader therefore checks the keys in the proved state without claiming
+that they were eligible at the instant of append.
 
 Place a format byte first in the encrypted plaintext and reject unknown
 versions. Pad inside authenticated encryption so the full entry is always
 5,120 bytes. The 1,137-byte encapsulation and 3,405-byte composite signature
 leave 578 bytes for the ID, version, key information, recovery, tags and
-padding. The SDK defines the envelope encoding. A private DashPay request
+padding. The [companion Rust SDK change](https://github.com/dashpay/platform/pull/6809)
+specifies the private envelope encoding and test vector. A private DashPay request
 uses a separate encrypted entry. Legacy requests remain readable, with no
 public fallback for new hybrid requests.
 
