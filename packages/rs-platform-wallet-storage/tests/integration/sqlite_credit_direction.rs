@@ -9,23 +9,29 @@ use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::transaction::TransactionPayload;
 use dashcore::{
     Address, Block, BlockHash, CompactTarget, Network, OutPoint, ScriptBuf, Transaction,
-    TxMerkleNode,
+    TxMerkleNode, TxOut,
 };
-use key_wallet::account::AccountType;
+use key_wallet::account::{AccountType, StandardAccountType};
 use key_wallet::bip32::ChildIndex;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
-use key_wallet::managed_account::transaction_record::TransactionDirection;
+use key_wallet::managed_account::transaction_record::{
+    InputDetail, OutputDetail, OutputRole, TransactionDirection, TransactionRecord,
+};
+use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::wallet::managed_wallet_info::{ManagedAccountOperations, ManagedWalletInfo};
 use key_wallet::Wallet;
 use platform_wallet::changeset::{
-    spawn_wallet_event_adapter, AccountAddressPoolEntry, AccountRegistrationEntry,
+    spawn_wallet_event_adapter, AccountAddressPoolEntry, AccountRegistrationEntry, CoreChangeSet,
     PlatformWalletChangeSet, PlatformWalletPersistence, WalletMetadataEntry,
 };
 use platform_wallet::key_wallet_manager::{WalletEvent, WalletInterface, WalletManager};
 use platform_wallet::test_support::core_fixtures::{foreign_address, outside, pay, spend_of};
 use platform_wallet::wallet::platform_wallet::PlatformWalletInfo;
-use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
+use platform_wallet_storage::sqlite::migrations;
+use platform_wallet_storage::sqlite::schema::{blob, core_state};
+use platform_wallet_storage::{LoadCtx, SqlitePersister, SqlitePersisterConfig};
+use rusqlite::{params, Connection};
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -387,5 +393,181 @@ async fn should_keep_a_lock_internal_when_its_credit_key_is_past_the_persisted_p
     assert_eq!(
         (row.direction, row.net_amount),
         (TransactionDirection::Internal, -61_000)
+    );
+}
+
+/// Build a wallet-funded asset-lock record carrying the pre-credit-aware
+/// `Internal` direction label, as stored by an older V022 backfill.
+fn legacy_internal_asset_lock_record(
+    input_seed: u8,
+    credit_address: &Address,
+) -> TransactionRecord {
+    let funding_addr = foreign_address(1);
+    let change_addr = foreign_address(2);
+    let mut tx = spend_of(
+        &[outside(input_seed)],
+        vec![
+            TxOut {
+                value: 60_000,
+                script_pubkey: ScriptBuf::new_op_return(&[]),
+            },
+            pay(39_000, &change_addr),
+        ],
+    );
+    tx.version = 3;
+    tx.special_transaction_payload = Some(TransactionPayload::AssetLockPayloadType(
+        AssetLockPayload::new(vec![pay(60_000, credit_address)]),
+    ));
+    TransactionRecord::new(
+        tx,
+        AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type: StandardAccountType::BIP44Account,
+        },
+        TransactionContext::Mempool,
+        TransactionType::AssetLock,
+        TransactionDirection::Internal,
+        vec![InputDetail {
+            index: 0,
+            value: 100_000,
+            address: funding_addr,
+        }],
+        vec![
+            OutputDetail {
+                index: 0,
+                role: OutputRole::Unspendable,
+                address: None,
+                value: 60_000,
+            },
+            OutputDetail {
+                index: 1,
+                role: OutputRole::Change,
+                address: Some(change_addr),
+                value: 39_000,
+            },
+        ],
+        -61_000,
+    )
+}
+
+/// A database already at V025 with a row labeled `Internal` by the old V022
+/// rule is reclassified by V026 to `Outgoing` for foreign credits while
+/// preserving `Internal` for owned credits, ending identical to a fresh DB.
+#[test]
+fn should_reclassify_v025_foreign_credit_asset_lock_on_v026_upgrade_and_match_fresh_db() {
+    let wallet_id = [0x46; 32];
+    let own_credit = foreign_address(51);
+    let foreign_credit = foreign_address(52);
+    let foreign_record = legacy_internal_asset_lock_record(11, &foreign_credit);
+    let own_record = legacy_internal_asset_lock_record(12, &own_credit);
+
+    let seed_wallet_and_pool = |conn: &Connection| {
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![wallet_id.as_slice()],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                 (wallet_id, account_type, account_index, pool_type, address_index, script) \
+             VALUES (?1, 'identity_registration', 0, 2, 0, ?2)",
+            params![wallet_id.as_slice(), own_credit.script_pubkey().as_bytes()],
+        )
+        .unwrap();
+    };
+
+    // (a) Database migrated only through V025, holding rows with the old V022 label.
+    let mut upgraded = Connection::open_in_memory().unwrap();
+    upgraded.pragma_update(None, "foreign_keys", true).unwrap();
+    migrations::runner()
+        .set_target(refinery::Target::Version(25))
+        .run(&mut upgraded)
+        .unwrap();
+    seed_wallet_and_pool(&upgraded);
+    for record in [&foreign_record, &own_record] {
+        let bytes = blob::encode(record).unwrap();
+        upgraded
+            .execute(
+                "INSERT INTO core_transactions (wallet_id, txid, finalized, record_blob) \
+                 VALUES (?1, ?2, 0, ?3)",
+                params![
+                    wallet_id.as_slice(),
+                    record.txid.as_byte_array().as_slice(),
+                    bytes,
+                ],
+            )
+            .unwrap();
+    }
+
+    migrations::run(&mut upgraded).unwrap();
+
+    let version: i64 = upgraded
+        .query_row(
+            "SELECT MAX(version) FROM refinery_schema_history",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(version, 26, "upgrade from V025 must apply V026");
+
+    let upgraded_foreign = core_state::get_tx_record(
+        &upgraded,
+        &wallet_id,
+        &foreign_record.txid,
+        &LoadCtx::strict(),
+    )
+    .unwrap()
+    .unwrap();
+    let upgraded_own =
+        core_state::get_tx_record(&upgraded, &wallet_id, &own_record.txid, &LoadCtx::strict())
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        (upgraded_foreign.direction, upgraded_foreign.net_amount),
+        (TransactionDirection::Outgoing, -61_000),
+        "V026 must reclassify foreign-credit asset lock as Outgoing"
+    );
+    assert_eq!(
+        (upgraded_own.direction, upgraded_own.net_amount),
+        (TransactionDirection::Internal, -61_000),
+        "V026 must keep own-credit asset lock as Internal"
+    );
+
+    // (b) Fresh database migrated through V026, applying the same records.
+    let mut fresh = Connection::open_in_memory().unwrap();
+    fresh.pragma_update(None, "foreign_keys", true).unwrap();
+    migrations::run(&mut fresh).unwrap();
+    seed_wallet_and_pool(&fresh);
+    {
+        let tx = fresh.transaction().unwrap();
+        core_state::apply(
+            &tx,
+            &wallet_id,
+            &CoreChangeSet {
+                records: vec![foreign_record.clone(), own_record.clone()],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    }
+
+    let fresh_foreign =
+        core_state::get_tx_record(&fresh, &wallet_id, &foreign_record.txid, &LoadCtx::strict())
+            .unwrap()
+            .unwrap();
+    let fresh_own =
+        core_state::get_tx_record(&fresh, &wallet_id, &own_record.txid, &LoadCtx::strict())
+            .unwrap()
+            .unwrap();
+    assert_eq!(
+        blob::encode(&upgraded_foreign).unwrap(),
+        blob::encode(&fresh_foreign).unwrap(),
+        "upgraded V025->V026 DB must match fresh DB for foreign-credit asset lock"
+    );
+    assert_eq!(
+        blob::encode(&upgraded_own).unwrap(),
+        blob::encode(&fresh_own).unwrap(),
+        "upgraded V025->V026 DB must match fresh DB for own-credit asset lock"
     );
 }
