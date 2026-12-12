@@ -63,6 +63,17 @@ pub(super) enum LockSettlement {
     IndexHeldByAnother,
 }
 
+/// What [`IdentityWallet::settle_registration_lock`] does with the lock when the wallet holds
+/// another identity at the lock's index.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeldIndex {
+    /// Leave the lock as it is: the caller reports the conflict.
+    LeaveLock,
+    /// Mark the lock consumed, under the same hold that saw the index taken: Platform has
+    /// spent it on an identity the wallet does not record.
+    RetireLock,
+}
+
 /// What the launch pass found out, with the wallet's seed, about a lock's identity.
 enum LockIdentityKeys {
     /// The identity carries a MASTER key the wallet derives at the lock's index: its keys,
@@ -167,7 +178,12 @@ impl IdentityWallet {
             let identity_id = identity_id_for_out_point(out_point);
             if self.holds_identity_at(&identity_id, identity_index).await {
                 match self
-                    .settle_registration_lock(out_point, identity_index, None)
+                    .settle_registration_lock(
+                        out_point,
+                        identity_index,
+                        None,
+                        HeldIndex::RetireLock,
+                    )
                     .await
                 {
                     Ok(_) => recovery.recovered += 1,
@@ -256,6 +272,7 @@ impl IdentityWallet {
                         out_point,
                         identity_index,
                         Some((lock_identity, key_decisions)),
+                        HeldIndex::RetireLock,
                     )
                     .await
                     .map(Some),
@@ -290,13 +307,6 @@ impl IdentityWallet {
                          wallet holds another; the wallet holds one identity at an index, \
                          so this one is not recorded and the spent lock is marked consumed"
                     );
-                    if let Err(error) = self
-                        .retire_registration_lock(out_point, identity_index)
-                        .await
-                    {
-                        tracing::warn!(%out_point, %error, "the lock was not marked consumed");
-                        recovery.unanswered += 1;
-                    }
                 }
                 Ok(None) => {}
                 Err(error) => {
@@ -374,6 +384,7 @@ impl IdentityWallet {
         out_point: OutPoint,
         identity_index: u32,
         fetched: Option<(LockIdentity, Vec<KeyWithBreadcrumb>)>,
+        on_held_index: HeldIndex,
     ) -> Result<LockSettlement, PlatformWalletError> {
         let identity_id = identity_id_for_out_point(out_point);
         let wallet_id = self.wallet_id;
@@ -381,13 +392,24 @@ impl IdentityWallet {
             let mut wm = self.wallet_manager.write().await;
             let info = self.current_wallet_info_mut(&mut wm)?;
             check_registration_lock(info, &out_point, identity_index)?;
-            let manager = &mut info.identity_manager;
             let mut scan_owed = None;
-            match manager.identity_id_at_index(&wallet_id, identity_index) {
+            match info
+                .identity_manager
+                .identity_id_at_index(&wallet_id, identity_index)
+            {
                 Some(holder) if holder == identity_id => {}
-                Some(_) => return Ok(LockSettlement::IndexHeldByAnother),
+                Some(_) => {
+                    if on_held_index == HeldIndex::RetireLock {
+                        // Under the hold that saw the index taken: released first, the
+                        // holder could be removed and a lock retired whose identity the
+                        // free index would have taken.
+                        let changeset = self.asset_locks.consume_asset_lock_in(info, &out_point)?;
+                        self.asset_locks.queue_asset_lock_changeset(changeset);
+                    }
+                    return Ok(LockSettlement::IndexHeldByAnother);
+                }
                 None => {
-                    if manager.identity(&identity_id).is_some() {
+                    if info.identity_manager.identity(&identity_id).is_some() {
                         return Err(PlatformWalletError::InvalidIdentityData(format!(
                             "identity {identity_id} is known to the wallet outside identity \
                              index {identity_index}; it is not recorded there"
@@ -396,9 +418,15 @@ impl IdentityWallet {
                     let Some((lock_identity, key_decisions)) = fetched else {
                         return Err(PlatformWalletError::IdentityNotFound(identity_id));
                     };
-                    let first_unscanned = manager.wallet_identity_ids(&wallet_id).is_empty()
-                        && manager.identity_scan_state(&wallet_id).is_none();
-                    manager.add_fetched_identity(
+                    let first_unscanned = info
+                        .identity_manager
+                        .wallet_identity_ids(&wallet_id)
+                        .is_empty()
+                        && info
+                            .identity_manager
+                            .identity_scan_state(&wallet_id)
+                            .is_none();
+                    info.identity_manager.add_fetched_identity(
                         lock_identity.identity,
                         identity_index,
                         wallet_id,
@@ -409,14 +437,15 @@ impl IdentityWallet {
                     if first_unscanned {
                         // Recorded while the lock is held, so nothing sees the identity
                         // on file without the scan owed beside it.
-                        scan_owed = Some(manager.record_identity_scan(
+                        scan_owed = Some(info.identity_manager.record_identity_scan(
                             wallet_id,
                             IdentityScanStateEntry::incomplete(0, 0, Vec::new()),
                         ));
                     }
                 }
             }
-            let identity = manager
+            let identity = info
+                .identity_manager
                 .identity(&identity_id)
                 .map(|managed| managed.identity.clone())
                 .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
@@ -1192,7 +1221,12 @@ mod tests {
             .unwrap();
 
         let settled = stale
-            .settle_registration_lock(out_point, INDEX, Some((lock_identity, key_decisions)))
+            .settle_registration_lock(
+                out_point,
+                INDEX,
+                Some((lock_identity, key_decisions)),
+                HeldIndex::RetireLock,
+            )
             .await;
 
         assert!(

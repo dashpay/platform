@@ -57,6 +57,7 @@
 //! — once Platform finally accepts the submission.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use dashcore::OutPoint;
 use dpp::balances::credits::CREDITS_PER_DUFF;
@@ -88,7 +89,7 @@ use crate::wallet::identity::network::new_identity_keys::{
 use crate::wallet::identity::state::manager::NewIdentityKeyOrigin;
 use crate::BlockTime;
 
-use super::registration_recovery::LockSettlement;
+use super::registration_recovery::{HeldIndex, LockSettlement};
 use super::*;
 
 // ---------------------------------------------------------------------------
@@ -289,11 +290,13 @@ impl IdentityWallet {
         // resolver catches IS-lock timeouts and surfaces them as a
         // structured outcome carrying the tracked outpoint, so the
         // CL retry uses the SAME credit output (no new asset lock).
-        let ResolvedFunding {
-            proof,
-            path,
-            tracked_out_point,
-        } = match self
+        let resumed_lock = match &funding {
+            AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
+                keys_map.get(&0).map(|master_key| (*out_point, master_key))
+            }
+            _ => None,
+        };
+        let resolution = match self
             .asset_locks
             .resolve_funding_with_is_timeout_fallback(
                 funding,
@@ -303,8 +306,32 @@ impl IdentityWallet {
                 asset_lock_signer,
                 None,
             )
-            .await?
+            .await
         {
+            Ok(resolution) => resolution,
+            // The launch pass may have settled this lock since the check above: the
+            // identity the wallet now holds for it is the registration's result.
+            Err(error) => {
+                let Some((out_point, master_key)) =
+                    resumed_lock.filter(|(out_point, _)| reports_lock_consumed(&error, out_point))
+                else {
+                    return Err(error);
+                };
+                return match self
+                    .adopt_identity_created_by_lock(out_point, identity_index, master_key, key_seed)
+                    .await
+                {
+                    Ok(Some(identity)) => Ok(identity),
+                    Ok(None) => Err(error),
+                    Err(settlement) => Err(settlement),
+                };
+            }
+        };
+        let ResolvedFunding {
+            proof,
+            path,
+            tracked_out_point,
+        } = match resolution {
             FundingResolution::Resolved(rf) => rf,
             FundingResolution::IsTimeout { out_point } => {
                 tracing::warn!(
@@ -353,6 +380,9 @@ impl IdentityWallet {
         // named as held only for a refusal that proves nothing reached
         // Platform.
         let proof_out_point = out_point_from_proof(&proof);
+        // Platform's own "already consumed" answer, kept apart from what reconciling it
+        // returns: a failure to record the answer replaces the error, not the fact.
+        let platform_reported_consumed = AtomicBool::new(false);
         let submitted = self
             .asset_locks
             .with_funded_lock(tracked_out_point, async {
@@ -380,6 +410,12 @@ impl IdentityWallet {
                         },
                     )
                     .await?;
+                if submit_result
+                    .as_ref()
+                    .is_err_and(|error| is_asset_lock_already_consumed(error, &proof_out_point))
+                {
+                    platform_reported_consumed.store(true, Ordering::Relaxed);
+                }
                 self.asset_locks
                     .reconcile_asset_lock_submit_result(
                         submit_result,
@@ -397,11 +433,10 @@ impl IdentityWallet {
             // that identity is the result. One that cannot be confirmed leaves the error as
             // it is; one confirmed that the wallet could not put on file reports that.
             Err(error) => {
-                let Some(master_key) = placeholder
-                    .public_keys()
-                    .get(&0)
-                    .filter(|_| reports_lock_consumed(&error, &proof_out_point))
-                else {
+                let Some(master_key) = placeholder.public_keys().get(&0).filter(|_| {
+                    platform_reported_consumed.load(Ordering::Relaxed)
+                        || reports_lock_consumed(&error, &proof_out_point)
+                }) else {
                     return Err(error);
                 };
                 return match self
@@ -549,7 +584,7 @@ impl IdentityWallet {
         let identity_id = identity_id_for_out_point(out_point);
         if self.holds_identity_at(&identity_id, identity_index).await {
             return match self
-                .settle_registration_lock(out_point, identity_index, None)
+                .settle_registration_lock(out_point, identity_index, None, HeldIndex::LeaveLock)
                 .await?
             {
                 LockSettlement::Held(identity)
@@ -650,6 +685,7 @@ impl IdentityWallet {
                 out_point,
                 identity_index,
                 Some((lock_identity, key_decisions)),
+                HeldIndex::LeaveLock,
             )
             .await?
         {
