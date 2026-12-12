@@ -1,3 +1,5 @@
+use crate::test_support::fixtures::FixtureWallets;
+use std::assert_matches;
 use std::sync::{Arc, Mutex};
 
 use crate::wallet::core::core_transaction_builder;
@@ -120,7 +122,7 @@ async fn should_report_a_lock_another_flush_dropped() {
 
     let dropped = wallet.lock_outpoint(some_outpoint()).await;
 
-    std::assert_matches!(
+    assert_matches!(
         dropped,
         Err(PlatformWalletError::PersisterFlush(error))
             if error.kind() == Some(PersistenceErrorKind::Fatal));
@@ -136,7 +138,7 @@ async fn should_report_a_failed_flush_with_the_backends_kind() {
 
     let failed = wallet.lock_outpoint(some_outpoint()).await;
 
-    std::assert_matches!(
+    assert_matches!(
         failed,
         Err(PlatformWalletError::PersisterFlush(error)) if error.is_transient());
 }
@@ -263,7 +265,7 @@ async fn should_persist_explicit_unlock_and_lock_and_spend_the_collateral_only_w
         )
         .await
         .expect_err("locked again, the collateral cannot fund 6 DASH");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CorePooledInsufficientFunds { .. },
         "expected a funding shortfall, got {err:?}"
@@ -292,7 +294,7 @@ async fn wallet_with_restored_registration(
     let registration = masternode_registration(collateral);
     {
         let mut wm = manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let account = info
             .core_wallet
             .accounts
@@ -322,7 +324,7 @@ async fn should_lock_the_collateral_of_a_registration_restored_into_the_history(
     let (manager, wallet_id, collateral) = wallet_with_restored_registration(block(2)).await;
 
     let mut wm = manager.write().await;
-    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+    let info = wm.info_mut(&wallet_id);
     assert_eq!(
         info.lock_known_masternode_collaterals(&BTreeSet::new()),
         vec![collateral]
@@ -345,7 +347,7 @@ async fn should_lock_a_named_collateral_of_a_restored_registration_only_once_it_
 
     {
         let mut wm = manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         assert!(info
             .lock_known_masternode_collaterals(&BTreeSet::new())
             .is_empty());
@@ -369,7 +371,7 @@ async fn should_lock_a_named_collateral_of_a_restored_registration_only_once_it_
         checked.per_wallet_locked_outpoints,
         BTreeMap::from([(wallet_id, vec![collateral])])
     );
-    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let info = wm.info(&wallet_id);
     assert!(info.core_wallet.is_outpoint_locked(&collateral));
     assert_eq!(
         info.core_wallet.balance.locked(),
@@ -387,7 +389,7 @@ async fn wallet_awaiting_a_collateral() -> (
         funded_wallet_manager_with_outputs(StandardAccountType::BIP44Account, &[5 * DASH]).await;
     let address = {
         let wm = manager.read().await;
-        let info = wm.get_wallet_info(&wallet_id).unwrap();
+        let info = wm.info(&wallet_id);
         info.core_wallet
             .first_bip44_managed_account()
             .unwrap()
@@ -420,8 +422,7 @@ async fn should_lock_a_tracked_collateral_only_once_the_wallet_holds_its_coin() 
     );
     let mut wm = manager.write().await;
     assert!(wm
-        .get_wallet_info(&wallet_id)
-        .unwrap()
+        .info(&wallet_id)
         .core_wallet
         .locked_outpoints()
         .is_empty());
@@ -433,7 +434,7 @@ async fn should_lock_a_tracked_collateral_only_once_the_wallet_holds_its_coin() 
         checked.per_wallet_locked_outpoints,
         BTreeMap::from([(wallet_id, vec![collateral])])
     );
-    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let info = wm.info(&wallet_id);
     assert_eq!(
         info.core_wallet.balance.locked(),
         MASTERNODE_COLLATERAL_DUFFS
@@ -452,7 +453,7 @@ async fn should_leave_an_arriving_coin_spendable_when_no_tracked_masternode_name
         .check_transaction_in_all_wallets(&incoming, block(3), true, true)
         .await;
     assert!(checked.per_wallet_locked_outpoints.is_empty());
-    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let info = wm.info(&wallet_id);
     assert_eq!(info.core_wallet.balance.locked(), 0);
     assert_eq!(
         info.core_wallet.balance.spendable(),
@@ -476,11 +477,11 @@ async fn should_not_reach_the_locks_of_a_wallet_created_again_under_the_same_id(
     let outpoint = OutPoint::new(Txid::from_byte_array([0x51; 32]), 0);
     assert!(current.lock_outpoint(outpoint).await.unwrap());
 
-    std::assert_matches!(
+    assert_matches!(
         removed.unlock_outpoint(outpoint).await,
         Err(PlatformWalletError::WalletNotFound(_))
     );
-    std::assert_matches!(
+    assert_matches!(
         removed.locked_outpoints().await,
         Err(PlatformWalletError::WalletNotFound(_))
     );
@@ -508,7 +509,7 @@ async fn should_leave_a_coin_spendable_that_arrives_after_its_masternode_is_untr
         .check_transaction_in_all_wallets(&incoming, block(3), true, true)
         .await;
     assert!(checked.per_wallet_locked_outpoints.is_empty());
-    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let info = wm.info(&wallet_id);
     assert_eq!(info.core_wallet.balance.locked(), 0);
 }
 
@@ -534,7 +535,7 @@ async fn should_lock_a_held_collateral_when_it_becomes_tracked_and_not_again_on_
     );
     {
         let mut wm = manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         assert_eq!(
             info.core_wallet.balance.locked(),
             MASTERNODE_COLLATERAL_DUFFS
@@ -546,6 +547,6 @@ async fn should_lock_a_held_collateral_when_it_becomes_tracked_and_not_again_on_
         .await
         .is_empty());
     let wm = manager.read().await;
-    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let info = wm.info(&wallet_id);
     assert!(!info.core_wallet.is_outpoint_locked(&collateral));
 }

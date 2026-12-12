@@ -159,9 +159,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         account_index: u32,
         account_xpub: key_wallet::bip32::ExtendedPubKey,
     ) -> Result<(), PlatformWalletError> {
-        let account_index = ChildIndex::new(account_index).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid DashPay account index: {e}"))
-        })?;
+        let account_index = ChildIndex::new(account_index).map_err(
+            PlatformWalletError::identity_failure("Invalid DashPay account index"),
+        )?;
         let account_type = AccountType::DashpayReceivingFunds {
             index: account_index,
             user_identity_id: our_identity_id.to_buffer(),
@@ -212,29 +212,23 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 account_xpub,
                 &managed,
             ))
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to persist contact account registration: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to persist contact account registration",
+            ))?;
 
         let (wallet, info) = self.current_wallet_and_info_mut(&mut wm)?;
 
         wallet
             .add_account(account_type, Some(account_xpub))
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to add contact account to wallet: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to add contact account to wallet",
+            ))?;
         info.core_wallet
             .accounts
             .insert_funds_bearing_account(managed)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to register contact account: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to register contact account",
+            ))?;
         // A filter batch in flight right now was scanned without this
         // account's scripts: bump the account generation so the pipeline does
         // not certify it, and the range is rescanned with the account watched.

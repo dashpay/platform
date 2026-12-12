@@ -1,3 +1,4 @@
+use crate::test_support::fixtures::FixtureWallets;
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
@@ -90,7 +91,7 @@ async fn plan_withdrawal_sizes_inputs_from_chain_not_doubled_cache() {
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
         .unwrap();
     {
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let base_path = DerivationPath::from(vec![
             ChildNumber::Hardened(ChildIndex::new_const(9)),
             ChildNumber::Hardened(ChildIndex::new_const(1)),
@@ -130,8 +131,7 @@ async fn plan_withdrawal_sizes_inputs_from_chain_not_doubled_cache() {
 
     {
         let account = wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .core_wallet
             .platform_payment_managed_account_at_index(ChildIndex::new_const(ACCOUNT))
             .unwrap();
@@ -200,7 +200,7 @@ async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
         .create_wallet_with_random_mnemonic(WalletAccountCreationOptions::None)
         .unwrap();
     {
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         let base_path = DerivationPath::from(vec![
             ChildNumber::Hardened(ChildIndex::new_const(9)),
             ChildNumber::Hardened(ChildIndex::new_const(1)),
@@ -232,8 +232,7 @@ async fn plan_withdrawal_finds_candidates_from_balance_map_when_pool_empty() {
 
     {
         let account = wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .core_wallet
             .platform_payment_managed_account_at_index(ChildIndex::new_const(ACCOUNT))
             .unwrap();

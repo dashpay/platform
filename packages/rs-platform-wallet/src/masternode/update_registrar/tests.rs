@@ -11,6 +11,7 @@ use dashcore::Address as DashAddress;
 use key_wallet::account::StandardAccountType;
 use secp256k1::ecdsa::{RecoverableSignature, RecoveryId};
 use secp256k1::{Message, SecretKey};
+use std::assert_matches;
 use std::str::FromStr;
 use std::sync::{Arc, Mutex};
 
@@ -172,7 +173,7 @@ fn owner_secret_is_verified_against_the_registered_key_id() {
 
     let err = verify_owner_secret(&PubkeyHash::from_byte_array([9u8; 20]), &owner())
         .expect_err("a different owner key id must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let invalid = OwnerSecret {
         secret: Zeroizing::new([0u8; 32]),
@@ -180,14 +181,14 @@ fn owner_secret_is_verified_against_the_registered_key_id() {
     };
     let err = verify_owner_secret(&owner_key_hash(), &invalid)
         .expect_err("an invalid scalar must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
 fn payout_address_is_required_and_network_checked() {
     let err = resolve_owner_payout_script("", Network::Testnet)
         .expect_err("an empty payout must be refused, never cleared");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let testnet = DashAddress::dummy(Network::Testnet, 3);
     let script = resolve_owner_payout_script(&testnet.to_string(), Network::Testnet).unwrap();
@@ -196,7 +197,7 @@ fn payout_address_is_required_and_network_checked() {
     let mainnet = DashAddress::dummy(Network::Mainnet, 3).to_string();
     let err = resolve_owner_payout_script(&mainnet, Network::Testnet)
         .expect_err("network mismatch must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -208,11 +209,11 @@ fn used_operator_keys_are_refused() {
 
     let err = ensure_operator_key_unused(&summaries, &other_target, &[0xAA; 48], None)
         .expect_err("modern-serialization clash refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let err = ensure_operator_key_unused(&summaries, &other_target, &[0xBB; 48], Some(&[0xAA; 48]))
         .expect_err("legacy-serialization clash refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     ensure_operator_key_unused(&summaries, &other_target, &[0xBB; 48], Some(&[0xCC; 48])).unwrap();
 
@@ -311,7 +312,7 @@ fn assembles_and_signs_through_the_prepare_wiring() {
         &owner(),
     )
     .expect_err("collateral reuse by the chosen voting key is refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -402,7 +403,7 @@ fn should_refuse_every_registrar_update_of_a_version_3_entry() {
             &owner(),
         )
         .unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
                 &err,
                 PlatformWalletError::InvalidParameter(message)
                     if message.contains("payout list"),
@@ -444,7 +445,7 @@ fn should_refuse_a_kept_legacy_operator_key_another_masternode_holds() {
         &owner(),
     )
     .expect_err("the same key under the basic serialization is a duplicate");
-    std::assert_matches!(
+    assert_matches!(
             &err,
             PlatformWalletError::InvalidParameter(message)
                 if message.contains("current operator key"),
@@ -636,7 +637,7 @@ async fn should_fund_an_update_registrar_fee_without_the_masternode_collateral()
     let err = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
         .await
         .expect_err("only the collateral is left to pay the fee");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CorePooledInsufficientFunds { .. },
         "expected a funding shortfall, got {err:?}"
@@ -659,7 +660,7 @@ async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
         .finalize_transaction(without_output, &SEND_FUNDING_SOURCES, 0, &signer)
         .await
         .expect_err("a transaction with no outputs is refused");
-    std::assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"),
+    assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"),
         "the refusal names the missing outputs, got {err:?}");
     assert!(broadcaster.sent.lock().unwrap().is_empty());
 

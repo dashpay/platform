@@ -16,6 +16,7 @@ use dpp::voting::vote_polls::VotePoll;
 use dpp::voting::votes::resource_vote::v0::ResourceVoteV0;
 use dpp::voting::votes::resource_vote::ResourceVote;
 use key_wallet::account::StandardAccountType;
+use std::assert_matches;
 use tokio::task::block_in_place;
 
 const PRO_TX_HASH: [u8; 32] = [0x21; 32];
@@ -125,7 +126,7 @@ async fn should_refuse_a_voting_key_the_wallet_does_not_hold() {
 
     for hint in [None, Some(0)] {
         let refused = block_in_place(|| wallet.masternode_voting_key(Some(&foreign), hint));
-        std::assert_matches!(
+        assert_matches!(
                 refused,
                 Err(PlatformWalletError::MasternodeVotingKeyNotInWallet { voting_key_hash })
                     if voting_key_hash == foreign,
@@ -138,7 +139,7 @@ async fn should_refuse_a_masternode_without_a_voting_key_on_record() {
     let (wallet, _) = wallet_and_signer().await;
 
     let refused = block_in_place(|| wallet.masternode_voting_key(None, Some(0)));
-    std::assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
+    assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
 }
 
 #[test]
@@ -206,7 +207,7 @@ async fn should_report_the_signing_key_unavailable_when_the_wallet_is_locked() {
     let refused =
         execute_masternode_vote(&sdk, PRO_TX_HASH, &key, &dpns_vote(), &LockedSigner).await;
 
-    std::assert_matches!(
+    assert_matches!(
             &refused,
             Err(PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
                 dpp::ProtocolError::Generic(message)

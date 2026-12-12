@@ -1,5 +1,6 @@
 //! Load identities by HD index / DPNS name, refresh state.
 
+use crate::WalletResult;
 use dpp::identity::accessors::IdentityGettersV0;
 
 use dpp::identity::Identity;
@@ -53,7 +54,7 @@ impl ResolvedLoadKeys<'_> {
         self,
         network: key_wallet::Network,
         identity_index: u32,
-    ) -> Result<Vec<MasterKeyHash>, PlatformWalletError> {
+    ) -> WalletResult<Vec<MasterKeyHash>> {
         match self {
             Self::Resident(resident) => resident.into_hashes(network, identity_index),
             Self::Seed(seed) => seed_master_key_hashes(seed, network, identity_index),
@@ -66,7 +67,7 @@ impl IdentityWallet {
     pub async fn load_identity_by_index(
         &self,
         identity_index: u32,
-    ) -> Result<Option<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Option<Identity>> {
         self.load_identity_by_index_inner(identity_index, LoadKeyHashSource::ResidentWallet)
             .await
     }
@@ -91,7 +92,7 @@ impl IdentityWallet {
         &self,
         identity_index: u32,
         seed: &[u8; 64],
-    ) -> Result<Option<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Option<Identity>> {
         self.load_identity_by_index_inner(identity_index, LoadKeyHashSource::Seed(seed))
             .await
     }
@@ -100,7 +101,7 @@ impl IdentityWallet {
         &self,
         identity_index: u32,
         source: LoadKeyHashSource<'_>,
-    ) -> Result<Option<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Option<Identity>> {
         use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 
         let wallet_id = self.core.wallet_id;
@@ -224,11 +225,9 @@ impl IdentityWallet {
                         block_time,
                         &self.persister,
                     )
-                    .map_err(|e| {
-                        PlatformWalletError::Persistence(format!(
-                            "identity keys not persisted during load: {e}"
-                        ))
-                    })?;
+                    .map_err(PlatformWalletError::persistence_failure(
+                        "identity keys not persisted during load",
+                    ))?;
                 identity = managed.identity.clone();
             }
         }
@@ -256,7 +255,7 @@ impl IdentityWallet {
         Ok(Some(identity))
     }
 
-    pub(super) async fn ensure_current_generation(&self) -> Result<(), PlatformWalletError> {
+    pub(super) async fn ensure_current_generation(&self) -> WalletResult<()> {
         let wm = self.core.wallet_manager.read().await;
         self.current_wallet_and_info(&wm)
             .map(|_| ())
@@ -293,10 +292,7 @@ impl IdentityWallet {
     ///   deleted).
     /// * [`PlatformWalletError::PersisterStore`] if the refreshed state cannot
     ///   be stored.
-    pub async fn refresh_identity(
-        &self,
-        identity_id: &Identifier,
-    ) -> Result<Identity, PlatformWalletError> {
+    pub async fn refresh_identity(&self, identity_id: &Identifier) -> WalletResult<Identity> {
         self.fetch_and_fold_identity(identity_id, FoldStoreFailure::Return)
             .await
             .map(|(identity, _)| identity)
@@ -324,7 +320,7 @@ impl IdentityWallet {
     }
 
     /// Refresh DPNS names for all identities in the manager.
-    pub async fn refresh_dpns_names(&self) -> Result<(), PlatformWalletError> {
+    pub async fn refresh_dpns_names(&self) -> WalletResult<()> {
         let identity_ids: Vec<Identifier> = {
             let wm = self.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
@@ -372,10 +368,7 @@ impl IdentityWallet {
     ///
     /// Returns the identity if the name resolves successfully, or `None` if
     /// the name does not exist.
-    pub async fn load_identity_by_dpns_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<Identity>, PlatformWalletError> {
+    pub async fn load_identity_by_dpns_name(&self, name: &str) -> WalletResult<Option<Identity>> {
         use dash_sdk::platform::Fetch;
 
         let identity_id = match self.resolve_name(name).await? {
@@ -420,7 +413,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         identity_id: &Identifier,
         on_store_failure: FoldStoreFailure,
-    ) -> Result<(Identity, u64), PlatformWalletError> {
+    ) -> WalletResult<(Identity, u64)> {
         {
             let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;

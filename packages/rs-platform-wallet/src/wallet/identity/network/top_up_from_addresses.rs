@@ -1,5 +1,6 @@
 //! Top-up an identity from platform addresses.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::future::Future;
 
@@ -108,7 +109,7 @@ impl IdentityWallet {
         address_signer: &S,
         settings: Option<PutSettings>,
         scope: TopUpScope,
-    ) -> Result<SignedTopUp, PlatformWalletError>
+    ) -> WalletResult<SignedTopUp>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
@@ -177,7 +178,7 @@ impl IdentityWallet {
         inputs: BTreeMap<PlatformAddress, Credits>,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<SignedTopUp, PlatformWalletError> {
+    ) -> WalletResult<SignedTopUp> {
         let inputs = fetch_inputs_with_nonce(&self.core.sdk, &inputs)
             .await
             .map_err(top_up_error)?
@@ -190,7 +191,7 @@ impl IdentityWallet {
                 })?;
                 Ok((address, (next, credits)))
             })
-            .collect::<Result<BTreeMap<_, _>, PlatformWalletError>>()?;
+            .collect::<WalletResult<BTreeMap<_, _>>>()?;
         let submitted = inputs
             .iter()
             .map(|(address, (nonce, _))| (*address, *nonce))
@@ -229,7 +230,7 @@ impl IdentityWallet {
     pub(crate) async fn send_signed_top_up(
         &self,
         signed: SignedTopUp,
-    ) -> Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError> {
+    ) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)> {
         let SignedTopUp {
             identity_id,
             balance_before,
@@ -278,7 +279,7 @@ async fn settle_top_up<W, Fut>(
     balance_before: Credits,
     delivery: BroadcastDelivery,
     wait: W,
-) -> Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError>
+) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)>
 where
     W: FnOnce() -> Fut,
     Fut: Future<Output = Result<(AddressInfos, Credits, ResponseMetadata), dash_sdk::Error>>,
@@ -349,7 +350,7 @@ fn proved_top_up(
 
 pub(crate) fn funding_inputs(
     rows: impl IntoIterator<Item = (PlatformAddress, Credits)>,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     let mut inputs = BTreeMap::new();
     for (address, credits) in rows {
         let sum: &mut Credits = inputs.entry(address).or_default();
@@ -371,7 +372,7 @@ fn bind_to_submitted_nonces(
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,
     balance_before: Credits,
     confirmed: (AddressInfos, Credits, ResponseMetadata),
-) -> Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError> {
+) -> WalletResult<(AddressInfos, Credits, ResponseMetadata)> {
     if confirmed.1 <= balance_before {
         return Err(unconfirmed(format!(
             "the identity top-up proof shows the identity balance at {}, not above the {} it \

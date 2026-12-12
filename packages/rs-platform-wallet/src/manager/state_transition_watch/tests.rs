@@ -1,3 +1,4 @@
+use crate::test_support::fixtures::identifier;
 use super::*;
 use crate::test_support::test_platform_wallet_manager;
 use dash_sdk::dpp::state_transition::batch_transition::batched_transition::document_create_transition::v0::DocumentCreateTransitionV0;
@@ -12,7 +13,7 @@ use dash_sdk::dpp::state_transition::identity_credit_transfer_transition::Identi
 use dash_sdk::dpp::system_data_contracts::load_system_data_contract;
 
 fn identities(count: u8) -> BTreeSet<Identifier> {
-    (0..count).map(|n| Identifier::from([n; 32])).collect()
+    (0..count).map(|n| identifier(n)).collect()
 }
 
 fn addresses(count: usize) -> BTreeSet<PlatformAddress> {
@@ -217,11 +218,11 @@ async fn should_end_a_wait_when_address_streaming_changes() {
 
 fn contact_request_to(recipient: Identifier) -> StateTransition {
     StateTransition::Batch(BatchTransition::V1(BatchTransitionV1 {
-        owner_id: Identifier::from([9u8; 32]),
+        owner_id: identifier(9u8),
         transitions: vec![BatchedTransition::Document(DocumentTransition::Create(
             DocumentCreateTransition::V0(DocumentCreateTransitionV0 {
                 base: DocumentBaseTransition::V0(DocumentBaseTransitionV0 {
-                    id: Identifier::from([8u8; 32]),
+                    id: identifier(8u8),
                     identity_contract_nonce: 1,
                     document_type_name: "contactRequest".to_string(),
                     data_contract_id: SystemDataContract::Dashpay.id(),
@@ -249,17 +250,17 @@ fn should_wake_only_on_matches_checked_here() {
     let (filters, wakes): (Vec<_>, Vec<_>) = watched.filters().into_iter().unzip();
     let resolved = resolve(&filters, platform_version).unwrap();
 
-    let to_watched = contact_request_to(Identifier::from([1u8; 32]));
+    let to_watched = contact_request_to(identifier(1u8));
     assert_eq!(
         woken(&resolved, &wakes, &to_watched, platform_version),
         BTreeSet::from([Covered::DashPay])
     );
-    let to_another = contact_request_to(Identifier::from([7u8; 32]));
+    let to_another = contact_request_to(identifier(7u8));
     assert!(woken(&resolved, &wakes, &to_another, platform_version).is_empty());
     let unrelated = StateTransition::IdentityCreditTransfer(IdentityCreditTransferTransition::V0(
         IdentityCreditTransferTransitionV0 {
-            identity_id: Identifier::from([1u8; 32]),
-            recipient_id: Identifier::from([2u8; 32]),
+            identity_id: identifier(1u8),
+            recipient_id: identifier(2u8),
             amount: 10,
             ..Default::default()
         },

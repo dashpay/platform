@@ -3,6 +3,8 @@
 //! fetch that lands between an update's snapshot and its post-broadcast
 //! apply.
 
+use crate::test_support::fixtures::FixtureWallets;
+use std::assert_matches;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -112,8 +114,7 @@ async fn wallet_storing_to<P: PlatformWalletPersistence + 'static>(
     let manager = PlatformWalletManager::new(Arc::new(sdk), persistence, Arc::new(Events));
     let wallet = manager.seeded_wallet(Network::Testnet, &SEED).await;
     let mut wm = manager.wallet_manager.write().await;
-    wm.get_wallet_info_mut(&wallet.wallet_id())
-        .unwrap()
+    wm.info_mut(&wallet.wallet_id())
         .identity_manager
         .add_identity(
             identity_at_revision_1(),
@@ -128,8 +129,7 @@ async fn wallet_storing_to<P: PlatformWalletPersistence + 'static>(
 
 async fn cached(wallet: &IdentityWallet) -> Identity {
     let wm = wallet.core.wallet_manager.read().await;
-    wm.get_wallet_info(&wallet.core.wallet_id)
-        .unwrap()
+    wm.info(&wallet.core.wallet_id)
         .identity_manager
         .identity(&Identifier::default())
         .unwrap()
@@ -162,8 +162,7 @@ async fn land_update(
 async fn balance_read_after_update(wallet: &IdentityWallet) {
     let mut wm = wallet.core.wallet_manager.write().await;
     let managed = wm
-        .get_wallet_info_mut(&wallet.core.wallet_id)
-        .unwrap()
+        .info_mut(&wallet.core.wallet_id)
         .identity_manager
         .managed_identity_mut(&Identifier::default())
         .unwrap();
@@ -275,8 +274,7 @@ async fn should_keep_a_second_disable_when_two_lagging_fetches_answer_older() {
         let wallet = wallet.identity();
         {
             let mut wm = wallet.core.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.core.wallet_id)
-                .unwrap()
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
@@ -315,8 +313,7 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         let wallet = wallet.identity();
         {
             let mut wm = wallet.core.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.core.wallet_id)
-                .unwrap()
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
@@ -324,8 +321,7 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         }
         {
             let mut wm = wallet.core.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.core.wallet_id)
-                .unwrap()
+            wm.info_mut(&wallet.core.wallet_id)
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
                 .unwrap()
@@ -463,7 +459,7 @@ async fn update_until_broadcast(
         .update_identity_with_external_signer(&Identifier::default(), add, disable, signer, None)
         .await
         .unwrap_err();
-    std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+    assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
             if text.starts_with("Failed to broadcast identity update"));
 }
 
@@ -604,7 +600,7 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
         )
         .await
         .unwrap_err();
-    std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+    assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
             if text.starts_with("Failed to broadcast identity update"));
 
     let signed = signer.signed.lock().unwrap().clone();
@@ -655,7 +651,7 @@ async fn should_refuse_an_update_before_signing_when_the_refresh_fails() {
             .await
             .unwrap_err();
 
-        std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text) if text.contains(expected));
+        assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text) if text.contains(expected));
         assert_eq!(signer.asked.load(Ordering::SeqCst), 0);
         assert!(signer.signed.lock().unwrap().is_empty());
         assert_eq!(cached(wallet).await, before);
@@ -724,7 +720,7 @@ async fn should_abort_an_update_before_selecting_keys_when_refresh_persistence_f
         .await
         .unwrap_err();
 
-    std::assert_matches!(&error, PlatformWalletError::PersisterStore(source)
+    assert_matches!(&error, PlatformWalletError::PersisterStore(source)
         if source.kind() == Some(PersistenceErrorKind::Fatal)
             && source.to_string().contains("refresh store refused"));
     assert_eq!(signer.asked.load(Ordering::SeqCst), 0);
@@ -830,7 +826,7 @@ async fn should_send_an_update_once_signed_with_the_next_master_key() {
         .unwrap_err();
 
     assert_eq!(signer.asked(), vec![0, 4]);
-    std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+    assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
             if text.starts_with("Failed to broadcast identity update"));
 }
 
@@ -881,7 +877,7 @@ async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
 }
 
 fn assert_key_unavailable(error: &PlatformWalletError, key_id: u32) {
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(text)))
                 if text.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)

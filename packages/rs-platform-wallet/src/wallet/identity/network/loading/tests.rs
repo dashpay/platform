@@ -9,6 +9,7 @@ use super::super::signing_key::tests::CapturingStore;
 use crate::changeset::IdentityKeyDerivationIndices;
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
+use crate::test_support::fixtures::FixtureWallets;
 use crate::{PlatformWallet, PlatformWalletManager};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
@@ -20,6 +21,7 @@ use dpp::prelude::Identifier;
 use key_wallet::bip32::ExtendedPrivKey;
 use key_wallet::wallet::initialization::WalletAccountCreationOptions;
 use key_wallet::Network;
+use std::assert_matches;
 use std::sync::Arc;
 
 const SEED: [u8; 64] = [7; 64];
@@ -124,7 +126,7 @@ async fn should_report_an_empty_index_only_when_every_lookup_found_no_identity()
         .identity()
         .load_identity_by_index_from_seed(1, &SEED)
         .await;
-    std::assert_matches!(
+    assert_matches!(
         unanswered,
         Err(PlatformWalletError::InvalidIdentityData(_)),
         "an index with an unanswered lookup is not empty: {unanswered:?}"
@@ -151,7 +153,7 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
     let (wallet, _) = restored_wallet(sdk).await;
     {
         let mut wm = wallet.identity().core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity_unstored(bip32.clone(), 0, wallet.wallet_id())
             .unwrap();
@@ -164,7 +166,7 @@ async fn should_keep_the_identity_a_wallet_holds_at_an_index() {
     assert_eq!(loaded.map(|identity| identity.id()), Some(bip32.id()));
     {
         let wm = wallet.identity().core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet.wallet_id()).unwrap();
+        let info = wm.info(&wallet.wallet_id());
         assert!(info.identity_manager.identity(&post_quantum.id()).is_none());
         assert_eq!(
             info.identity_manager
@@ -219,7 +221,7 @@ async fn should_load_an_identity_found_though_other_lookups_went_unanswered() {
         .unwrap();
     assert_eq!(loaded.map(|identity| identity.id()), Some(bip32.id()));
     let wm = wallet.identity().core.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet.wallet_id()).unwrap();
+    let info = wm.info(&wallet.wallet_id());
     assert_eq!(
         info.identity_manager
             .identity_id_at_index(&wallet.wallet_id(), 0),
@@ -243,7 +245,7 @@ async fn should_not_load_another_identity_over_the_one_held_at_an_index() {
     let (wallet, _) = restored_wallet(sdk).await;
     {
         let mut wm = wallet.identity().core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity_unstored(bip32.clone(), 0, wallet.wallet_id())
             .unwrap();
@@ -253,9 +255,9 @@ async fn should_not_load_another_identity_over_the_one_held_at_an_index() {
         .identity()
         .load_identity_by_index_from_seed(0, &SEED)
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::InvalidIdentityData(_)));
+    assert_matches!(result, Err(PlatformWalletError::InvalidIdentityData(_)));
     let wm = wallet.identity().core.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet.wallet_id()).unwrap();
+    let info = wm.info(&wallet.wallet_id());
     assert_eq!(
         info.identity_manager
             .identity_id_at_index(&wallet.wallet_id(), 0),
@@ -396,7 +398,7 @@ async fn should_refuse_a_load_through_a_handle_whose_wallet_was_recreated() {
 
     let result = stale.load_identity_by_index_from_seed(0, &SEED).await;
 
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::WalletNotFound(_)),
         "a stale handle's load is refused: {result:?}"

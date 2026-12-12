@@ -12,6 +12,7 @@ use super::super::{
     has_group_bound_authentication_key, token_key_after_group_fallback,
     token_key_authorized_outright, token_key_bound_to_a_covering_group, token_transfer_key,
 };
+use crate::WalletResult;
 use dash_sdk::platform::contract_groups::ContractGroupMembershipsForContract;
 use dash_sdk::platform::Fetch;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -129,7 +130,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         token_contract_position: TokenContractPosition,
         signer: &impl Signer<IdentityPublicKey>,
         action: TokenTransitionActionType,
-    ) -> Result<IdentityPublicKey, PlatformWalletError> {
+    ) -> WalletResult<IdentityPublicKey> {
         let wm = self.core.wallet_manager.read().await;
         let info = wm
             .get_wallet_info(&self.core.wallet_id)
@@ -189,7 +190,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         signer: &impl Signer<IdentityPublicKey>,
         action: TokenTransitionActionType,
         key_types: &[KeyType],
-    ) -> Result<Option<IdentityPublicKey>, PlatformWalletError> {
+    ) -> WalletResult<Option<IdentityPublicKey>> {
         let outright = token_key_authorized_outright(
             identity,
             signer,
@@ -239,7 +240,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(super) async fn token_fetch_data_contract(
         &self,
         contract_id: Identifier,
-    ) -> Result<Arc<DataContract>, PlatformWalletError> {
+    ) -> WalletResult<Arc<DataContract>> {
         use dash_sdk::platform::ContextProvider;
 
         let contract = DataContract::fetch(&self.core.sdk, contract_id)

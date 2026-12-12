@@ -1,5 +1,6 @@
 //! DashPay profile sync + create/update.
 
+use crate::WalletResult;
 use std::sync::Arc;
 
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
@@ -62,7 +63,7 @@ fn required_profile_signing_key(
     dashpay_contract_id: Identifier,
     signer: &impl Signer<IdentityPublicKey>,
     stopped: &StoppedKeyTypes,
-) -> Result<IdentityPublicKey, PlatformWalletError> {
+) -> WalletResult<IdentityPublicKey> {
     profile_signing_key(identity, dashpay_contract_id, signer, stopped)?
         .cloned()
         .ok_or_else(|| {
@@ -77,7 +78,7 @@ fn required_profile_signing_key(
 impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Fetch DashPay profile documents from Platform for all managed
     /// identities and cache them on [`ManagedIdentity`].
-    pub async fn sync_profiles(&self) -> Result<u32, PlatformWalletError> {
+    pub async fn sync_profiles(&self) -> WalletResult<u32> {
         let identity_ids: Vec<Identifier> = {
             let info = self.core.read_info_by_id().await?;
             info.identity_manager
@@ -134,7 +135,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         input: ProfileUpdate,
         signer: &S,
-    ) -> Result<DashPayProfile, PlatformWalletError>
+    ) -> WalletResult<DashPayProfile>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -173,7 +174,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         input: ProfileUpdate,
         signer: &S,
-    ) -> Result<DashPayProfile, PlatformWalletError>
+    ) -> WalletResult<DashPayProfile>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -210,7 +211,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     async fn profile_write_contract(
         &self,
         input: &ProfileUpdate,
-    ) -> Result<Arc<DataContract>, PlatformWalletError> {
+    ) -> WalletResult<Arc<DataContract>> {
         match self.validate_payment_address_update(input).await? {
             Some(network_contract) => Ok(network_contract),
             None => super::dashpay_contract(),
@@ -222,7 +223,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         identity_id: &Identifier,
         dashpay_contract_id: Identifier,
         signer: &impl Signer<IdentityPublicKey>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError> {
+    ) -> WalletResult<IdentityPublicKey> {
         let identity = {
             let wm = self.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
@@ -262,7 +263,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-fn profile_fields(input: ProfileUpdate) -> Result<ProfileFields, PlatformWalletError> {
+fn profile_fields(input: ProfileUpdate) -> WalletResult<ProfileFields> {
     let (platform_payment_address, post_quantum_platform_payment_address) =
         platform_address_updates(input.platform_payment_address);
     let (avatar_hash, avatar_fingerprint) = if let Some(bytes) = &input.avatar_bytes {
@@ -391,7 +392,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// observer could link the `$ownerId In [...]` query to our inbound set,
     /// but the DAPI node that serves our `toUserId == me` query already sees
     /// that whole set, so the profile fetch adds little.
-    pub async fn sync_contact_profiles(&self) -> Result<u32, PlatformWalletError> {
+    pub async fn sync_contact_profiles(&self) -> WalletResult<u32> {
         let now_ms = crate::util::now_ms();
         let dashpay_contract = super::dashpay_contract()?;
 
@@ -497,7 +498,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub(crate) async fn published_shielded_address(
         &self,
         identity_id: &Identifier,
-    ) -> Result<Option<[u8; 43]>, PlatformWalletError> {
+    ) -> WalletResult<Option<[u8; 43]>> {
         let dashpay_contract = super::dashpay_contract()?;
         Ok(self
             .fetch_profiles(&dashpay_contract, &[*identity_id])
@@ -512,8 +513,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         dashpay_contract: &Arc<dpp::data_contract::DataContract>,
         owner_ids: &[Identifier],
-    ) -> Result<std::collections::BTreeMap<Identifier, Option<DashPayProfile>>, PlatformWalletError>
-    {
+    ) -> WalletResult<std::collections::BTreeMap<Identifier, Option<DashPayProfile>>> {
         let docs = self
             .core
             .sdk
@@ -547,9 +547,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Which payment addresses a profile write may set on the connected
     /// network: the fields the network's DashPay `profile` type has, and the
     /// shielded address only in a build with shielded support.
-    pub async fn payment_address_support(
-        &self,
-    ) -> Result<ProfilePaymentAddressSupport, PlatformWalletError> {
+    pub async fn payment_address_support(&self) -> WalletResult<ProfilePaymentAddressSupport> {
         let contract = self.network_dashpay_contract().await?;
         let profile = profile_type(&contract)?;
         let has = |kind: ProfilePaymentAddressKind| {
@@ -564,7 +562,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         })
     }
 
-    async fn network_dashpay_contract(&self) -> Result<DataContract, PlatformWalletError> {
+    async fn network_dashpay_contract(&self) -> WalletResult<DataContract> {
         DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
             .await?
             .ok_or_else(|| {
@@ -577,7 +575,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     async fn validate_payment_address_update(
         &self,
         input: &ProfileUpdate,
-    ) -> Result<Option<Arc<DataContract>>, PlatformWalletError> {
+    ) -> WalletResult<Option<Arc<DataContract>>> {
         let updates = payment_address_updates(input);
         if updates
             .iter()
@@ -618,7 +616,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     }
 }
 
-fn profile_type(contract: &DataContract) -> Result<DocumentTypeRef<'_>, PlatformWalletError> {
+fn profile_type(contract: &DataContract) -> WalletResult<DocumentTypeRef<'_>> {
     contract
         .document_type_for_name("profile")
         .map_err(|e| PlatformWalletError::InvalidIdentityData(e.to_string()))

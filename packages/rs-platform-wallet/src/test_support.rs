@@ -1167,13 +1167,6 @@ pub(crate) fn empty_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
     ))
 }
 
-#[cfg(test)]
-pub(crate) fn empty_address_wallet() -> PlatformAddressWallet {
-    let sdk = Arc::new(SdkBuilder::new_mock().build().expect("mock sdk"));
-    let manager = WalletManager::new(sdk.network);
-    platform_address_wallet_in(sdk, Arc::new(RwLock::new(manager)), [0; 32])
-}
-
 /// Build a full [`PlatformWallet`] over a mock SDK and a no-op persister, wired
 /// through a real [`PlatformWalletManager`] so its `wallet_manager` `Arc` and
 /// `wallet_id` are production-shaped. Returns the manager (which the caller must

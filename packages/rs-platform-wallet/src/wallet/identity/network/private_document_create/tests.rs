@@ -15,6 +15,7 @@ use key_wallet::Network;
 use platform_encryption::{
     PrivateDocumentAuthMode, PrivateDocumentRecipientKeys, PrivateDocumentTarget,
 };
+use std::assert_matches;
 
 const BOB: [u8; 32] = [0xB0; 32];
 
@@ -149,7 +150,7 @@ async fn should_refuse_what_cannot_be_sealed_before_the_signer() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
+    assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
             if message.contains("no enabled ECDSA_SECP256K1 ENCRYPTION key"),
         "{refused}");
 
@@ -175,7 +176,7 @@ async fn should_refuse_what_cannot_be_sealed_before_the_signer() {
             .seal_private_document_entry(&NoKeys, &new)
             .await
             .unwrap_err();
-        std::assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
+        assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
                 if message.contains(expected));
     }
 }
@@ -195,7 +196,7 @@ async fn should_refuse_malformed_properties_json_as_an_invalid_parameter() {
             .seal_private_document_entry(&NoKeys, &new)
             .await
             .unwrap_err();
-        std::assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
+        assert_matches!(&refused, PlatformWalletError::InvalidParameter(message)
                 if message.contains(expected));
     }
 }
@@ -206,7 +207,7 @@ async fn should_refuse_a_sender_the_wallet_does_not_hold() {
     let (_manager, wallet) = wallet(ALICE_PHRASE, &alice).await;
     let mut new = new_entry(PrivateDocumentSenderAuth::Anonymous, "hello");
     new.sender_identity_id = Identifier::from(BOB);
-    std::assert_matches!(
+    assert_matches!(
         wallet
             .identity()
             .seal_private_document_entry(&NoKeys, &new)
@@ -268,12 +269,12 @@ fn should_preview_the_fee_a_create_reserves_at_two_actions() {
         );
     }
     for entry_count in [0, 17] {
-        std::assert_matches!(
+        assert_matches!(
             private_document_create_fee_for(&contract, TYPE_NAME, entry_count, version),
             Err(PlatformWalletError::InvalidParameter(_))
         );
     }
-    std::assert_matches!(
+    assert_matches!(
         private_document_create_fee_for(&contract, "note", 1, version),
         Err(PlatformWalletError::InvalidParameter(message)) if message.contains("not private"));
 }
@@ -347,7 +348,7 @@ mod create {
         not_json.properties_json = "[1]".to_string();
         for new in [signing_key, too_short, not_json] {
             let refused = create(&wallet, &coordinator, &NoKeys, &new).await;
-            std::assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
+            assert_matches!(refused, Err(PlatformWalletError::InvalidParameter(_)));
         }
         assert!(records_nothing(&coordinator, &wallet).await);
     }
@@ -364,7 +365,7 @@ mod create {
 
         manager.remove_wallet(&wallet_id).await.unwrap();
         let refused = create(&removed, &coordinator, &NoKeys, &new).await;
-        std::assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
+        assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
                 if *id == hex::encode(wallet_id));
 
         let recreated = manager
@@ -378,7 +379,7 @@ mod create {
             .unwrap();
         assert_eq!(recreated.wallet_id(), wallet_id);
         let refused = create(&removed, &coordinator, &NoKeys, &new).await;
-        std::assert_matches!(
+        assert_matches!(
             refused,
             Err(PlatformWalletError::WalletRemovedBeforeSend(_))
         );
@@ -399,7 +400,7 @@ mod create {
             &new_entry(PrivateDocumentSenderAuth::DeniableMac, "hello Bob"),
         )
         .await;
-        std::assert_matches!(current, Err(PlatformWalletError::ShieldedNotBound));
+        assert_matches!(current, Err(PlatformWalletError::ShieldedNotBound));
         assert!(records_nothing(&coordinator, &wallet).await);
     }
 
@@ -466,7 +467,7 @@ mod create {
         let refused = tokio::time::timeout(REACHED, coordinator.clear())
             .await
             .expect("a Clear does not wait for the create");
-        std::assert_matches!(
+        assert_matches!(
             refused,
             Err(PlatformWalletError::ShieldedOperationInProgress)
         );
@@ -534,7 +535,7 @@ mod create {
         let refused = tokio::time::timeout(REACHED, coordinator.clear())
             .await
             .expect("a Clear does not wait for the create");
-        std::assert_matches!(
+        assert_matches!(
             refused,
             Err(PlatformWalletError::ShieldedOperationInProgress)
         );
@@ -625,7 +626,7 @@ mod create {
         coordinator.clear().await.unwrap();
         assert!(wallet.is_shielded_bound().await);
         let refused = create(&wallet, &coordinator, &alice_crypto(), &new).await;
-        std::assert_matches!(refused, Err(PlatformWalletError::ShieldedNotBound));
+        assert_matches!(refused, Err(PlatformWalletError::ShieldedNotBound));
         assert!(!coordinator.has_admitted_operation());
 
         wallet

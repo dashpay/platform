@@ -2,6 +2,7 @@
 //! seed, held and stored once it does not, proven by a transition's proof, and topped up when
 //! the seed is handed in again.
 
+use std::assert_matches;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -277,19 +278,19 @@ async fn should_hold_no_address_on_a_backend_that_does_not_store_them() {
 
     assert!(platform.p2pqkh_addresses().is_empty());
     assert!(persister.take().is_empty());
-    std::assert_matches!(
+    assert_matches!(
         platform
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .await,
         Err(PlatformWalletError::AddressNotFound(_))
     );
-    std::assert_matches!(
+    assert_matches!(
         platform
             .derive_p2pqkh_addresses(&seed(), DEFAULT_P2PQKH_KEY_TYPE)
             .await,
         Err(PlatformWalletError::Persistence(_))
     );
-    std::assert_matches!(
+    assert_matches!(
         platform
             .p2pqkh_addresses_to_derive(DEFAULT_P2PQKH_KEY_TYPE)
             .await,
@@ -308,13 +309,13 @@ async fn should_refuse_to_derive_from_the_seed_of_another_wallet() {
 
     let mut other = *seed();
     other[0] ^= 1;
-    std::assert_matches!(
+    assert_matches!(
         platform
             .derive_p2pqkh_addresses(&other, DEFAULT_P2PQKH_KEY_TYPE)
             .await,
         Err(PlatformWalletError::SeedMismatch { .. })
     );
-    std::assert_matches!(
+    assert_matches!(
         platform
             .derive_p2pqkh_addresses(&other, dpp::identity::KeyType::SLH_DSA_SHA2_128S)
             .await,
@@ -327,7 +328,7 @@ async fn should_refuse_to_derive_from_the_seed_of_another_wallet() {
 #[tokio::test]
 async fn should_refuse_a_key_type_an_address_may_not_use() {
     let (wallet, _persister) = registered_wallet().await;
-    std::assert_matches!(
+    assert_matches!(
         wallet
             .platform()
             .derive_p2pqkh_addresses(&seed(), dpp::identity::KeyType::ECDSA_SECP256K1)
@@ -415,7 +416,7 @@ async fn should_derive_a_branch_of_another_key_type_on_request() {
     let (wallet, _persister) = registered_wallet().await;
     let platform = wallet.platform();
     let slh_dsa = dpp::identity::KeyType::SLH_DSA_SHA2_128S;
-    std::assert_matches!(
+    assert_matches!(
         platform.p2pqkh_receive_address(0, slh_dsa).await,
         Err(PlatformWalletError::AddressNotFound(_))
     );
@@ -463,11 +464,11 @@ async fn should_take_no_seed_for_a_wallet_without_a_platform_payment_account() {
     let mut other = *seed();
     other[0] ^= 1;
     for candidate in [*seed(), other] {
-        std::assert_matches!(
+        assert_matches!(
             platform.p2pqkh_signer(&candidate).await,
             Err(PlatformWalletError::AccountNotFound(_))
         );
-        std::assert_matches!(
+        assert_matches!(
             platform
                 .derive_p2pqkh_addresses(&candidate, DEFAULT_P2PQKH_KEY_TYPE)
                 .await,
@@ -544,7 +545,7 @@ async fn should_build_a_signer_for_its_addresses_from_its_own_seed_only() {
 
     let mut other = *seed();
     other[0] ^= 1;
-    std::assert_matches!(
+    assert_matches!(
         platform.p2pqkh_signer(&other).await,
         Err(PlatformWalletError::SeedMismatch { .. })
     );
@@ -686,12 +687,12 @@ async fn should_not_hold_derived_addresses_the_store_refused() {
     persister.take();
 
     persister.refuse_stores(true);
-    std::assert_matches!(
+    assert_matches!(
         platform.derive_p2pqkh_addresses(&seed(), slh_dsa).await,
         Err(PlatformWalletError::PersisterStore(_))
     );
     assert_eq!(platform.p2pqkh_addresses(), before);
-    std::assert_matches!(
+    assert_matches!(
         platform.p2pqkh_receive_address(0, slh_dsa).await,
         Err(PlatformWalletError::AddressNotFound(_))
     );
@@ -785,7 +786,7 @@ async fn should_reset_the_store_first_and_change_nothing_when_it_refuses() {
 
     persister.refusing_resets.store(true, Ordering::SeqCst);
     let refused = platform.reset_sync_state().await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             &refused,
             PlatformWalletError::PersisterStore(error)
                 if error.kind() == Some(PersistenceErrorKind::Transient));
@@ -876,7 +877,7 @@ async fn should_take_no_handed_in_address_on_a_backend_that_does_not_store_them(
         .await
         .unwrap();
     assert!(platform.p2pqkh_addresses().is_empty());
-    std::assert_matches!(
+    assert_matches!(
         platform
             .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
             .await,
@@ -892,7 +893,7 @@ async fn should_not_hold_derived_addresses_that_did_not_reach_the_disk() {
     let before = platform.p2pqkh_addresses();
 
     persister.refuse_flushes(true);
-    std::assert_matches!(
+    assert_matches!(
         platform.derive_p2pqkh_addresses(&seed(), slh_dsa).await,
         Err(PlatformWalletError::PersisterFlush(_))
     );
@@ -1067,7 +1068,7 @@ async fn should_refuse_to_look_up_an_address_the_wallet_does_not_hold() {
             .refresh_p2pqkh_addresses([own, foreign])
             .await
             .expect_err("an address of another wallet is refused");
-        std::assert_matches!(&error, PlatformWalletError::AddressOperation(message)
+        assert_matches!(&error, PlatformWalletError::AddressOperation(message)
                 if message.contains("no address was looked up"),
             "{error}");
     }
@@ -1086,7 +1087,7 @@ async fn should_leave_nothing_awaiting_storage_when_a_lookup_fails() {
     persister.take();
 
     let error = platform.refresh_p2pqkh_addresses([own]).await.unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_), "{error}");
+    assert_matches!(error, PlatformWalletError::Sdk(_), "{error}");
     assert!(platform.p2pqkh_addresses_awaiting_storage().is_empty());
     assert!(persister.take().is_empty());
 }
@@ -1106,7 +1107,7 @@ async fn should_report_a_looked_up_balance_that_could_not_be_stored() {
         .refresh_p2pqkh_addresses([funded])
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Persistence(_), "{error}");
+    assert_matches!(error, PlatformWalletError::Persistence(_), "{error}");
     assert_eq!(platform.p2pqkh_balance().proven, 25);
 }
 

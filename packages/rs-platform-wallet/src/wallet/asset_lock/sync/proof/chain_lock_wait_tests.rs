@@ -1,5 +1,9 @@
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::mock_testnet;
+use dpp::consensus::basic::identity::InvalidAssetLockProofTransactionHeightError;
+use dpp::consensus::ConsensusError;
+use std::assert_matches;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -268,7 +272,7 @@ async fn ctx_with_persister(
     }
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
@@ -361,7 +365,7 @@ async fn ok_ctx(
     );
     {
         let mut wm = wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
@@ -399,8 +403,7 @@ async fn ok_tracked_row(ctx: &OkCtx) -> TrackedAssetLock {
     ctx.wallet_manager
         .read()
         .await
-        .get_wallet_info(&ctx.wallet_id)
-        .unwrap()
+        .info(&ctx.wallet_id)
         .tracked_asset_locks
         .get(&ctx.out_point)
         .unwrap()
@@ -409,8 +412,7 @@ async fn ok_tracked_row(ctx: &OkCtx) -> TrackedAssetLock {
 
 async fn set_ok_wallet_chain_lock(ctx: &OkCtx, height: u32) {
     let mut wm = ctx.wallet_manager.write().await;
-    wm.get_wallet_info_mut(&ctx.wallet_id)
-        .unwrap()
+    wm.info_mut(&ctx.wallet_id)
         .core_wallet
         .metadata
         .last_applied_chain_lock = Some(ChainLock {
@@ -422,8 +424,7 @@ async fn set_ok_wallet_chain_lock(ctx: &OkCtx, height: u32) {
 
 async fn set_wallet_chain_lock(ctx: &Ctx, height: u32) {
     let mut wm = ctx.wallet_manager.write().await;
-    wm.get_wallet_info_mut(&ctx.wallet_id)
-        .unwrap()
+    wm.info_mut(&ctx.wallet_id)
         .core_wallet
         .metadata
         .last_applied_chain_lock = Some(ChainLock {
@@ -435,8 +436,7 @@ async fn set_wallet_chain_lock(ctx: &Ctx, height: u32) {
 
 async fn set_record_context(ctx: &Ctx, context: TransactionContext) {
     let mut wm = ctx.wallet_manager.write().await;
-    wm.get_wallet_info_mut(&ctx.wallet_id)
-        .unwrap()
+    wm.info_mut(&ctx.wallet_id)
         .core_wallet
         .accounts
         .standard_bip44_accounts
@@ -507,7 +507,6 @@ mod chain_lock_fallback_submit {
     use super::*;
     use dash_sdk::platform::transition::put_settings::PutSettings;
     use dpp::consensus::basic::state_transition::StateTransitionMaxSizeExceededError;
-    use dpp::consensus::ConsensusError;
     use std::collections::VecDeque;
 
     fn oversized() -> dash_sdk::Error {
@@ -581,7 +580,7 @@ mod chain_lock_fallback_submit {
         assert_eq!(submitted.unwrap(), 7);
         assert_eq!(calls.len(), 2);
         assert_eq!(calls[0], (ctx.instant_proof.clone(), false));
-        std::assert_matches!(
+        assert_matches!(
             &calls[1].0,
             AssetLockProof::Chain(chain) if chain.out_point == ctx.out_point);
         assert!(calls[1].1);
@@ -723,7 +722,7 @@ async fn instant_send_record_without_a_locator_cannot_resolve() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(600)))
         .await
         .expect_err("nothing can place the transaction");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(op) if op == ctx.out_point);
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(op) if op == ctx.out_point);
 }
 
 #[tokio::test(start_paused = true)]
@@ -817,7 +816,7 @@ async fn network_mismatch_refuses_lookup_path() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(600)))
         .await
         .expect_err("a ChainLock from another network must not back the proof");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
 }
 
 #[tokio::test(start_paused = true)]
@@ -894,15 +893,12 @@ async fn record_with_a_height_never_triggers_a_lookup() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(300)))
         .await
         .expect_err("the wallet's ChainLock never reaches the block");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(locator.calls(), 0);
 }
 
 #[test]
 fn transaction_height_rejection_is_recognised() {
-    use dpp::consensus::basic::identity::InvalidAssetLockProofTransactionHeightError;
-    use dpp::consensus::ConsensusError;
-
     let height_error = dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
         ConsensusError::from(InvalidAssetLockProofTransactionHeightError::new(100, None)),
     )));
@@ -926,7 +922,7 @@ async fn stalled_lookup_does_not_extend_a_bounded_wait() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(20)))
         .await
         .expect_err("nothing can place the transaction");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert!(
         started.elapsed() <= Duration::from_secs(20),
         "{:?}",
@@ -950,7 +946,7 @@ async fn lookup_attempt_is_capped_by_the_remaining_deadline() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(5)))
         .await
         .expect_err("nothing can place the transaction");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(started.elapsed(), Duration::from_secs(5));
 }
 
@@ -1064,7 +1060,7 @@ async fn unverifiable_block_is_never_a_proof_height() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
         .expect_err("an unverified block must not produce a proof");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
 }
 
 #[tokio::test(start_paused = true)]
@@ -1102,7 +1098,7 @@ async fn stale_placement_is_rejected_after_the_header_at_its_height_changes() {
         .unwrap()
         .unwrap()
         .expect_err("a placement in a block the headers no longer hold is refused");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert!(locator.calls() >= 2, "calls = {}", locator.calls());
 }
 
@@ -1167,7 +1163,7 @@ async fn missing_header_at_use_time_invalidates_the_placement() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(20)))
         .await
         .unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert!(locator.calls() >= 1);
 }
 
@@ -1205,7 +1201,7 @@ async fn stalled_header_read_does_not_extend_a_bounded_wait() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(5)))
         .await
         .unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(started.elapsed(), Duration::from_secs(5));
 }
 
@@ -1334,8 +1330,7 @@ async fn tracked_row(ctx: &Ctx) -> TrackedAssetLock {
     ctx.wallet_manager
         .read()
         .await
-        .get_wallet_info(&ctx.wallet_id)
-        .unwrap()
+        .info(&ctx.wallet_id)
         .tracked_asset_locks
         .get(&ctx.out_point)
         .unwrap()
@@ -1357,9 +1352,6 @@ async fn persist_chain_proof(ctx: &Ctx, proof: AssetLockProof) {
 }
 
 fn height_rejection() -> dash_sdk::Error {
-    use dpp::consensus::basic::identity::InvalidAssetLockProofTransactionHeightError;
-    use dpp::consensus::ConsensusError;
-
     dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
         ConsensusError::from(InvalidAssetLockProofTransactionHeightError::new(100, None)),
     )))
@@ -1367,7 +1359,6 @@ fn height_rejection() -> dash_sdk::Error {
 
 fn unrelated_rejection() -> dash_sdk::Error {
     use dpp::consensus::basic::identity::InvalidInstantAssetLockProofSignatureError;
-    use dpp::consensus::ConsensusError;
 
     dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(Box::new(
         ConsensusError::from(InvalidInstantAssetLockProofSignatureError::new()),
@@ -1386,7 +1377,7 @@ async fn persisted_chain_proof_rejected_on_first_submit_falls_back_to_the_record
 
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::InstantSendLocked);
-    std::assert_matches!(row.proof, Some(AssetLockProof::Instant(_)));
+    assert_matches!(row.proof, Some(AssetLockProof::Instant(_)));
 }
 
 #[tokio::test]
@@ -1458,7 +1449,7 @@ async fn invalidation_leaves_a_row_that_moved_off_chain_locked() {
 
     let row = tracked_row(&ctx).await;
     assert_eq!(row.status, AssetLockStatus::InstantSendLocked);
-    std::assert_matches!(row.proof, Some(AssetLockProof::Instant(_)));
+    assert_matches!(row.proof, Some(AssetLockProof::Instant(_)));
 }
 
 #[test]
@@ -1604,7 +1595,7 @@ async fn should_hand_a_cleared_row_to_the_chain_lock_fallback_while_the_chain_lo
 
 async fn drop_funding_record(ctx: &OkCtx) {
     let mut wm = ctx.wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(&ctx.wallet_id).unwrap();
+    let info = wm.info_mut(&ctx.wallet_id);
     info.core_wallet
         .accounts
         .standard_bip44_accounts
@@ -1835,7 +1826,7 @@ async fn should_not_look_up_a_cleared_row_on_a_zero_bound_resume() {
         .resume_asset_lock(&ctx.out_point, Some(Duration::ZERO))
         .await
         .expect_err("no record and no lookup support a proof");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(locator.calls(), 0);
     assert_eq!(
         ok_tracked_row(&ctx).await.status,
@@ -1853,7 +1844,7 @@ async fn should_not_look_up_a_lock_whose_proof_wait_is_not_a_resume() {
         .wait_for_proof(&ctx.out_point, Some(Duration::from_secs(300)))
         .await
         .unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(locator.calls(), 0);
 }
 
@@ -1895,7 +1886,7 @@ async fn should_not_build_a_proof_from_a_contradicted_placement_when_no_record_i
         .wait_for_resumed_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
         .expect_err("the headers hold a different block at the placed height");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert!(locator.calls() >= 1);
 }
 
@@ -1938,7 +1929,7 @@ async fn wait_for_proof_does_not_build_a_chain_proof_from_a_contradicted_record(
         .wait_for_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
         .expect_err("the record's block is not the one the headers hold");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
 }
 
 #[tokio::test(start_paused = true)]
@@ -2005,7 +1996,7 @@ async fn unreadable_header_does_not_accept_an_in_block_record() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
         .expect_err("an unread header establishes nothing");
-    std::assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(locator.calls(), 0);
 }
 
@@ -2076,7 +2067,7 @@ mod evicted_record {
         .await;
         {
             let mut wm = ctx.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&ctx.wallet_id).unwrap();
+            let info = wm.info_mut(&ctx.wallet_id);
             info.apply_chain_lock(ChainLock {
                 block_height: 100,
                 block_hash: BlockHash::all_zeros(),
@@ -2114,7 +2105,7 @@ mod evicted_record {
         .await;
         {
             let mut wm = ctx.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&ctx.wallet_id).unwrap();
+            let info = wm.info_mut(&ctx.wallet_id);
             info.apply_chain_lock(ChainLock {
                 block_height: 150,
                 block_hash: BlockHash::all_zeros(),

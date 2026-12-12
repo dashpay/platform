@@ -1,6 +1,7 @@
 //! Token set-price — configures the direct-purchase pricing schedule
 //! for `(contract, token_position)`. Group-gateable.
 
+use crate::WalletResult;
 use std::sync::Arc;
 
 use dash_sdk::platform::tokens::builders::set_price::TokenChangeDirectPurchasePriceTransitionBuilder;
@@ -17,7 +18,6 @@ use dpp::tokens::token_pricing_schedule::TokenPricingSchedule;
 
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
-use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
 
@@ -89,7 +89,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<SetPriceResult, PlatformWalletError> {
+    ) -> WalletResult<SetPriceResult> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let signer = &SigningAttempts::new(signer);
         let (data_contract, pricing_schedule, public_note, group_info) =
@@ -136,7 +136,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<SetPriceResult, PlatformWalletError> {
+    ) -> WalletResult<SetPriceResult> {
         self.token_set_price_schedule_with_external_signer(
             identity_id,
             token_contract_id,

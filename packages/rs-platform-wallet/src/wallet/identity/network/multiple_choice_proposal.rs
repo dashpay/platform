@@ -1,6 +1,7 @@
 //! Multiple choice proposal create and edit, and entering a choice, on
 //! `IdentityWallet` (protocol version 15).
 
+use crate::WalletResult;
 use dash_sdk::platform::decision_proposals::multiple_choice::{
     build_multiple_choice_proposal_edit, ChoiceInput, MultipleChoiceProposalEdit,
     MultipleChoiceProposalInput,
@@ -28,7 +29,7 @@ impl IdentityWallet {
         owner_identity_id: &Identifier,
         input: &MultipleChoiceProposalInput,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -81,7 +82,7 @@ impl IdentityWallet {
         proposal_id: &Identifier,
         edit: &MultipleChoiceProposalEdit,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -115,7 +116,7 @@ impl IdentityWallet {
         owner_identity_id: &Identifier,
         input: &ChoiceInput,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -145,7 +146,7 @@ fn multiple_choice_proposal_replacement(
     proposal_id: &Identifier,
     read: Option<Document>,
     edit: &MultipleChoiceProposalEdit,
-) -> Result<Document, PlatformWalletError> {
+) -> WalletResult<Document> {
     let proposal = read.ok_or(PlatformWalletError::DecisionProposalNotFound {
         proposal_id: *proposal_id,
     })?;

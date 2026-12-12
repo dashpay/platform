@@ -1,6 +1,8 @@
 //! Address top-up of any identity, the wallet's own or someone else's, and
 //! of the deprecated routes running on it, against mock DAPI expectations.
 
+use crate::test_support::fixtures::FixtureWallets;
+use std::assert_matches;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -217,8 +219,7 @@ impl Fixture {
             .wallet_manager()
             .write()
             .await
-            .get_wallet_info_mut(&wallet.wallet_id())
-            .unwrap()
+            .info_mut(&wallet.wallet_id())
             .identity_manager
             .add_identity(
                 identity(OWN_IDENTITY),
@@ -350,7 +351,7 @@ async fn should_submit_a_top_up_for_an_identity_the_wallet_does_not_manage() {
         }
         .expect_err("the mock cannot prove the result");
 
-        std::assert_matches!(
+        assert_matches!(
             error,
             PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_)),
             "external route {external}: the top-up must be submitted, got {error:?}"
@@ -376,7 +377,7 @@ async fn should_submit_a_top_up_for_a_managed_identity_on_the_top_up_of_any_iden
         .await
         .expect_err("the mock cannot prove the result");
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_)),
         "the top-up must be submitted, got {error:?}"
@@ -413,7 +414,7 @@ async fn should_refuse_an_unmanaged_identity_on_the_deprecated_managed_route() {
         .top_up_managed_with(target.to_buffer(), vec![(ADDRESS, AMOUNT)])
         .await;
 
-    std::assert_matches!(&refused, Err(PlatformWalletError::IdentityNotFound(id)) if *id == target,
+    assert_matches!(&refused, Err(PlatformWalletError::IdentityNotFound(id)) if *id == target,
         "got {refused:?}");
     assert_eq!(fixture.submissions().await, (0, 0, 0));
     assert_eq!(
@@ -431,7 +432,7 @@ async fn should_refuse_an_identity_platform_does_not_know_without_submitting() {
         .await
         .expect_err("an unknown identity cannot be topped up");
 
-    std::assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == fixture.target,
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == fixture.target,
         "got {error:?}");
     assert_eq!(fixture.submissions().await, (0, 0, 0));
     assert_eq!(
@@ -449,7 +450,7 @@ async fn should_report_a_failed_recipient_lookup_as_not_sent() {
         .await
         .expect_err("the identity cannot be looked up");
 
-    std::assert_matches!(&error, PlatformWalletError::IdentityLookupFailed { identity_id, .. }
+    assert_matches!(&error, PlatformWalletError::IdentityLookupFailed { identity_id, .. }
             if *identity_id == fixture.target,
         "got {error:?}");
     assert_eq!(fixture.submissions().await, (0, 0, 0));
@@ -468,7 +469,7 @@ async fn should_report_empty_inputs_as_an_invalid_parameter_on_every_route() {
             .await;
 
         for result in [any, external, managed, managed_unknown] {
-            std::assert_matches!(&result, Err(PlatformWalletError::InvalidParameter(reason))
+            assert_matches!(&result, Err(PlatformWalletError::InvalidParameter(reason))
                     if reason == "no funding rows were provided",
                 "{on_platform:?}: got {result:?}");
         }
@@ -482,7 +483,7 @@ async fn should_read_the_managed_identitys_balance_from_platform_before_signing(
     let mut fixture = Fixture::new(true).await;
 
     let unreachable = fixture.top_up_own_with(vec![(ADDRESS, AMOUNT)]).await;
-    std::assert_matches!(&unreachable, Err(PlatformWalletError::IdentityLookupFailed { identity_id, .. })
+    assert_matches!(&unreachable, Err(PlatformWalletError::IdentityLookupFailed { identity_id, .. })
             if *identity_id == own,
         "got {unreachable:?}");
 
@@ -493,7 +494,7 @@ async fn should_read_the_managed_identitys_balance_from_platform_before_signing(
         .await
         .unwrap();
     let no_balance = fixture.top_up_own_with(vec![(ADDRESS, AMOUNT)]).await;
-    std::assert_matches!(&no_balance, Err(PlatformWalletError::IdentityBalanceUnavailable(id)) if *id == own,
+    assert_matches!(&no_balance, Err(PlatformWalletError::IdentityBalanceUnavailable(id)) if *id == own,
         "got {no_balance:?}");
     assert_eq!(fixture.submissions().await, (0, 0, 0));
 }
@@ -505,7 +506,7 @@ async fn should_refuse_a_top_up_from_a_wallet_no_longer_current_on_every_route()
     fixture.manager.remove_wallet(&wallet_id).await.unwrap();
 
     for (route, removed) in fixture.top_up_on_every_route().await {
-        std::assert_matches!(&removed, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
+        assert_matches!(&removed, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
                 if *id == hex::encode(wallet_id),
             "{route} route: {removed:?}");
     }
@@ -522,7 +523,7 @@ async fn should_refuse_a_top_up_from_a_wallet_no_longer_current_on_every_route()
         .unwrap();
     assert_eq!(recreated.wallet_id(), wallet_id);
     for (route, superseded) in fixture.top_up_on_every_route().await {
-        std::assert_matches!(
+        assert_matches!(
             superseded,
             Err(PlatformWalletError::WalletRemovedBeforeSend(_)),
             "{route} route: {superseded:?}"
@@ -559,7 +560,7 @@ async fn should_refuse_the_managed_sign_step_of_a_re_created_wallet_as_not_sent(
         )
         .await
         .err();
-    std::assert_matches!(&signed, Some(PlatformWalletError::WalletRemovedBeforeSend(id))
+    assert_matches!(&signed, Some(PlatformWalletError::WalletRemovedBeforeSend(id))
             if *id == hex::encode(wallet_id));
     assert_eq!(fixture.submissions().await, (0, 0, 0));
 }
@@ -582,7 +583,7 @@ async fn should_not_ask_the_host_to_sign_for_a_wallet_removed_during_the_reads()
         )
         .await
         .err();
-    std::assert_matches!(&refused, Some(PlatformWalletError::WalletRemovedBeforeSend(id))
+    assert_matches!(&refused, Some(PlatformWalletError::WalletRemovedBeforeSend(id))
             if *id == hex::encode(wallet_id));
     assert_eq!(fixture.submissions().await, (0, 0, 0));
 }
@@ -666,7 +667,7 @@ async fn should_complete_a_removal_while_the_top_up_signer_is_pending() {
 
         signer.release.add_permits(1);
         let topped_up = top_up.await.unwrap();
-        std::assert_matches!(&topped_up, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
+        assert_matches!(&topped_up, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
                 if *id == hex::encode(wallet_id),
             "managed {managed}: {topped_up:?}");
         let recipient = if managed { OWN_IDENTITY } else { [9; 32] };
@@ -773,7 +774,7 @@ async fn should_abandon_a_top_up_signed_while_its_wallet_was_replaced() {
 
     signer.release.add_permits(1);
     let topped_up = top_up.await.unwrap();
-    std::assert_matches!(
+    assert_matches!(
         topped_up,
         Err(PlatformWalletError::WalletRemovedBeforeSend(_))
     );
@@ -842,8 +843,7 @@ async fn confirmed_top_up_wallet(
             .wallet_manager()
             .write()
             .await
-            .get_wallet_info_mut(&wallet.wallet_id())
-            .unwrap()
+            .info_mut(&wallet.wallet_id())
             .identity_manager
             .add_identity(
                 identity(OWN_IDENTITY),
@@ -915,8 +915,7 @@ async fn identity_manager_ids(wallet: &PlatformWallet) -> Vec<Identifier> {
         .wallet_manager()
         .read()
         .await
-        .get_wallet_info(&wallet.wallet_id())
-        .unwrap()
+        .info(&wallet.wallet_id())
         .identity_manager
         .identity_ids()
 }
@@ -951,8 +950,7 @@ async fn should_write_a_managed_identitys_balance_back_from_a_confirmed_top_up()
         .wallet_manager()
         .read()
         .await
-        .get_wallet_info(&wallet.wallet_id())
-        .unwrap()
+        .info(&wallet.wallet_id())
         .identity_manager
         .identity(&own)
         .unwrap()
@@ -978,7 +976,7 @@ async fn should_sum_repeated_funding_rows_into_one_input() {
         .await
         .expect_err("the mock cannot prove the result");
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::Sdk(dash_sdk::Error::StateTransitionResultUnconfirmed(_)),
         "the summed top-up must be submitted, got {error:?}"
@@ -996,7 +994,7 @@ async fn should_refuse_an_overflowing_funding_sum_on_every_route() {
     let managed = fixture.top_up_own_with(rows).await;
 
     for result in [any, external, managed] {
-        std::assert_matches!(
+        assert_matches!(
             result,
             Err(PlatformWalletError::InvalidParameter(_)),
             "got {result:?}"
@@ -1014,7 +1012,7 @@ async fn should_keep_an_unpromoted_sdk_error_typed() {
     // Refused while signing, before any dispatch: `NotSent`, the diagnostic
     // kept.
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
-    std::assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(e) if matches!(
+    assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(e) if matches!(
             e.consensus_error(),
             Some(ConsensusError::StateError(StateError::AddressNotEnoughFundsError(_)))
         ),
@@ -1079,7 +1077,7 @@ async fn should_refuse_an_oversized_top_up_as_not_sent_on_every_route() {
             crate::PaymentDelivery::NotSent,
             "managed {managed}"
         );
-        std::assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(e)
+        assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(e)
                 if as_state_transition_max_size_exceeded(e).is_some(),
             "managed {managed}: got {error:?}");
         assert_eq!(signer.0.load(Ordering::SeqCst), 1, "managed {managed}");

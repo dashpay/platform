@@ -22,6 +22,7 @@ use dpp::platform_value::string_encoding::Encoding;
 use dpp::state_transition::contract_user_moderation_transition::methods::ContractUserModerationTransitionMethodsV0;
 use dpp::state_transition::contract_user_moderation_transition::ContractUserModerationTransition;
 use dpp::version::PlatformVersion;
+use std::assert_matches;
 
 const STORED_NONCE: u64 = 9;
 const OWNER: u8 = 0x0A;
@@ -365,7 +366,7 @@ fn should_build_each_user_moderation_and_refuse_a_suspension_without_an_end() {
             reason: reason.clone(),
         }
     );
-    std::assert_matches!(
+    assert_matches!(
         ContractUserModerationKind::Suspend.action(id(2), None, reason.clone()),
         Err(PlatformWalletError::InvalidParameter(_))
     );
@@ -427,7 +428,7 @@ async fn should_report_a_contract_platform_does_not_hold() {
         .contract_moderation_offer(&contract_id)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::ContractNotFound { contract_id: missing }
+    assert_matches!(error, PlatformWalletError::ContractNotFound { contract_id: missing }
             if missing == contract_id);
 }
 
@@ -507,7 +508,7 @@ async fn should_refuse_a_moderator_the_wallet_does_not_hold() {
             .map(|_| ()),
     ];
     for error in errors {
-        std::assert_matches!(error, Err(PlatformWalletError::IdentityNotFound(missing)) if missing == stranger);
+        assert_matches!(error, Err(PlatformWalletError::IdentityNotFound(missing)) if missing == stranger);
     }
 }
 
@@ -529,7 +530,7 @@ async fn should_refuse_fields_that_are_not_a_json_object() {
             )
             .await
             .unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
             error,
             PlatformWalletError::InvalidParameter(_),
             "{fields}: {error:?}"
@@ -547,7 +548,7 @@ async fn should_ask_the_signer_for_a_key_with_the_wallet_lock_released() {
         .approve_contract_team_action_with_signer(&owner(), &id(0xEE), &id(4), &signer)
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Generic(ref message))
+    assert_matches!(error, PlatformWalletError::Sdk(dash_sdk::Error::Generic(ref message))
             if message.contains("CRITICAL authentication key"));
 }
 
@@ -641,7 +642,7 @@ async fn should_broadcast_the_ban_signed_by_the_moderator() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let broadcast = moderation_broadcast(
         wallet.identity(),
@@ -684,7 +685,7 @@ async fn should_read_the_document_before_deleting_it() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert_matches!(error, PlatformWalletError::Sdk(_));
     let request: GetDocumentsRequest =
         Query::<GetDocumentsRequest>::query(&document_query, &sdk.query_settings()).unwrap();
     assert_eq!(sdk.mock().request_count(&request).await, 1);
@@ -730,7 +731,7 @@ async fn should_refuse_to_delete_a_document_the_read_proves_absent() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::DocumentNotFound {
                 contract_id: missing_contract,
@@ -770,7 +771,7 @@ async fn should_broadcast_the_field_change_with_its_fields_read_under_the_type()
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let fields = BTreeMap::from([
         ("curator".to_string(), Value::Identifier(id(7).to_buffer())),
@@ -827,7 +828,7 @@ async fn should_broadcast_the_restore_of_the_kept_document() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let broadcast = moderation_broadcast(
         wallet.identity(),
@@ -860,7 +861,7 @@ async fn should_broadcast_the_proposal_of_a_settled_deletion() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let broadcast = moderation_broadcast(
         wallet.identity(),
@@ -891,7 +892,7 @@ async fn should_broadcast_the_approval_of_a_team_action() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Sdk(_));
+    assert_matches!(error, PlatformWalletError::Sdk(_));
 
     let broadcast = moderation_broadcast(
         wallet.identity(),
@@ -927,7 +928,7 @@ async fn should_refuse_a_document_type_the_contract_does_not_have() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(error, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -941,7 +942,7 @@ fn should_keep_platforms_refusal_of_a_ban_of_a_banned_identity() {
         cause: Some(cause),
     });
     let error = PlatformWalletError::from(refusal);
-    std::assert_matches!(
+    assert_matches!(
         error.consensus_error(),
         Some(ConsensusError::StateError(
             StateError::ContractUserAlreadyBannedError(_)

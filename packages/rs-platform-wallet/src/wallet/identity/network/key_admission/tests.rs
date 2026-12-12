@@ -3,6 +3,7 @@ use crate::error::PaymentDelivery;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{KeyType, Purpose, SecurityLevel};
 use dpp::util::{ecdsa_p384, ml_dsa_65};
+use std::assert_matches;
 
 fn key(
     id: u32,
@@ -46,7 +47,7 @@ fn should_refuse_a_secp256k1_master_key_only_from_protocol_version_16() {
     let secp256k1 = secp256k1_master();
     assert!(refuse_keys_the_network_refuses(15, [&secp256k1]).is_ok());
     let refused = refuse_keys_the_network_refuses(16, [&secp256k1]);
-    std::assert_matches!(&refused, Err(error) if error.to_string().contains("protocol version 16"));
+    assert_matches!(&refused, Err(error) if error.to_string().contains("protocol version 16"));
     assert_refused_before_dispatch(refused);
 
     assert!(refuse_keys_the_network_refuses(16, [&ml_dsa_65_master()]).is_ok());
@@ -62,14 +63,14 @@ fn should_refuse_a_key_type_that_does_not_exist_yet_at_the_networks_version() {
     );
     let secp256k1 = secp256k1_master();
     let refused = refuse_keys_the_network_refuses(15, [&secp256k1, &p384]);
-    std::assert_matches!(&refused, Err(error) if error.to_string().contains("active from protocol version 16"));
+    assert_matches!(&refused, Err(error) if error.to_string().contains("active from protocol version 16"));
     assert_refused_before_dispatch(refused);
 }
 
 #[test]
 fn should_refuse_a_network_version_this_build_does_not_know() {
     let refused = refuse_keys_the_network_refuses(u32::MAX, [&secp256k1_master()]);
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::NetworkProtocolVersionUnsupported { .. })
     );
@@ -87,7 +88,7 @@ fn ml_dsa_65_master() -> IdentityPublicKey {
 #[test]
 fn should_refuse_keys_the_sdks_version_cannot_carry() {
     let refused = refuse_keys_the_sdk_cannot_build(15, 16, [&ml_dsa_65_master()]);
-    std::assert_matches!(
+    assert_matches!(
     &refused,
     Err(error) if matches!(
         error.dispatched_source(),
@@ -133,14 +134,14 @@ async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
         refuse_keys_the_network_refuses_now(&sdk_at(latest, Some(15)), [&ml_dsa_65_master()])
             .await
             .map(|_| ());
-    std::assert_matches!(&refused, Err(error) if error.to_string().contains("protocol version 16"));
+    assert_matches!(&refused, Err(error) if error.to_string().contains("protocol version 16"));
     assert_refused_before_dispatch(refused);
 
     let refused =
         refuse_keys_the_network_refuses_now(&sdk_at(15, Some(latest)), [&ml_dsa_65_master()])
             .await
             .map(|_| ());
-    std::assert_matches!(
+    assert_matches!(
     &refused,
     Err(error) if matches!(
         error.dispatched_source(),
@@ -151,7 +152,7 @@ async fn should_check_the_keys_at_the_networks_version_and_at_the_sdks() {
     let refused = refuse_keys_the_network_refuses_now(&sdk_at(latest, None), [&ml_dsa_65_master()])
         .await
         .map(|_| ());
-    std::assert_matches!(
+    assert_matches!(
             &refused,
             Err(error) if matches!(error.dispatched_source(), PlatformWalletError::Sdk(_)));
     assert_refused_before_dispatch(refused);

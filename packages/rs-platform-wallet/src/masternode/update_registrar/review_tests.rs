@@ -4,6 +4,7 @@ use super::*;
 use crate::test_support::fixtures;
 use dashcore::Address as DashAddress;
 use secp256k1::{PublicKey as SecpPublicKey, SecretKey};
+use std::assert_matches;
 
 #[test]
 fn should_refuse_a_payout_script_that_is_not_p2pkh_or_p2sh() {
@@ -11,7 +12,7 @@ fn should_refuse_a_payout_script_that_is_not_p2pkh_or_p2sh() {
     witness_program.extend_from_slice(&[7u8; 20]);
     let err = require_standard_payout_script(&ScriptBuf::from(witness_program))
         .expect_err("a witness payout must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let p2sh = DashAddress::p2sh(
         &ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([9; 20])),
@@ -28,12 +29,12 @@ fn payouts_reusing_owner_or_voting_keys_are_refused() {
 
     let owner_payout = ScriptBuf::new_p2pkh(&owner);
     let err = ensure_payout_not_reusing_keys(&owner_payout, &owner, &voting).unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let voting_payout = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(voting));
     let err = ensure_payout_not_reusing_keys(&voting_payout, &owner, &voting)
         .expect_err("voting-address payout refused — including a newly selected candidate");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let other = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x33; 20]));
     ensure_payout_not_reusing_keys(&other, &owner, &voting).unwrap();
@@ -52,12 +53,12 @@ fn collateral_reuse_is_refused() {
     let voting_collateral = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array(voting));
     let err = ensure_collateral_not_reused(&voting_collateral, &owner, &voting, &payout, false)
         .expect_err("a collateral at the final voting key's address is refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let owner_collateral = ScriptBuf::new_p2pkh(&owner);
     let err = ensure_collateral_not_reused(&owner_collateral, &owner, &voting, &payout, false)
         .expect_err("a collateral at the owner key's address is refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let unrelated = ScriptBuf::new_p2pkh(&PubkeyHash::from_byte_array([0x44; 20]));
     ensure_collateral_not_reused(&unrelated, &owner, &voting, &payout, true)
@@ -91,7 +92,7 @@ fn collateral_reuse_is_refused() {
         .expect("payout-collateral reuse is not checked below v3");
     let err = ensure_collateral_not_reused(&p2sh, &owner, &voting, &p2sh, true)
         .expect_err("a v3 entry's payout must not be the collateral script");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -114,7 +115,7 @@ fn p2pk_collateral_reuse_is_refused() {
         false,
     )
     .expect_err("a compressed-P2PK collateral at the voting key is refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let uncompressed_collateral = ScriptBuf::new_p2pk(&uncompressed);
     let owner = uncompressed.pubkey_hash();
@@ -127,7 +128,7 @@ fn p2pk_collateral_reuse_is_refused() {
         false,
     )
     .expect_err("an uncompressed-P2PK collateral at the owner key is refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     ensure_collateral_not_reused(
         &compressed_collateral,
@@ -154,7 +155,7 @@ fn collateral_output_script_is_bounds_checked() {
     assert_eq!(collateral_output_script(&transaction, 0).unwrap(), script);
     let err = collateral_output_script(&transaction, 1)
         .expect_err("an out-of-range outpoint index is refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
+    assert_matches!(err, PlatformWalletError::InvalidIdentityData(_));
 }
 
 #[test]
@@ -170,8 +171,8 @@ fn kept_operator_keys_are_normalized_to_basic() {
         basic
     );
     let err = normalize_operator_key_to_basic(&[0xFF; 48], false).unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
     let err = normalize_operator_key_to_basic(&[0xFF; 48], true)
         .expect_err("invalid legacy bytes are refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }

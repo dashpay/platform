@@ -5,6 +5,7 @@ use dashcore::Network;
 use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
 use dpp::data_contract::DataContract;
 use dpp::version::feature_initial_protocol_versions::TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION;
+use std::assert_matches;
 
 use super::*;
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
@@ -306,7 +307,7 @@ async fn should_refuse_a_spend_before_token_pools_are_active() {
 
     let error = refused_spend(&sdk, &store, 5).await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
             required: TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
@@ -324,7 +325,7 @@ async fn should_refuse_a_zero_amount_and_a_token_without_a_pool_holding_nothing(
 
     let sdk = sdk_with(PlatformVersion::latest(), serving(u64::MAX)).await;
     let error = refused_spend(&sdk, &store, 0).await;
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedBuildError(_),
         "got {error:?}"
@@ -339,7 +340,7 @@ async fn should_refuse_a_zero_amount_and_a_token_without_a_pool_holding_nothing(
     )
     .await;
     let error = refused_spend(&no_pool, &store, 5).await;
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::TokenShieldedPoolDisabled { .. },
         "got {error:?}"
@@ -355,7 +356,7 @@ async fn should_refuse_an_amount_the_free_notes_do_not_cover_holding_nothing() {
 
     let error = refused_spend(&sdk, &store, 16).await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::TokenShieldedInsufficientBalance {
             available: 15,
@@ -378,7 +379,7 @@ async fn should_refuse_a_spend_needing_more_notes_than_one_batch_carries() {
 
     let error = refused_spend(&sdk, &store, limit as u64 + 1).await;
 
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::ShieldedTooManyNotes { required_notes, max_notes }
                 if required_notes == limit + 1 && max_notes == limit,
@@ -396,7 +397,7 @@ async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_releas
     insert_notes(&store, &[note(0, 10)]).await;
     let short = sdk_with(version, serving(floor(2) - 1)).await;
     let error = refused_spend(&short, &store, 10).await;
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::InsufficientIdentityCredits { required, available, .. }
                 if required == floor(2) && available == floor(2) - 1,
@@ -407,7 +408,7 @@ async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_releas
     insert_notes(&store, &[note(0, 1), note(1, 1), note(2, 1)]).await;
     let short = sdk_with(version, serving(floor(2))).await;
     let error = refused_spend(&short, &store, 3).await;
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::InsufficientIdentityCredits { required, .. }
                 if required == floor(3),
@@ -426,7 +427,7 @@ async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_releas
     )
     .await;
     let error = refused_spend(&none, &store, 10).await;
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::IdentityBalanceUnavailable(_),
         "got {error:?}"
@@ -443,7 +444,7 @@ async fn should_release_the_notes_when_the_pool_does_not_record_their_root() {
 
     let error = refused_spend(&sdk, &store, 10).await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedNoRecordedAnchor(_),
         "got {error:?}"
@@ -479,7 +480,7 @@ async fn should_take_back_the_record_and_the_notes_of_a_spend_that_was_never_del
     .await
     .unwrap_err();
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedBroadcastFailed(_),
         "got {error:?}"
@@ -507,7 +508,7 @@ async fn should_keep_the_record_and_the_notes_of_a_spend_whose_outcome_is_unknow
     .await
     .unwrap_err();
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: TOKEN_TRANSFER_OPERATION,
@@ -1033,7 +1034,7 @@ async fn should_refuse_an_unshield_the_notes_do_not_cover_before_anything_is_pro
 
     let error = refused_unshield(&sdk, &store, 11).await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::TokenShieldedInsufficientBalance { .. },
         "got {error:?}"
@@ -1048,7 +1049,7 @@ async fn should_refuse_an_unshield_above_the_most_one_transition_moves_out_of_a_
 
     let error = refused_unshield(&sdk, &store, MAX_DISTRIBUTION_PARAM + 1).await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::InvalidParameter(_),
         "got {error:?}"

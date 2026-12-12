@@ -3,6 +3,7 @@
 //! config. Group-gateable. The variant enum stays open-ended so this
 //! entry point doesn't have to grow a new method per setting.
 
+use crate::WalletResult;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -20,7 +21,6 @@ use dpp::state_transition::batch_transition::batched_transition::token_transitio
 
 use super::helpers::{check_token_signing_key, KeyCheckWitness};
 use crate::broadcaster::TransactionBroadcaster;
-use crate::error::PlatformWalletError;
 use crate::wallet::identity::network::signing_key::SigningAttempts;
 use crate::wallet::identity::network::IdentityWallet;
 
@@ -204,8 +204,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::ConfigUpdateResult, PlatformWalletError>
-    {
+    ) -> WalletResult<dash_sdk::platform::tokens::transitions::ConfigUpdateResult> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let signer = &SigningAttempts::new(signer);
         let (data_contract, config_change, public_note, group_info) =
@@ -255,7 +254,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<TokenConfigUpdateOutcome, PlatformWalletError> {
+    ) -> WalletResult<TokenConfigUpdateOutcome> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let minimum_version = data_contract.version().saturating_add(1);
         let signer = &SigningAttempts::new(signer);

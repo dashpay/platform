@@ -1,4 +1,5 @@
 use super::*;
+use std::assert_matches;
 
 const DASH: Credits = 100_000_000_000;
 const CORE_FEE_PER_BYTE: u32 = 1;
@@ -131,7 +132,7 @@ fn should_refuse_an_amount_outside_the_range_with_both_bounds() {
 
     for requested in [min - 1, max + 1] {
         let err = plan(&balances, requested).unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
                 err,
                 PlatformWalletError::WithdrawalAmountOutOfRange { requested: r, min: lo, max: hi }
                     if r == requested && lo == min && hi == max,
@@ -172,7 +173,7 @@ fn should_use_no_more_addresses_than_one_transition_may_spend() {
     assert_plan_is_valid(&plan_at_max, &balances, max);
 
     let err = plan(&balances, max + 1).unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::WithdrawalAmountOutOfRange { max: hi, .. } if hi == max);
 }
@@ -220,7 +221,7 @@ fn should_say_the_largest_address_cannot_hold_the_fee() {
 
     let err = plan(&balances, min_input_amount()).unwrap_err();
 
-    std::assert_matches!(&err, PlatformWalletError::AddressOperation(reason)
+    assert_matches!(&err, PlatformWalletError::AddressOperation(reason)
             if reason.starts_with("Cannot reserve the withdrawal fee"),
         "unexpected error: {err:?}");
 }
@@ -231,7 +232,7 @@ fn should_report_insufficient_balance_when_no_amount_can_be_withdrawn() {
 
     let err = plan(&balances, DASH).unwrap_err();
 
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::AddressOperation(_),
         "unexpected error: {err:?}"
@@ -262,7 +263,7 @@ fn should_cap_the_ceiling_at_the_largest_withdrawal_the_protocol_allows() {
         PlatformVersion::latest(),
     )
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::WithdrawalAmountOutOfRange { max: hi, .. } if hi == protocol_max);
 }

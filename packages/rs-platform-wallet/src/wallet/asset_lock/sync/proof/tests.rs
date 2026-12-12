@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::fixtures;
 use crate::test_support::noop_persistence;
+use key_wallet::test_utils::TestWalletContext;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -17,8 +18,6 @@ use crate::wallet::platform_wallet::WalletId;
 
 #[test]
 fn funding_tx_record_finds_coinjoin_only_record() {
-    use key_wallet::test_utils::TestWalletContext;
-
     let mut ctx = TestWalletContext::new_random();
     let record = coinjoin_record_with_txid(0x77);
     let txid = record.txid;
@@ -38,8 +37,6 @@ fn funding_tx_record_finds_coinjoin_only_record() {
 
 #[test]
 fn funding_tx_record_finds_bip44_record() {
-    use key_wallet::test_utils::TestWalletContext;
-
     let mut ctx = TestWalletContext::new_random();
     let record = record_with_txid(0x42);
     let txid = record.txid;
@@ -58,8 +55,6 @@ fn funding_tx_record_finds_bip44_record() {
 
 #[test]
 fn should_take_the_instant_send_lock_from_any_account_holding_the_txid() {
-    use key_wallet::test_utils::TestWalletContext;
-
     let mut ctx = TestWalletContext::new_random();
     let record = record_with_txid(0x43);
     let txid = record.txid;
@@ -92,8 +87,6 @@ fn should_take_the_instant_send_lock_from_any_account_holding_the_txid() {
 
 #[test]
 fn funding_tx_record_finds_bip32_only_record() {
-    use key_wallet::test_utils::TestWalletContext;
-
     let mut ctx = TestWalletContext::new_random();
     let record = bip32_record_with_txid(0x55);
     let txid = record.txid;
@@ -116,7 +109,6 @@ fn funding_tx_record_finds_dashpay_receival_record_across_indices() {
     use key_wallet::account::account_collection::DashpayAccountKey;
     use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, KeySource};
     use key_wallet::managed_account::ManagedCoreFundsAccount;
-    use key_wallet::test_utils::TestWalletContext;
     use key_wallet::{DerivationPath, ManagedAccountType, Network};
 
     let mut ctx = TestWalletContext::new_random();

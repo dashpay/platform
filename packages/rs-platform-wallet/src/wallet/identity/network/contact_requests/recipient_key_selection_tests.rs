@@ -2,6 +2,7 @@ use super::*;
 use crate::test_support::fixtures;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::SecurityLevel;
+use std::assert_matches;
 use std::collections::BTreeMap;
 
 fn key(id: u32, key_type: KeyType, purpose: Purpose) -> IdentityPublicKey {
@@ -58,7 +59,7 @@ fn errors_when_recipient_has_neither_encryption_nor_decryption() {
     )]);
 
     let err = select_recipient_key_index(&recipient).unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::InvalidIdentityData(_),
         "expected InvalidIdentityData, got {err:?}"
@@ -111,7 +112,7 @@ fn errors_when_only_candidate_key_is_disabled() {
     )]);
 
     let err = select_recipient_key_index(&recipient).unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::InvalidIdentityData(_),
         "a sole disabled key must error, got {err:?}"
@@ -139,7 +140,7 @@ fn own_key_selector_errors_when_only_encryption_key_is_disabled() {
     ]);
 
     let err = select_own_encryption_key(&identity).unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::InvalidIdentityData(_),
         "a sole disabled ENCRYPTION key must error, got {err:?}"

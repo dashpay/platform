@@ -1,6 +1,7 @@
 use super::*;
 use crate::test_support::fixtures;
 use key_wallet::bip32::ChildIndex;
+use key_wallet::managed_account::transaction_record::OutputRole;
 
 fn outpoint(byte: u8) -> OutPoint {
     OutPoint {
@@ -90,7 +91,6 @@ fn bip44() -> key_wallet::account::AccountType {
 }
 
 fn record_for(txid_byte: u8) -> TransactionRecord {
-    use key_wallet::managed_account::transaction_record::OutputRole;
     slice_for(txid_byte, bip44(), &[(0, OutputRole::Received)])
 }
 
@@ -119,7 +119,6 @@ fn merge_drops_older_verdicts_of_records_the_newer_changeset_reprojects() {
 
 #[test]
 fn merge_keeps_an_older_verdict_for_a_sibling_slice_the_newer_changeset_did_not_walk() {
-    use key_wallet::managed_account::transaction_record::OutputRole;
     let coinjoin = key_wallet::account::AccountType::CoinJoin {
         index: ChildIndex::ZERO,
     };

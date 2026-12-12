@@ -1,5 +1,6 @@
 use super::*;
 use crate::test_support::fixtures;
+use std::collections::HashSet;
 
 fn test_id(account: u32) -> SubwalletId {
     SubwalletId::new([0xAA; 32], account)
@@ -297,8 +298,6 @@ fn note_with_nullifier(nullifier: [u8; 32]) -> ShieldedNote {
 
 #[test]
 fn pending_spend_with_recorded_anchor_is_retained() {
-    use std::collections::HashSet;
-
     let mut store = InMemoryShieldedStore::new();
     let id = test_id(0);
     let nullifier = [0x11; 32];
@@ -411,8 +410,6 @@ fn should_keep_a_journal_record_s_entry_hash_and_position_across_its_bytes() {
 
 #[test]
 fn pending_spend_with_pruned_anchor_is_released() {
-    use std::collections::HashSet;
-
     let mut store = InMemoryShieldedStore::new();
     let id = test_id(0);
     let nullifier = [0x11; 32];

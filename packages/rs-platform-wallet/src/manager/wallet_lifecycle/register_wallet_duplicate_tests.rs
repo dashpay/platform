@@ -1,9 +1,11 @@
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::noop_persistence;
 use crate::test_support::{
     empty_manager as make_manager, NoopTestEventHandler as NoopEventHandler,
     NoopTestPersister as NoopPersister,
 };
+use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use std::sync::{Arc, Mutex};
 
 use key_wallet::mnemonic::Mnemonic;
@@ -62,7 +64,7 @@ async fn register_wallet_records_no_identity_scan_verdict() {
     assert!(persisted_no_scan);
 
     let wm = wallet.wallet_manager().read().await;
-    let info = wm.get_wallet_info(&wallet.wallet_id()).unwrap();
+    let info = wm.info(&wallet.wallet_id());
     assert!(!info
         .identity_manager
         .identity_scan_is_incomplete(&wallet.wallet_id()));
@@ -97,8 +99,6 @@ async fn duplicate_register_wallet_returns_wallet_already_exists() {
 
 #[tokio::test]
 async fn a_same_id_registration_inherits_the_removed_wallets_barrier() {
-    use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
-
     let manager = make_manager();
     let network = Network::Testnet;
     let mnemonic = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap();
@@ -119,7 +119,7 @@ async fn a_same_id_registration_inherits_the_removed_wallets_barrier() {
     let wallet_id = create(Arc::clone(&manager)).await.unwrap().wallet_id();
     let predecessor_generation = {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         for _ in 0..3 {
             info.rewind_barrier.note_emitted();
         }
@@ -133,7 +133,7 @@ async fn a_same_id_registration_inherits_the_removed_wallets_barrier() {
     create(Arc::clone(&manager)).await.unwrap();
     assert!(manager.durable_cursors.retired().get(&wallet_id).is_none());
     let wm = manager.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let info = wm.info(&wallet_id);
     let retired = info.rewind_barrier.retire(0);
     assert_eq!(retired.in_flight, 3);
     assert!(retired.epoch > 1);
@@ -177,13 +177,11 @@ async fn a_wallet_is_published_and_its_durable_cursor_seeded_in_one_step() {
 
     registering.await.unwrap().unwrap();
     let created_cursor = {
-        use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
         manager
             .wallet_manager
             .read()
             .await
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .core_wallet
             .synced_height()
     };
@@ -202,8 +200,7 @@ async fn a_wallet_is_published_and_its_durable_cursor_seeded_in_one_step() {
             .wallet_manager
             .read()
             .await
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .dashpay_backfill
             .unpersisted_cursor,
         Some(created_cursor)

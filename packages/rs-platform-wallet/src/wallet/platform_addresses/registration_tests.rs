@@ -4,6 +4,7 @@
 //! handle was built for, and for no other. These tests remove a wallet, register it again,
 //! and run each writer through the old handle.
 
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::sync::mpsc;
 use std::sync::Arc;
@@ -70,7 +71,7 @@ async fn should_write_nothing_for_a_wallet_registered_again_while_its_pass_ran()
         .platform()
         .finish_pass(provider, &before, &result, &Default::default())
         .await;
-    std::assert_matches!(ended, Err(PlatformWalletError::WalletNotFound(_)));
+    assert_matches!(ended, Err(PlatformWalletError::WalletNotFound(_)));
     drop(pass);
 
     let (_, persisted) = old
@@ -221,7 +222,7 @@ async fn should_refuse_nothing_while_a_removal_only_waits_and_everything_once_it
         )
         .await;
     assert!(!persisted);
-    std::assert_matches!(
+    assert_matches!(
         platform.reset_sync_state().await,
         Err(PlatformWalletError::WalletNotFound(_))
     );
@@ -318,7 +319,7 @@ async fn should_reset_nothing_for_a_wallet_registered_again() {
     prove(&current, address, held).await;
 
     let reset = old.platform().reset_sync_state().await;
-    std::assert_matches!(reset, Err(PlatformWalletError::WalletNotFound(_)));
+    assert_matches!(reset, Err(PlatformWalletError::WalletNotFound(_)));
     assert_eq!(account_balance(&current, &address).await, 40);
     assert_eq!(seed_of(&current, &address).await, Some(held));
 
@@ -339,7 +340,7 @@ async fn should_store_no_derived_address_for_a_wallet_that_was_removed() {
         .platform()
         .derive_p2pqkh_addresses(&seed, dpp::identity::KeyType::SLH_DSA_SHA2_128S)
         .await;
-    std::assert_matches!(derived, Err(PlatformWalletError::WalletNotFound(_)));
+    assert_matches!(derived, Err(PlatformWalletError::WalletNotFound(_)));
     assert_eq!(store.address_writes(), writes);
 
     let derived = current

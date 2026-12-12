@@ -1,3 +1,5 @@
+use std::fmt::Display;
+
 use dash_sdk::error::ContextProviderError;
 use dash_sdk::platform::dashpay::InvitationError;
 use dash_sdk::platform::private_document_seal::PrivateDocumentSealError;
@@ -1568,6 +1570,32 @@ impl From<PrivateDocumentSealError> for PlatformWalletError {
 }
 
 impl PlatformWalletError {
+    pub(crate) fn identity_failure<Source: Display>(
+        context: &'static str,
+    ) -> impl Fn(Source) -> Self {
+        move |error| Self::InvalidIdentityData(format!("{context}: {error}"))
+    }
+
+    pub(crate) fn signed_write_failure(context: &'static str) -> impl Fn(dash_sdk::Error) -> Self {
+        move |error| preserve_signer_key_unavailable_or(error, Self::identity_failure(context))
+    }
+
+    pub(crate) fn persistence_failure<Source: Display>(
+        context: &'static str,
+    ) -> impl Fn(Source) -> Self {
+        move |error| Self::Persistence(format!("{context}: {error}"))
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn shielded_store(error: impl Display) -> Self {
+        Self::ShieldedStoreError(error.to_string())
+    }
+
+    #[cfg(feature = "shielded")]
+    pub(crate) fn shielded_build(error: impl Display) -> Self {
+        Self::ShieldedBuildError(error.to_string())
+    }
+
     /// A persister `load` failed.
     pub fn from_load_failure(source: crate::changeset::PersistenceError) -> Self {
         Self::PersisterLoad(source)
@@ -2573,9 +2601,10 @@ mod signer_key_unavailable_tests {
         let error = dash_sdk::Error::Protocol(dpp::ProtocolError::Generic(format!(
             "remote signer reported: {SIGNER_KEY_UNAVAILABLE_PREFIX}oops"
         )));
-        let mapped = preserve_signer_key_unavailable_or(error, |e| {
-            PlatformWalletError::InvalidIdentityData(format!("Failed to replace document: {e}"))
-        });
+        let mapped = preserve_signer_key_unavailable_or(
+            error,
+            PlatformWalletError::identity_failure("Failed to replace document"),
+        );
         std::assert_matches!(mapped, PlatformWalletError::InvalidIdentityData(_));
     }
 }
@@ -2641,9 +2670,10 @@ mod identity_insufficient_balance_tests {
     fn leaves_other_errors_to_the_fallback() {
         let err = dash_sdk::Error::Generic("boom".to_string());
         assert!(promote_identity_insufficient_balance(&err).is_none());
-        let wrapped = promote_identity_insufficient_balance_or(err, |e| {
-            PlatformWalletError::InvalidIdentityData(format!("Failed to withdraw credits: {e}"))
-        });
+        let wrapped = promote_identity_insufficient_balance_or(
+            err,
+            PlatformWalletError::identity_failure("Failed to withdraw credits"),
+        );
         std::assert_matches!(wrapped, PlatformWalletError::InvalidIdentityData(_));
     }
 

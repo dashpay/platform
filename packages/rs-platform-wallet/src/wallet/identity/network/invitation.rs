@@ -1,5 +1,6 @@
 //! DashPay invitation create + claim flows (DIP-13 sub-feature 3').
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use zeroize::Zeroize;
@@ -64,7 +65,7 @@ fn funding_index_from_path(path: &DerivationPath) -> Option<u32> {
 }
 
 impl IdentityWallet {
-    fn record_funded_invitation(&self, entry: InvitationEntry) -> Result<(), PlatformWalletError> {
+    fn record_funded_invitation(&self, entry: InvitationEntry) -> WalletResult<()> {
         let mut inv_cs = InvitationChangeSet::default();
         inv_cs.invitations.insert(entry.out_point, entry);
         let record = || PlatformWalletChangeSet {
@@ -98,7 +99,7 @@ impl IdentityWallet {
         created_at_secs: u32,
         asset_lock_signer: &AS,
         crypto_provider: &CP,
-    ) -> Result<Invitation, PlatformWalletError>
+    ) -> WalletResult<Invitation>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         CP: ContactCryptoProvider + Send + Sync,
@@ -178,7 +179,7 @@ impl IdentityWallet {
         inviter: Option<&InviterInfo>,
         funding_account_index: u32,
         crypto_provider: &CP,
-    ) -> Result<String, PlatformWalletError>
+    ) -> WalletResult<String>
     where
         CP: ContactCryptoProvider + Send + Sync,
     {
@@ -241,7 +242,7 @@ impl IdentityWallet {
     pub async fn invitation_prospective_identity_id(
         &self,
         invitation: &ParsedInvitation,
-    ) -> Result<Identifier, PlatformWalletError> {
+    ) -> WalletResult<Identifier> {
         Ok(self
             .core
             .sdk
@@ -254,7 +255,7 @@ impl IdentityWallet {
     pub async fn invitation_claim_status(
         &self,
         invitation: &ParsedInvitation,
-    ) -> Result<InvitationClaimStatus, PlatformWalletError> {
+    ) -> WalletResult<InvitationClaimStatus> {
         Ok(self.core.sdk.invitation_claim_status(invitation).await?)
     }
 
@@ -265,7 +266,7 @@ impl IdentityWallet {
     pub async fn invitation_claim_status_for_identity(
         &self,
         invitation: &ParsedInvitation,
-    ) -> Result<(InvitationClaimStatus, Option<bool>), PlatformWalletError> {
+    ) -> WalletResult<(InvitationClaimStatus, Option<bool>)> {
         let status = self.invitation_claim_status(invitation).await?;
         let claimed_by_this_wallet = self.invitation_claimed_by_this_wallet(&status).await;
         Ok((status, claimed_by_this_wallet))
@@ -343,7 +344,7 @@ impl IdentityWallet {
         keys_map: BTreeMap<u32, IdentityPublicKey>,
         identity_signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<Identity, PlatformWalletError>
+    ) -> WalletResult<Identity>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {

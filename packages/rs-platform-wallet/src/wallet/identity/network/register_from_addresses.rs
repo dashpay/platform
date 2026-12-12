@@ -1,5 +1,6 @@
 //! Register a new identity funded by platform addresses.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -57,7 +58,7 @@ pub(crate) fn identity_funding_fee_for_inputs<'a>(
     has_output: bool,
     user_fee_increase: UserFeeIncrease,
     network_version: u32,
-) -> Result<impl Fn(usize) -> Credits, PlatformWalletError> {
+) -> WalletResult<impl Fn(usize) -> Credits> {
     let platform_version = PlatformVersion::get(network_version).map_err(|_| {
         PlatformWalletError::NetworkProtocolVersionUnsupported {
             network: network_version,
@@ -117,7 +118,7 @@ pub(crate) fn identity_create_size_for_inputs<'a>(
 ) -> impl Fn(
     &BTreeMap<PlatformAddress, Credits>,
     &BTreeMap<PlatformAddress, KeyType>,
-) -> Result<usize, PlatformWalletError> {
+) -> WalletResult<usize> {
     let public_keys: Vec<IdentityPublicKeyInCreation> = keys
         .into_iter()
         .map(|key| {
@@ -297,7 +298,7 @@ impl IdentityWallet {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<(Identity, dash_sdk::query_types::AddressInfos, u64), PlatformWalletError> {
+    ) -> WalletResult<(Identity, dash_sdk::query_types::AddressInfos, u64)> {
         if inputs.is_empty() {
             return Err(PlatformWalletError::InvalidIdentityData(
                 "At least one input address is required".to_string(),

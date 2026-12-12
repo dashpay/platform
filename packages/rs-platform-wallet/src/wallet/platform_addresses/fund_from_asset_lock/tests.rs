@@ -2,6 +2,7 @@ use super::*;
 use crate::broadcast_outcome::test_sdks::cold_sdk_refusing_connections;
 use crate::changeset::SHIELDED_RECIPIENT_SIZE;
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::{
     cold_mock_sdk_on_network_at, fund_test_platform_wallet, pinned_mock_sdk_on_network_at,
     platform_address_wallet_in, test_platform_wallet_manager, test_platform_wallet_manager_with,
@@ -20,6 +21,8 @@ use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProo
 use dpp::prelude::AssetLockProof;
 use dpp::version::LATEST_PLATFORM_VERSION;
 use key_wallet::account::account_collection::PlatformPaymentAccountKey;
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
+use std::assert_matches;
 use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
@@ -183,7 +186,7 @@ fn external_rejects_external_remainder() {
     )
     .expect_err("an unowned remainder must be rejected");
     let msg = format!("{err}");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::AddressNotFound(_),
         "expected AddressNotFound, got: {msg}"
@@ -466,7 +469,7 @@ fn fresh_asset_lock_floor_accepts_exact_minimum() {
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
             .expect("DPP rejects only amounts below the admission floor");
 
-    std::assert_matches!(
+    assert_matches!(
         funding,
         AssetLockFunding::FromWalletBalance {
             amount_duffs,
@@ -477,8 +480,6 @@ fn fresh_asset_lock_floor_accepts_exact_minimum() {
 
 #[test]
 fn address_funding_floor_is_installed_for_fresh_drain_builds() {
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-
     let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION);
     let funding = AssetLockFunding::DrainAccountBalance {
         account: AssetLockFundingAccount::Bip44 {
@@ -501,8 +502,6 @@ fn address_funding_floor_is_installed_for_fresh_drain_builds() {
 
 #[test]
 fn address_funding_floor_preserves_higher_fresh_drain_floor() {
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-
     let required = minimum_address_funding_asset_lock_duffs(2, LATEST_PLATFORM_VERSION);
     let higher_floor = required + 1;
     let funding = AssetLockFunding::DrainAccountBalance {
@@ -535,7 +534,7 @@ fn address_funding_floor_does_not_block_existing_asset_lock_resume() {
         enforce_asset_lock_amount_covers_address_funding_floor(funding, 2, LATEST_PLATFORM_VERSION)
             .expect("existing locks are resumed rather than pre-sized");
 
-    std::assert_matches!(
+    assert_matches!(
         funding,
         AssetLockFunding::FromExistingAssetLock {
             out_point,
@@ -634,7 +633,7 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock() {
     let seen = seen.into_inner().unwrap();
     assert_eq!(seen.len(), 1, "{error:?}");
     let wm = wallet.wallet_manager().read().await;
-    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let info = wm.info(&wallet_id);
     assert!(!info.tracked_asset_locks.contains_key(&seen[0]));
 }
 
@@ -678,7 +677,7 @@ async fn should_report_the_built_lock_to_the_caller_of_fund_from_asset_lock_exte
     let seen = seen.into_inner().unwrap();
     assert_eq!(seen.len(), 1, "{error:?}");
     let wm = wallet.wallet_manager().read().await;
-    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let info = wm.info(&wallet_id);
     assert!(!info.tracked_asset_locks.contains_key(&seen[0]));
 }
 
@@ -754,10 +753,7 @@ async fn fund_own_address_on(
 
     let tracked = {
         let wm = wallet.wallet_manager().read().await;
-        !wm.get_wallet_info(&wallet_id)
-            .unwrap()
-            .tracked_asset_locks
-            .is_empty()
+        !wm.info(&wallet_id).tracked_asset_locks.is_empty()
     };
     (error, address, seen.into_inner().unwrap(), tracked)
 }
@@ -840,7 +836,7 @@ async fn should_refuse_a_p2pqkh_recipient_before_building_an_asset_lock_on_a_net
     let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
         panic!("expected the SDK's consensus refusal, got {error:?}");
     };
-    std::assert_matches!(
+    assert_matches!(
         source.consensus_error(),
         Some(ConsensusError::BasicError(
             BasicError::StateTransitionNotActiveError(_)
@@ -895,15 +891,11 @@ async fn should_refuse_a_p2pqkh_remainder_on_a_backend_that_does_not_store_such_
         .await
         .expect_err("the wallet does not hold the address");
 
-    std::assert_matches!(&error, PlatformWalletError::AddressNotFound(message)
+    assert_matches!(&error, PlatformWalletError::AddressNotFound(message)
             if message.contains("Remainder (change) address P2PQKH("));
     assert!(seen.into_inner().unwrap().is_empty());
     let wm = wallet.wallet_manager().read().await;
-    assert!(wm
-        .get_wallet_info(&wallet_id)
-        .unwrap()
-        .tracked_asset_locks
-        .is_empty());
+    assert!(wm.info(&wallet_id).tracked_asset_locks.is_empty());
 }
 
 fn assert_built_and_not_refused_by_a_rule(
@@ -931,7 +923,7 @@ async fn should_refuse_a_p2pkh_recipient_before_building_an_asset_lock_when_the_
     assert!(seen.is_empty(), "no lock may be built: {seen:?}");
     assert!(!tracked);
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    std::assert_matches!(
+    assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::Sdk(
             dash_sdk::Error::DapiClientError(_) | dash_sdk::Error::NoAvailableAddressesToRetry(_)
@@ -952,7 +944,7 @@ fn assert_refused_as_deprecated_before_any_lock(
     let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
         panic!("expected the SDK's consensus refusal, got {error:?}");
     };
-    std::assert_matches!(
+    assert_matches!(
             source.consensus_error(),
             Some(ConsensusError::BasicError(
                 BasicError::DeprecatedPlatformAddressTypeError(refused)
@@ -995,8 +987,7 @@ async fn tracked_lock_fixture_on(
         .wallet_manager()
         .write()
         .await
-        .get_wallet_info_mut(&wallet_id)
-        .unwrap()
+        .info_mut(&wallet_id)
         .tracked_asset_locks
         .insert(
             out_point,
@@ -1135,7 +1126,7 @@ async fn should_treat_every_other_role_as_the_generic_resume_does_from_the_shiel
             fixture.generic_resume().await,
             fixture.shielded_remainder().await,
         ] {
-            std::assert_matches!(
+            assert_matches!(
                     result,
                     Err(PlatformWalletError::AssetLockFundingMismatch {
                         actual_funding_type,
@@ -1179,7 +1170,7 @@ async fn should_refuse_a_wallet_drain_lock_from_the_shielded_remainder_entry_poi
             .await
             .expect_err("a pending wallet drain's lock is not admitted");
 
-        std::assert_matches!(
+        assert_matches!(
             error,
             PlatformWalletError::AssetLockFundingMismatch {
                 expected_funding_type: AssetLockFundingType::AssetLockAddressTopUp,
@@ -1221,7 +1212,7 @@ async fn should_refuse_a_shielded_lock_this_wallet_did_not_build_from_the_shield
             .await
             .expect_err("a lock with no recorded recipient is not admitted");
 
-        std::assert_matches!(
+        assert_matches!(
             error,
             PlatformWalletError::AssetLockFundingMismatch {
                 expected_funding_type: AssetLockFundingType::AssetLockAddressTopUp,
@@ -1258,7 +1249,7 @@ async fn should_not_claim_nothing_was_sent_when_a_resumed_lock_is_refused_for_it
             PaymentDelivery::NotSent,
             "{error:?}"
         );
-        std::assert_matches!(
+        assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::AddressNotFound(_)
         );
@@ -1303,7 +1294,7 @@ async fn should_refuse_an_untracked_lock_from_the_shielded_remainder_entry_point
         .unwrap()
         .tracked_asset_locks
         .remove(&fixture.out_point);
-    std::assert_matches!(
+    assert_matches!(
         fixture.shielded_remainder().await,
         Err(PlatformWalletError::AssetLockNotTracked(out_point))
             if out_point == fixture.out_point);
@@ -1366,7 +1357,7 @@ async fn assert_refused_as_deprecated_on_a_resume(
     let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
         panic!("expected the SDK's consensus refusal, got {error:?}");
     };
-    std::assert_matches!(
+    assert_matches!(
             source.consensus_error(),
             Some(ConsensusError::BasicError(
                 BasicError::DeprecatedPlatformAddressTypeError(refused)

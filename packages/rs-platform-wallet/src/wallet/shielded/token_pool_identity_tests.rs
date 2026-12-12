@@ -1,4 +1,5 @@
 use crate::test_support::fixtures;
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 
@@ -360,7 +361,7 @@ async fn should_refuse_a_deposit_before_token_pools_are_active() {
 
     let error = refused_deposit(&sdk, &store).await;
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
             required: TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
@@ -381,7 +382,7 @@ async fn should_refuse_a_token_without_a_pool_without_watching_it() {
     )
     .await;
     let error = refused_deposit(&no_pool, &store).await;
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::TokenShieldedPoolDisabled { .. },
         "got {error:?}"
@@ -389,7 +390,7 @@ async fn should_refuse_a_token_without_a_pool_without_watching_it() {
 
     let unreadable = sdk_with(PlatformVersion::latest(), None, Some(u64::MAX), Some(3)).await;
     let error = refused_deposit(&unreadable, &store).await;
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::TokenConfigurationUnavailable { .. },
         "got {error:?}"
@@ -421,7 +422,7 @@ async fn should_refuse_an_identity_short_of_the_floor_or_without_a_balance() {
     )
     .await;
     let error = refused_deposit(&short, &store).await;
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::InsufficientIdentityCredits { required, available, .. }
                 if required == floor && available == floor - 1,
@@ -429,7 +430,7 @@ async fn should_refuse_an_identity_short_of_the_floor_or_without_a_balance() {
 
     let no_balance = sdk_with(version, Some(token_contract(true)), None, Some(3)).await;
     let error = refused_deposit(&no_balance, &store).await;
-    std::assert_matches!(error, PlatformWalletError::IdentityBalanceUnavailable(id) if id == IDENTITY,
+    assert_matches!(error, PlatformWalletError::IdentityBalanceUnavailable(id) if id == IDENTITY,
         "got {error:?}");
 }
 
@@ -473,7 +474,7 @@ async fn should_hold_a_purchase_to_its_agreed_price_on_top_of_the_floor() {
     )
     .await;
     let error = refused_deposit_paying(&short, &store, AGREED_PRICE).await;
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::InsufficientIdentityCredits { required: asked, available, .. }
                 if asked == required && available == required - 1,
@@ -519,7 +520,7 @@ async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_pr
     .unwrap_err();
 
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    std::assert_matches!(
+    assert_matches!(
             &error,
             PlatformWalletError::RefusedBeforeDispatch { source }
                 if matches!(
@@ -638,7 +639,7 @@ async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
 
     let used = sdk_with(version, Some(token_contract(true)), Some(floor), Some(7)).await;
     let error = refused_deposit(&used, &store).await;
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::ShieldedIdentityDebitPending { identity_id }
                 if identity_id == IDENTITY,
@@ -718,7 +719,7 @@ async fn should_take_back_the_record_of_a_deposit_that_was_never_delivered() {
     .await
     .unwrap_err();
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedBroadcastFailed(_),
         "got {error:?}"
@@ -744,7 +745,7 @@ async fn should_keep_the_record_of_a_deposit_whose_outcome_is_unknown() {
     .await
     .unwrap_err();
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: TOKEN_SHIELD_OPERATION,
@@ -774,7 +775,7 @@ async fn should_record_a_purchase_by_its_note_commitment_while_its_outcome_is_un
     .await
     .unwrap_err();
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: TOKEN_PURCHASE_TO_POOL_OPERATION,
@@ -806,7 +807,7 @@ fn should_take_only_the_pool_of_the_bought_token_as_a_purchase_proof() {
     ] {
         let error =
             expect_pool_balance_proof(&other, token, TOKEN_PURCHASE_TO_POOL_OPERATION).unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
             error,
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: TOKEN_PURCHASE_TO_POOL_OPERATION,
@@ -904,7 +905,7 @@ fn should_let_only_an_identity_the_minting_rule_authorizes_alone_mint_into_the_p
         ),
     ] {
         let error = ensure_identity_may_mint_to_pool(&contract, &depositor).unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
                 error,
                 PlatformWalletError::TokenMintToPoolNotPermitted { token_id, identity_id, .. }
                     if token_id == depositor.token_id() && identity_id == identity,
@@ -925,7 +926,7 @@ fn should_refuse_a_mint_into_the_pool_of_a_token_with_a_fixed_mint_destination()
 
     let error = ensure_identity_may_mint_to_pool(&fixed, &depositor).unwrap_err();
 
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::TokenMintToPoolNotPermitted { reason, .. }
                 if reason.contains("fixed destination"),
@@ -955,7 +956,7 @@ async fn should_refuse_a_mint_the_identity_may_not_make_before_watching_or_provi
     .expect_err("the most restrictive token lets nobody mint");
 
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::TokenMintToPoolNotPermitted { .. },
         "got {error:?}"
@@ -1004,7 +1005,7 @@ async fn should_hold_an_authorized_mint_to_the_fee_floor_alone() {
     .await
     .unwrap_err();
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    std::assert_matches!(
+    assert_matches!(
             &error,
             PlatformWalletError::RefusedBeforeDispatch { source }
                 if matches!(
@@ -1043,7 +1044,7 @@ async fn should_record_a_mint_by_its_note_commitment_while_its_outcome_is_unknow
     .await
     .unwrap_err();
 
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: TOKEN_MINT_TO_POOL_OPERATION,
@@ -1078,7 +1079,7 @@ fn should_take_only_the_pool_of_the_minted_token_as_a_mint_proof() {
     ] {
         let error =
             expect_pool_balance_proof(&other, token, TOKEN_MINT_TO_POOL_OPERATION).unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
             error,
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: TOKEN_MINT_TO_POOL_OPERATION,

@@ -1,4 +1,5 @@
 use crate::test_support::fixtures;
+use std::assert_matches;
 use std::sync::Mutex;
 
 use grovedb_commitment_tree::{
@@ -635,7 +636,7 @@ async fn should_refuse_a_token_spend_its_notes_cannot_cover_or_fit_without_reser
     let tables = tables_with(&[owned(id, 0, 5), owned(id, 1, 6)]).await;
 
     let err = reserve_token_notes(&*tables.read().await, id, token().token_id, 12, 3).unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedInsufficientBalance {
             available: 11,
@@ -645,7 +646,7 @@ async fn should_refuse_a_token_spend_its_notes_cannot_cover_or_fit_without_reser
         "got {err:?}"
     );
     let err = reserve_token_notes(&*tables.read().await, id, token().token_id, 11, 1).unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedTooManyNotes {
             required_notes: 2,
@@ -868,7 +869,7 @@ async fn should_report_a_token_pool_tree_that_does_not_build_as_a_store_error() 
             spend_paths(conn, token().token_id, &[selected])
         })
         .expect_err("the kept leaf is not a field element");
-    std::assert_matches!(&err, PlatformWalletError::ShieldedStoreError(message)
+    assert_matches!(&err, PlatformWalletError::ShieldedStoreError(message)
             if message.contains("does not build"),
         "a tree that does not build is a store error, got {err:?}");
 }
@@ -956,7 +957,7 @@ async fn should_refuse_to_unwatch_a_pool_while_a_spend_holds_its_notes() {
         .await
         .with_token_pool_conn(|conn| remove_watch(conn, WALLET, token().token_id))
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedPoolSpendPending { .. },
         "got {err:?}"
@@ -980,7 +981,7 @@ async fn should_refuse_to_unwatch_a_pool_while_a_spend_holds_its_notes() {
         .await
         .with_token_pool_conn(|conn| remove_watch(conn, WALLET, token().token_id))
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedPoolSpendPending { .. },
         "got {err:?}"

@@ -1,5 +1,6 @@
 //! Identity wallet for managing Platform identities + DashPay state.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -53,7 +54,7 @@ pub(crate) fn identity_auth_derivation_path(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+) -> WalletResult<DerivationPath> {
     identity_auth_derivation_path_for_type(
         network,
         KeyDerivationType::ECDSA,
@@ -72,7 +73,7 @@ pub fn identity_auth_derivation_path_for_type(
     key_derivation_type: KeyDerivationType,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+) -> WalletResult<DerivationPath> {
     let base_path: DerivationPath = match network {
         key_wallet::Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
         _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
@@ -84,19 +85,17 @@ pub fn identity_auth_derivation_path_for_type(
     Ok(base_path.extend([
         ChildIndex::new(key_type_index)
             .map(ChildNumber::Hardened)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid key type index: {}", e))
-            })?,
+            .map_err(PlatformWalletError::identity_failure(
+                "Invalid key type index",
+            ))?,
         ChildIndex::new(identity_index)
             .map(ChildNumber::Hardened)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid identity index: {}", e))
-            })?,
+            .map_err(PlatformWalletError::identity_failure(
+                "Invalid identity index",
+            ))?,
         ChildIndex::new(key_index)
             .map(ChildNumber::Hardened)
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("Invalid key index: {}", e))
-            })?,
+            .map_err(PlatformWalletError::identity_failure("Invalid key index"))?,
     ]))
 }
 
@@ -150,7 +149,7 @@ impl ConnectKey {
         leaf: [u8; 32],
         purpose: u32,
         rotation: u32,
-    ) -> Result<Self, PlatformWalletError> {
+    ) -> WalletResult<Self> {
         match (sub_feature, purpose, rotation) {
             (FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION, 0, 0) => {
                 Ok(ConnectKey::SessionAuthentication {
@@ -185,7 +184,7 @@ impl ConnectKey {
         identity_id: Identifier,
         contract_id: [u8; 32],
         purpose: u32,
-    ) -> Result<Self, PlatformWalletError> {
+    ) -> WalletResult<Self> {
         Ok(ConnectKey::AppEncryptionLegacy {
             identity_id,
             contract_id,
@@ -197,10 +196,7 @@ impl ConnectKey {
     /// [`PlatformWalletError::InvalidParameter`] when an
     /// [`AppEncryption`](Self::AppEncryption) rotation does not fit a
     /// hardened index (`rotation >= 2^31`).
-    pub fn derivation_path(
-        &self,
-        network: key_wallet::Network,
-    ) -> Result<DerivationPath, PlatformWalletError> {
+    pub fn derivation_path(&self, network: key_wallet::Network) -> WalletResult<DerivationPath> {
         match *self {
             ConnectKey::SessionAuthentication {
                 identity_id,
@@ -242,7 +238,7 @@ impl ConnectKey {
     }
 }
 
-fn app_encryption_purpose(purpose: u32) -> Result<ApplicationKeyPurpose, PlatformWalletError> {
+fn app_encryption_purpose(purpose: u32) -> WalletResult<ApplicationKeyPurpose> {
     match purpose {
         p if p == ApplicationKeyPurpose::Encryption as u32 => Ok(ApplicationKeyPurpose::Encryption),
         p if p == ApplicationKeyPurpose::Decryption as u32 => Ok(ApplicationKeyPurpose::Decryption),
@@ -252,7 +248,7 @@ fn app_encryption_purpose(purpose: u32) -> Result<ApplicationKeyPurpose, Platfor
     }
 }
 
-fn hardened_rotation(rotation: u32) -> Result<ChildNumber, PlatformWalletError> {
+fn hardened_rotation(rotation: u32) -> WalletResult<ChildNumber> {
     ChildIndex::new(rotation)
         .map(ChildNumber::Hardened)
         .map_err(|e| invalid_rotation(rotation, e))
@@ -269,13 +265,15 @@ pub fn derive_connect_keypair_from_master(
     master: &ExtendedPrivKey,
     network: key_wallet::Network,
     key: ConnectKey,
-) -> Result<DerivedIdentityAuthKey, PlatformWalletError> {
+) -> WalletResult<DerivedIdentityAuthKey> {
     use key_wallet::bip32::ExtendedPubKey;
 
     let path = key.derivation_path(network)?;
-    let derived = master.derive_priv(&path).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!("Failed to derive connect key: {e}"))
-    })?;
+    let derived = master
+        .derive_priv(&path)
+        .map_err(PlatformWalletError::identity_failure(
+            "Failed to derive connect key",
+        ))?;
     let extended_pub = ExtendedPubKey::from_priv(&derived);
 
     Ok(DerivedIdentityAuthKey {
@@ -309,7 +307,7 @@ pub fn derive_ecdsa_identity_auth_keypair_from_master(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivedIdentityAuthKey, PlatformWalletError> {
+) -> WalletResult<DerivedIdentityAuthKey> {
     use key_wallet::bip32::ExtendedPubKey;
 
     let path = identity_auth_derivation_path_for_type(
@@ -339,18 +337,13 @@ pub fn derive_identity_auth_keypair(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<(DerivationPath, ExtendedPrivKey, PublicKey), PlatformWalletError> {
+) -> WalletResult<(DerivationPath, ExtendedPrivKey, PublicKey)> {
     use key_wallet::bip32::ExtendedPubKey;
 
     let full_path = identity_auth_derivation_path(network, identity_index, key_index)?;
-    let auth_key = wallet
-        .derive_extended_private_key(&full_path)
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to derive authentication key: {}",
-                e
-            ))
-        })?;
+    let auth_key = wallet.derive_extended_private_key(&full_path).map_err(
+        PlatformWalletError::identity_failure("Failed to derive authentication key"),
+    )?;
 
     let extended_pub = ExtendedPubKey::from_priv(&auth_key);
     Ok((full_path, auth_key, extended_pub.public_key))
@@ -361,7 +354,7 @@ pub(crate) fn derive_identity_auth_key_hash(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<[u8; 20], PlatformWalletError> {
+) -> WalletResult<[u8; 20]> {
     use dpp::util::hash::ripemd160_sha256;
 
     let (_path, _priv, public_key) =
@@ -391,7 +384,7 @@ pub fn derive_identity_auth_key_hash_from_master(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<[u8; 20], PlatformWalletError> {
+) -> WalletResult<[u8; 20]> {
     use dpp::util::hash::ripemd160_sha256;
 
     let derived =
@@ -407,10 +400,10 @@ pub fn derive_identity_auth_key_hash_from_master(
 pub(crate) fn master_key_from_seed(
     network: Network,
     seed: &[u8; 64],
-) -> Result<ExtendedPrivKey, PlatformWalletError> {
-    ExtendedPrivKey::new_master(network, seed).map_err(|e| {
-        PlatformWalletError::InvalidIdentityData(format!("Failed to make the master key: {e}"))
-    })
+) -> WalletResult<ExtendedPrivKey> {
+    ExtendedPrivKey::new_master(network, seed).map_err(PlatformWalletError::identity_failure(
+        "Failed to make the master key",
+    ))
 }
 
 /// An identity key derived from a wallet's seed at a slot.
@@ -438,7 +431,7 @@ pub(crate) fn derive_identity_private_key_from_seed(
     key_type: KeyType,
     identity_index: u32,
     key_index: u32,
-) -> Result<Zeroizing<Vec<u8>>, PlatformWalletError> {
+) -> WalletResult<Zeroizing<Vec<u8>>> {
     match identity_key_derivation(key_type) {
         Some(IdentityKeyDerivation::Secp256k1Bip32) => {
             let master = master_key_from_seed(network, seed)?;
@@ -466,7 +459,7 @@ fn derive_seed_tree_identity_key(
     key_type: KeyType,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivedIdentityKey, PlatformWalletError> {
+) -> WalletResult<DerivedIdentityKey> {
     let derived =
         identity_keys::derive_identity_key(seed, network, key_type, identity_index, key_index)
             .map_err(|e| {
@@ -491,7 +484,7 @@ pub fn derive_identity_key_from_seed(
     key_type: KeyType,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivedIdentityKey, PlatformWalletError> {
+) -> WalletResult<DerivedIdentityKey> {
     if let Some(IdentityKeyDerivation::Hardened(_) | IdentityKeyDerivation::P384) =
         identity_key_derivation(key_type)
     {
@@ -525,7 +518,7 @@ pub fn derive_identity_key_from_seed_for_key(
     identity_index: u32,
     key_index: u32,
     public_key_data: &[u8],
-) -> Result<Option<DerivedIdentityKey>, PlatformWalletError> {
+) -> WalletResult<Option<DerivedIdentityKey>> {
     let private_key =
         derive_identity_private_key_from_seed(seed, network, key_type, identity_index, key_index)?;
     match identity_private_key_match(key_type, public_key_data, &private_key, network) {
@@ -553,7 +546,7 @@ pub fn identity_key_derivation_path(
     key_type: KeyType,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+) -> WalletResult<DerivationPath> {
     match identity_key_derivation(key_type) {
         Some(IdentityKeyDerivation::Secp256k1Bip32) => identity_auth_derivation_path_for_type(
             network,
@@ -615,7 +608,7 @@ pub fn sign_with_identity_key_at_path_from_seed(
     path: &DerivationPath,
     public_key_data: &[u8],
     data: &[u8],
-) -> Result<Option<Vec<u8>>, PlatformWalletError> {
+) -> WalletResult<Option<Vec<u8>>> {
     if !signs_with_derived_identity_key(key_type) {
         return Err(PlatformWalletError::InvalidIdentityData(format!(
             "{key_type} keys are not signed with a key the wallet derives"
@@ -722,7 +715,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) fn current_wallet_info_mut<'w>(
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,
-    ) -> Result<&'w mut PlatformWalletInfo, PlatformWalletError> {
+    ) -> WalletResult<&'w mut PlatformWalletInfo> {
         wm.get_wallet_info_mut(&self.core.wallet_id)
             .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
@@ -739,7 +732,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) fn current_wallet_info<'w>(
         &self,
         wm: &'w WalletManager<PlatformWalletInfo>,
-    ) -> Result<&'w PlatformWalletInfo, PlatformWalletError> {
+    ) -> WalletResult<&'w PlatformWalletInfo> {
         wm.get_wallet_info(&self.core.wallet_id)
             .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
@@ -748,7 +741,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) fn current_wallet_and_info_mut<'w>(
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,
-    ) -> Result<(&'w mut Wallet, &'w mut PlatformWalletInfo), PlatformWalletError> {
+    ) -> WalletResult<(&'w mut Wallet, &'w mut PlatformWalletInfo)> {
         wm.get_wallet_mut_and_info_mut(&self.core.wallet_id)
             .filter(|(_, info)| Arc::ptr_eq(&info.generation, self.core.generation()))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
@@ -762,7 +755,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         key_derivation_type: KeyDerivationType,
         identity_index: u32,
         key_id: u32,
-    ) -> Result<DerivationPath, PlatformWalletError> {
+    ) -> WalletResult<DerivationPath> {
         let base_path: DerivationPath = match network {
             Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
             _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
@@ -774,25 +767,17 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         Ok(base_path.extend([
             ChildIndex::new(key_type_index)
                 .map(ChildNumber::Hardened)
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Invalid key type index: {}",
-                        e
-                    ))
-                })?,
+                .map_err(PlatformWalletError::identity_failure(
+                    "Invalid key type index",
+                ))?,
             ChildIndex::new(identity_index)
                 .map(ChildNumber::Hardened)
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!(
-                        "Invalid identity index: {}",
-                        e
-                    ))
-                })?,
+                .map_err(PlatformWalletError::identity_failure(
+                    "Invalid identity index",
+                ))?,
             ChildIndex::new(key_id)
                 .map(ChildNumber::Hardened)
-                .map_err(|e| {
-                    PlatformWalletError::InvalidIdentityData(format!("Invalid key ID: {}", e))
-                })?,
+                .map_err(PlatformWalletError::identity_failure("Invalid key ID"))?,
         ]))
     }
 
@@ -802,7 +787,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         network: Network,
         identity_index: u32,
         identity_public_key: &IdentityPublicKey,
-    ) -> Result<Zeroizing<Vec<u8>>, PlatformWalletError> {
+    ) -> WalletResult<Zeroizing<Vec<u8>>> {
         let key_id = identity_public_key.id();
         let key_type = identity_public_key.key_type();
         let derive_error = |e: key_wallet::Error| {

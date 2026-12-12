@@ -5,6 +5,7 @@ use dashcore::Network;
 use dpp::shielded::compute_minimum_shielded_fee;
 use dpp::version::PlatformVersion;
 use grovedb_commitment_tree::ProvingKey;
+use std::assert_matches;
 
 const NOTE: u64 = 100_000_000_000;
 const WALLET_ID: WalletId = [0x71; 32];
@@ -61,7 +62,7 @@ async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_s
     )
     .await
     .expect_err("protocol version 15 has no P2pqkh addresses");
-    std::assert_matches!(&error, PlatformWalletError::ShieldedBuildError(message)
+    assert_matches!(&error, PlatformWalletError::ShieldedBuildError(message)
             if message.contains("protocol version 15 does not have"));
     assert_eq!(unspent(&store).await, 0);
 }
@@ -238,7 +239,7 @@ async fn should_run_a_transfer_against_its_plan_or_refuse_it_unbuilt() {
     };
 
     let held = transfer(plan.digest).await;
-    std::assert_matches!(
+    assert_matches!(
         held,
         Err(PlatformWalletError::Sdk(_)),
         "an unchanged plan must reach the mocked anchor fetch, got {held:?}"
@@ -250,7 +251,7 @@ async fn should_run_a_transfer_against_its_plan_or_refuse_it_unbuilt() {
         .save_note(ID, &note(9, 10 * NOTE))
         .unwrap();
     let moved = transfer(plan.digest).await;
-    std::assert_matches!(
+    assert_matches!(
         moved,
         Err(PlatformWalletError::ShieldedPlanChanged { .. }),
         "got {moved:?}"
@@ -412,23 +413,23 @@ fn should_refuse_a_built_fee_other_than_the_planned_one() {
     let digest = [7; 32];
     ensure_built_fee(500, 500, 500, Some(&digest)).unwrap();
     ensure_built_fee(500, 500, 500, None).unwrap();
-    std::assert_matches!(
+    assert_matches!(
         ensure_built_fee(510, 500, 500, Some(&digest)),
         Err(PlatformWalletError::ShieldedPlanChanged {
             fresh_selection: None
         })
     );
-    std::assert_matches!(
+    assert_matches!(
         ensure_built_fee(510, 500, 500, None),
         Err(PlatformWalletError::ShieldedBuildError(_))
     );
-    std::assert_matches!(
+    assert_matches!(
         ensure_built_fee(500, 500, 530, Some(&digest)),
         Err(PlatformWalletError::ShieldedPlanChanged {
             fresh_selection: None
         })
     );
-    std::assert_matches!(
+    assert_matches!(
         ensure_built_fee(500, 500, 530, None),
         Err(PlatformWalletError::ShieldedBuildError(_))
     );
@@ -461,13 +462,13 @@ async fn should_report_an_exhausted_selection_as_a_changed_plan() {
         };
 
         let planned = reserve(Some(plan.digest)).await;
-        std::assert_matches!(
+        assert_matches!(
             planned,
             Err(PlatformWalletError::ShieldedPlanChanged { .. }),
             "{unplanned} with a plan: got {planned:?}"
         );
         let bare = reserve(None).await;
-        std::assert_matches!(
+        assert_matches!(
             bare,
             Err(PlatformWalletError::ShieldedNoUnspentNotes
                 | PlatformWalletError::ShieldedInsufficientBalance { .. }),
@@ -502,7 +503,7 @@ async fn should_report_a_selection_that_no_longer_fits_one_transition_as_a_chang
     };
 
     let planned = reserve(Some(plan.digest)).await;
-    std::assert_matches!(
+    assert_matches!(
         planned,
         Err(PlatformWalletError::ShieldedPlanChanged { .. }),
         "with a plan: got {planned:?}"
@@ -513,7 +514,7 @@ async fn should_report_a_selection_that_no_longer_fits_one_transition_as_a_chang
         "no fresh selection is quoted as 0 notes for a fee of 0: {message}"
     );
     let bare = reserve(None).await;
-    std::assert_matches!(
+    assert_matches!(
         bare,
         Err(PlatformWalletError::ShieldedSpendTooManyNotes {
             needed: 17,
@@ -559,7 +560,7 @@ async fn should_run_a_public_identity_top_up_against_its_plan() {
     };
 
     let held = top_up(plan.digest).await;
-    std::assert_matches!(
+    assert_matches!(
         held,
         Err(PlatformWalletError::Sdk(_)),
         "an unchanged plan must reach the mocked anchor fetch, got {held:?}"
@@ -571,7 +572,7 @@ async fn should_run_a_public_identity_top_up_against_its_plan() {
         .save_note(ID, &note(9, 10 * NOTE))
         .unwrap();
     let moved = top_up(plan.digest).await;
-    std::assert_matches!(
+    assert_matches!(
         moved,
         Err(PlatformWalletError::ShieldedPlanChanged { .. }),
         "got {moved:?}"
@@ -891,7 +892,7 @@ async fn should_fetch_the_anchor_set_for_a_plan_checked_spend_despite_a_warm_cac
             .await;
         let refused = case.run(kind, Some(&case.plan.digest)).await;
 
-        std::assert_matches!(
+        assert_matches!(
             refused,
             Err(PlatformWalletError::ShieldedPlanChanged {
                 fresh_selection: None
@@ -1022,7 +1023,7 @@ async fn should_refuse_a_spend_when_the_protocol_version_moved_after_the_anchor_
                 }
             };
 
-            std::assert_matches!(
+            assert_matches!(
                 refused,
                 Err(PlatformWalletError::ShieldedPlanChanged { .. }),
                 "{when:?} {kind:?} is refused as a changed plan, got {refused:?}"
@@ -1183,7 +1184,7 @@ async fn should_refuse_to_plan_with_a_pinned_sdk_whose_verified_network_version_
     )
     .await;
 
-    std::assert_matches!(&planned, Err(PlatformWalletError::ShieldedBuildError(message))
+    assert_matches!(&planned, Err(PlatformWalletError::ShieldedBuildError(message))
             if message.contains("13") && message.contains(&network.to_string()),
         "got {planned:?}");
     let _ = std::fs::remove_file(&case.path);
@@ -1207,7 +1208,7 @@ async fn should_refuse_to_plan_when_the_verified_network_version_is_unsupported(
     )
     .await;
 
-    std::assert_matches!(
+    assert_matches!(
             &planned,
             Err(PlatformWalletError::NetworkProtocolVersionUnsupported {
                 network,
@@ -1241,7 +1242,7 @@ async fn should_refuse_to_plan_when_the_network_version_is_verified_during_the_s
     let Poll::Ready(planned) = planning.as_mut().poll(&mut cx) else {
         panic!("planning finishes once the store is free");
     };
-    std::assert_matches!(&planned, Err(PlatformWalletError::ShieldedBuildError(message))
+    assert_matches!(&planned, Err(PlatformWalletError::ShieldedBuildError(message))
             if message.contains("13") && message.contains(&network.to_string()),
         "got {planned:?}");
     let _ = std::fs::remove_file(&case.path);
@@ -1264,7 +1265,7 @@ async fn should_refuse_a_spend_when_the_verified_network_version_is_unsupported(
             )
             .await;
 
-        std::assert_matches!(
+        assert_matches!(
                 &refused,
                 Err(PlatformWalletError::NetworkProtocolVersionUnsupported {
                     network,
@@ -1301,7 +1302,7 @@ async fn should_refuse_every_spend_before_reserving_when_the_verified_network_ve
                 panic!("{kind:?} planned={planned} waited for the store to reserve notes");
             };
 
-            std::assert_matches!(
+            assert_matches!(
                     &refused,
                     Err(PlatformWalletError::NetworkProtocolVersionUnsupported {
                         network,
@@ -1346,7 +1347,7 @@ async fn should_refuse_every_spend_when_the_network_version_turns_unsupported_wh
             let Poll::Ready(refused) = spend.as_mut().poll(&mut cx) else {
                 panic!("{kind:?} planned={planned} went on to the anchor fetch");
             };
-            std::assert_matches!(
+            assert_matches!(
                     &refused,
                     Err(PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. })
                         if *network == unsupported,
@@ -1403,7 +1404,7 @@ async fn should_refuse_an_unsupported_network_version_before_any_check_priced_at
                 .await;
         let digest = planned.then_some(case.plan.digest);
         let out_of_range = withdraw_one_credit(&case, digest.as_ref()).await;
-        std::assert_matches!(
+        assert_matches!(
             out_of_range,
             Err(PlatformWalletError::ShieldedWithdrawalAmountOutOfRange { .. }),
             "planned={planned}: got {out_of_range:?}"

@@ -1,5 +1,6 @@
 //! Cast a masternode vote signed with the wallet's own HD voting key.
 
+use crate::WalletResult;
 use dash_sdk::platform::transition::masternode_vote_keys::{
     put_masternode_vote, MasternodeVoteFailure, VotingKeyProblem,
 };
@@ -57,7 +58,7 @@ impl PlatformWallet {
         &self,
         voting_key_hash: Option<&[u8; 20]>,
         index_hint: Option<u32>,
-    ) -> Result<MasternodeVotingKey, PlatformWalletError> {
+    ) -> WalletResult<MasternodeVotingKey> {
         let target = voting_key_hash.ok_or_else(|| {
             PlatformWalletError::InvalidParameter(
                 "masternode has no voting key hash on record".to_string(),
@@ -92,7 +93,7 @@ impl PlatformWallet {
         &self,
         index: u32,
         voting_key_hash: &[u8; 20],
-    ) -> Result<Option<bool>, PlatformWalletError> {
+    ) -> WalletResult<Option<bool>> {
         let derived =
             match self.derive_provider_key_at_index(ProviderKeyKind::Voting, index, None, false) {
                 Ok(derived) => derived,
@@ -134,7 +135,7 @@ impl PlatformWallet {
         voting_key: &MasternodeVotingKey,
         vote: &Vote,
         signer: &S,
-    ) -> Result<Vote, PlatformWalletError> {
+    ) -> WalletResult<Vote> {
         execute_masternode_vote(self.sdk(), pro_tx_hash, voting_key, vote, signer).await
     }
 }
@@ -145,7 +146,7 @@ async fn execute_masternode_vote<S: CoreSigner + ?Sized + Sync>(
     voting_key: &MasternodeVotingKey,
     vote: &Vote,
     signer: &S,
-) -> Result<Vote, PlatformWalletError> {
+) -> WalletResult<Vote> {
     if !signer.supports(SignerMethod::Digest) {
         return Err(PlatformWalletError::InvalidParameter(format!(
             "signer backend cannot sign digests: it advertises {:?}, but a masternode vote \
@@ -198,10 +199,7 @@ fn describe_voting_key_problem(problem: &VotingKeyProblem) -> String {
     }
 }
 
-fn provider_voting_key_path(
-    network: Network,
-    index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+fn provider_voting_key_path(network: Network, index: u32) -> WalletResult<DerivationPath> {
     let base = AccountType::ProviderVotingKeys.derivation_path(network);
     let child = ChildIndex::new(index)
         .map(ChildNumber::Normal)

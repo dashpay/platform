@@ -3,6 +3,7 @@
 use super::key_selection::WALLET_SIGNING_KEY_TYPES;
 use super::signing_key::SignerRef;
 use super::signing_key::{CONTRACT_CREATE_SIGNING_LEVELS, CONTRACT_UPDATE_SIGNING_LEVELS};
+use crate::WalletResult;
 
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
@@ -31,7 +32,7 @@ use dash_sdk::platform::transition::put_contract::{
 };
 use dash_sdk::platform::Fetch;
 
-use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::error::PlatformWalletError;
 
 use super::signing_key::{reports_key_unavailable, SigningAttempts};
 use super::*;
@@ -42,7 +43,7 @@ fn contract_signing_key(
     security_levels: &[SecurityLevel],
     transition: &str,
     stopped: &StoppedKeyTypes,
-) -> Result<IdentityPublicKey, PlatformWalletError> {
+) -> WalletResult<IdentityPublicKey> {
     super::signing_key::contract_signing_key(identity, signer, security_levels, stopped)?
         .cloned()
         .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
@@ -61,7 +62,7 @@ impl IdentityWallet {
         signer: &impl Signer<IdentityPublicKey>,
         security_levels: &[SecurityLevel],
         transition: &str,
-    ) -> Result<IdentityPublicKey, PlatformWalletError> {
+    ) -> WalletResult<IdentityPublicKey> {
         let identity = {
             let wm = self.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
@@ -86,7 +87,7 @@ impl IdentityWallet {
     async fn version_validating_a_new_contract(
         &self,
         refused_at: &PlatformVersion,
-    ) -> Result<&'static PlatformVersion, PlatformWalletError> {
+    ) -> WalletResult<&'static PlatformVersion> {
         self.network_version_from_the_first_that(
             refused_at,
             full_validation_is_built_in,
@@ -107,7 +108,7 @@ impl IdentityWallet {
         &self,
         refused_at: &PlatformVersion,
         declares: DocumentPermissionsDeclared,
-    ) -> Result<&'static PlatformVersion, PlatformWalletError> {
+    ) -> WalletResult<&'static PlatformVersion> {
         let feature = if declares.permissions {
             "a data contract declaring document permissions"
         } else {
@@ -133,7 +134,7 @@ impl IdentityWallet {
         &self,
         refused_at: &PlatformVersion,
         builds_at: &PlatformVersion,
-    ) -> Result<&'static PlatformVersion, PlatformWalletError> {
+    ) -> WalletResult<&'static PlatformVersion> {
         self.network_version_from_the_first_that(
             refused_at,
             |later| later.protocol_version >= builds_at.protocol_version,
@@ -150,7 +151,7 @@ impl IdentityWallet {
         refused_at: &PlatformVersion,
         admits: impl Fn(&PlatformVersion) -> bool,
         feature: &'static str,
-    ) -> Result<&'static PlatformVersion, PlatformWalletError> {
+    ) -> WalletResult<&'static PlatformVersion> {
         let Some(required) = first_version_after_that(refused_at, admits) else {
             return Ok(self.core.sdk.version());
         };
@@ -223,7 +224,7 @@ impl IdentityWallet {
         description: Option<&str>,
         config_json: Option<&str>,
         signer: &S,
-    ) -> Result<DataContract, PlatformWalletError>
+    ) -> WalletResult<DataContract>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -429,13 +430,9 @@ impl IdentityWallet {
                             None,
                         )
                         .await
-                        .map_err(|e| {
-                            preserve_signer_key_unavailable_or(e, |e| {
-                                PlatformWalletError::InvalidIdentityData(format!(
-                                    "Failed to put data contract to platform: {e}"
-                                ))
-                            })
-                        })
+                        .map_err(PlatformWalletError::signed_write_failure(
+                            "Failed to put data contract to platform",
+                        ))
                 },
             )
             .await?;
@@ -517,7 +514,7 @@ impl IdentityWallet {
         config_json: Option<&str>,
         expected_current_version: Option<u32>,
         signer: &S,
-    ) -> Result<DataContract, PlatformWalletError>
+    ) -> WalletResult<DataContract>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -632,7 +629,7 @@ impl IdentityWallet {
         keywords_json: Option<&str>,
         description: Option<&str>,
         config_json: Option<&str>,
-    ) -> Result<DataContractUpdatePreview, PlatformWalletError> {
+    ) -> WalletResult<DataContractUpdatePreview> {
         let draft = self
             .draft_data_contract_update(
                 owner_identity_id,
@@ -677,7 +674,7 @@ impl IdentityWallet {
         description: Option<&str>,
         config_json: Option<&str>,
         expected_current_version: Option<u32>,
-    ) -> Result<ContractUpdateDraft, PlatformWalletError> {
+    ) -> WalletResult<ContractUpdateDraft> {
         let existing = DataContract::fetch(&self.core.sdk, *contract_id)
             .await
             .map_err(PlatformWalletError::Sdk)?
@@ -725,11 +722,9 @@ impl IdentityWallet {
             parse_optional_json("config_json", config_json)?,
         )?;
 
-        let serialized = serde_json::to_string_pretty(&merged_value).map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to serialize updated contract format: {e}"
-            ))
-        })?;
+        let serialized = serde_json::to_string_pretty(&merged_value).map_err(
+            PlatformWalletError::identity_failure("Failed to serialize updated contract format"),
+        )?;
         let format: DataContractInSerializationFormat =
             serde_json::from_str(&serialized).map_err(|e| {
                 PlatformWalletError::InvalidIdentityData(format!(
@@ -950,7 +945,7 @@ fn contract_format_json(
     contract: &DataContract,
     which: &str,
     platform_version: &PlatformVersion,
-) -> Result<serde_json::Value, PlatformWalletError> {
+) -> WalletResult<serde_json::Value> {
     let format =
         DataContractInSerializationFormat::try_from_platform_versioned(contract, platform_version)
             .map_err(|e| {
@@ -965,10 +960,7 @@ fn contract_format_json(
     })
 }
 
-fn parse_required_json(
-    field_name: &str,
-    s: &str,
-) -> Result<serde_json::Value, PlatformWalletError> {
+fn parse_required_json(field_name: &str, s: &str) -> WalletResult<serde_json::Value> {
     serde_json::from_str(s).map_err(|e| {
         PlatformWalletError::InvalidIdentityData(format!("Invalid {field_name} JSON: {e}"))
     })
@@ -977,7 +969,7 @@ fn parse_required_json(
 fn parse_optional_json(
     field_name: &str,
     s: Option<&str>,
-) -> Result<Option<serde_json::Value>, PlatformWalletError> {
+) -> WalletResult<Option<serde_json::Value>> {
     let Some(s) = s.filter(|s| !s.is_empty()) else {
         return Ok(None);
     };
@@ -996,7 +988,7 @@ fn merge_contract_update_payload(
     keywords: Option<serde_json::Value>,
     description: Option<&str>,
     config: Option<serde_json::Value>,
-) -> Result<serde_json::Value, PlatformWalletError> {
+) -> WalletResult<serde_json::Value> {
     let obj = base.as_object_mut().ok_or_else(|| {
         PlatformWalletError::InvalidIdentityData(
             "Existing contract did not serialize to a JSON object".to_string(),
@@ -1046,7 +1038,7 @@ fn merge_contract_update_payload(
 fn canonical_position_keys(
     section: &str,
     supplied: serde_json::Value,
-) -> Result<serde_json::Value, PlatformWalletError> {
+) -> WalletResult<serde_json::Value> {
     let serde_json::Value::Object(entries) = supplied else {
         return Ok(supplied);
     };
@@ -1076,7 +1068,7 @@ fn merge_map_section(
     base: &mut serde_json::Map<String, serde_json::Value>,
     section: &str,
     addition: serde_json::Value,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let addition = match addition {
         serde_json::Value::Object(map) => map,
         serde_json::Value::Null => return Ok(()),
@@ -1138,7 +1130,7 @@ fn merge_map_section(
 fn build_config_object(
     config_json: Option<&str>,
     platform_version: &PlatformVersion,
-) -> Result<serde_json::Map<String, serde_json::Value>, PlatformWalletError> {
+) -> WalletResult<serde_json::Map<String, serde_json::Value>> {
     tag_config_object(parse_config_object(config_json)?, platform_version)
 }
 
@@ -1147,7 +1139,7 @@ fn build_config_object(
 /// [`tag_config_object`] writes the `$formatVersion` over any the caller gave, in its place.
 fn parse_config_object(
     config_json: Option<&str>,
-) -> Result<serde_json::Map<String, serde_json::Value>, PlatformWalletError> {
+) -> WalletResult<serde_json::Map<String, serde_json::Value>> {
     match parse_optional_json("config_json", config_json)? {
         Some(serde_json::Value::Object(map)) => Ok(map),
         Some(other) => Err(PlatformWalletError::InvalidIdentityData(format!(
@@ -1162,12 +1154,10 @@ fn parse_config_object(
 fn tag_config_object(
     mut config_obj: serde_json::Map<String, serde_json::Value>,
     platform_version: &PlatformVersion,
-) -> Result<serde_json::Map<String, serde_json::Value>, PlatformWalletError> {
+) -> WalletResult<serde_json::Map<String, serde_json::Value>> {
     let config_format_version =
         DataContractConfig::version_to_read(config_declares_roles(&config_obj), platform_version)
-            .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!("Invalid config_json: {e}"))
-        })?;
+            .map_err(PlatformWalletError::identity_failure("Invalid config_json"))?;
     config_obj.insert(
         "$formatVersion".to_string(),
         serde_json::Value::String(config_format_version.to_string()),
@@ -1206,18 +1196,16 @@ fn assembled_format(
     format_value: &serde_json::Map<String, serde_json::Value>,
     config_obj: serde_json::Map<String, serde_json::Value>,
     platform_version: &PlatformVersion,
-) -> Result<(DataContractInSerializationFormat, String), PlatformWalletError> {
+) -> WalletResult<(DataContractInSerializationFormat, String)> {
     let mut format_value = format_value.clone();
     format_value.insert(
         "config".to_string(),
         serde_json::Value::Object(tag_config_object(config_obj, platform_version)?),
     );
     let serialized = serde_json::to_string_pretty(&serde_json::Value::Object(format_value))
-        .map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to serialize contract format: {e}"
-            ))
-        })?;
+        .map_err(PlatformWalletError::identity_failure(
+            "Failed to serialize contract format",
+        ))?;
     let format: DataContractInSerializationFormat =
         serde_json::from_str(&serialized).map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(

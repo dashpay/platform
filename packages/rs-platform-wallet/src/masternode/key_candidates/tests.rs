@@ -3,6 +3,7 @@ use super::super::locator::bls_public_keys;
 use super::*;
 use crate::test_support::sync_test_platform_wallet;
 use crate::wallet::platform_wallet::PlatformWallet;
+use std::assert_matches;
 use std::sync::Arc;
 
 fn test_wallet() -> Arc<PlatformWallet> {
@@ -99,7 +100,7 @@ fn removed_wallet_is_an_error_not_a_panic() {
 
     let err = provider_key_candidates(&wallet, &summaries, ProviderKeyKind::Operator, 3)
         .expect_err("a removed wallet must come back as an error");
-    std::assert_matches!(err, PlatformWalletError::WalletNotFound(_));
+    assert_matches!(err, PlatformWalletError::WalletNotFound(_));
 }
 
 #[test]
@@ -110,7 +111,7 @@ fn unsupported_kinds_zero_counts_and_oversized_counts_are_handled() {
     for kind in [ProviderKeyKind::Owner, ProviderKeyKind::PlatformNode] {
         let err = provider_key_candidates(&wallet, &summaries, kind, 1)
             .expect_err("owner / platform-node kinds are refused");
-        std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+        assert_matches!(err, PlatformWalletError::InvalidParameter(_));
     }
 
     let empty = provider_key_candidates(&wallet, &summaries, ProviderKeyKind::Operator, 0).unwrap();
@@ -123,7 +124,7 @@ fn unsupported_kinds_zero_counts_and_oversized_counts_are_handled() {
         MAX_PROVIDER_KEY_CANDIDATES + 1,
     )
     .expect_err("counts above the bound are refused before any allocation");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let (basic, legacy) = bls_public_keys(&[7u8; 32]).unwrap();
     assert_ne!(basic, legacy);

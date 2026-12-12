@@ -1,13 +1,17 @@
 use super::super::signing_key::tests::{available, KeyFilter};
 use super::*;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+use crate::test_support::fixtures::identifier;
 use crate::util::now_ms;
+use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
 use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::v0::IdentityV0;
 use dpp::identity::KeyID;
 use dpp::platform_value::BinaryData;
+use dpp::version::PlatformVersion;
+use std::assert_matches;
 use std::collections::{BTreeMap, VecDeque};
 
 thread_local! {
@@ -77,7 +81,7 @@ pub(crate) fn bound_key(
 
 pub(crate) fn identity(keys: Vec<IdentityPublicKey>) -> Identity {
     IdentityV0 {
-        id: Identifier::from([1; 32]),
+        id: identifier(1),
         public_keys: keys
             .into_iter()
             .map(|key| (key.id(), key))
@@ -644,7 +648,7 @@ fn should_refuse_an_explicit_key_with_the_error_platform_returns() {
             .and_then(refused_purposes),
         Some(vec![Purpose::AUTHENTICATION])
     );
-    std::assert_matches!(
+    assert_matches!(
         check(&key(1, SecurityLevel::MASTER), document_scope())
             .as_ref()
             .err()
@@ -655,7 +659,7 @@ fn should_refuse_an_explicit_key_with_the_error_platform_returns() {
     );
     let mut eddsa = key(1, SecurityLevel::HIGH);
     eddsa.set_key_type(KeyType::EDDSA_25519_HASH160);
-    std::assert_matches!(
+    assert_matches!(
         check(&eddsa, document_scope())
             .as_ref()
             .err()
@@ -664,7 +668,7 @@ fn should_refuse_an_explicit_key_with_the_error_platform_returns() {
     );
     let mut disabled = key(1, SecurityLevel::HIGH);
     disabled.set_disabled_at(5);
-    std::assert_matches!(
+    assert_matches!(
         check(&disabled, document_scope())
             .as_ref()
             .err()
@@ -672,10 +676,10 @@ fn should_refuse_an_explicit_key_with_the_error_platform_returns() {
         Some(SignatureError::PublicKeyIsDisabledError(_))
     );
     let expired = key(1, SecurityLevel::HIGH).with_limits(None, Some(1));
-    std::assert_matches!(
+    assert_matches!(
         signature_error(check(&expired, document_scope())),
         SignatureError::PublicKeyExpiredError(error) if error.expires_at() == 1);
-    std::assert_matches!(
+    assert_matches!(
         signature_error(check(&bound_elsewhere(1), document_scope())),
         SignatureError::ContractBoundedKeyOutOfBoundsError(_)
     );
@@ -686,7 +690,7 @@ fn should_refuse_an_explicit_key_with_the_error_platform_returns() {
             id: Identifier::from(CONTRACT),
         }),
     );
-    std::assert_matches!(
+    assert_matches!(
         signature_error(check(&bound_here, SigningScope::NonBatch)),
         SignatureError::ContractBoundedKeyNonBatchError(_)
     );
@@ -763,10 +767,10 @@ fn should_report_the_bounds_verdict_for_each_scope() {
             .bounds_check(&transfer_key(4, bound_here.contract_bounds().cloned())),
         Allowed
     );
-    std::assert_matches!(
+    assert_matches!(
         document_scope().bounds_check(&group_bound),
         RequiresContractGroupMemberships { contract_group_id, .. } if contract_group_id == group_id);
-    std::assert_matches!(
+    assert_matches!(
         two_document_types().bounds_check(&group_bound),
         RequiresContractGroupMemberships { contract_id, .. } if contract_id == contract);
 }
@@ -838,7 +842,7 @@ fn should_not_trust_an_expiry_without_a_valid_clock() {
         document_scope(),
         None,
     );
-    std::assert_matches!(
+    assert_matches!(
         refusal,
         Err(dash_sdk::Error::Config(_)),
         "an explicit key with an expiry is refused without a clock: {refusal:?}"
@@ -860,7 +864,7 @@ fn should_report_a_token_scope_as_the_token_consensus_checks() {
             id: Identifier::from(OTHER_CONTRACT),
         }),
     );
-    std::assert_matches!(
+    assert_matches!(
             token.bounds_check(&group_bound),
             SigningBoundsCheck::RequiresContractGroupMemberships {
                 contract_id: member_contract,
@@ -895,7 +899,7 @@ fn should_report_a_wrong_key_type_before_a_wrong_purpose_as_drive_does() {
     both_wrong.set_purpose(Purpose::TRANSFER);
     both_wrong.set_key_type(KeyType::EDDSA_25519_HASH160);
     let refusal = check(&both_wrong, document_scope());
-    std::assert_matches!(
+    assert_matches!(
         refusal.as_ref().err().and_then(signature_refusal_of),
         Some(SignatureError::InvalidIdentityPublicKeyTypeError(_))
     );
@@ -953,7 +957,7 @@ fn should_refuse_a_key_type_platform_does_not_verify_even_when_the_caller_allows
             &KeyType::all_key_types(),
             document_scope(),
         );
-        std::assert_matches!(
+        assert_matches!(
             refusal.as_ref().err().and_then(signature_refusal_of),
             Some(SignatureError::InvalidIdentityPublicKeyTypeError(_)),
             "{key_type:?}: {refusal:?}"
@@ -984,7 +988,7 @@ fn should_not_select_a_key_type_platform_does_not_verify_even_when_the_caller_al
 #[test]
 fn should_report_contract_bounds_before_expiry_as_drive_does() {
     let expired_elsewhere = bound_elsewhere(1).with_limits(None, Some(1));
-    std::assert_matches!(
+    assert_matches!(
         signature_error(check(&expired_elsewhere, document_scope())),
         SignatureError::ContractBoundedKeyOutOfBoundsError(_)
     );
@@ -996,7 +1000,7 @@ fn should_report_contract_bounds_before_expiry_as_drive_does() {
         }),
     )
     .with_limits(None, Some(1));
-    std::assert_matches!(
+    assert_matches!(
         signature_error(check(&expired_bound_here, SigningScope::NonBatch)),
         SignatureError::ContractBoundedKeyNonBatchError(_)
     );
@@ -1004,9 +1008,7 @@ fn should_report_contract_bounds_before_expiry_as_drive_does() {
 
 #[test]
 fn should_require_a_create_key_to_cover_the_types_the_create_consumes() {
-    use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-    use dpp::version::PlatformVersion;
 
     let dpns =
         load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap();
@@ -1033,7 +1035,7 @@ fn should_require_a_create_key_to_cover_the_types_the_create_consumes() {
         scope.bounds_check(&bound_to_domain),
         SigningBoundsCheck::Denied
     );
-    std::assert_matches!(
+    assert_matches!(
         signature_error(check(&bound_to_domain, scope)),
         SignatureError::ContractBoundedKeyOutOfBoundsError(_)
     );
@@ -1058,9 +1060,7 @@ fn should_require_a_create_key_to_cover_the_types_the_create_consumes() {
 
 #[test]
 fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_type() {
-    use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::system_data_contracts::{load_system_data_contract, SystemDataContract};
-    use dpp::version::PlatformVersion;
 
     let dpns =
         load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest()).unwrap();
@@ -1337,7 +1337,6 @@ fn should_take_an_unbound_key_and_a_limited_one_only_after_every_unlimited_key()
     let far_future = now_ms() + 1_000_000;
     let mut disabled = key_of_type(5, KeyType::ML_DSA_65);
     {
-        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
         disabled.set_disabled_at(5);
     }
     let pick_unbound = |identity: &Identity| {
@@ -1395,7 +1394,7 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
         bound(
             3,
             ContractBounds::ContractGroup {
-                id: Identifier::from([0x77; 32]),
+                id: identifier(0x77),
             },
         ),
         bound(
@@ -1405,8 +1404,8 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
             },
         ),
     ]);
-    let group_a = Identifier::from([0x77; 32]);
-    let group_b = Identifier::from([0x78; 32]);
+    let group_a = identifier(0x77);
+    let group_b = identifier(0x78);
     let token_held_by = |group: Identifier| ContractGroupMembershipsForContract {
         tokens: BTreeMap::from([(0, [group].into())]),
         ..Default::default()
@@ -1481,7 +1480,6 @@ fn should_take_a_key_bound_to_the_tokens_own_contract_before_a_group_bound_one()
     assert_eq!(pick_token_key(&two_groups, Some(&holding_a)), Some(3));
     let mut unbound = key_of_type(9, KeyType::ECDSA_SECP256K1);
     {
-        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
         unbound.set_security_level(SecurityLevel::CRITICAL);
     }
     let with_unbound = identity_of_keys(
@@ -1540,7 +1538,7 @@ fn should_not_count_an_expiring_group_bound_key_without_a_valid_clock() {
             id,
             SecurityLevel::CRITICAL,
             Some(ContractBounds::ContractGroup {
-                id: Identifier::from([0x77; 32]),
+                id: identifier(0x77),
             }),
         )
     };

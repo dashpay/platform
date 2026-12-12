@@ -3,6 +3,7 @@
 //! identity's slot through its crypto provider.
 
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 
@@ -49,8 +50,7 @@ async fn fixture(
     let generation = wallet_manager
         .read()
         .await
-        .get_wallet_info(&wallet_id)
-        .unwrap()
+        .info(&wallet_id)
         .generation
         .clone();
     let spv = Arc::new(crate::spv::SpvRuntime::new(
@@ -88,8 +88,7 @@ async fn fixture(
     let id = Identifier::from([0x66; 32]);
     {
         let mut wm = wallet.wallet_manager().write().await;
-        wm.get_wallet_info_mut(&wallet.wallet_id())
-            .unwrap()
+        wm.info_mut(&wallet.wallet_id())
             .identity_manager
             .add_identity(
                 identity(id, &seed[..], IDENTITY_INDEX),
@@ -123,7 +122,7 @@ async fn add_back(
     key_slot: u32,
 ) {
     let mut wm = wallet_manager.write().await;
-    let manager = &mut wm.get_wallet_info_mut(wallet_id).unwrap().identity_manager;
+    let manager = &mut wm.info_mut(wallet_id).identity_manager;
     manager.remove_identity(&id, persister).unwrap();
     manager
         .add_identity(identity(id, seed, key_slot), slot, *wallet_id, persister)

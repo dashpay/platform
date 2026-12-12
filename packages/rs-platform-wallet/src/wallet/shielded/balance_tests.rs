@@ -1,4 +1,5 @@
 use crate::test_support::fixtures;
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -43,7 +44,7 @@ pub(super) async fn clear_failing_at_the_purge(
     let cleared = coordinator.clear().await;
     conn.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends;")
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
             cleared,
             Err(PlatformWalletError::ShieldedStoreError(ref message))
                 if message.contains("purge_all_subwallets failed"),
@@ -477,12 +478,12 @@ async fn should_release_lifecycle_while_snapshot_waits_for_store_and_revalidate_
 
     let mut store = coordinator.store().write().await;
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
-    std::assert_matches!(futures::poll!(&mut read), Poll::Pending);
+    assert_matches!(futures::poll!(&mut read), Poll::Pending);
     let mut rebind = Box::pin(register(&coordinator, other_wallet, &[0]));
-    std::assert_matches!(futures::poll!(&mut rebind), Poll::Ready(()));
+    assert_matches!(futures::poll!(&mut rebind), Poll::Ready(()));
 
     let mut add_account = Box::pin(register(&coordinator, wallet, &[0, 1]));
-    std::assert_matches!(futures::poll!(&mut add_account), Poll::Ready(()));
+    assert_matches!(futures::poll!(&mut add_account), Poll::Ready(()));
     store
         .save_note(SubwalletId::new(wallet, 0), &note(1, 100, false))
         .unwrap();
@@ -515,7 +516,7 @@ async fn local_balance_waits_for_atomic_store_and_lifecycle_updates() {
     let mut store = coordinator.store().write().await;
     store.save_note(id, &note(1, 100, false)).unwrap();
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
-    std::assert_matches!(futures::poll!(&mut read), Poll::Pending);
+    assert_matches!(futures::poll!(&mut read), Poll::Pending);
     store.mark_pending(id, &[1; 32]).unwrap();
     store.set_last_synced_note_index(id, 42).unwrap();
     drop(store);
@@ -531,7 +532,7 @@ async fn local_balance_waits_for_atomic_store_and_lifecycle_updates() {
 
     let install = coordinator.begin_install(wallet).await;
     let mut read = Box::pin(coordinator.local_balance_snapshot(wallet));
-    std::assert_matches!(futures::poll!(&mut read), Poll::Pending);
+    assert_matches!(futures::poll!(&mut read), Poll::Pending);
     assert!(coordinator.store().try_write().is_ok());
     install.mark_hydrated(false).await;
     drop(install);
@@ -568,7 +569,7 @@ async fn should_reject_restored_local_balance_overflow() {
         .local_balance_snapshot(wallet)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::ShieldedStoreError(message)
             if message == "spendable shielded balance exceeds u64");
@@ -661,7 +662,7 @@ fn should_refuse_an_ordinary_balance_past_u64() {
         u64::MAX - 1
     );
     let overflows = snapshot_of(&[(0, u64::MAX - 1), (1, 2), (identity_account, u64::MAX)]);
-    std::assert_matches!(
+    assert_matches!(
         overflows.ordinary_balance(),
         Err(PlatformWalletError::ShieldedStoreError(message))
             if message == "wallet-wide shielded balance exceeds u64");
@@ -838,7 +839,7 @@ async fn should_fail_sync_after_repeated_supersession() {
 
     let outcome = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(outcome.success_count(), 0, "{outcome:?}");
-    std::assert_matches!(&outcome.wallet_results[&wallet],
+    assert_matches!(&outcome.wallet_results[&wallet],
             WalletShieldedOutcome::Err(message)
                 if message.contains("superseded"));
     assert_eq!(calls.load(Ordering::SeqCst), 3 * batches_per_pass);

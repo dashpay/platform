@@ -1,6 +1,7 @@
 //! Mutate an identity's public-key set.
 
 use super::signing_key::SignerRef;
+use crate::WalletResult;
 use dpp::identity::accessors::IdentityGettersV0;
 
 use dpp::identity::accessors::IdentitySettersV0;
@@ -36,7 +37,7 @@ impl IdentityWallet {
         disable_public_keys: Vec<u32>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -67,7 +68,7 @@ impl IdentityWallet {
         identity.set_revision(transition_revision);
 
         let signer = &SigningAttempts::new(signer);
-        let select_master_key = || -> Result<IdentityPublicKey, PlatformWalletError> {
+        let select_master_key = || -> WalletResult<IdentityPublicKey> {
             master_signing_key(&identity, signer, &self.core.sdk.stopped_key_types())?
                 .cloned()
                 .ok_or_else(|| PlatformWalletError::NoUsableSigningKey {
@@ -162,7 +163,7 @@ impl IdentityWallet {
         transition_revision: u64,
         added_keys: Vec<IdentityPublicKey>,
         disabled_ids: Vec<u32>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let mut wm = self.core.wallet_manager.write().await;
         let info = wm
             .get_wallet_info_mut(&self.core.wallet_id)
@@ -323,7 +324,7 @@ impl IdentityWallet {
     }
 }
 
-fn update_revision(identity_id: &Identifier, cached: u64) -> Result<u64, PlatformWalletError> {
+fn update_revision(identity_id: &Identifier, cached: u64) -> WalletResult<u64> {
     cached.checked_add(1).ok_or_else(|| {
         PlatformWalletError::InvalidIdentityData(format!(
             "identity {identity_id} is at the last revision"

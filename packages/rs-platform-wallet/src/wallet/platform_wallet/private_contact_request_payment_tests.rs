@@ -8,6 +8,7 @@ use crate::wallet::shielded::viewing_key_bind_tests::CapturingPersistence;
 use crate::wallet::shielded::{ShieldedStore, SubwalletId};
 use crate::PlatformWalletManager;
 use grovedb_commitment_tree::ProvingKey;
+use std::assert_matches;
 use std::time::Duration;
 
 const SEED: [u8; 64] = [0x42; 64];
@@ -157,18 +158,18 @@ async fn should_refuse_a_private_payment_from_a_wallet_no_longer_current() {
     let wallet_id = removed.wallet_id();
     manager.remove_wallet(&wallet_id).await.unwrap();
     let refused = pay(&removed, &coordinator).await;
-    std::assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
+    assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
             if *id == hex::encode(wallet_id));
 
     let recreated = add_wallet(&manager).await;
     assert_eq!(recreated.wallet_id(), wallet_id);
     let refused = pay(&removed, &coordinator).await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::WalletRemovedBeforeSend(_))
     );
     let current = pay(&recreated, &coordinator).await;
-    std::assert_matches!(
+    assert_matches!(
         current,
         Err(PlatformWalletError::ShieldedNotBound),
         "the current wallet's payment passes the liveness check: {current:?}"
@@ -366,18 +367,18 @@ async fn should_refuse_a_shielded_token_purchase_from_a_wallet_no_longer_current
     let wallet_id = removed.wallet_id();
     manager.remove_wallet(&wallet_id).await.unwrap();
     let refused = buy_token(&removed, &coordinator).await;
-    std::assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
+    assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
             if *id == hex::encode(wallet_id));
 
     let recreated = add_wallet(&manager).await;
     assert_eq!(recreated.wallet_id(), wallet_id);
     let refused = buy_token(&removed, &coordinator).await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::WalletRemovedBeforeSend(_))
     );
     let current = buy_token(&recreated, &coordinator).await;
-    std::assert_matches!(
+    assert_matches!(
         current,
         Err(PlatformWalletError::ShieldedNotBound),
         "the current wallet's purchase passes the liveness check: {current:?}"
@@ -442,7 +443,7 @@ async fn holds_removal_and_refuses_a_clear_until_it_returns(payment: PoolPayment
     let refused = tokio::time::timeout(REACHED, coordinator.clear())
         .await
         .expect("a Clear does not wait for the payment");
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress),
         "{payment:?}: {refused:?}"
@@ -526,7 +527,7 @@ async fn should_refuse_a_clear_while_a_private_contact_request_payment_holds_a_r
     let refused = tokio::time::timeout(REACHED, coordinator.clear())
         .await
         .expect("a Clear does not wait for the payment");
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
     );
@@ -562,7 +563,7 @@ async fn is_refused_after_a_clear_until_the_wallet_is_bound_again(payment: PoolP
     coordinator.clear().await.unwrap();
     assert!(wallet.is_shielded_bound().await);
     let refused = pay_from_pool(payment, &wallet, &coordinator).await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedNotBound),
         "{payment:?}: {refused:?}"

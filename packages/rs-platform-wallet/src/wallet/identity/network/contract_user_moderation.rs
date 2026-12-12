@@ -1,6 +1,7 @@
 //! Moderate a data contract's users and documents on `IdentityWallet` (protocol version 14).
 
 use super::signing_key::SignerRef;
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::moderation_charters::ModerationTeam;
@@ -94,7 +95,7 @@ impl ContractUserModerationKind {
         identity_id: Identifier,
         suspend_until: Option<TimestampMillis>,
         reason: ContractModerationReason,
-    ) -> Result<ContractUserModerationAction, PlatformWalletError> {
+    ) -> WalletResult<ContractUserModerationAction> {
         Ok(match self {
             ContractUserModerationKind::Ban => ContractUserModerationAction::Ban {
                 identity_id,
@@ -248,7 +249,7 @@ impl IdentityWallet {
     pub async fn contract_moderation_offer(
         &self,
         contract_id: &Identifier,
-    ) -> Result<ContractModerationOffer, PlatformWalletError> {
+    ) -> WalletResult<ContractModerationOffer> {
         let (contract, seated_team) = self.fetch_contract_and_seated_team(contract_id).await?;
         let wallet_identities = self.wallet_signing_identity_ids().await?;
         Ok(contract_moderation_offer(
@@ -288,7 +289,7 @@ impl IdentityWallet {
         suspend_until: Option<TimestampMillis>,
         reason: ContractModerationReason,
         signer: &S,
-    ) -> Result<ModeratedUserStatus, PlatformWalletError>
+    ) -> WalletResult<ModeratedUserStatus>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -349,7 +350,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         reason: ContractModerationReason,
         signer: &S,
-    ) -> Result<ContractDocumentDeletion, PlatformWalletError>
+    ) -> WalletResult<ContractDocumentDeletion>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -438,7 +439,7 @@ impl IdentityWallet {
         document_type_name: &str,
         document_bytes: &[u8],
         signer: &S,
-    ) -> Result<ContractDocumentRestore, PlatformWalletError>
+    ) -> WalletResult<ContractDocumentRestore>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -512,7 +513,7 @@ impl IdentityWallet {
         fields_json: &str,
         reason: ContractModerationReason,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -574,7 +575,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         reason: ContractModerationReason,
         signer: &S,
-    ) -> Result<(Identifier, GroupActionStatus), PlatformWalletError>
+    ) -> WalletResult<(Identifier, GroupActionStatus)>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -618,7 +619,7 @@ impl IdentityWallet {
         contract_id: &Identifier,
         action_id: &Identifier,
         signer: &S,
-    ) -> Result<GroupActionStatus, PlatformWalletError>
+    ) -> WalletResult<GroupActionStatus>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -646,7 +647,7 @@ impl IdentityWallet {
     async fn fetch_moderated_contract(
         &self,
         contract_id: &Identifier,
-    ) -> Result<DataContract, PlatformWalletError> {
+    ) -> WalletResult<DataContract> {
         let contract = DataContract::fetch(&self.core.sdk, *contract_id)
             .await?
             .ok_or(PlatformWalletError::ContractNotFound {
@@ -660,7 +661,7 @@ impl IdentityWallet {
 fn moderated_document_type<'a>(
     contract: &'a DataContract,
     document_type_name: &str,
-) -> Result<DocumentTypeRef<'a>, PlatformWalletError> {
+) -> WalletResult<DocumentTypeRef<'a>> {
     contract
         .document_type_for_name(document_type_name)
         .map_err(|error| {

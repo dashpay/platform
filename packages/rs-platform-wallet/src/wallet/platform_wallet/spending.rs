@@ -1,4 +1,5 @@
 use super::*;
+use crate::WalletResult;
 
 impl PlatformWallet {
     /// Send a private shielded → shielded transfer from `account`'s
@@ -36,7 +37,7 @@ impl PlatformWallet {
         amount: u64,
         memo: [u8; 36],
         prover: P,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.shielded_transfer_to_with_plan(
             coordinator,
             seed,
@@ -65,8 +66,7 @@ impl PlatformWallet {
         account: u32,
         kind: super::super::shielded::note_selection::ShieldedSpendKind,
         amount: super::super::shielded::note_selection::ShieldedSpendAmount,
-    ) -> Result<super::super::shielded::note_selection::ShieldedSpendPlan, PlatformWalletError>
-    {
+    ) -> WalletResult<super::super::shielded::note_selection::ShieldedSpendPlan> {
         self.shielded_plan_spend_inner(coordinator, account, kind, amount)
             .await
             .map_err(PlatformWalletError::before_dispatch)
@@ -78,8 +78,7 @@ impl PlatformWallet {
         account: u32,
         kind: super::super::shielded::note_selection::ShieldedSpendKind,
         amount: super::super::shielded::note_selection::ShieldedSpendAmount,
-    ) -> Result<super::super::shielded::note_selection::ShieldedSpendPlan, PlatformWalletError>
-    {
+    ) -> WalletResult<super::super::shielded::note_selection::ShieldedSpendPlan> {
         let bound = self
             .shielded()
             .keys
@@ -121,7 +120,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         self.shielded_transfer_once_claimed(
@@ -150,11 +149,11 @@ impl PlatformWallet {
         prover: P,
         expected_plan: Option<&[u8; 32]>,
         once_claimed: C,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         P: OrchardProver,
         C: FnOnce() -> CFut,
-        CFut: Future<Output = Result<(), PlatformWalletError>>,
+        CFut: Future<Output = WalletResult<()>>,
     {
         let recipient = Option::<grovedb_commitment_tree::PaymentAddress>::from(
             grovedb_commitment_tree::PaymentAddress::from_raw_address_bytes(recipient_raw_43),
@@ -205,7 +204,7 @@ impl PlatformWallet {
         to_platform_addr_bech32m: &str,
         amount: u64,
         prover: P,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.shielded_unshield_to_with_plan(
             coordinator,
             seed,
@@ -233,7 +232,7 @@ impl PlatformWallet {
         amount: u64,
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         check_recipient_hrp(to_platform_addr_bech32m, self.sdk().network)?;
@@ -279,7 +278,7 @@ impl PlatformWallet {
         identity_id: &Identifier,
         amount: u64,
         prover: P,
-    ) -> Result<Option<Credits>, PlatformWalletError> {
+    ) -> WalletResult<Option<Credits>> {
         self.shielded_identity_top_up_from_pool_with_plan(
             coordinator,
             seed,
@@ -309,7 +308,7 @@ impl PlatformWallet {
         amount: u64,
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> Result<Option<Credits>, PlatformWalletError> {
+    ) -> WalletResult<Option<Credits>> {
         // A zero amount must not queue behind a long-running shielded operation.
         ensure_positive_amount(amount)?;
 
@@ -380,7 +379,7 @@ impl PlatformWallet {
         token_count: TokenAmount,
         total_agreed_price: Credits,
         prover: P,
-    ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenPurchaseOutcome> {
         let _admission = self.admit_shielded_payment(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         token_purchase_from_pool(
@@ -416,7 +415,7 @@ impl PlatformWallet {
         recipient: &OrchardAddress,
         amount: TokenAmount,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenSpendOutcome> {
         let _lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
@@ -478,7 +477,7 @@ impl PlatformWallet {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+    ) -> WalletResult<ShieldedTokenSpendOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -551,7 +550,7 @@ impl PlatformWallet {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+    ) -> WalletResult<ShieldedTokenSpendOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -616,7 +615,7 @@ impl PlatformWallet {
         recipient_id: &Identifier,
         amount: TokenAmount,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenSpendOutcome> {
         let _lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
@@ -669,7 +668,7 @@ impl PlatformWallet {
         amount: TokenAmount,
         signer: &S,
         prover: P,
-    ) -> Result<TokenAmount, PlatformWalletError>
+    ) -> WalletResult<TokenAmount>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -726,7 +725,7 @@ impl PlatformWallet {
         total_agreed_price: Credits,
         signer: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -784,7 +783,7 @@ impl PlatformWallet {
         public_note: Option<String>,
         signer: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -828,7 +827,7 @@ impl PlatformWallet {
         token_contract_position: TokenContractPosition,
         action: TokenTransitionActionType,
         signer: &S,
-    ) -> Result<(AccountViewingKeys, IdentityPublicKey), PlatformWalletError>
+    ) -> WalletResult<(AccountViewingKeys, IdentityPublicKey)>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -885,7 +884,7 @@ impl PlatformWallet {
         amount: u64,
         core_fee_per_byte: u32,
         prover: P,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.shielded_withdraw_to_with_plan(
             coordinator,
             seed,
@@ -915,7 +914,7 @@ impl PlatformWallet {
         core_fee_per_byte: u32,
         prover: P,
         expected_plan: Option<&[u8; 32]>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let _admission = self.admit_shielded_spend(coordinator).await?;
         let keyset = self.derive_spend_keyset(seed, account).await?;
         let network = self.sdk().network;
@@ -980,7 +979,7 @@ impl PlatformWallet {
         send_to_address_on_creation_failure: dpp::address_funds::PlatformAddress,
         identity_signer: &IS,
         prover: P,
-    ) -> Result<dpp::prelude::Identifier, PlatformWalletError>
+    ) -> WalletResult<dpp::prelude::Identifier>
     where
         P: dpp::shielded::builder::OrchardProver,
         IS: dpp::identity::signer::Signer<dpp::identity::IdentityPublicKey> + Send + Sync,

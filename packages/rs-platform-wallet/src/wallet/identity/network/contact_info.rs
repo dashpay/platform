@@ -1,5 +1,6 @@
 //! DashPay `contactInfo` document sync + publish.
 
+use crate::WalletResult;
 use dpp::document::{Document, DocumentV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
@@ -23,7 +24,7 @@ pub(super) fn contact_info_docs_query(
     start: Option<
         dash_sdk::dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start,
     >,
-) -> Result<dash_sdk::platform::DocumentQuery, PlatformWalletError> {
+) -> WalletResult<dash_sdk::platform::DocumentQuery> {
     use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
     use dpp::platform_value::platform_value;
 
@@ -92,8 +93,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub(super) async fn fetch_contact_info_docs(
         &self,
         identity_id: &Identifier,
-    ) -> Result<(Vec<RawContactInfoDoc>, std::collections::BTreeMap<u32, u32>), PlatformWalletError>
-    {
+    ) -> WalletResult<(Vec<RawContactInfoDoc>, std::collections::BTreeMap<u32, u32>)> {
         use dash_sdk::dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start;
         use dash_sdk::platform::FetchMany;
         use dpp::document::DocumentV0Getters;
@@ -177,13 +177,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     async fn fetch_decrypted_contact_infos(
         &self,
         identity_id: &Identifier,
-    ) -> Result<
-        (
-            Vec<DecryptedContactInfo>,
-            std::collections::BTreeMap<u32, u32>,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        Vec<DecryptedContactInfo>,
+        std::collections::BTreeMap<u32, u32>,
+    )> {
         let (raw_docs, high_water) = self.fetch_contact_info_docs(identity_id).await?;
 
         let (identity_index, wallet_snapshot) = {
@@ -228,9 +225,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 &keys.private_data_key,
                 &raw.private_data,
             )
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!("privateData decrypt: {e}"))
-            })
+            .map_err(PlatformWalletError::identity_failure("privateData decrypt"))
             .and_then(|plain| decode_private_data(&plain))
             {
                 Ok(d) => d,
@@ -248,7 +243,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Sync `contactInfo` documents for every wallet-owned identity:
     /// fetch, decrypt, and apply alias/note/hidden onto the matching
     /// established contacts.
-    pub async fn sync_contact_infos(&self) -> Result<u32, PlatformWalletError> {
+    pub async fn sync_contact_infos(&self) -> WalletResult<u32> {
         let (identity_ids, has_resident_keys): (Vec<Identifier>, bool) = {
             let wm = self.core.wallet_manager.read().await;
             let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
@@ -297,11 +292,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             for decrypted in infos {
                 if managed
                     .set_contact_metadata(&decrypted.contact_id, decrypted.data, &self.persister)
-                    .map_err(|e| {
-                        PlatformWalletError::Persistence(format!(
-                            "contactInfo metadata not persisted: {e}"
-                        ))
-                    })?
+                    .map_err(PlatformWalletError::persistence_failure(
+                        "contactInfo metadata not persisted",
+                    ))?
                 {
                     applied += 1;
                 }
@@ -356,7 +349,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         owner_id: &Identifier,
         crypto: &C,
-    ) -> Result<usize, PlatformWalletError> {
+    ) -> WalletResult<usize> {
         let identity_index = {
             let wm = self.core.wallet_manager.read().await;
             wm.get_wallet_info(&self.core.wallet_id)
@@ -404,11 +397,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             for (contact_id, data) in decoded {
                 if managed
                     .set_contact_metadata(&contact_id, data, &self.persister)
-                    .map_err(|e| {
-                        PlatformWalletError::Persistence(format!(
-                            "contactInfo metadata not persisted: {e}"
-                        ))
-                    })?
+                    .map_err(PlatformWalletError::persistence_failure(
+                        "contactInfo metadata not persisted",
+                    ))?
                 {
                     applied += 1;
                 }
@@ -440,7 +431,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         display_hidden: bool,
         signer: &S,
         crypto: &C,
-    ) -> Result<ContactInfoPublishOutcome, PlatformWalletError>
+    ) -> WalletResult<ContactInfoPublishOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: super::ContactCryptoProvider + Sync,
@@ -472,11 +463,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
             if !managed
                 .set_contact_metadata(contact_id, metadata.clone(), &self.persister)
-                .map_err(|e| {
-                    PlatformWalletError::Persistence(format!(
-                        "contactInfo metadata not persisted: {e}"
-                    ))
-                })?
+                .map_err(PlatformWalletError::persistence_failure(
+                    "contactInfo metadata not persisted",
+                ))?
             {
                 return Err(PlatformWalletError::InvalidIdentityData(format!(
                     "Contact {contact_id} is not established for identity {identity_id}"
@@ -649,11 +638,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         let document_type = dashpay_contract
             .document_type_for_name("contactInfo")
-            .map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to get contactInfo document type: {e}"
-                ))
-            })?
+            .map_err(PlatformWalletError::identity_failure(
+                "Failed to get contactInfo document type",
+            ))?
             .to_owned_document_type();
 
         let (document, document_type) = (&document, &document_type);

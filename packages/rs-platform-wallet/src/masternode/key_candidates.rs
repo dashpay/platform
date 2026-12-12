@@ -3,6 +3,7 @@
 //! unused network-wide — for operator keys that is a consensus requirement
 //! (they are unique across the list), for voting keys a courtesy default.
 
+use crate::WalletResult;
 use dashcore::hashes::hash160;
 
 /// Upper bound on one candidates query. Far above any realistic provider
@@ -38,7 +39,7 @@ pub fn live_provider_key_candidates_blocking(
     spv: &SpvRuntime,
     kind: ProviderKeyKind,
     count: u32,
-) -> Result<Vec<ProviderKeyCandidate>, PlatformWalletError> {
+) -> WalletResult<Vec<ProviderKeyCandidate>> {
     let summaries = spv.current_masternode_list_summaries_blocking()?;
     provider_key_candidates(wallet, &summaries, kind, count)
 }
@@ -71,7 +72,7 @@ pub fn provider_key_candidates(
     summaries: &[MasternodeListSummary],
     kind: ProviderKeyKind,
     count: u32,
-) -> Result<Vec<ProviderKeyCandidate>, PlatformWalletError> {
+) -> WalletResult<Vec<ProviderKeyCandidate>> {
     if !matches!(kind, ProviderKeyKind::Operator | ProviderKeyKind::Voting) {
         return Err(PlatformWalletError::InvalidParameter(
             "key candidates are available for operator and voting keys only".to_string(),

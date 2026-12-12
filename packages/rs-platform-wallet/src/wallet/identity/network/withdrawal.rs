@@ -1,6 +1,7 @@
 //! Withdraw credits from an identity.
 
 use super::signing_key::SignerRef;
+use crate::WalletResult;
 use std::future::ready;
 
 use dashcore::Address as DashAddress;
@@ -39,7 +40,7 @@ impl IdentityWallet {
         to_address: &DashAddress,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -69,12 +70,10 @@ impl IdentityWallet {
                         )
                         .await
                         .map_err(|e| {
-                            crate::error::promote_identity_insufficient_balance_or(e, |e| {
-                                PlatformWalletError::InvalidIdentityData(format!(
-                                    "Failed to withdraw credits: {}",
-                                    e
-                                ))
-                            })
+                            crate::error::promote_identity_insufficient_balance_or(
+                                e,
+                                PlatformWalletError::identity_failure("Failed to withdraw credits"),
+                            )
                         })
                 },
             )
@@ -95,7 +94,7 @@ impl IdentityWallet {
     pub async fn identity_withdrawals(
         &self,
         identity_id: &Identifier,
-    ) -> Result<Vec<IdentityWithdrawal>, PlatformWalletError> {
+    ) -> WalletResult<Vec<IdentityWithdrawal>> {
         Ok(self
             .core
             .sdk

@@ -1,4 +1,6 @@
 use super::*;
+use crate::changeset::IdentityScanStateEntry;
+use crate::test_support::fixtures::identifier;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
@@ -26,7 +28,7 @@ fn create_test_identity(id: Identifier) -> Identity {
 fn test_add_identity_into_wallet_bucket() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [9u8; 32];
-    let identity_id = Identifier::from([1u8; 32]);
+    let identity_id = identifier(1u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -49,7 +51,7 @@ fn test_add_identity_into_wallet_bucket() {
 #[test]
 fn test_add_out_of_wallet_identity() {
     let mut manager = IdentityManager::new();
-    let identity_id = Identifier::from([2u8; 32]);
+    let identity_id = identifier(2u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -64,7 +66,7 @@ fn test_add_out_of_wallet_identity() {
 #[test]
 fn out_of_wallet_identity_has_no_identity_index() {
     let mut manager = IdentityManager::new();
-    let identity_id = Identifier::from([0xEFu8; 32]);
+    let identity_id = identifier(0xEFu8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -79,7 +81,7 @@ fn out_of_wallet_identity_has_no_identity_index() {
 fn test_remove_identity_from_wallet_bucket() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [9u8; 32];
-    let identity_id = Identifier::from([1u8; 32]);
+    let identity_id = identifier(1u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -94,7 +96,7 @@ fn test_remove_identity_from_wallet_bucket() {
 #[test]
 fn test_remove_identity_from_out_of_wallet_bucket() {
     let mut manager = IdentityManager::new();
-    let identity_id = Identifier::from([2u8; 32]);
+    let identity_id = identifier(2u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -109,7 +111,7 @@ fn test_remove_identity_from_out_of_wallet_bucket() {
 fn add_identity_updates_location_index() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [9u8; 32];
-    let identity_id = Identifier::from([1u8; 32]);
+    let identity_id = identifier(1u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -130,7 +132,7 @@ fn add_identity_updates_location_index() {
 #[test]
 fn add_out_of_wallet_identity_updates_location_index() {
     let mut manager = IdentityManager::new();
-    let identity_id = Identifier::from([2u8; 32]);
+    let identity_id = identifier(2u8);
     let identity = create_test_identity(identity_id);
     let p = noop_persister();
 
@@ -148,8 +150,8 @@ fn remove_identity_drops_from_location_index() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [9u8; 32];
 
-    let wallet_owned_id = Identifier::from([1u8; 32]);
-    let observed_id = Identifier::from([2u8; 32]);
+    let wallet_owned_id = identifier(1u8);
+    let observed_id = identifier(2u8);
     let p = noop_persister();
     manager
         .add_identity(create_test_identity(wallet_owned_id), 0, wallet_id, &p)
@@ -214,8 +216,6 @@ fn an_unknown_scan_verdict_does_not_force_a_rescan() {
 
 #[test]
 fn a_clean_rescan_clears_an_earlier_partial_verdict() {
-    use crate::changeset::IdentityScanStateEntry;
-
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
@@ -228,8 +228,6 @@ fn a_clean_rescan_clears_an_earlier_partial_verdict() {
 
 #[test]
 fn a_clean_suffix_scan_cannot_erase_an_unresolved_index() {
-    use crate::changeset::IdentityScanStateEntry;
-
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
@@ -251,8 +249,6 @@ fn a_clean_suffix_scan_cannot_erase_an_unresolved_index() {
 
 #[test]
 fn an_abandoned_scan_is_not_cleared_by_a_suffix_scan() {
-    use crate::changeset::IdentityScanStateEntry;
-
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
@@ -268,8 +264,6 @@ fn an_abandoned_scan_is_not_cleared_by_a_suffix_scan() {
 
 #[test]
 fn an_abandoned_gap_survives_an_incomplete_suffix_scan() {
-    use crate::changeset::IdentityScanStateEntry;
-
     let wallet: WalletId = [10u8; 32];
     let mut manager = IdentityManager::new();
 
@@ -291,8 +285,6 @@ fn an_abandoned_gap_survives_an_incomplete_suffix_scan() {
 
 #[test]
 fn an_abandoned_gap_survives_an_incomplete_scan_from_index_zero() {
-    use crate::changeset::IdentityScanStateEntry;
-
     let wallet: WalletId = [11u8; 32];
     let mut manager = IdentityManager::new();
 
@@ -325,10 +317,10 @@ fn from_start_state_rebuilds_location_index() {
     let wallet_a: WalletId = [10u8; 32];
     let wallet_b: WalletId = [11u8; 32];
 
-    let owned_a0 = Identifier::from([0xA0u8; 32]);
-    let owned_a3 = Identifier::from([0xA3u8; 32]);
-    let owned_b1 = Identifier::from([0xB1u8; 32]);
-    let observed = Identifier::from([0xC0u8; 32]);
+    let owned_a0 = identifier(0xA0u8);
+    let owned_a3 = identifier(0xA3u8);
+    let owned_b1 = identifier(0xB1u8);
+    let observed = identifier(0xC0u8);
 
     let mk_owned = |id: Identifier, idx: u32, wid: WalletId| {
         let mut m = ManagedIdentity::new(create_test_identity(id), idx);
@@ -391,8 +383,8 @@ fn from_start_state_rebuilds_location_index() {
 fn lookup_by_id_finds_in_either_bucket() {
     let mut manager = IdentityManager::new();
     let wallet_id: WalletId = [42u8; 32];
-    let owned = Identifier::from([1u8; 32]);
-    let observed = Identifier::from([2u8; 32]);
+    let owned = identifier(1u8);
+    let observed = identifier(2u8);
     let p = noop_persister();
 
     manager
@@ -417,7 +409,7 @@ fn lookup_by_id_finds_in_either_bucket() {
     assert_eq!(manager.wallet_identity_ids(&wallet_id), vec![owned]);
     assert!(manager.wallet_identity_mut(&wallet_id, &observed).is_none());
 
-    let unknown = Identifier::from([0xFFu8; 32]);
+    let unknown = identifier(0xFFu8);
     assert!(manager.identity(&unknown).is_none());
 }
 
@@ -428,28 +420,13 @@ fn test_highest_registration_index_advances() {
     let p = noop_persister();
 
     manager
-        .add_identity(
-            create_test_identity(Identifier::from([1u8; 32])),
-            0,
-            wallet_id,
-            &p,
-        )
+        .add_identity(create_test_identity(identifier(1u8)), 0, wallet_id, &p)
         .unwrap();
     manager
-        .add_identity(
-            create_test_identity(Identifier::from([2u8; 32])),
-            5,
-            wallet_id,
-            &p,
-        )
+        .add_identity(create_test_identity(identifier(2u8)), 5, wallet_id, &p)
         .unwrap();
     manager
-        .add_identity(
-            create_test_identity(Identifier::from([3u8; 32])),
-            3,
-            wallet_id,
-            &p,
-        )
+        .add_identity(create_test_identity(identifier(3u8)), 3, wallet_id, &p)
         .unwrap();
 
     assert_eq!(manager.highest_registration_index(&wallet_id), Some(5));

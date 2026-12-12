@@ -1,4 +1,9 @@
 use super::*;
+use crate::test_support::fixtures::identifier;
+use crate::wallet::persister::NoPlatformPersistence;
+use dash_sdk::query_types::IdentityNonceFetcher;
+use dpp::data_contract::factory::DataContractFactory;
+use dpp::platform_value::platform_value;
 use serde_json::json;
 
 fn base_contract() -> serde_json::Value {
@@ -334,12 +339,10 @@ fn should_refuse_a_key_that_is_not_a_position() {
 }
 
 fn registered_contract() -> DataContract {
-    use dpp::data_contract::factory::DataContractFactory;
-    use dpp::platform_value::platform_value;
     DataContractFactory::new(PlatformVersion::latest().protocol_version)
         .unwrap()
         .create_with_value_config(
-            Identifier::from([1; 32]),
+            identifier(1),
             1,
             platform_value!({
                 "note": { "type": "object",
@@ -357,7 +360,6 @@ async fn wallet_answering_only_the_fetch_of(
     contract: &DataContract,
 ) -> std::sync::Arc<crate::PlatformWallet> {
     use super::super::signing_key::tests::wallet_with_signing_keys_on;
-    use crate::wallet::persister::NoPlatformPersistence;
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
         .build()
@@ -377,7 +379,7 @@ async fn should_preview_the_update_of_the_fetched_contract() {
     let preview = wallet
         .identity()
         .preview_data_contract_update(
-            &Identifier::from([1; 32]),
+            &identifier(1),
             &contract.id(),
             r#"{"comment": {"type": "object", "properties": {"text": {"type": "string", "maxLength": 63, "position": 0}}, "additionalProperties": false}}"#,
             None,
@@ -406,7 +408,7 @@ async fn should_refuse_a_preview_for_an_identity_that_does_not_own_the_contract(
     let err = wallet
         .identity()
         .preview_data_contract_update(
-            &Identifier::from([9; 32]),
+            &identifier(9),
             &contract.id(),
             "{}",
             None,
@@ -428,8 +430,6 @@ async fn should_refuse_a_preview_for_an_identity_that_does_not_own_the_contract(
 async fn should_refuse_a_stale_reviewed_version_through_the_public_update() {
     use super::super::signing_key::tests::available;
     let contract = {
-        use dpp::data_contract::factory::DataContractFactory;
-        use dpp::platform_value::platform_value;
         DataContractFactory::new(PlatformVersion::latest().protocol_version)
             .unwrap()
             .create_with_value_config(
@@ -476,10 +476,7 @@ async fn should_send_a_contract_create_and_update_once_signed_with_the_next_key(
     use super::super::signing_key::tests::{
         assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
     };
-    use crate::wallet::persister::NoPlatformPersistence;
     use dash_sdk::query_types::{IdentityContractNonceFetcher, IdentityNonceFetcher};
-    use dpp::data_contract::factory::DataContractFactory;
-    use dpp::platform_value::platform_value;
 
     let owner = Identifier::default();
     let mock_sdk = || {
@@ -600,7 +597,6 @@ async fn should_send_a_contract_create_and_update_once_signed_with_the_next_key(
 #[tokio::test]
 async fn should_not_choose_a_contract_key_disabled_while_the_host_was_signing() {
     use super::super::signing_key::tests::wallet_and_signer_disabling_key_2;
-    use dash_sdk::query_types::IdentityNonceFetcher;
 
     let owner = Identifier::default();
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
@@ -640,7 +636,6 @@ async fn should_build_a_new_contract_at_the_network_s_version_where_its_own_is_n
     use super::super::signing_key::tests::{
         assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
     };
-    use crate::wallet::persister::NoPlatformPersistence;
     use dash_sdk::platform::types::epoch::EpochQuery;
     use dash_sdk::platform::LimitQuery;
     use dash_sdk::query_types::{ExtendedEpochInfos, IdentityNonceFetcher};
@@ -711,7 +706,6 @@ async fn should_build_a_new_contract_at_the_network_s_version_where_its_own_is_n
 #[tokio::test]
 async fn should_refuse_a_new_contract_as_not_active_when_the_network_s_version_is_not_learned() {
     use super::super::signing_key::tests::{wallet_with_signing_keys_on, MismatchedStoredKeys};
-    use crate::wallet::persister::NoPlatformPersistence;
 
     let owner = Identifier::default();
     let sdk = dash_sdk::SdkBuilder::new_mock()
@@ -1199,8 +1193,6 @@ async fn should_build_a_token_only_contract_at_protocol_version_14_without_askin
     use super::super::signing_key::tests::{
         assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
     };
-    use crate::wallet::persister::NoPlatformPersistence;
-    use dash_sdk::query_types::IdentityNonceFetcher;
     use dpp::data_contract::associated_token::token_configuration::v0::TokenConfigurationV0;
     use dpp::data_contract::TokenConfiguration;
 
@@ -1251,7 +1243,7 @@ async fn should_refuse_a_stale_reviewed_version_before_building_the_draft() {
     let err = wallet
         .identity()
         .draft_data_contract_update(
-            &Identifier::from([1; 32]),
+            &identifier(1),
             &contract.id(),
             r#"{"broken": {"type": "not-a-type"}}"#,
             None,
@@ -1308,9 +1300,9 @@ fn should_name_the_configuration_members_that_change() {
 
 #[test]
 fn should_list_moderators_added_and_removed() {
-    let kept = Identifier::from([1; 32]);
-    let revoked = Identifier::from([2; 32]);
-    let granted = Identifier::from([3; 32]);
+    let kept = identifier(1);
+    let revoked = identifier(2);
+    let granted = identifier(3);
     let existing = BTreeSet::from([kept, revoked]);
     let updated = BTreeSet::from([kept, granted]);
 
@@ -1348,14 +1340,14 @@ fn should_count_a_reordering_of_an_objects_members_as_a_change() {
 async fn should_report_moderator_appointments_through_the_public_preview() {
     let platform_version = PlatformVersion::latest();
     let base58 = |id: Identifier| bs58::encode(id.to_buffer()).into_string();
-    let kept = Identifier::from([0x11; 32]);
-    let revoked = Identifier::from([0x22; 32]);
-    let granted = Identifier::from([0x33; 32]);
-    let owner = Identifier::from([1; 32]);
+    let kept = identifier(0x11);
+    let revoked = identifier(0x22);
+    let granted = identifier(0x33);
+    let owner = identifier(1);
     let config_version = latest_config_version().to_string();
     let contract = build_contract(json!({
         "$formatVersion": "1",
-        "id": base58(Identifier::from([9; 32])),
+        "id": base58(identifier(9)),
         "ownerId": base58(owner),
         "version": INITIAL_DATA_CONTRACT_VERSION,
         "documentSchemas": { "note": {

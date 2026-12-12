@@ -5,6 +5,9 @@
 //! while the lock is resumable.
 
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
+use dpp::balances::credits::CREDITS_PER_DUFF;
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
@@ -181,24 +184,21 @@ async fn track_lock_of(
         }),
     );
     let mut wm = wallet.wallet_manager().write().await;
-    wm.get_wallet_info_mut(&wallet.wallet_id())
-        .unwrap()
-        .tracked_asset_locks
-        .insert(
+    wm.info_mut(&wallet.wallet_id()).tracked_asset_locks.insert(
+        out_point,
+        TrackedAssetLock {
+            operation_id: None,
+            shielded_recipient: None,
             out_point,
-            TrackedAssetLock {
-                operation_id: None,
-                shielded_recipient: None,
-                out_point,
-                transaction,
-                account_index: 0,
-                funding_type,
-                identity_index,
-                amount: amount_duffs,
-                status,
-                proof,
-            },
-        );
+            transaction,
+            account_index: 0,
+            funding_type,
+            identity_index,
+            amount: amount_duffs,
+            status,
+            proof,
+        },
+    );
     (out_point, path)
 }
 
@@ -207,8 +207,7 @@ async fn tracked_status(wallet: &PlatformWallet, out_point: OutPoint) -> AssetLo
         .wallet_manager()
         .read()
         .await
-        .get_wallet_info(&wallet.wallet_id())
-        .unwrap()
+        .info(&wallet.wallet_id())
         .tracked_asset_locks
         .get(&out_point)
         .unwrap()
@@ -296,8 +295,7 @@ async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
     {
         let mut wm = wallet.wallet_manager().write().await;
         let lock = wm
-            .get_wallet_info_mut(&wallet.wallet_id())
-            .unwrap()
+            .info_mut(&wallet.wallet_id())
             .tracked_asset_locks
             .get_mut(&out_point)
             .unwrap();
@@ -493,7 +491,7 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs,
@@ -503,11 +501,7 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
     assert!(identity_signer.asked().is_empty());
     {
         let wm = wallet.wallet_manager().read().await;
-        assert!(wm
-            .get_wallet_info(&wallet.wallet_id())
-            .unwrap()
-            .tracked_asset_locks
-            .is_empty());
+        assert!(wm.info(&wallet.wallet_id()).tracked_asset_locks.is_empty());
     }
 
     let (out_point, _) = track_lock_of(
@@ -581,18 +575,14 @@ async fn should_refuse_a_new_lock_below_what_the_keys_need_at_the_settings_fee_i
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum { funding_duffs, minimum_duffs }
                 if *funding_duffs == default_minimum && *minimum_duffs == raised_minimum);
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert!(identity_signer.asked().is_empty());
     let wm = wallet.wallet_manager().read().await;
-    assert!(wm
-        .get_wallet_info(&wallet.wallet_id())
-        .unwrap()
-        .tracked_asset_locks
-        .is_empty());
+    assert!(wm.info(&wallet.wallet_id()).tracked_asset_locks.is_empty());
 }
 
 #[tokio::test]
@@ -629,7 +619,7 @@ async fn should_refuse_a_resumed_built_lock_below_what_the_keys_need_before_send
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs,
@@ -711,7 +701,7 @@ async fn should_refuse_a_resumed_broadcast_lock_below_what_the_keys_need_before_
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum {
                 funding_duffs,
@@ -736,8 +726,7 @@ async fn should_name_no_lock_when_a_resumed_top_up_may_have_reached_platform() {
     );
     {
         let mut wm = wallet.wallet_manager().write().await;
-        wm.get_wallet_info_mut(&wallet.wallet_id())
-            .unwrap()
+        wm.info_mut(&wallet.wallet_id())
             .identity_manager
             .add_identity_unstored(identity, INDEX, wallet.wallet_id())
             .unwrap();
@@ -808,7 +797,7 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
     let held = locks.funded_lock_error(refused(), Some(out_point)).await;
     assert_holds(&held, out_point);
     assert_eq!(held.to_string(), refused().to_string());
-    std::assert_matches!(held.dispatched_source(), PlatformWalletError::Sdk(_));
+    assert_matches!(held.dispatched_source(), PlatformWalletError::Sdk(_));
 
     let transport = PlatformWalletError::Sdk(dash_sdk::Error::Generic("transport".into()));
     assert_names_no_lock(&locks.funded_lock_error(transport, Some(out_point)).await);
@@ -832,7 +821,7 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
             Some(out_point),
         )
         .await;
-    std::assert_matches!(consumed, PlatformWalletError::AssetLockAlreadyConsumed(_));
+    assert_matches!(consumed, PlatformWalletError::AssetLockAlreadyConsumed(_));
 
     let untracked = OutPoint::new(dashcore::Txid::from_byte_array([1; 32]), 9);
     let not_named = locks.funded_lock_error(refused(), Some(untracked)).await;
@@ -863,8 +852,7 @@ async fn should_name_only_a_tracked_unconsumed_lock() {
     ] {
         {
             let mut wm = wallet.wallet_manager().write().await;
-            wm.get_wallet_info_mut(&wallet.wallet_id())
-                .unwrap()
+            wm.info_mut(&wallet.wallet_id())
                 .tracked_asset_locks
                 .get_mut(&out_point)
                 .unwrap()
@@ -952,7 +940,7 @@ async fn should_name_no_voucher_lock_when_its_invitation_row_is_not_saved() {
         .await
         .expect_err("the invitation record cannot be stored");
 
-    std::assert_matches!(
+    assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::AssetLockTransaction(_)
     );
@@ -977,8 +965,7 @@ async fn should_name_no_lock_for_a_handed_back_failure() {
     ] {
         {
             let mut wm = wallet.wallet_manager().write().await;
-            wm.get_wallet_info_mut(&wallet.wallet_id())
-                .unwrap()
+            wm.info_mut(&wallet.wallet_id())
                 .tracked_asset_locks
                 .get_mut(&out_point)
                 .unwrap()
@@ -998,7 +985,6 @@ async fn should_name_no_lock_for_a_handed_back_failure() {
 #[tokio::test]
 async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its_fee() {
     use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
-    use dpp::balances::credits::CREDITS_PER_DUFF;
 
     let (_manager, wallet, signer) = wallet().await;
     let dir = std::env::temp_dir().join(format!("funded_lock_{}", rand::random::<u64>()));
@@ -1023,8 +1009,7 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
     {
         let mut wm = wallet.wallet_manager().write().await;
         let lock = wm
-            .get_wallet_info_mut(&wallet.wallet_id())
-            .unwrap()
+            .info_mut(&wallet.wallet_id())
             .tracked_asset_locks
             .get_mut(&out_point)
             .unwrap();
@@ -1048,7 +1033,7 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
         .expect_err("the lock cannot pay the pool fee");
     let _ = std::fs::remove_dir_all(&dir);
 
-    std::assert_matches!(
+    assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::ShieldedBuildError(_)
     );
@@ -1059,7 +1044,6 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
 #[tokio::test]
 async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent() {
     use crate::wallet::shielded::{prover::CachedOrchardProver, NetworkShieldedCoordinator};
-    use dpp::balances::credits::CREDITS_PER_DUFF;
 
     let (_manager, wallet, signer) = wallet().await;
     let dir = std::env::temp_dir().join(format!("funded_lock_{}", rand::random::<u64>()));
@@ -1098,16 +1082,12 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
 
     let requested = pool_fee / CREDITS_PER_DUFF;
     let minimum = requested + 1;
-    std::assert_matches!(
+    assert_matches!(
             &error,
             PlatformWalletError::InvalidParameter(message)
                 if message.contains(&format!("{requested} duffs"))
                     && message.contains(&format!("minimum {minimum} duffs")));
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     let wm = wallet.wallet_manager().read().await;
-    assert!(wm
-        .get_wallet_info(&wallet.wallet_id())
-        .unwrap()
-        .tracked_asset_locks
-        .is_empty());
+    assert!(wm.info(&wallet.wallet_id()).tracked_asset_locks.is_empty());
 }

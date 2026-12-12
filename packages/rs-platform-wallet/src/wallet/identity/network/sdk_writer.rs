@@ -3,6 +3,7 @@
 use super::signing_key::SignerRef;
 use super::IdentityWallet;
 use crate::broadcaster::TransactionBroadcaster;
+use crate::WalletResult;
 
 use dpp::data_contract::document_type::DocumentType;
 use dpp::document::Document;
@@ -77,7 +78,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(super) async fn sign_contact_request(
         &self,
         params: SendContactRequestParams<'_>,
-    ) -> Result<SignedContactRequest, PlatformWalletError> {
+    ) -> WalletResult<SignedContactRequest> {
         let SendContactRequestParams {
             prepared,
             sender_identity,
@@ -149,7 +150,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(super) async fn put_document(
         &self,
         params: PutDocumentParams<'_>,
-    ) -> Result<(Document, Option<Credits>, ResponseMetadata), PlatformWalletError> {
+    ) -> WalletResult<(Document, Option<Credits>, ResponseMetadata)> {
         use dash_sdk::platform::transition::put_document::PutDocument;
 
         let PutDocumentParams {

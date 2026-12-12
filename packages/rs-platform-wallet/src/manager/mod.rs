@@ -1,5 +1,6 @@
 //! Multi-wallet manager with SPV coordination.
 
+use crate::WalletResult;
 pub mod accessors;
 pub mod dashpay_sync;
 pub mod dpns_sync;
@@ -50,6 +51,7 @@ use crate::changeset::{
     DashPayBackfillRecord, DurableCursor, DurableCursors, PlatformWalletChangeSet,
     PlatformWalletPersistence,
 };
+#[cfg(feature = "shielded")]
 use crate::error::PlatformWalletError;
 use crate::events::{PlatformEventHandler, PlatformEventManager};
 use crate::manager::dashpay_sync::DashPaySyncManager;
@@ -500,7 +502,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         dropped: bool,
         own_cursor: u32,
         snapshot_cursor: u32,
-    ) -> Result<DashPayBackfillRecord, PlatformWalletError> {
+    ) -> WalletResult<DashPayBackfillRecord> {
         let durable = persists_backfill_coverage(&*self.persister);
         let predecessor = durable_cursors.contains_key(&wallet_id);
         let held_on_host = !record.is_empty() || dropped;
@@ -598,7 +600,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     pub async fn configure_shielded(
         &self,
         db_path: impl AsRef<std::path::Path>,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> WalletResult<()> {
         use crate::wallet::shielded::{FileBackedShieldedStore, NetworkShieldedCoordinator};
         let db_path: std::path::PathBuf = db_path.as_ref().to_path_buf();
 
@@ -611,17 +613,15 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                     .await;
                 return Ok(());
             }
-            return Err(crate::error::PlatformWalletError::ShieldedStoreError(
-                format!(
-                    "shielded already configured at {} — refusing to repoint at {}",
-                    existing.db_path().display(),
-                    db_path.display(),
-                ),
-            ));
+            return Err(PlatformWalletError::ShieldedStoreError(format!(
+                "shielded already configured at {} — refusing to repoint at {}",
+                existing.db_path().display(),
+                db_path.display(),
+            )));
         }
 
-        let store = FileBackedShieldedStore::open_path(&db_path, 100)
-            .map_err(crate::error::PlatformWalletError::from)?;
+        let store =
+            FileBackedShieldedStore::open_path(&db_path, 100).map_err(PlatformWalletError::from)?;
 
         let coordinator = Arc::new(NetworkShieldedCoordinator::new(
             Arc::clone(&self.sdk),
@@ -816,7 +816,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// [`PlatformWalletError::ShieldedOperationInProgress`]:
     ///     crate::error::PlatformWalletError::ShieldedOperationInProgress
     #[cfg(feature = "shielded")]
-    pub async fn clear_shielded(&self) -> Result<(), crate::error::PlatformWalletError> {
+    pub async fn clear_shielded(&self) -> WalletResult<()> {
         let coordinator = self.shielded_coordinator().await;
         let admission = coordinator
             .as_deref()
@@ -827,7 +827,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             // Fail closed: a pass is still holding `is_syncing` after the
             // drain budget, so wiping the store now would race its
             // persister fan-out. The host must NOT commit its own wipe.
-            return Err(crate::error::PlatformWalletError::ShutdownIncomplete(
+            return Err(PlatformWalletError::ShutdownIncomplete(
                 "shielded sync pass did not drain within the quiesce budget; \
                  clear aborted — retry once sync is idle"
                     .to_string(),
@@ -839,7 +839,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                  on-disk commitment tree cannot be reset. configure_shielded never ran on \
                  THIS manager instance (or ran on a different one)."
             );
-            return Err(crate::error::PlatformWalletError::ShieldedStoreError(
+            return Err(PlatformWalletError::ShieldedStoreError(
                 "shielded clear requested but no coordinator is configured on this manager — \
                  on-disk tree not reset"
                     .to_string(),
@@ -908,14 +908,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// state as cleared and must not go on to clear its own platform
     /// address rows: it calls this again, once sync is idle or the
     /// registration has finished. Resetting a wallet twice is harmless.
-    pub async fn reset_platform_address_sync_state(
-        &self,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    pub async fn reset_platform_address_sync_state(&self) -> WalletResult<()> {
         let _clearing = self
             .registry
             .hold_clearing(WalletWorker::PlatformAddressSync);
         let Some(_quiesced) = self.platform_address_sync_manager.quiesce_held().await else {
-            return Err(crate::error::PlatformWalletError::ShutdownIncomplete(
+            return Err(PlatformWalletError::ShutdownIncomplete(
                 "platform-address sync pass did not drain within the quiesce budget; \
                  reset aborted — retry once sync is idle"
                     .to_string(),
@@ -927,7 +925,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let mut unreachable = Vec::new();
         for wallet in wallets {
             match wallet.platform().reset_sync_state().await {
-                Err(crate::error::PlatformWalletError::WalletNotFound(_)) => {
+                Err(PlatformWalletError::WalletNotFound(_)) => {
                     let wallet_id = wallet.wallet_id();
                     let current = self
                         .wallets
@@ -937,7 +935,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
                         .filter(|current| !Arc::ptr_eq(current, &wallet));
                     let reset = match current {
                         Some(current) => match current.platform().reset_sync_state().await {
-                            Err(crate::error::PlatformWalletError::WalletNotFound(_)) => false,
+                            Err(PlatformWalletError::WalletNotFound(_)) => false,
                             other => other.map(|()| true)?,
                         },
                         None => false,
@@ -964,14 +962,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             }
         }
         if let Some(wallet_id) = unreachable.first() {
-            return Err(crate::error::PlatformWalletError::ShutdownIncomplete(
-                format!(
-                    "the platform address state of wallet {} was not reset: a wallet is being \
+            return Err(PlatformWalletError::ShutdownIncomplete(format!(
+                "the platform address state of wallet {} was not reset: a wallet is being \
                      registered under that id and cannot be reached yet; reset incomplete, \
                      retry once the registration has finished",
-                    hex::encode(wallet_id)
-                ),
-            ));
+                hex::encode(wallet_id)
+            )));
         }
         Ok(())
     }

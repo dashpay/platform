@@ -1,3 +1,4 @@
+use crate::WalletResult;
 use dashcore::Transaction;
 use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 use key_wallet::ReservationToken;
@@ -88,7 +89,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub async fn broadcast_finalized_transaction(
         &self,
         transaction: &SignedCoreTransaction,
-    ) -> Result<dashcore::Txid, PlatformWalletError> {
+    ) -> WalletResult<dashcore::Txid> {
         // The age check happens at dispatch time, inside
         // [`Self::dispatch_unexpired`] — not out here, where it would go
         // stale before the send (sync catch-up can age the reservation and
@@ -127,7 +128,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub async fn broadcast_transaction(
         &self,
         transaction: &Transaction,
-    ) -> Result<dashcore::Txid, PlatformWalletError> {
+    ) -> WalletResult<dashcore::Txid> {
         self.broadcaster
             .broadcast(transaction)
             .await
@@ -140,7 +141,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         transaction: &Transaction,
         token: Option<ReservationToken>,
         reservation_height: u32,
-    ) -> Result<dashcore::Txid, PlatformWalletError> {
+    ) -> WalletResult<dashcore::Txid> {
         match self
             .dispatch_unexpired(reservation_height, transaction)
             .await

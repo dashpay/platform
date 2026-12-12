@@ -1,9 +1,13 @@
 use super::*;
 use crate::error::PaymentDelivery;
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+use crate::test_support::fixtures::identifier;
+use crate::test_support::fixtures::FixtureWallets;
+use crate::wallet::identity::network::key_selection::tests::identity;
 use crate::wallet::identity::network::key_selection::tests::{
     bound_key, key, refused_purposes, signature_refusal_of,
 };
+use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
 use crate::wallet::identity::network::signing_key::tests::{
     assert_no_usable_key, assert_sent_once_with_the_next_key, identity as identity_with_keys,
     lock_checking_signer, wallet_with_identity, wallet_with_signing_keys,
@@ -31,6 +35,7 @@ use dpp::identity::KeyType;
 use dpp::system_data_contracts::load_system_data_contract;
 use dpp::version::PlatformVersion;
 use dpp::ProtocolError;
+use std::assert_matches;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::atomic::AtomicUsize;
 
@@ -51,14 +56,14 @@ async fn should_accept_an_explicit_transfer_key_for_a_lone_token_transfer_or_cla
     let wallet = wallet_with_signing_keys().await;
     let identity = wallet.identity();
     let signer = KeyFilter(|_| true);
-    let owner = Identifier::from([1; 32]);
+    let owner = identifier(1);
     let critical = transfer_key(SecurityLevel::CRITICAL);
     let transfer = identity
         .token_transfer_with_signer(
             some_contract(),
             0,
             owner,
-            Identifier::from([2; 32]),
+            identifier(2),
             1,
             &critical,
             &signer,
@@ -68,7 +73,7 @@ async fn should_accept_an_explicit_transfer_key_for_a_lone_token_transfer_or_cla
         .await
         .err()
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         transfer,
         dash_sdk::Error::DapiClientError(_),
         "a CRITICAL TRANSFER key may sign a token transfer, so the request goes out: \
@@ -88,7 +93,7 @@ async fn should_accept_an_explicit_transfer_key_for_a_lone_token_transfer_or_cla
         .await
         .err()
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         claim,
         dash_sdk::Error::DapiClientError(_),
         "a CRITICAL TRANSFER key may sign a token claim, so the request goes out: {claim:?}"
@@ -99,7 +104,7 @@ async fn should_accept_an_explicit_transfer_key_for_a_lone_token_transfer_or_cla
             some_contract(),
             0,
             owner,
-            Identifier::from([2; 32]),
+            identifier(2),
             1,
             &high,
             &signer,
@@ -109,7 +114,7 @@ async fn should_accept_an_explicit_transfer_key_for_a_lone_token_transfer_or_cla
         .await
         .err()
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         signature_refusal_of(&transfer),
         Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
             _
@@ -148,7 +153,7 @@ async fn should_accept_an_explicit_token_key_of_any_type_platform_verifies() {
         .token_burn_with_signer(
             some_contract(),
             0,
-            Identifier::from([1; 32]),
+            identifier(1),
             1,
             &hash160,
             &KeyFilter(|_| true),
@@ -159,7 +164,7 @@ async fn should_accept_an_explicit_token_key_of_any_type_platform_verifies() {
         .await
         .err()
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         burn,
         dash_sdk::Error::DapiClientError(_),
         "Platform verifies an ECDSA_HASH160 signature, so the request goes out: {burn:?}"
@@ -179,7 +184,7 @@ async fn should_refuse_an_explicit_token_key_before_any_network_call() {
                 .token_burn_with_signer(
                     contract,
                     0,
-                    Identifier::from([1; 32]),
+                    identifier(1),
                     1,
                     &signing_key,
                     &KeyFilter(|_| true),
@@ -193,7 +198,7 @@ async fn should_refuse_an_explicit_token_key_before_any_network_call() {
         }
     };
     let error = burn(key(1, SecurityLevel::HIGH)).await;
-    std::assert_matches!(
+    assert_matches!(
         signature_refusal_of(&error),
         Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
             _
@@ -209,7 +214,7 @@ async fn should_refuse_an_explicit_token_key_before_any_network_call() {
         }),
     );
     let error = burn(bound_to_one_document_type).await;
-    std::assert_matches!(
+    assert_matches!(
             &error,
             dash_sdk::Error::Protocol(ProtocolError::ConsensusError(consensus))
                 if matches!(
@@ -271,7 +276,7 @@ async fn should_report_every_accepted_purpose_when_no_token_key_is_usable() {
             )
             .await
             .unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
                 &error,
                 PlatformWalletError::NoUsableSigningKey { purposes, .. }
                     if purposes.as_slice() == expected,
@@ -295,8 +300,7 @@ async fn wallet_with_group_bound_key(
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.core.wallet_manager.write().await;
         let managed = wm
-            .get_wallet_info_mut(&identity_wallet.core.wallet_id)
-            .unwrap()
+            .info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -320,12 +324,12 @@ async fn wallet_with_group_bound_key(
 #[tokio::test]
 async fn should_choose_an_unbound_key_without_reading_the_contract_groups() {
     let sdk = dash_sdk::Sdk::new_mock();
-    let wallet = wallet_with_group_bound_key(sdk, Identifier::from([0x77; 32])).await;
+    let wallet = wallet_with_group_bound_key(sdk, identifier(0x77)).await;
     let chosen = wallet
         .identity()
         .token_resolve_signing_key(
             &Identifier::default(),
-            Identifier::from([0x31; 32]),
+            identifier(0x31),
             0,
             &KeyFilter(|_: &IdentityPublicKey| true),
             TokenTransitionActionType::Burn,
@@ -341,12 +345,12 @@ async fn should_choose_an_unbound_key_without_reading_the_contract_groups() {
 #[tokio::test]
 async fn should_report_a_failed_contract_groups_read_as_not_sent() {
     let sdk = dash_sdk::Sdk::new_mock();
-    let wallet = wallet_with_group_bound_key(sdk, Identifier::from([0x77; 32])).await;
+    let wallet = wallet_with_group_bound_key(sdk, identifier(0x77)).await;
     let error = wallet
         .identity()
         .token_resolve_signing_key(
             &Identifier::default(),
-            Identifier::from([0x31; 32]),
+            identifier(0x31),
             0,
             &KeyFilter(|key: &IdentityPublicKey| key.id() == 3),
             TokenTransitionActionType::Burn,
@@ -382,9 +386,8 @@ async fn should_check_token_key_availability_outside_wallet_lock() {
 fn should_sign_a_token_operation_with_a_key_that_covers_the_whole_contract() {
     use crate::wallet::identity::network::key_selection::tests::{bound_key, identity, key};
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
-    use dpp::identity::identity_public_key::contract_bounds::ContractBounds;
 
-    let token_contract = Identifier::from([0x70; 32]);
+    let token_contract = identifier(0x70);
     let identity = identity(vec![
         bound_key(
             1,
@@ -410,8 +413,6 @@ fn should_sign_a_token_operation_with_a_key_that_covers_the_whole_contract() {
 }
 #[tokio::test]
 async fn should_prefer_an_authentication_key_over_a_transfer_key_for_a_lone_token_transfer() {
-    use crate::wallet::identity::network::key_selection::tests::identity;
-
     let identity = identity(vec![
         transfer_key(SecurityLevel::CRITICAL),
         key(2, SecurityLevel::CRITICAL),
@@ -438,7 +439,7 @@ async fn should_prefer_an_authentication_key_over_a_transfer_key_for_a_lone_toke
     let unreachable = pick(KeyFilter(|key| key.purpose() == Purpose::TRANSFER))
         .await
         .expect_err("a qualifying AUTHENTICATION key the signer cannot reach is reported");
-    std::assert_matches!(&unreachable, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
+    assert_matches!(&unreachable, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
             ProtocolError::Generic(message)
         )) if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
             && message.contains("Signing key 2 "),
@@ -448,7 +449,6 @@ async fn should_prefer_an_authentication_key_over_a_transfer_key_for_a_lone_toke
 
 #[tokio::test]
 async fn should_sign_a_token_operation_with_a_key_of_a_type_no_emergency_switch_stops() {
-    use crate::wallet::identity::network::key_selection::tests::identity;
     use crate::wallet::identity::network::signing_key::tests::{
         sdk_stopping, wallet_with_identity_on,
     };
@@ -556,11 +556,8 @@ async fn should_pick_a_transfer_key_for_a_token_transfer_or_claim_but_not_for_a_
 
 #[tokio::test]
 async fn should_sign_a_token_transfer_with_a_covering_group_bound_key_before_a_transfer_key() {
-    use crate::wallet::identity::network::key_selection::tests::identity;
-    use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
-
-    let token_contract_id = Identifier::from([0x31; 32]);
-    let group = Identifier::from([0x77; 32]);
+    let token_contract_id = identifier(0x31);
+    let group = identifier(0x77);
     let mut sdk = dash_sdk::Sdk::new_mock();
     sdk.mock()
         .expect_fetch(
@@ -627,8 +624,6 @@ fn should_accept_an_explicit_transfer_key_for_a_token_transfer_or_claim_but_not_
 
 #[tokio::test]
 async fn should_sign_external_signer_token_transfers_and_claims_with_a_lone_transfer_key() {
-    use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
-
     let contract = some_contract();
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
@@ -652,7 +647,7 @@ async fn should_sign_external_signer_token_transfers_and_claims_with_a_lone_tran
             identity_id,
             contract.id(),
             0,
-            Identifier::from([2; 32]),
+            identifier(2),
             1,
             None,
             &signer,
@@ -660,7 +655,7 @@ async fn should_sign_external_signer_token_transfers_and_claims_with_a_lone_tran
         .await
         .err()
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         transfer,
         PlatformWalletError::TokenOperationFailed {
             source: dash_sdk::Error::DapiClientError(_),
@@ -681,7 +676,7 @@ async fn should_sign_external_signer_token_transfers_and_claims_with_a_lone_tran
         .await
         .err()
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         claim,
         PlatformWalletError::TokenOperationFailed {
             source: dash_sdk::Error::DapiClientError(_),
@@ -722,9 +717,7 @@ impl Signer<IdentityPublicKey> for SignatureCounter {
 
 #[tokio::test]
 async fn should_report_a_managed_token_key_that_expires_after_selection_as_not_sent() {
-    use crate::error::PaymentDelivery;
     use crate::wallet::identity::network::key_selection::tests::{identity, ScriptedClock};
-    use crate::wallet::identity::network::signing_key::tests::wallet_with_identity_on;
 
     let contract = some_contract();
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
@@ -750,7 +743,7 @@ async fn should_report_a_managed_token_key_that_expires_after_selection_as_not_s
             identity_id,
             contract.id(),
             0,
-            Identifier::from([2; 32]),
+            identifier(2),
             1,
             None,
             &signer,
@@ -759,14 +752,14 @@ async fn should_report_a_managed_token_key_that_expires_after_selection_as_not_s
         .err()
         .expect("the key expired before the transfer was built");
 
-    std::assert_matches!(
+    assert_matches!(
     error.dispatched_source(),
     PlatformWalletError::TokenOperationFailed { source, .. }
         if matches!(
             signature_refusal_of(source),
             Some(SignatureError::PublicKeyExpiredError(_))
         ));
-    std::assert_matches!(
+    assert_matches!(
         error.consensus_error(),
         Some(ConsensusError::SignatureError(
             SignatureError::PublicKeyExpiredError(_)
@@ -784,9 +777,9 @@ async fn should_report_a_managed_token_key_that_expires_after_selection_as_not_s
 
 #[tokio::test]
 async fn should_offer_a_group_bound_key_only_when_its_group_holds_the_token() {
-    let token_contract_id = Identifier::from([0x31; 32]);
-    let group = Identifier::from([0x77; 32]);
-    let other_group = Identifier::from([0x78; 32]);
+    let token_contract_id = identifier(0x31);
+    let group = identifier(0x77);
+    let other_group = identifier(0x78);
     for (memberships, expected) in [
         (
             ContractGroupMembershipsForContract {
@@ -855,8 +848,7 @@ async fn should_choose_the_shielded_deposit_signing_key_for_the_token_being_depo
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.core.wallet_manager.write().await;
         let managed = wm
-            .get_wallet_info_mut(&identity_wallet.core.wallet_id)
-            .unwrap()
+            .info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap();
@@ -899,7 +891,7 @@ async fn should_choose_the_shielded_deposit_signing_key_for_the_token_being_depo
         .token_pool_deposit_keys(
             SHIELDED_ACCOUNT,
             &Identifier::default(),
-            &Identifier::from([0x32; 32]),
+            &identifier(0x32),
             0,
             TokenTransitionActionType::Shield,
             &only_the_bound_key,
@@ -920,7 +912,7 @@ fn token_contract() -> DataContract {
     DataContract::V1(DataContractV1 {
         id: Identifier::from(TOKEN_CONTRACT),
         version: 1,
-        owner_id: Identifier::from([0x45; 32]),
+        owner_id: identifier(0x45),
         document_types: BTreeMap::new(),
         config: DataContractConfig::default_for_version(PlatformVersion::latest()).unwrap(),
         schema_defs: None,
@@ -966,7 +958,7 @@ async fn token_wallet() -> Arc<crate::PlatformWallet> {
 #[tokio::test]
 async fn should_send_each_token_operation_once_signed_with_the_next_key() {
     let owner = Identifier::default();
-    let other = Identifier::from([0x52; 32]);
+    let other = identifier(0x52);
     let contract_id = Identifier::from(TOKEN_CONTRACT);
 
     macro_rules! assert_next_key_signs {
@@ -1102,7 +1094,7 @@ async fn should_end_a_token_operation_unavailable_when_no_key_signs() {
         .map(drop)
         .unwrap_err();
     assert_eq!(signer.asked(), vec![1, 2]);
-    std::assert_matches!(
+    assert_matches!(
             &error,
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
                 dpp::ProtocolError::Generic(message)
@@ -1115,8 +1107,7 @@ async fn should_end_a_token_operation_on_a_failed_groups_read_after_passing_keys
     {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.core.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
-            .unwrap()
+        wm.info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap()
@@ -1129,7 +1120,7 @@ async fn should_end_a_token_operation_on_a_failed_groups_read_after_passing_keys
                     key_type: KeyType::ECDSA_SECP256K1,
                     data: vec![3; KeyType::ECDSA_SECP256K1.default_size()].into(),
                     contract_bounds: Some(ContractBounds::ContractGroup {
-                        id: Identifier::from([0x77; 32]),
+                        id: identifier(0x77),
                     }),
                     ..Default::default()
                 }
@@ -1152,7 +1143,7 @@ async fn should_end_a_token_operation_on_a_failed_groups_read_after_passing_keys
         .map(drop)
         .unwrap_err();
     assert_eq!(signer.asked(), vec![1, 2]);
-    std::assert_matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. });
+    assert_matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. });
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
@@ -1165,8 +1156,7 @@ async fn should_end_with_the_signers_report_when_the_refused_key_stops_being_eli
     {
         let identity_wallet = wallet.identity();
         let mut wm = identity_wallet.core.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&identity_wallet.core.wallet_id)
-            .unwrap()
+        wm.info_mut(&identity_wallet.core.wallet_id)
             .identity_manager
             .managed_identity_mut(&Identifier::default())
             .unwrap()
@@ -1196,7 +1186,7 @@ async fn should_end_with_the_signers_report_when_the_refused_key_stops_being_eli
         .map(drop)
         .unwrap_err();
     assert_eq!(*signer.asked.lock().unwrap(), vec![1]);
-    std::assert_matches!(
+    assert_matches!(
             &error,
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
                 dpp::ProtocolError::Generic(message)

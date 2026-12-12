@@ -1,3 +1,9 @@
+use crate::test_support::fixtures::identifier;
+use std::assert_matches;
+use dpp::identity::v0::IdentityV0;
+use std::future::Future;
+use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
+use dash_sdk::dapi_client::DapiClientError;
 use crate::test_support::fixtures;
 use super::*;
 use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
@@ -104,9 +110,7 @@ async fn identity_shield_on_sdk(
     Arc<RwLock<InMemoryShieldedStore>>,
     SubwalletId,
 ) {
-    use dpp::identity::v0::IdentityV0;
-
-    let identity_id = Identifier::from([0x71; 32]);
+    let identity_id = identifier(0x71);
     if let Some(balance) = proved_balance {
         sdk.mock()
             .expect_fetch::<IdentityBalance, Identifier>(identity_id, Some(balance))
@@ -281,7 +285,7 @@ async fn should_let_an_unpinned_sdk_seeded_below_activation_learn_the_network_s_
 
 #[tokio::test]
 async fn should_refuse_an_identity_shield_when_the_identity_has_no_balance_on_platform() {
-    let identity_id = Identifier::from([0x71; 32]);
+    let identity_id = identifier(0x71);
     let mut sdk = dash_sdk::SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
         .build()
@@ -319,8 +323,6 @@ async fn should_keep_the_sdk_error_when_the_identity_balance_read_fails() {
 
 #[tokio::test]
 async fn should_report_a_pending_identity_debit_before_the_activation_check() {
-    use dpp::identity::v0::IdentityV0;
-
     let below = PlatformVersion::get(SHIELD_FROM_IDENTITY_INITIAL_PROTOCOL_VERSION - 1).unwrap();
     let sdk = Arc::new(
         dash_sdk::SdkBuilder::new_mock()
@@ -401,7 +403,7 @@ async fn should_refuse_a_zero_pool_top_up_before_the_activation_check() {
         wallet_id,
         &keys,
         0,
-        Identifier::from([0x7C; 32]),
+        identifier(0x7C),
         0,
         &UnreachableIdentityProver,
     )
@@ -440,7 +442,7 @@ async fn should_refuse_an_identity_top_up_from_the_pool_below_its_activation_ver
         wallet_id,
         &keys,
         0,
-        Identifier::from([0x74; 32]),
+        identifier(0x74),
         1_000_000,
         &UnreachableIdentityProver,
         None,
@@ -557,7 +559,7 @@ async fn should_abort_before_broadcast_when_pending_activity_is_missing() {
         arm_identity_shield_redrive(&store, id, &None, &identity_shield_transition([5; 32], 1))
             .await
             .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::ShieldedBuildError(_));
+    assert_matches!(error, PlatformWalletError::ShieldedBuildError(_));
     assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
 }
 
@@ -740,7 +742,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 .unwrap();
         }
         let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-            Identifier::from([0x44; 32]),
+            identifier(0x44),
             "privateContactRequest".to_string(),
             vec![BinaryData::new(vec![9; 589])],
             vec![action.clone(), action.clone()],
@@ -796,7 +798,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
         .await;
         let unspent = store.read().await.get_unspent_notes(id).unwrap().len();
         if save_fails {
-            std::assert_matches!(submitted, Err(PlatformWalletError::ShieldedStoreError(_)));
+            assert_matches!(submitted, Err(PlatformWalletError::ShieldedStoreError(_)));
             assert!(!broadcast.load(Ordering::SeqCst));
             assert!(!started.is_marked());
             assert_eq!(unspent, 1);
@@ -807,7 +809,7 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
                 .unwrap()
                 .is_empty());
         } else {
-            std::assert_matches!(
+            assert_matches!(
                 submitted,
                 Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. })
             );
@@ -819,7 +821,6 @@ async fn should_save_a_private_payment_durably_before_its_broadcast() {
 
 #[tokio::test]
 async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
-    use std::future::Future;
     use std::task::{Context, Poll, Waker};
 
     let sdk = Arc::new(dash_sdk::Sdk::new_mock());
@@ -841,7 +842,7 @@ async fn should_release_the_notes_of_a_payment_dropped_while_its_save_waits() {
             .await
             .unwrap();
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        Identifier::from([0x44; 32]),
+        identifier(0x44),
         "privateContactRequest".to_string(),
         vec![BinaryData::new(vec![9; 589])],
         vec![action.clone(), action],
@@ -995,7 +996,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
     let entry = BinaryData::new(vec![9; 589]);
     let commitment = [9u8; 32];
     let transition = PrivateDocumentCreateFromShieldedPoolTransition::try_from_bundle(
-        Identifier::from([0x44; 32]),
+        identifier(0x44),
         "privateContactRequest".to_string(),
         vec![entry],
         vec![action.clone(), action],
@@ -1103,7 +1104,7 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
             .unwrap();
         match outcome {
             "unconfirmed" | "never delivered, re-broadcast claimed" => {
-                std::assert_matches!(
+                assert_matches!(
                     settled,
                     Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. }),
                     "{outcome}: {settled:?}"
@@ -1133,9 +1134,9 @@ async fn should_keep_a_private_payment_s_journal_record_unless_it_never_left() {
 
 #[test]
 fn should_name_one_recipient_for_a_contact_request_s_row_and_its_journal_record() {
-    let contract = Identifier::from([0x44; 32]);
-    let sender = Identifier::from([0x51; 32]);
-    let recipient = Identifier::from([0x52; 32]);
+    let contract = identifier(0x44);
+    let sender = identifier(0x51);
+    let recipient = identifier(0x52);
 
     let journaled = PrivateDocumentPurpose::ContactRequest {
         sender,
@@ -1204,7 +1205,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback
         wallet_id,
         &keys,
         0,
-        Identifier::from([0x44; 32]),
+        identifier(0x44),
         "privateContactRequest",
         vec![BinaryData::new(vec![1; 589])],
         PrivateDocumentPurpose::Entry,
@@ -1384,7 +1385,7 @@ async fn should_release_the_notes_of_a_spend_dropped_during_its_anchor_fetch() {
             wallet_id,
             &keys,
             0,
-            Identifier::from([0x44; 32]),
+            identifier(0x44),
             "privateContactRequest",
             vec![BinaryData::new(vec![1; 589])],
             PrivateDocumentPurpose::Entry,
@@ -1469,7 +1470,7 @@ async fn should_save_a_spends_record_before_its_broadcast() {
         0,
     )
     .await;
-    std::assert_matches!(refused, Err(PlatformWalletError::ShieldedBuildError(_)));
+    assert_matches!(refused, Err(PlatformWalletError::ShieldedBuildError(_)));
     assert!(store.read().await.pending_redrives(id).unwrap().is_empty());
 
     arm_redrive_before_broadcast(
@@ -1510,7 +1511,7 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
     };
     let top_up = StateTransition::IdentityTopUpFromShieldedPool(
         IdentityTopUpFromShieldedPoolTransition::V0(IdentityTopUpFromShieldedPoolTransitionV0 {
-            identity_id: Identifier::from([0x79; 32]),
+            identity_id: identifier(0x79),
             actions: vec![action.clone(), action],
             top_up_amount: 1_000,
             anchor,
@@ -1537,7 +1538,6 @@ async fn should_not_count_locally_refused_top_up_redrives_against_their_budget()
         async move { store.read().await.pending_redrives(id).unwrap()[0].attempts }
     };
 
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     let request = top_up.broadcast_request_for_state_transition().unwrap();
 
     let below =
@@ -1649,9 +1649,6 @@ async fn should_skip_pruned_exhausted_and_undecodable_redrives_keeping_each() {
 
 #[tokio::test]
 async fn should_not_rebroadcast_a_record_retired_after_the_pass_read_it() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-    use dpp::serialization::PlatformSerializable;
-    use std::future::Future;
     use std::task::{Context, Waker};
 
     let mut sdk = dash_sdk::Sdk::new_mock();
@@ -1940,7 +1937,6 @@ async fn spendable_and_status(
 
 #[tokio::test]
 async fn should_restore_a_spend_that_exited_between_its_broadcast_and_its_result() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     use std::task::{Context, Waker};
 
     let mut sdk = dash_sdk::Sdk::new_mock();
@@ -2099,7 +2095,7 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
         let saved = fixtures::open_store(&path).pending_redrives(id).unwrap();
         match outcome {
             "never delivered" => {
-                std::assert_matches!(
+                assert_matches!(
                     settled,
                     PlatformWalletError::ShieldedBroadcastFailed(_),
                     "{outcome}: {settled:?}"
@@ -2109,7 +2105,7 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
                 assert_eq!(status, ShieldedActivityStatus::Failed, "{outcome}");
             }
             "its record could not be saved" => {
-                std::assert_matches!(
+                assert_matches!(
                     settled,
                     PlatformWalletError::ShieldedStoreError(_),
                     "{outcome}: {settled:?}"
@@ -2134,8 +2130,6 @@ async fn should_release_a_failed_spend_s_notes_only_when_its_transition_cannot_e
 
 #[tokio::test(start_paused = true)]
 async fn should_keep_a_spend_that_may_have_reached_a_node_until_it_resolves() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-
     let wallet_id = [0x73; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let activity_id = [0x7C; 32];
@@ -2252,7 +2246,7 @@ async fn should_retire_the_record_of_a_spend_that_never_left_the_wallet() {
             "{spend_path:?}: its record was saved before its dispatch"
         );
         let settled = spend_path.settle(spend, wallet_id, id, failure).await;
-        std::assert_matches!(
+        assert_matches!(
             settled,
             PlatformWalletError::ShieldedBroadcastFailed(_),
             "{spend_path:?}: {settled:?}"
@@ -2275,8 +2269,6 @@ async fn should_retire_the_record_of_a_spend_that_never_left_the_wallet() {
 
 #[tokio::test]
 async fn should_not_dispatch_a_spend_whose_record_cannot_be_saved() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-
     let wallet_id = [0x75; 32];
     let id = SubwalletId::new(wallet_id, 0);
     let activity_id = [0x7E; 32];
@@ -2292,7 +2284,7 @@ async fn should_not_dispatch_a_spend_whose_record_cannot_be_saved() {
             .broadcast(&sdk_handle, &mut spend, id)
             .await
             .unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
             failure.error,
             PlatformWalletError::ShieldedStoreError(_),
             "{spend_path:?}: {:?}",
@@ -2309,7 +2301,7 @@ async fn should_not_dispatch_a_spend_whose_record_cannot_be_saved() {
         );
         let store = Arc::clone(&spend.store);
         let settled = spend_path.settle(spend, wallet_id, id, failure).await;
-        std::assert_matches!(
+        assert_matches!(
             settled,
             PlatformWalletError::ShieldedStoreError(_),
             "{spend_path:?}: {settled:?}"
@@ -2339,7 +2331,6 @@ fn shield_transition() -> StateTransition {
 
 fn unavailable() -> dash_sdk::Error {
     use dash_sdk::dapi_client::transport::TransportError;
-    use dash_sdk::dapi_client::DapiClientError;
     use dash_sdk::dapi_grpc::tonic::{Code, Status};
 
     dash_sdk::Error::DapiClientError(DapiClientError::Transport(TransportError::Grpc(
@@ -2474,7 +2465,6 @@ async fn should_report_a_shield_unconfirmed_once_a_dispatch_may_have_reached_a_n
 
 #[tokio::test]
 async fn should_report_a_shield_failed_only_when_nothing_was_sent() {
-    use dash_sdk::dapi_client::DapiClientError;
     use std::cell::Cell;
 
     let wallet_id = [0x77; 32];
@@ -2499,7 +2489,7 @@ async fn should_report_a_shield_failed_only_when_nothing_was_sent() {
         },
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
         settled,
         Err(PlatformWalletError::ShieldedBroadcastFailed(_))
     );
@@ -2557,7 +2547,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
     let cases = [
         (
             "a result of another kind",
-            StateTransitionProofResult::VerifiedTokenBalanceAbsence(Identifier::from([1; 32])),
+            StateTransitionProofResult::VerifiedTokenBalanceAbsence(identifier(1)),
         ),
         (
             "an input left out",
@@ -2586,7 +2576,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
             || std::future::ready(Ok(snapshot)),
         )
         .await;
-        std::assert_matches!(
+        assert_matches!(
             settled,
             Err(PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: "shield",
@@ -2614,7 +2604,7 @@ async fn should_report_a_shield_unconfirmed_when_its_result_does_not_read_its_in
         || std::future::ready(Ok(input_snapshot(Some(SHIELD_NONCE)))),
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
         settled,
         Err(PlatformWalletError::ShieldedSpendUnconfirmed { .. }),
         "no input: {settled:?}"
@@ -2641,7 +2631,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         |e: &dash_sdk::Error| e.to_string(),
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: "shield",
@@ -2665,7 +2655,7 @@ async fn should_report_a_shield_unconfirmed_when_its_node_refuses_the_connection
         |e: &dash_sdk::Error| e.to_string(),
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
         never_sent,
         Err(PlatformWalletError::ShieldedBroadcastFailed(_))
     );
@@ -2698,23 +2688,23 @@ fn should_judge_an_identity_create_consumed_only_when_its_notes_are_spent_and_it
     };
     let absent_at = |height| Ok((None, height));
 
-    std::assert_matches!(
+    assert_matches!(
         judge_identity_create_reads(spent_by(10), absent_at(10)),
         IdentityCreateProbe::InputsConsumed {
             consumed_by_height: 10
         }
     );
-    std::assert_matches!(
+    assert_matches!(
         judge_identity_create_reads(spent_by(10), absent_at(12)),
         IdentityCreateProbe::InputsConsumed {
             consumed_by_height: 10
         }
     );
-    std::assert_matches!(
+    assert_matches!(
         judge_identity_create_reads(spent_by(10), absent_at(9)),
         IdentityCreateProbe::Unknown
     );
-    std::assert_matches!(
+    assert_matches!(
         judge_identity_create_reads(spent_by(10), Err(unproved())),
         IdentityCreateProbe::Unknown
     );
@@ -2723,11 +2713,11 @@ fn should_judge_an_identity_create_consumed_only_when_its_notes_are_spent_and_it
         anchors_recorded_at: None,
         until_height: None,
     });
-    std::assert_matches!(
+    assert_matches!(
         judge_identity_create_reads(still_possible, absent_at(10)),
         IdentityCreateProbe::Unknown
     );
-    std::assert_matches!(
+    assert_matches!(
         judge_identity_create_reads(
             Ok(TransitionOutcome::CannotExecute(
                 dash_sdk::platform::transition::outcome::CannotExecuteReason::InputUsed
@@ -2736,15 +2726,15 @@ fn should_judge_an_identity_create_consumed_only_when_its_notes_are_spent_and_it
         ),
         IdentityCreateProbe::Unknown
     );
-    std::assert_matches!(
+    assert_matches!(
         judge_identity_create_reads(Err(unproved()), absent_at(10)),
         IdentityCreateProbe::Unknown
     );
-    std::assert_matches!(
+    assert_matches!(
         judge_identity_create_reads(spent_by(10), Ok((Some(created_identity()), 10))),
         IdentityCreateProbe::Created(_)
     );
-    std::assert_matches!(
+    assert_matches!(
         judge_identity_create_reads(Err(unproved()), Ok((Some(created_identity()), 3))),
         IdentityCreateProbe::Created(_)
     );
@@ -2842,7 +2832,6 @@ async fn sdk_reading(
 
 #[tokio::test(start_paused = true)]
 async fn should_report_inputs_consumed_only_from_reads_at_the_node_holding_the_create() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     use dash_sdk::query_types::ShieldedNullifiersQuery;
 
     let transition = identity_create_spending(&[spend_note()]);
@@ -2878,7 +2867,7 @@ async fn should_report_inputs_consumed_only_from_reads_at_the_node_holding_the_c
                 )
                 .unwrap();
             assert_eq!(sdk.mock().request_count(&identity_read).await, 0);
-            std::assert_matches!(
+            assert_matches!(
                 failure.error,
                 PlatformWalletError::ShieldedBroadcastUnconfirmed { .. },
                 "{:?}",
@@ -2887,7 +2876,7 @@ async fn should_report_inputs_consumed_only_from_reads_at_the_node_holding_the_c
             continue;
         }
         assert!(reads > 0);
-        std::assert_matches!(
+        assert_matches!(
                 failure.error,
                 PlatformWalletError::ShieldedIdentityCreateInputsConsumed {
                     identity_id,
@@ -2933,7 +2922,7 @@ async fn should_keep_an_identity_create_reported_inputs_consumed_for_the_scan() 
         .settle(spend, wallet_id, id, consumed)
         .await;
 
-    std::assert_matches!(
+    assert_matches!(
         settled,
         PlatformWalletError::ShieldedIdentityCreateInputsConsumed { .. }
     );
@@ -2955,19 +2944,19 @@ async fn should_probe_an_identity_create_by_its_proven_nullifiers_and_identity()
     let identity_id = Identifier::from(CREATED_IDENTITY);
 
     let spent = sdk_reading(&transition, |_| true, false).await;
-    std::assert_matches!(
+    assert_matches!(
         probe_identity_create(&spent, &transition, identity_id).await,
         IdentityCreateProbe::InputsConsumed {
             consumed_by_height: 0
         }
     );
     let created = sdk_reading(&transition, |_| true, true).await;
-    std::assert_matches!(
+    assert_matches!(
         probe_identity_create(&created, &transition, identity_id).await,
         IdentityCreateProbe::Created(_)
     );
     let free = sdk_reading(&transition, |_| false, false).await;
-    std::assert_matches!(
+    assert_matches!(
         probe_identity_create(&free, &transition, identity_id).await,
         IdentityCreateProbe::Unknown
     );
@@ -2977,12 +2966,12 @@ async fn should_probe_an_identity_create_by_its_proven_nullifiers_and_identity()
         false,
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
         probe_identity_create(&note_spent_elsewhere, &transition, identity_id).await,
         IdentityCreateProbe::Unknown
     );
     let unanswered = dash_sdk::Sdk::new_mock();
-    std::assert_matches!(
+    assert_matches!(
         probe_identity_create(&unanswered, &transition, identity_id).await,
         IdentityCreateProbe::Unknown
     );
@@ -3030,8 +3019,6 @@ fn saved_transfer(
 
 #[tokio::test]
 async fn should_not_rebroadcast_a_saved_spend_whose_captured_context_no_longer_holds() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
-
     #[allow(clippy::type_complexity)]
     let cases: [(&str, Option<SpendContext>, Option<u32>, u32, bool); 7] = [
         ("holds", Some(transfer_context(13, None, 0)), None, 0, true),
@@ -3101,7 +3088,6 @@ async fn should_not_rebroadcast_a_saved_spend_whose_captured_context_no_longer_h
 
 #[tokio::test]
 async fn should_not_rebroadcast_a_saved_spend_whose_context_moved_while_the_claim_waited() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     use std::task::{Context, Poll, Waker};
 
     let (mut sdk, handle) = pinned_v13_sdk();
@@ -3138,7 +3124,6 @@ async fn should_not_rebroadcast_a_saved_spend_whose_context_moved_while_the_clai
 #[tokio::test]
 async fn should_rebroadcast_a_saved_spend_in_single_checked_dispatches() {
     use crate::broadcast_outcome::spend_broadcast_dispatches;
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 
     let (mut sdk, handle) = pinned_v13_sdk();
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -3162,7 +3147,6 @@ async fn should_rebroadcast_a_saved_spend_in_single_checked_dispatches() {
 #[tokio::test]
 async fn should_not_send_another_recovery_attempt_when_the_version_is_learned_during_the_first() {
     use crate::test_support::tracing_capture::{RecordedEvents, RecordingGuard};
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
 
     let (mut sdk, handle) = pinned_v13_sdk();
     let store = Arc::new(RwLock::new(InMemoryShieldedStore::new()));
@@ -3215,7 +3199,7 @@ async fn should_report_a_spend_unconfirmed_when_the_context_moves_after_a_dispat
     .unwrap_err();
     assert_eq!(calls.get(), 2);
     assert!(!failure.never_delivered);
-    std::assert_matches!(
+    assert_matches!(
         failure.error,
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: "transfer",
@@ -3235,12 +3219,11 @@ async fn should_report_a_spend_unconfirmed_when_the_context_moves_after_a_dispat
     .await
     .unwrap_err();
     assert!(failure.never_delivered);
-    std::assert_matches!(failure.error, PlatformWalletError::ShieldedBuildError(_));
+    assert_matches!(failure.error, PlatformWalletError::ShieldedBuildError(_));
 }
 
 #[tokio::test]
 async fn should_not_redrive_after_a_restart_a_spend_refused_right_after_its_record_was_saved() {
-    use dash_sdk::platform::transition::broadcast_request::BroadcastRequestForStateTransition;
     use std::task::{Context, Waker};
 
     let id = SubwalletId::new([0x74; 32], 0);

@@ -1,4 +1,5 @@
 use super::*;
+use std::assert_matches;
 use std::collections::BTreeSet;
 
 use dash_sdk::drive::query::DriveDocumentQuery;
@@ -210,7 +211,7 @@ fn should_refuse_a_document_that_lacks_a_required_property() {
     document.set_properties(properties);
 
     let error = entry_from_document(TokenHistoryKind::Mint, &document).unwrap_err();
-    std::assert_matches!(&error, PlatformWalletError::TokenError(message)
+    assert_matches!(&error, PlatformWalletError::TokenError(message)
             if message.contains("malformed mint history document")
                 && message.contains("recipientId"));
 }
@@ -226,7 +227,7 @@ fn should_refuse_an_encrypted_note_without_its_key_indices() {
     document.set_properties(properties);
 
     let error = entry_from_document(TokenHistoryKind::Transfer, &document).unwrap_err();
-    std::assert_matches!(&error, PlatformWalletError::TokenError(message)
+    assert_matches!(&error, PlatformWalletError::TokenError(message)
             if message.contains("recipientKeyIndex"));
 }
 
@@ -245,7 +246,7 @@ fn should_refuse_a_claim_of_an_unknown_recipient_and_distribution_type() {
     document.set_properties(properties);
 
     let error = entry_from_document(TokenHistoryKind::Claim, &document).unwrap_err();
-    std::assert_matches!(&error, PlatformWalletError::TokenError(message)
+    assert_matches!(&error, PlatformWalletError::TokenError(message)
             if message.contains("distributionType 9"));
 }
 
@@ -260,7 +261,7 @@ fn should_refuse_an_emergency_action_the_contract_does_not_know() {
     document.set_properties(properties);
 
     let error = entry_from_document(TokenHistoryKind::EmergencyAction, &document).unwrap_err();
-    std::assert_matches!(&error, PlatformWalletError::TokenError(message)
+    assert_matches!(&error, PlatformWalletError::TokenError(message)
             if message.contains("unknown action 7"));
 }
 
@@ -272,7 +273,7 @@ fn should_refuse_a_configuration_update_whose_item_does_not_decode() {
     document.set_properties(properties);
 
     let error = entry_from_document(TokenHistoryKind::ConfigUpdate, &document).unwrap_err();
-    std::assert_matches!(&error, PlatformWalletError::TokenError(message)
+    assert_matches!(&error, PlatformWalletError::TokenError(message)
             if message.contains("changeItem does not decode"));
 }
 
@@ -693,7 +694,7 @@ async fn should_refuse_a_read_the_contract_has_no_index_for() {
     )
     .await
     .expect_err("freezes are not indexed by date alone");
-    std::assert_matches!(&by_date, PlatformWalletError::TokenError(message)
+    assert_matches!(&by_date, PlatformWalletError::TokenError(message)
             if message.contains("freeze events by date alone"));
 
     let by_actor = token_history_by_identity(
@@ -706,7 +707,7 @@ async fn should_refuse_a_read_the_contract_has_no_index_for() {
     )
     .await
     .expect_err("claims are not indexed by their actor");
-    std::assert_matches!(&by_actor, PlatformWalletError::TokenError(message)
+    assert_matches!(&by_actor, PlatformWalletError::TokenError(message)
             if message.contains("claim events by the identity that caused them"));
 }
 
@@ -772,7 +773,7 @@ async fn should_refuse_the_read_on_a_network_below_protocol_version_14() {
     )
     .await
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         &error,
         PlatformWalletError::TokenOperationFailed {
             source: SdkError::ProtocolVersionNotActive {
@@ -830,6 +831,6 @@ async fn should_fail_the_read_when_neither_the_host_nor_the_network_has_the_cont
     )
     .await
     .unwrap_err();
-    std::assert_matches!(&error, PlatformWalletError::TokenError(message)
+    assert_matches!(&error, PlatformWalletError::TokenError(message)
             if message.contains("no token history contract"));
 }

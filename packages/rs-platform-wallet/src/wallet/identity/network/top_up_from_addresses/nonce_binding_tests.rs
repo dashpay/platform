@@ -5,6 +5,7 @@ use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use dpp::state_transition::StateTransition;
+use std::assert_matches;
 
 const FIRST: PlatformAddress = PlatformAddress::P2pkh([1; 20]);
 const SECOND: PlatformAddress = PlatformAddress::P2pkh([2; 20]);
@@ -54,7 +55,7 @@ fn should_report_a_snapshot_before_the_submitted_nonces_as_unconfirmed() {
         [(FIRST, Some(4)), (SECOND, None)],
     ] {
         let result = bind(&proved_nonces);
-        std::assert_matches!(
+        assert_matches!(
                 &result,
                 Err(PlatformWalletError::Sdk(e)) if e.is_state_transition_result_unconfirmed(),
             "{proved_nonces:?}: {result:?}");
@@ -76,7 +77,7 @@ fn should_keep_a_result_whose_proof_shows_the_submitted_nonces_used() {
 fn should_report_used_nonces_without_a_higher_identity_balance_as_unconfirmed() {
     for proved_balance in [BALANCE_BEFORE, BALANCE_BEFORE - 1] {
         let result = bind_with_balance(&[(FIRST, Some(4)), (SECOND, Some(9))], proved_balance);
-        std::assert_matches!(
+        assert_matches!(
                 &result,
                 Err(PlatformWalletError::Sdk(e)) if e.is_state_transition_result_unconfirmed(),
             "{proved_balance}: {result:?}");
@@ -100,7 +101,7 @@ fn should_keep_growth_over_platforms_balance_that_a_stale_cache_hides() {
         .expect("growth over Platform's balance stands");
     assert_eq!(balance, PROVED);
     let against_cache = bind_to_submitted_nonces(&submitted, STALE_CACHE, proof());
-    std::assert_matches!(
+    assert_matches!(
             &against_cache,
             Err(PlatformWalletError::Sdk(e)) if e.is_state_transition_result_unconfirmed());
 }
@@ -139,7 +140,7 @@ async fn should_not_report_a_nonce_refusal_of_the_first_broadcast_as_safe_to_ret
         })
         .await;
         assert!(waited, "{expected}: the result wait must run");
-        std::assert_matches!(
+        assert_matches!(
                 &failed_wait,
                 Err(PlatformWalletError::Sdk(e)) if e.is_state_transition_result_unconfirmed(),
             "{expected}: {failed_wait:?}");
@@ -152,7 +153,7 @@ async fn should_not_report_a_nonce_refusal_of_the_first_broadcast_as_safe_to_ret
             )))
         })
         .await;
-        std::assert_matches!(&proved, Ok((_, 777, _)), "{expected}: {proved:?}");
+        assert_matches!(&proved, Ok((_, 777, _)), "{expected}: {proved:?}");
     }
 }
 
@@ -178,7 +179,7 @@ async fn should_report_a_top_up_refused_before_sending_without_waiting() {
         crate::error::PaymentDelivery::NotSent,
         "{error:?}"
     );
-    std::assert_matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::Sdk(e) if !e.is_state_transition_result_unconfirmed());
 }

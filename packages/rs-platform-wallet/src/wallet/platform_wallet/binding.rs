@@ -1,4 +1,5 @@
 use super::*;
+use crate::WalletResult;
 
 impl PlatformWallet {
     /// Bind a shielded (Orchard) sub-wallet to this `PlatformWallet`.
@@ -74,7 +75,7 @@ impl PlatformWallet {
         seed: &[u8],
         accounts: &[u32],
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         ensure_ordinary_shielded_accounts(accounts)?;
         coordinator.ensure_network(self.sdk().network)?;
         let snapshot_generation = coordinator.clear_generation();
@@ -92,7 +93,7 @@ impl PlatformWallet {
         accounts: &[u32],
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         snapshot_generation: u64,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         use super::super::shielded::{AccountViewingKeys, OrchardKeySet, SubwalletId};
         let required = crate::changeset::PersistenceCapabilities::SHIELDED_FVK_RESTART;
         let capabilities = self.persister().persistence_capabilities();
@@ -169,11 +170,9 @@ impl PlatformWallet {
                 shielded: Some(cs),
                 ..Default::default()
             })
-            .map_err(|e| {
-                PlatformWalletError::Persistence(format!(
-                    "failed to persist shielded viewing keys before bind: {e}"
-                ))
-            })?;
+            .map_err(PlatformWalletError::persistence_failure(
+                "failed to persist shielded viewing keys before bind",
+            ))?;
 
         self.install_shielded_views(account_views, coordinator, start, snapshot_generation)
             .await
@@ -198,7 +197,7 @@ impl PlatformWallet {
         &self,
         accounts: &[u32],
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-    ) -> Result<bool, PlatformWalletError> {
+    ) -> WalletResult<bool> {
         use super::super::shielded::{AccountViewingKeys, SubwalletId};
         ensure_ordinary_shielded_accounts(accounts)?;
         coordinator.ensure_network(self.sdk().network)?;
@@ -274,7 +273,7 @@ impl PlatformWallet {
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         start: crate::changeset::ClientStartState,
         snapshot_generation: u64,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.install_shielded_views_in_one_transaction(
             account_views,
             coordinator,
@@ -337,7 +336,7 @@ impl PlatformWallet {
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         start: crate::changeset::ClientStartState,
         snapshot_generation: u64,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let _shield_guard = self.shielded().funding.lock().await;
         let install = coordinator.begin_install(self.wallet_id()).await;
 
@@ -438,11 +437,7 @@ impl PlatformWallet {
     /// registration, so the wallet is bound again first. A caller must not
     /// hold the admission.
 
-    pub async fn shielded_add_account(
-        &self,
-        seed: &[u8],
-        account: u32,
-    ) -> Result<(), PlatformWalletError> {
+    pub async fn shielded_add_account(&self, seed: &[u8], account: u32) -> WalletResult<()> {
         use super::super::shielded::{OrchardKeySet, SubwalletId};
         ensure_ordinary_shielded_accounts(&[account])?;
         self.ensure_seed_of_this_wallet(seed)?;
@@ -542,7 +537,7 @@ impl PlatformWallet {
     pub(super) fn ensure_shielded_binding_stands(
         &self,
         admitted: Option<&Arc<NetworkShieldedCoordinator>>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let Some(binding) = self.shielded_binding() else {
             return Ok(());
         };
@@ -561,7 +556,7 @@ impl PlatformWallet {
     fn ensure_no_other_shielded_coordinator(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let bound_elsewhere = self
             .shielded_binding()
             .and_then(|binding| binding.coordinator.upgrade())
@@ -579,7 +574,7 @@ impl PlatformWallet {
     pub(crate) fn ensure_shielded_bound_on(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let stands = self.shielded_binding().is_some_and(|binding| {
             binding
                 .coordinator
@@ -594,7 +589,7 @@ impl PlatformWallet {
         }
     }
 
-    pub(crate) fn ensure_shielded_attached(&self) -> Result<(), PlatformWalletError> {
+    pub(crate) fn ensure_shielded_attached(&self) -> WalletResult<()> {
         if self
             .shielded()
             .detached
@@ -673,10 +668,7 @@ impl PlatformWallet {
     ///
     /// Returns an error when the OS CSPRNG fails.
 
-    pub async fn shielded_fresh_address(
-        &self,
-        account: u32,
-    ) -> Result<Option<[u8; 43]>, PlatformWalletError> {
+    pub async fn shielded_fresh_address(&self, account: u32) -> WalletResult<Option<[u8; 43]>> {
         let guard = self.shielded().keys.read().await;
         let Some(views) = guard.as_ref().and_then(|keys| keys.get(&account)) else {
             return Ok(None);
@@ -713,7 +705,7 @@ impl PlatformWallet {
     pub async fn shielded_balances(
         &self,
         coordinator: &Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
-    ) -> Result<std::collections::BTreeMap<u32, u64>, PlatformWalletError> {
+    ) -> WalletResult<std::collections::BTreeMap<u32, u64>> {
         use super::super::shielded::{AccountViewingKeys, SubwalletId};
         let guard = self.shielded().keys.read().await;
         let Some(keys) = guard.as_ref() else {
@@ -736,7 +728,7 @@ impl PlatformWallet {
         &self,
         seed: &[u8],
         account: u32,
-    ) -> Result<super::super::shielded::OrchardKeySet, PlatformWalletError> {
+    ) -> WalletResult<super::super::shielded::OrchardKeySet> {
         use super::super::shielded::OrchardKeySet;
         let bound_fvk = {
             let guard = self.shielded().keys.read().await;

@@ -1,5 +1,6 @@
 //! Outpoints a wallet keeps out of coin selection, and their persistence.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -198,7 +199,7 @@ impl PlatformWallet {
     /// order: the collateral of the masternode registrations the wallet has
     /// processed (see the module docs for when), and every outpoint locked
     /// with [`Self::lock_outpoint`].
-    pub async fn locked_outpoints(&self) -> Result<Vec<OutPoint>, PlatformWalletError> {
+    pub async fn locked_outpoints(&self) -> WalletResult<Vec<OutPoint>> {
         let wm = self.wallet_manager().read().await;
         let info = wm
             .get_wallet_info(&self.wallet_id())
@@ -230,7 +231,7 @@ impl PlatformWallet {
     /// error the wallet still holds the lock in memory, and whether it
     /// survives a restart is not known: a write still buffered may reach
     /// the disk later. Calling again stores the lock again.
-    pub async fn lock_outpoint(&self, outpoint: OutPoint) -> Result<bool, PlatformWalletError> {
+    pub async fn lock_outpoint(&self, outpoint: OutPoint) -> WalletResult<bool> {
         self.set_outpoint_lock(outpoint, true).await
     }
 
@@ -250,15 +251,11 @@ impl PlatformWallet {
     ///
     /// As [`Self::lock_outpoint`]. After the store's error the outpoint is
     /// unlocked in memory, and it may come back locked after a restart.
-    pub async fn unlock_outpoint(&self, outpoint: OutPoint) -> Result<bool, PlatformWalletError> {
+    pub async fn unlock_outpoint(&self, outpoint: OutPoint) -> WalletResult<bool> {
         self.set_outpoint_lock(outpoint, false).await
     }
 
-    async fn set_outpoint_lock(
-        &self,
-        outpoint: OutPoint,
-        locked: bool,
-    ) -> Result<bool, PlatformWalletError> {
+    async fn set_outpoint_lock(&self, outpoint: OutPoint, locked: bool) -> WalletResult<bool> {
         let mut wm = self.wallet_manager().write().await;
         let info = wm
             .get_wallet_info_mut(&self.wallet_id())

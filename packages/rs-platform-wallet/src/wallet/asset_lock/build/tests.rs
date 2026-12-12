@@ -1,4 +1,7 @@
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::noop_persistence;
+use std::assert_matches;
+use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Arc, Mutex};
 use std::time::Duration;
 
@@ -104,7 +107,7 @@ fn should_refuse_a_funding_key_below_a_row_the_restore_could_not_reach() {
         &stats.funding_issuance_floors,
     );
 
-    std::assert_matches!(next, Err(PlatformWalletError::AssetLockTransaction(_)));
+    assert_matches!(next, Err(PlatformWalletError::AssetLockTransaction(_)));
 }
 
 #[test]
@@ -232,10 +235,7 @@ impl CapturingPersistence {
             .lock()
             .unwrap()
             .iter()
-            .take(
-                self.committed_stores
-                    .load(std::sync::atomic::Ordering::SeqCst),
-            )
+            .take(self.committed_stores.load(Ordering::SeqCst))
             .filter_map(|cs| cs.asset_locks.as_ref())
         {
             rows.extend(locks.asset_locks.keys().copied());
@@ -285,9 +285,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         if !changeset.account_address_pools.is_empty()
-            && self
-                .fail_next_pool_store
-                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            && self.fail_next_pool_store.swap(false, Ordering::SeqCst)
         {
             return Err(PersistenceError::backend("simulated pool store failure"));
         }
@@ -295,9 +293,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
             .asset_locks
             .as_ref()
             .is_some_and(|locks| !locks.asset_locks.is_empty())
-            && self
-                .fail_lock_store
-                .load(std::sync::atomic::Ordering::SeqCst)
+            && self.fail_lock_store.load(Ordering::SeqCst)
         {
             self.failed_lock_stores.lock().unwrap().push(changeset);
             return Err(PersistenceError::backend("simulated lock store rollback"));
@@ -322,8 +318,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
         let mut stored = self.stored.lock().unwrap();
         stored.push(changeset);
         if self.commits_inline || fails_after_writing {
-            self.committed_stores
-                .store(stored.len(), std::sync::atomic::Ordering::SeqCst);
+            self.committed_stores.store(stored.len(), Ordering::SeqCst);
         }
         if fails_after_writing {
             return Err(PersistenceError::backend(
@@ -334,10 +329,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
     }
 
     fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        let count = self
-            .flushes
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-            + 1;
+        let count = self.flushes.fetch_add(1, Ordering::SeqCst) + 1;
         let stall_point = self.stall_point.lock().unwrap().take();
         if let Some((entered, let_go)) = stall_point {
             let taken = self.stored.lock().unwrap().clone();
@@ -345,8 +337,7 @@ impl PlatformWalletPersistence for CapturingPersistence {
             let_go.recv_timeout(Duration::from_secs(10)).unwrap();
             let mut stored = self.stored.lock().unwrap();
             stored.extend(taken);
-            self.committed_stores
-                .store(stored.len(), std::sync::atomic::Ordering::SeqCst);
+            self.committed_stores.store(stored.len(), Ordering::SeqCst);
             return Ok(());
         }
         let stalled_by = self.stalled_by.lock().unwrap().take();
@@ -368,42 +359,26 @@ impl PlatformWalletPersistence for CapturingPersistence {
         }
         let overtaking = self.overtaken_by.lock().unwrap().take();
         if let Some(persister) = overtaking {
-            if self
-                .overtaking_commits
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
+            if self.overtaking_commits.load(Ordering::SeqCst) {
                 persister.flush().unwrap();
                 return Err(PersistenceError::backend("simulated flush failure"));
-            } else if self
-                .overtaking_puts_back
-                .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                self.flush_keeps_buffer
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            } else if self.overtaking_puts_back.load(Ordering::SeqCst) {
+                self.flush_keeps_buffer.store(true, Ordering::SeqCst);
                 let overtook = persister.flush();
-                self.flush_keeps_buffer
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                self.flush_keeps_buffer.store(false, Ordering::SeqCst);
                 assert!(overtook.is_err_and(|error| error.is_transient()));
             } else {
-                self.flush_drops_buffer
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                self.flush_drops_buffer.store(true, Ordering::SeqCst);
                 let overtook = persister.flush();
-                self.flush_drops_buffer
-                    .store(false, std::sync::atomic::Ordering::SeqCst);
+                self.flush_drops_buffer.store(false, Ordering::SeqCst);
                 assert!(overtook.is_err_and(|error| !error.is_transient()));
                 return Ok(());
             }
         }
-        if self
-            .flush_drops_buffer
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
+        if self.flush_drops_buffer.load(Ordering::SeqCst) {
             return Err(PersistenceError::backend("the database is corrupt"));
         }
-        if self
-            .flush_keeps_buffer
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
+        if self.flush_keeps_buffer.load(Ordering::SeqCst) {
             return Err(PersistenceError::backend_with_kind(
                 PersistenceErrorKind::Transient,
                 "the database is busy",
@@ -412,16 +387,14 @@ impl PlatformWalletPersistence for CapturingPersistence {
         if self.fail_flush || self.fail_on_flush == Some(count) {
             return Err(PersistenceError::backend("simulated flush failure"));
         }
-        self.committed_stores.store(
-            self.stored.lock().unwrap().len(),
-            std::sync::atomic::Ordering::SeqCst,
-        );
+        self.committed_stores
+            .store(self.stored.lock().unwrap().len(), Ordering::SeqCst);
         self.let_stalled_flush_write();
         Ok(())
     }
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        if self.fail_load.load(std::sync::atomic::Ordering::SeqCst) {
+        if self.fail_load.load(Ordering::SeqCst) {
             return Err(PersistenceError::backend("simulated restore failure"));
         }
         let mut state = ClientStartState::default();
@@ -439,20 +412,14 @@ impl PlatformWalletPersistence for CapturingPersistence {
                 },
             );
         }
-        if self
-            .restore_stored_locks
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
+        if self.restore_stored_locks.load(Ordering::SeqCst) {
             let wallet = state.wallets.values_mut().next().unwrap();
             for cs in self
                 .stored
                 .lock()
                 .unwrap()
                 .iter()
-                .take(
-                    self.committed_stores
-                        .load(std::sync::atomic::Ordering::SeqCst),
-                )
+                .take(self.committed_stores.load(Ordering::SeqCst))
                 .filter_map(|cs| cs.asset_locks.as_ref())
             {
                 for entry in cs.asset_locks.values() {
@@ -496,14 +463,14 @@ struct CountingOkBroadcaster {
 
 impl CountingOkBroadcaster {
     fn calls(&self) -> usize {
-        self.calls.load(std::sync::atomic::Ordering::SeqCst)
+        self.calls.load(Ordering::SeqCst)
     }
 }
 
 #[async_trait]
 impl TransactionBroadcaster for CountingOkBroadcaster {
     async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
-        self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        self.calls.fetch_add(1, Ordering::SeqCst);
         Ok(transaction.txid())
     }
 }
@@ -578,7 +545,7 @@ async fn should_notify_speculation_before_network_acceptance() {
                     persistence_for_dispatch
                         .stored_outpoints()
                         .contains(&out_point),
-                    std::sync::atomic::Ordering::SeqCst,
+                    Ordering::SeqCst,
                 );
                 if drain {
                     *drain_out_point_at_dispatch_callback.lock().unwrap() =
@@ -597,7 +564,7 @@ async fn should_notify_speculation_before_network_acceptance() {
             .try_recv()
             .expect("speculation must be notified before network acceptance");
         assert_eq!(*built.lock().unwrap(), vec![out_point]);
-        assert!(persisted_at_dispatch.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(persisted_at_dispatch.load(Ordering::SeqCst));
         assert!(persistence.stored_outpoints().contains(&out_point));
         let rows = manager.list_tracked_locks().await;
         let row = rows.iter().find(|row| row.out_point == out_point).unwrap();
@@ -619,7 +586,7 @@ async fn catch_up_past_the_reservation_ttl(
 ) {
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
     let mut wm = wallet_manager.write().await;
-    let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+    let info = wm.info_mut(&wallet_id);
     info.core_wallet.update_last_processed_height(height);
     info.core_wallet.update_synced_height(height);
 }
@@ -756,7 +723,7 @@ async fn undersized_drain_abandoned_before_broadcast() {
         )
         .await;
     let err = result.expect_err("undersized drain must be refused");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::AssetLockInsufficientFunds {
             required: u64::MAX,
@@ -859,7 +826,7 @@ async fn should_refuse_a_fee_ceiling_in_the_build_only_form() {
         max_fee_duffs: u64::MAX - 1,
     })
     .await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::InvalidParameter(_)),
         "expected the build-only form to refuse a fee ceiling, got {refused:?}"
@@ -1143,8 +1110,6 @@ async fn funded_asset_lock_manager_with_persistence<
 
 #[tokio::test]
 async fn asset_lock_build_persists_funding_account_used_index() {
-    use key_wallet::account::AccountType;
-
     let (manager, signer, persistence) =
         funded_asset_lock_manager(Arc::new(AlwaysRejectedBroadcaster)).await;
 
@@ -1187,7 +1152,7 @@ async fn rejected_asset_lock_broadcast_untracks_row_and_releases_reservation() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::TransactionBroadcast(_)),
         "rejected broadcast should surface as TransactionBroadcast, got {result:?}"
@@ -1234,7 +1199,7 @@ async fn ambiguous_asset_lock_broadcast_keeps_reservation_and_built_row() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result
             .as_ref()
             .map_err(PlatformWalletError::dispatched_source),
@@ -1264,7 +1229,7 @@ async fn ambiguous_asset_lock_broadcast_keeps_reservation_and_built_row() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         rebuild,
         Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
         "rebuild must fail at input selection while the reservation is \
@@ -1287,7 +1252,7 @@ struct RejectAfterConcurrentResumeBroadcaster {
 impl TransactionBroadcaster for RejectAfterConcurrentResumeBroadcaster {
     async fn broadcast(&self, _transaction: &Transaction) -> Result<Txid, BroadcastError> {
         let mut wm = self.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&self.wallet_id).unwrap();
+        let info = wm.info_mut(&self.wallet_id);
         let lock = info
             .tracked_asset_locks
             .values_mut()
@@ -1333,7 +1298,7 @@ async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation()
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result
             .as_ref()
             .map_err(PlatformWalletError::dispatched_source),
@@ -1363,7 +1328,7 @@ async fn rejected_broadcast_racing_concurrent_resume_keeps_row_and_reservation()
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         rebuild,
         Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. }),
         "rebuild must fail at input selection while the reservation is \
@@ -1386,8 +1351,7 @@ impl TransactionBroadcaster for FinalizeDuringCreateBroadcast {
 
         let mut wm = self.wallet_manager.write().await;
         let lock = wm
-            .get_wallet_info_mut(&self.wallet_id)
-            .unwrap()
+            .info_mut(&self.wallet_id)
             .tracked_asset_locks
             .values_mut()
             .next()
@@ -1441,8 +1405,7 @@ async fn create_broadcast_does_not_downgrade_a_concurrently_finalized_row() {
     {
         let wm = wallet_manager.read().await;
         let lock = wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .tracked_asset_locks
             .get(&out_point)
             .unwrap();
@@ -1477,14 +1440,9 @@ impl PlatformWalletPersistence for GatedPoolPersistence {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         if !changeset.account_address_pools.is_empty() {
-            self.pool_stores_seen
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            if !self
-                .gate_used
-                .swap(true, std::sync::atomic::Ordering::SeqCst)
-            {
-                self.first_parked
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
+            self.pool_stores_seen.fetch_add(1, Ordering::SeqCst);
+            if !self.gate_used.swap(true, Ordering::SeqCst) {
+                self.first_parked.store(true, Ordering::SeqCst);
                 self.first_pool_store.wait();
             }
         }
@@ -1497,8 +1455,6 @@ impl PlatformWalletPersistence for GatedPoolPersistence {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot() {
-    use key_wallet::account::AccountType;
-
     let (wallet_manager, wallet_id, _balance, signer) =
         crate::test_support::funded_wallet_manager_with_outputs(
             StandardAccountType::BIP44Account,
@@ -1540,10 +1496,7 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
             .await
     });
 
-    while !persistence
-        .first_parked
-        .load(std::sync::atomic::Ordering::SeqCst)
-    {
+    while !persistence.first_parked.load(Ordering::SeqCst) {
         tokio::time::sleep(std::time::Duration::from_millis(5)).await;
     }
 
@@ -1561,15 +1514,8 @@ async fn concurrent_invitation_builds_cannot_roll_back_the_used_index_snapshot()
     });
 
     loop {
-        let regressed = persistence
-            .pool_stores_seen
-            .load(std::sync::atomic::Ordering::SeqCst)
-            >= 2;
-        let serialized = manager
-            .operations
-            .build_serial_gate
-            .load(std::sync::atomic::Ordering::SeqCst)
-            >= 2;
+        let regressed = persistence.pool_stores_seen.load(Ordering::SeqCst) >= 2;
+        let serialized = manager.operations.build_serial_gate.load(Ordering::SeqCst) >= 2;
         if regressed || serialized {
             break;
         }
@@ -1644,12 +1590,7 @@ async fn invitation_gate_aborts_before_broadcast_when_flush_fails() {
         ),
         other => panic!("expected the pre-broadcast durability abort, got {other:?}"),
     }
-    assert!(
-        persistence
-            .flushes
-            .load(std::sync::atomic::Ordering::SeqCst)
-            >= 1
-    );
+    assert!(persistence.flushes.load(Ordering::SeqCst) >= 1);
 
     // The abort released the pooled reservations across every
     // contributing account: an IMMEDIATE rebuild must get through coin
@@ -1701,7 +1642,7 @@ async fn flush_failure_does_not_gate_non_invitation_funding() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::TransactionBroadcast(_)),
         "a registration build must reach the broadcaster despite the flush \
@@ -1729,7 +1670,7 @@ async fn should_abort_an_invitation_whose_funding_index_another_flush_dropped() 
             &signer,
         )
         .await;
-    std::assert_matches!(&refused, Err(PlatformWalletError::AssetLockTransaction(message))
+    assert_matches!(&refused, Err(PlatformWalletError::AssetLockTransaction(message))
             if message.contains("aborted before broadcast"));
     assert!(persistence.overtaken_by.lock().unwrap().is_none());
     assert_eq!(broadcaster.calls(), 0);
@@ -1777,7 +1718,7 @@ async fn should_not_send_a_shielded_funding_whose_recipient_row_another_flush_dr
     *persistence.overtaken_by.lock().unwrap() = Some(manager.persister.clone());
 
     let refused = fund().await;
-    std::assert_matches!(&refused, Err(PlatformWalletError::Persistence(message))
+    assert_matches!(&refused, Err(PlatformWalletError::Persistence(message))
             if message.contains("shielded recipient was not made durable before dispatch"));
     assert!(persistence.overtaken_by.lock().unwrap().is_none());
     assert_eq!(broadcaster.calls(), 0);
@@ -1832,7 +1773,7 @@ async fn should_leave_no_row_on_disk_for_a_shielded_funding_abandoned_after_its_
             |_| {},
         )
         .await;
-    std::assert_matches!(&refused, Err(PlatformWalletError::Persistence(message))
+    assert_matches!(&refused, Err(PlatformWalletError::Persistence(message))
             if message.contains("shielded recipient was not made durable before dispatch")
                 && !message.contains("restart"));
     assert!(persistence.overtaken_by.lock().unwrap().is_none());
@@ -1873,7 +1814,7 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_i
     *persistence.overtaken_by.lock().unwrap() = Some(manager.persister.clone());
 
     let refused = fund().await;
-    std::assert_matches!(&refused, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+    assert_matches!(&refused, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
             if message.contains("a restart may still resume it"));
     assert_eq!(broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
@@ -1896,7 +1837,7 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_i
     }
 
     let rebuild = fund().await;
-    std::assert_matches!(
+    assert_matches!(
         rebuild,
         Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
     );
@@ -1933,7 +1874,7 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_w
     };
 
     let refused = fund().await;
-    std::assert_matches!(&refused, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+    assert_matches!(&refused, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
             if message.contains("a restart may still resume it"));
     assert_eq!(broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
@@ -1941,12 +1882,12 @@ async fn should_keep_the_inputs_of_an_abandoned_shielded_funding_whose_removal_w
 
     persistence
         .flush_keeps_buffer
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+        .store(false, Ordering::SeqCst);
     manager.persister.flush().unwrap();
     assert_eq!(persistence.rows_on_disk().len(), 1);
 
     let rebuild = fund().await;
-    std::assert_matches!(
+    assert_matches!(
         rebuild,
         Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
     );
@@ -1973,11 +1914,11 @@ async fn expect_an_abandoned_shielded_funding_to_keep_its_inputs(
         )
     };
     let refused = fund().await;
-    std::assert_matches!(&refused, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
+    assert_matches!(&refused, Err(PlatformWalletError::TransactionBroadcastUnconfirmed(message))
             if message.contains("a restart may still resume it"));
     assert!(manager.list_tracked_locks().await.is_empty());
     let rebuild = fund().await;
-    std::assert_matches!(
+    assert_matches!(
         rebuild,
         Err(PlatformWalletError::AssetLockInsufficientFunds { available: 0, .. })
     );
@@ -2078,12 +2019,7 @@ async fn broadcast_half_leaves_broadcast_row_and_flushed_pool() {
             .expect("broadcast lock must stay tracked");
         assert_eq!(lock.status, AssetLockStatus::Broadcast);
     }
-    assert!(
-        persistence
-            .flushes
-            .load(std::sync::atomic::Ordering::SeqCst)
-            >= 1
-    );
+    assert!(persistence.flushes.load(Ordering::SeqCst) >= 1);
 }
 
 #[tokio::test]
@@ -2259,7 +2195,7 @@ async fn rejected_pooled_broadcast_releases_every_contributing_account() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         rejected,
         Err(PlatformWalletError::TransactionBroadcast(_)),
         "the pooled build must have succeeded and only the broadcast failed, got {rejected:?}"
@@ -2309,7 +2245,7 @@ impl RejectTheBuildAndParkTheResume {
 #[async_trait]
 impl TransactionBroadcaster for RejectTheBuildAndParkTheResume {
     async fn broadcast(&self, transaction: &Transaction) -> Result<Txid, BroadcastError> {
-        let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let call = self.calls.fetch_add(1, Ordering::SeqCst);
         let accepted = call > 0 && self.accept_resume;
         self.dispatched
             .lock()
@@ -2390,9 +2326,7 @@ impl PlatformWalletPersistence for ObservableLocalProofPersistence {
         _wallet_id: WalletId,
         _txid: &Txid,
     ) -> Result<Option<TransactionRecord>, PersistenceError> {
-        let lookup = self
-            .lookups
-            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let lookup = self.lookups.fetch_add(1, Ordering::SeqCst);
         if lookup == 1 {
             self.proof_observed.notify_one();
             tokio::task::block_in_place(|| self.proof_gate.wait());
@@ -2624,7 +2558,7 @@ async fn should_release_cleanup_exclusion_after_a_predispatch_resume_rejection()
             .await
             .unwrap()
             .unwrap();
-        std::assert_matches!(
+        assert_matches!(
             resume_result
                 .as_ref()
                 .map_err(PlatformWalletError::dispatched_source),
@@ -2640,7 +2574,7 @@ async fn should_release_cleanup_exclusion_after_a_predispatch_resume_rejection()
     };
 
     let (build_result, out_point) = tokio::join!(build, coordinator);
-    std::assert_matches!(
+    assert_matches!(
         build_result,
         Err(PlatformWalletError::TransactionBroadcast(_)),
         "once the proven-predispatch resume releases its claim, the initial rejection can \
@@ -2746,7 +2680,7 @@ async fn cancelling_after_an_observable_resume_send_keeps_cleanup_excluded() {
     };
 
     let (build_result, out_point) = tokio::join!(build, coordinator);
-    std::assert_matches!(
+    assert_matches!(
         build_result
             .as_ref()
             .map_err(PlatformWalletError::dispatched_source),
@@ -2767,7 +2701,7 @@ async fn cancelling_after_an_observable_resume_send_keeps_cleanup_excluded() {
             .map(|lock| lock.status.clone()),
         Some(AssetLockStatus::Built)
     );
-    std::assert_matches!(
+    assert_matches!(
         manager
             .build_asset_lock_transaction(
                 1_000_000,
@@ -2859,7 +2793,7 @@ async fn cancelling_after_observing_local_proof_keeps_cleanup_excluded() {
     };
 
     let (build_result, out_point) = tokio::join!(build, coordinator);
-    std::assert_matches!(
+    assert_matches!(
         build_result
             .as_ref()
             .map_err(PlatformWalletError::dispatched_source),
@@ -2880,7 +2814,7 @@ async fn cancelling_after_observing_local_proof_keeps_cleanup_excluded() {
             .map(|lock| lock.status.clone()),
         Some(AssetLockStatus::Built)
     );
-    std::assert_matches!(
+    assert_matches!(
         manager
             .build_asset_lock_transaction(
                 1_000_000,
@@ -2958,13 +2892,13 @@ async fn should_wallet_drain_refuse_missing_durable_wallet_snapshot() {
     );
     // A globally successful load that omits this wallet must never be
     // interpreted as a definitive NotSent for an old persisted host UUID.
-    std::assert_matches!(
+    assert_matches!(
         manager.wallet_drain_operation_status([81; 16]).await,
         Err(PlatformWalletError::Persistence(message))
             if message.contains("wallet missing from durable snapshot"));
     let operation = Arc::new(super::AssetLockOperationContext::new([81; 16]));
     let _registration = manager.register_wallet_drain_operation(operation.clone());
-    std::assert_matches!(
+    assert_matches!(
         manager.begin_wallet_drain(&operation).await,
         Err(PlatformWalletError::Persistence(message))
             if message.contains("wallet missing from durable snapshot"));
@@ -3038,12 +2972,10 @@ async fn should_wallet_drain_retry_after_prebuild_load_failure() {
         Arc::new(CountingOkBroadcaster::default()),
     );
     let operation = Arc::new(super::AssetLockOperationContext::new([83; 16]));
-    persistence
-        .fail_load
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+    persistence.fail_load.store(true, Ordering::SeqCst);
     {
         let _registration = manager.register_wallet_drain_operation(operation.clone());
-        std::assert_matches!(
+        assert_matches!(
             manager.begin_wallet_drain(&operation).await,
             Err(PlatformWalletError::Persistence(_))
         );
@@ -3052,9 +2984,7 @@ async fn should_wallet_drain_retry_after_prebuild_load_failure() {
         operation.snapshot().state,
         super::AssetLockOperationState::Pending
     );
-    persistence
-        .fail_load
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    persistence.fail_load.store(false, Ordering::SeqCst);
     assert_eq!(
         manager
             .wallet_drain_operation_status([83; 16])
@@ -3118,12 +3048,7 @@ async fn should_wallet_drain_pool_standard_families_without_change() {
     assert_eq!(lock.transaction.output[0].value, lock.amount);
     assert!(lock.amount < 2_400_000);
     assert_eq!(lock.operation_id, Some([11; 16]));
-    assert!(
-        persistence
-            .flushes
-            .load(std::sync::atomic::Ordering::SeqCst)
-            >= 2
-    );
+    assert!(persistence.flushes.load(Ordering::SeqCst) >= 2);
     assert_eq!(operation.snapshot().out_point, Some(outpoint));
     let replay = Arc::new(super::AssetLockOperationContext::new([11; 16]));
     let _replay_registration = manager.register_wallet_drain_operation(replay.clone());
@@ -3221,7 +3146,7 @@ async fn should_wallet_drain_refuse_101_inputs_before_dispatch_and_allow_100() {
             )
             .await;
         if count == 101 {
-            std::assert_matches!(
+            assert_matches!(
                 result,
                 Err(PlatformWalletError::AssetLockTooManyInputs {
                     count: 101,
@@ -3291,7 +3216,7 @@ async fn should_refuse_a_fixed_amount_lock_over_100_inputs_before_dispatch() {
 
     let result = broadcast_exact_registration_lock(&manager, &signer, 100_000_000, 32).await;
 
-    std::assert_matches!(
+    assert_matches!(
             result,
             Err(PlatformWalletError::AssetLockTooManyInputs {
                 count,
@@ -3311,7 +3236,7 @@ async fn should_reuse_the_funding_index_after_repeated_input_cap_refusals() {
 
     for tag in 40..48 {
         let result = broadcast_exact_registration_lock(&manager, &signer, 100_000_000, tag).await;
-        std::assert_matches!(
+        assert_matches!(
             result,
             Err(PlatformWalletError::AssetLockTooManyInputs { .. }),
             "refusal {tag}: {result:?}"
@@ -3335,14 +3260,14 @@ async fn should_hand_back_only_the_refused_funding_index() {
         .await
         .expect("a small lock funds from a few coins");
     let refused = broadcast_exact_registration_lock(&manager, &signer, 100_000_000, 61).await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::AssetLockTooManyInputs { .. })
     );
 
     {
         let wm = manager.core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&manager.core.wallet_id).unwrap();
+        let info = wm.info(&manager.core.wallet_id);
         let account = info
             .core_wallet
             .accounts
@@ -3490,12 +3415,7 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
                     key_wallet::managed_account::address_pool::AddressState::Used
                 )))));
     }
-    assert_eq!(
-        persistence
-            .flushes
-            .load(std::sync::atomic::Ordering::SeqCst),
-        2
-    );
+    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 2);
     assert_eq!(manager.core.broadcaster.calls(), 0);
     drop(future);
     drop(registration);
@@ -3508,7 +3428,7 @@ async fn should_checkpoint_drain_before_post_build_cancellation() {
     assert!(manager.list_tracked_locks().await.is_empty());
     persistence
         .restore_stored_locks
-        .store(true, std::sync::atomic::Ordering::SeqCst);
+        .store(true, Ordering::SeqCst);
     let retry = Arc::new(super::AssetLockOperationContext::new([42; 16]));
     let _registration = manager.register_wallet_drain_operation(retry.clone());
     assert_eq!(
@@ -3586,7 +3506,7 @@ async fn assert_wallet_drain_pool_failure_can_retry(fail_store: bool) {
             None,
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
+    assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
     drop(registration);
     assert_eq!(broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
@@ -3677,12 +3597,7 @@ async fn should_publish_not_sent_before_cancelled_rejection_cleanup() {
     ));
     assert!(futures::poll!(&mut future).is_pending());
     assert_eq!(persistence.removed_outpoints().len(), 1);
-    assert_eq!(
-        persistence
-            .flushes
-            .load(std::sync::atomic::Ordering::SeqCst),
-        3
-    );
+    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 3);
     drop(future);
     drop(registration);
     blocked_manager.lock().unwrap().take();
@@ -3731,15 +3646,10 @@ async fn should_wallet_drain_definite_rejection_clear_only_after_durable_cleanup
             None,
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
+    assert_matches!(result, Err(PlatformWalletError::TransactionBroadcast(_)));
     assert!(manager.list_tracked_locks().await.is_empty());
     assert_eq!(persistence.removed_outpoints().len(), 1);
-    assert_eq!(
-        persistence
-            .flushes
-            .load(std::sync::atomic::Ordering::SeqCst),
-        3
-    );
+    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 3);
     assert_eq!(
         operation.snapshot().state,
         super::AssetLockOperationState::NotSent
@@ -3803,7 +3713,7 @@ async fn should_release_rejected_drain_only_when_removal_committed() {
                 "inline={commits_inline}, store failure={fail_remove_store}: {result:?}"
             );
             if !released {
-                std::assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
+                assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
             }
             assert!(manager.list_tracked_locks().await.is_empty());
             let restored = persistence.load().unwrap();
@@ -3910,7 +3820,7 @@ async fn should_report_a_wallet_drain_lock_before_its_row_is_stored() {
             Some(&observer),
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
+    assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
     let point = operation.snapshot().out_point.unwrap();
     assert_eq!(
         seen.into_inner().unwrap(),
@@ -3929,9 +3839,7 @@ async fn should_report_a_wallet_drain_lock_before_its_row_is_stored() {
 
     let retry = Arc::new(super::AssetLockOperationContext::new([58; 16]));
     let _registration = manager.register_wallet_drain_operation(retry.clone());
-    persistence
-        .fail_lock_store
-        .store(false, std::sync::atomic::Ordering::SeqCst);
+    persistence.fail_lock_store.store(false, Ordering::SeqCst);
     assert_eq!(
         manager.begin_wallet_drain(&retry).await.unwrap(),
         Some(point)
@@ -3980,7 +3888,7 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
                 None,
             )
             .await;
-        std::assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
+        assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
         let point = operation.snapshot().out_point.unwrap();
         let original_tx = persistence.failed_lock_stores.lock().unwrap()[0]
             .asset_locks
@@ -4018,7 +3926,7 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
             )
             .await
             .is_err());
-        std::assert_matches!(
+        assert_matches!(
             manager
                 .resume_asset_lock(&point, Some(Duration::ZERO))
                 .await,
@@ -4028,15 +3936,13 @@ async fn should_retry_rolled_back_drain_checkpoint_without_rebuilding() {
 
         let retry = Arc::new(super::AssetLockOperationContext::new([56; 16]));
         let _registration = manager.register_wallet_drain_operation(retry.clone());
-        std::assert_matches!(
+        assert_matches!(
             manager.begin_wallet_drain(&retry).await,
             Err(PlatformWalletError::Persistence(_))
         );
         assert_eq!(persistence.failed_lock_stores.lock().unwrap().len(), 2);
         assert!(manager.list_tracked_locks().await.is_empty());
-        persistence
-            .fail_lock_store
-            .store(false, std::sync::atomic::Ordering::SeqCst);
+        persistence.fail_lock_store.store(false, Ordering::SeqCst);
         assert_eq!(
             manager.begin_wallet_drain(&retry).await.unwrap(),
             Some(point)
@@ -4109,15 +4015,10 @@ async fn should_wallet_drain_failed_row_flush_never_publish_resumable_lock() {
             None,
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
+    assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
     assert_eq!(broadcaster.calls(), 0);
     assert!(manager.list_tracked_locks().await.is_empty());
-    assert_eq!(
-        persistence
-            .flushes
-            .load(std::sync::atomic::Ordering::SeqCst),
-        2
-    );
+    assert_eq!(persistence.flushes.load(Ordering::SeqCst), 2);
     let point = operation.snapshot().out_point.unwrap();
     assert!(persistence
         .stored
@@ -4160,12 +4061,7 @@ struct DrainPanicBroadcaster {
 #[async_trait]
 impl TransactionBroadcaster for DrainPanicBroadcaster {
     async fn broadcast(&self, _transaction: &Transaction) -> Result<Txid, BroadcastError> {
-        assert!(
-            self.persistence
-                .flushes
-                .load(std::sync::atomic::Ordering::SeqCst)
-                >= 2
-        );
+        assert!(self.persistence.flushes.load(Ordering::SeqCst) >= 2);
         panic!("simulated panic after dispatch may have started")
     }
 }
@@ -4300,7 +4196,7 @@ async fn should_hold_the_lock_when_the_proof_half_fails_after_the_broadcast() {
         .await
         .expect_err("the proof check cannot read the record");
 
-    std::assert_matches!(
+    assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::AssetLockProofWait(_)
     );
@@ -4337,7 +4233,7 @@ async fn should_fund_an_asset_lock_without_the_masternode_collateral() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         shortfall,
         Err(PlatformWalletError::AssetLockInsufficientFunds { .. }),
         "a 6 DASH lock needs the collateral, got {shortfall:?}"

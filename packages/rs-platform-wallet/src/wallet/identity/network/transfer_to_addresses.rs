@@ -61,12 +61,12 @@ impl IdentityWallet {
                         )
                         .await
                         .map_err(|e| {
-                            crate::error::promote_identity_insufficient_balance_or(e, |e| {
-                                PlatformWalletError::InvalidIdentityData(format!(
-                                    "Failed to transfer credits to addresses: {}",
-                                    e
-                                ))
-                            })
+                            crate::error::promote_identity_insufficient_balance_or(
+                                e,
+                                PlatformWalletError::identity_failure(
+                                    "Failed to transfer credits to addresses",
+                                ),
+                            )
                         })
                 },
             )

@@ -1,7 +1,11 @@
 use super::*;
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::mock_testnet;
+use key_wallet::account::AccountType;
 use key_wallet::bip32::ChildIndex;
+use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
+use std::assert_matches;
 
 #[test]
 fn should_read_a_resume_refusal_through_the_payment_class_wrappers() {
@@ -114,7 +118,7 @@ async fn should_refuse_by_a_fresh_answer_showing_16_while_a_probe_hold_covers_15
 
     assert!(asked);
     let refused = refused.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             consensus_refusal(&refused),
             ConsensusError::BasicError(BasicError::DeprecatedPlatformAddressTypeError(error))
                 if error.address() == &p2pkh);
@@ -164,7 +168,7 @@ async fn should_refuse_with_the_typed_sdk_error_when_the_network_version_cannot_
 
     let failed = fresh.refused_before_funding(failed.unwrap_err());
     assert_eq!(failed.payment_delivery(), PaymentDelivery::NotSent);
-    std::assert_matches!(
+    assert_matches!(
             failed.dispatched_source(),
             PlatformWalletError::Sdk(dash_sdk::Error::Generic(reason))
                 if reason == "connection refused");
@@ -173,7 +177,7 @@ async fn should_refuse_with_the_typed_sdk_error_when_the_network_version_cannot_
     let (unknown, _) = decide_at_14(&[&p2pkh], Ok(latest + 1)).await;
     let unknown = fresh.refused_before_funding(unknown.unwrap_err());
     assert_eq!(unknown.payment_delivery(), PaymentDelivery::NotSent);
-    std::assert_matches!(
+    assert_matches!(
         unknown.dispatched_source(),
         PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. }
             if *network == latest + 1);
@@ -290,7 +294,7 @@ fn existing_lock_role_validation_binds_identity_funding() {
             0,
         ),
     ] {
-        std::assert_matches!(
+        assert_matches!(
             error,
             Err(PlatformWalletError::AssetLockFundingMismatch { .. })
         );
@@ -312,7 +316,7 @@ fn existing_lock_role_validation_binds_identity_funding() {
         999,
     )
     .is_ok());
-    std::assert_matches!(
+    assert_matches!(
         validate_existing_asset_lock_role(
             out_point,
             AssetLockFundingType::IdentityTopUp,
@@ -437,8 +441,7 @@ impl TrackedLockContext {
         wallet_manager
             .write()
             .await
-            .get_wallet_info_mut(&wallet_id)
-            .unwrap()
+            .info_mut(&wallet_id)
             .tracked_asset_locks
             .insert(
                 out_point,
@@ -476,8 +479,6 @@ impl TrackedLockContext {
 
 #[tokio::test]
 async fn should_give_the_amount_of_a_lock_only_while_a_resume_would_relay_it_unproven() {
-    use key_wallet::account::AccountType;
-    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::TransactionDirection;
     use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 
@@ -516,7 +517,7 @@ async fn should_give_the_amount_of_a_lock_only_while_a_resume_would_relay_it_unp
                 0,
             );
             let mut wm = ctx.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&ctx.wallet_id).unwrap();
+            let info = wm.info_mut(&ctx.wallet_id);
             info.core_wallet
                 .accounts
                 .standard_bip44_accounts
@@ -569,7 +570,7 @@ async fn should_refuse_a_resume_only_while_it_may_still_send_its_core_lock() {
 
             if may_send && network == 16 {
                 let refused = result.expect_err(&context);
-                std::assert_matches!(
+                assert_matches!(
                         consensus_refusal(&refused),
                         ConsensusError::BasicError(
                             BasicError::DeprecatedPlatformAddressTypeError(error)
@@ -621,7 +622,7 @@ async fn should_refuse_a_fresh_lock_for_a_post_quantum_address_from_a_pinned_sdk
         if network == 15 {
             let refused = result.expect_err("the network does not have the type yet");
             assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
-            std::assert_matches!(
+            assert_matches!(
                     consensus_refusal(&refused),
                     ConsensusError::BasicError(
                         BasicError::StateTransitionNotActiveError(error)
@@ -670,7 +671,6 @@ async fn instant_reconciliation_context_with(
     persistence: Arc<dyn PlatformWalletPersistence>,
 ) -> InstantReconciliationContext {
     use dashcore::InstantLock;
-    use key_wallet::account::account_type::StandardAccountType;
     use tokio::sync::Notify;
 
     let (wallet_manager, wallet_id, _generation, signer) =
@@ -703,24 +703,21 @@ async fn instant_reconciliation_context_with(
     ));
     {
         let mut wm = wallet_manager.write().await;
-        wm.get_wallet_info_mut(&wallet_id)
-            .unwrap()
-            .tracked_asset_locks
-            .insert(
+        wm.info_mut(&wallet_id).tracked_asset_locks.insert(
+            out_point,
+            TrackedAssetLock {
+                operation_id: None,
+                shielded_recipient: None,
                 out_point,
-                TrackedAssetLock {
-                    operation_id: None,
-                    shielded_recipient: None,
-                    out_point,
-                    transaction: transaction.clone(),
-                    account_index: 0,
-                    funding_type: AssetLockFundingType::IdentityRegistration,
-                    identity_index: 0,
-                    amount: 1_000_000,
-                    status: AssetLockStatus::InstantSendLocked,
-                    proof: Some(instant_proof.clone()),
-                },
-            );
+                transaction: transaction.clone(),
+                account_index: 0,
+                funding_type: AssetLockFundingType::IdentityRegistration,
+                identity_index: 0,
+                amount: 1_000_000,
+                status: AssetLockStatus::InstantSendLocked,
+                proof: Some(instant_proof.clone()),
+            },
+        );
     }
 
     InstantReconciliationContext {
@@ -751,8 +748,7 @@ async fn tracked_lock(ctx: &InstantReconciliationContext) -> TrackedAssetLock {
     ctx.wallet_manager
         .read()
         .await
-        .get_wallet_info(&ctx.wallet_id)
-        .unwrap()
+        .info(&ctx.wallet_id)
         .tracked_asset_locks
         .get(&ctx.out_point)
         .unwrap()
@@ -772,7 +768,7 @@ async fn should_roll_back_a_recovered_lock_another_flush_dropped() {
         .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
         .await;
 
-    std::assert_matches!(dropped, Err(PlatformWalletError::Persistence(_)));
+    assert_matches!(dropped, Err(PlatformWalletError::Persistence(_)));
     let lock = tracked_lock(&ctx).await;
     assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
     assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
@@ -791,7 +787,7 @@ async fn should_roll_back_a_recovered_lock_whose_flush_failed_for_good() {
         .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
         .await;
 
-    std::assert_matches!(failed, Err(PlatformWalletError::Persistence(_)));
+    assert_matches!(failed, Err(PlatformWalletError::Persistence(_)));
     assert_eq!(
         tracked_lock(&ctx).await.status,
         AssetLockStatus::InstantSendLocked
@@ -811,7 +807,7 @@ async fn should_keep_a_recovered_lock_after_a_transient_flush_failure() {
         .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof.clone())
         .await;
 
-    std::assert_matches!(failed, Err(PlatformWalletError::Persistence(_)));
+    assert_matches!(failed, Err(PlatformWalletError::Persistence(_)));
     let lock = tracked_lock(&ctx).await;
     assert_eq!(lock.status, AssetLockStatus::RecoveredFromChain);
     assert_eq!(lock.proof, Some(chain_proof));
@@ -830,7 +826,7 @@ async fn should_roll_back_a_recovered_lock_refused_before_staging() {
         .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
         .await;
 
-    std::assert_matches!(refused, Err(PlatformWalletError::Persistence(_)));
+    assert_matches!(refused, Err(PlatformWalletError::Persistence(_)));
     let lock = tracked_lock(&ctx).await;
     assert_eq!(lock.status, AssetLockStatus::InstantSendLocked);
     assert_eq!(lock.proof, Some(ctx.instant_proof.clone()));
@@ -850,7 +846,7 @@ async fn should_notify_the_host_and_keep_the_lock_when_the_store_commits_inline(
         .mark_asset_lock_consumption_unknown(&ctx.out_point, chain_proof)
         .await;
 
-    std::assert_matches!(notified, Err(PlatformWalletError::Persistence(_)));
+    assert_matches!(notified, Err(PlatformWalletError::Persistence(_)));
     assert_eq!(persister.flush_count(), flushes_before + 1);
     assert_eq!(
         tracked_lock(&ctx).await.status,
@@ -885,7 +881,7 @@ async fn should_name_no_lock_after_platform_evidence_of_a_spend() {
         )
         .await
         .expect_err("the consumption-unknown status cannot be recorded");
-    std::assert_matches!(
+    assert_matches!(
         unrecorded.dispatched_source(),
         PlatformWalletError::Persistence(_)
     );
@@ -929,7 +925,7 @@ async fn assert_downgraded_to_already_consumed(ctx: &InstantReconciliationContex
         .await
         .expect_err("an already-consumed report always ends as a typed error");
 
-    std::assert_matches!(
+    assert_matches!(
             error,
             PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point,
         "a failed IS→CL promotion must DOWNGRADE to the code-24 signal the hosts \
@@ -937,8 +933,7 @@ async fn assert_downgraded_to_already_consumed(ctx: &InstantReconciliationContex
 
     let wm = ctx.wallet_manager.read().await;
     let lock = wm
-        .get_wallet_info(&ctx.wallet_id)
-        .unwrap()
+        .info(&ctx.wallet_id)
         .tracked_asset_locks
         .get(&ctx.out_point)
         .unwrap();
@@ -948,9 +943,6 @@ async fn assert_downgraded_to_already_consumed(ctx: &InstantReconciliationContex
 
 #[tokio::test(start_paused = true)]
 async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
-    use key_wallet::account::account_type::StandardAccountType;
-    use key_wallet::account::AccountType;
-    use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
     use key_wallet::managed_account::transaction_record::{
         TransactionDirection, TransactionRecord,
     };
@@ -973,8 +965,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
             0,
         );
         let mut wm = ctx.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&ctx.wallet_id)
-            .unwrap()
+        wm.info_mut(&ctx.wallet_id)
             .core_wallet
             .accounts
             .standard_bip44_accounts
@@ -989,7 +980,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
         .expect_err("no ChainLock ever arrives: the promotion must fail");
-    std::assert_matches!(
+    assert_matches!(
             promotion_err,
             PlatformWalletError::FinalityTimeout(actual) if actual == ctx.out_point,
         "expected the promotion to time out waiting for a ChainLock, got {promotion_err:?}");
@@ -1006,7 +997,7 @@ async fn already_consumed_reconciliation_downgrades_non_timeout_promotion_failur
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
         .expect_err("record lookup failed: the promotion must fail");
-    std::assert_matches!(
+    assert_matches!(
         promotion_err,
         PlatformWalletError::AssetLockProofWait(_),
         "expected the non-timeout AssetLockProofWait fast-fail, got {promotion_err:?}"

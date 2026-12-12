@@ -1,7 +1,9 @@
 use super::*;
 use crate::changeset::PlatformWalletPersistence;
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::test_support::noop_persistence;
+use std::assert_matches;
 
 use crate::test_support::NoopTestEventHandler as NoopEventHandler;
 use crate::wallet::identity::network::SeedCryptoProvider;
@@ -88,7 +90,7 @@ fn should_refuse_to_read_a_private_type_of_buckets() {
     }
     let error =
         ensure_one_private_document_bucket(&contract_in(Some(16)), id, "secret").unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidParameter(ref message) if message.contains("16 buckets"),
+    assert_matches!(error, PlatformWalletError::InvalidParameter(ref message) if message.contains("16 buckets"),
         "{error}");
 }
 
@@ -370,7 +372,7 @@ async fn wallet_on_backend<P: PlatformWalletPersistence + 'static>(
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity(own.clone(), 0, wallet.wallet_id(), &iw.persister)
             .unwrap();
@@ -989,7 +991,7 @@ async fn should_read_only_for_the_identities_of_the_wallet_read() {
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        let info = wm.info_mut(&wallet.wallet_id());
         info.identity_manager
             .add_identity(bob.clone(), 0, [0xBB; 32], &iw.persister)
             .expect("Bob's identity under another wallet id");
@@ -1084,8 +1086,7 @@ async fn should_restart_a_returned_cursor_once_the_wallet_derives_another_key() 
     {
         let iw = wallet.identity();
         let mut wm = iw.core.wallet_manager.write().await;
-        wm.get_wallet_info_mut(&wallet.wallet_id())
-            .unwrap()
+        wm.info_mut(&wallet.wallet_id())
             .identity_manager
             .managed_identity_mut(&Identifier::from(ALICE))
             .unwrap()
@@ -1131,7 +1132,7 @@ async fn should_refuse_a_cursor_of_another_store() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(error, PlatformWalletError::InvalidParameter(_));
 }
 
 #[tokio::test]
@@ -1190,7 +1191,7 @@ async fn should_refuse_a_read_with_another_wallet_s_seed() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::SeedMismatch { .. });
+    assert_matches!(error, PlatformWalletError::SeedMismatch { .. });
 }
 
 #[tokio::test]

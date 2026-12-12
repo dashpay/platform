@@ -1,6 +1,8 @@
 use super::*;
 use crate::test_support::fixtures;
+use dpp::platform_value::BinaryData;
 use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
+use std::assert_matches;
 
 fn temp_tree_path(tag: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -279,7 +281,7 @@ fn should_reject_corrupt_recovery_metadata_without_discarding_durable_rows() {
             Ok(_) => panic!("must reject {corruption}"),
             Err(error) => error,
         };
-        std::assert_matches!(
+        assert_matches!(
             crate::error::PlatformWalletError::from(error),
             crate::error::PlatformWalletError::ShieldedRecoveryCorrupted { .. }
         );
@@ -297,7 +299,6 @@ fn should_reject_corrupt_recovery_metadata_without_discarding_durable_rows() {
 #[test]
 fn should_keep_a_spends_protocol_context_across_a_reopen() {
     use super::super::note_selection::ShieldedFeeKind;
-    use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
 
     let path = temp_tree_path("spend_context");
     let id = SubwalletId::new([0x6C; 32], 0);
@@ -520,8 +521,6 @@ fn should_fail_restoring_a_wallet_whose_saved_association_does_not_read() {
 
 #[test]
 fn should_skip_only_damaged_rows_proven_to_spend_shielded_notes() {
-    use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
-
     for corruption in [
         "wallet_id = x'01'",
         "activity_id = x'01'",
@@ -586,7 +585,6 @@ fn should_skip_only_damaged_rows_proven_to_spend_shielded_notes() {
 
 #[test]
 fn should_fail_closed_when_identity_debit_has_note_spend_metadata() {
-    use dpp::platform_value::BinaryData;
     use dpp::state_transition::shield_from_identity_transition::v0::ShieldFromIdentityTransitionV0;
 
     let path = temp_tree_path("identity_debit_note_metadata");
@@ -640,8 +638,6 @@ fn should_fail_closed_when_identity_debit_has_note_spend_metadata() {
 
 #[test]
 fn should_fail_closed_for_note_spend_bytes_with_trailing_data() {
-    use dpp::state_transition::shielded_transfer_transition::v0::ShieldedTransferTransitionV0;
-
     let path = temp_tree_path("note_spend_trailing_data");
     let id = SubwalletId::new([0xE1; 32], 5);
     let transition: StateTransition = ShieldedTransferTransitionV0 {
@@ -1019,7 +1015,6 @@ fn depth0_spend_anchor_mid_block_is_not_a_recorded_block_boundary_anchor() {
 }
 
 fn private_document_create_bytes(commitment: u8) -> Vec<u8> {
-    use dpp::platform_value::BinaryData;
     use dpp::shielded::SerializedAction;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::methods::PrivateDocumentCreateFromShieldedPoolTransitionMethodsV0;
     use dpp::state_transition::private_document_create_from_shielded_pool_transition::PrivateDocumentCreateFromShieldedPoolTransition;
@@ -1309,7 +1304,7 @@ fn should_fail_reading_a_journal_whose_record_does_not_read() {
                 .unwrap();
         }
         let store = fixtures::open_store(&path);
-        std::assert_matches!(
+        assert_matches!(
             store.private_payment_journal(wallet_id),
             Err(FileShieldedStoreError::RecoveryCorrupted { .. }),
             "{damage}"
@@ -1361,7 +1356,7 @@ fn should_retain_and_skip_a_damaged_private_document_payment_row() {
     }
     let store = fixtures::open_store(&path);
     assert!(store.pending_redrives(id).unwrap().is_empty());
-    std::assert_matches!(
+    assert_matches!(
         store.private_contact_redrives_for_wallet(wallet_id),
         Err(FileShieldedStoreError::RecoveryCorrupted { .. })
     );
@@ -1522,7 +1517,7 @@ fn should_refuse_a_second_open_of_a_live_store() {
     first.arm_redrive(id, redrive).unwrap();
     assert!(first.get_unspent_notes(id).unwrap().is_empty());
     assert_already_open(FileBackedShieldedStore::open_path(&path, 100), &path);
-    std::assert_matches!(
+    assert_matches!(
         PlatformWalletError::from(FileShieldedStoreError::AlreadyOpen { path: path.clone() }),
         PlatformWalletError::ShieldedStoreError(message)
             if message.contains(&path.display().to_string()));
@@ -1549,7 +1544,7 @@ fn should_refuse_a_symlinked_database_file() {
 
     let live = fixtures::open_store(&real);
     assert_symlink_refused(FileBackedShieldedStore::open_path(&alias, 100), &alias);
-    std::assert_matches!(
+    assert_matches!(
         PlatformWalletError::from(FileShieldedStoreError::DatabasePathIsSymlink {
             path: alias.clone()
         }),

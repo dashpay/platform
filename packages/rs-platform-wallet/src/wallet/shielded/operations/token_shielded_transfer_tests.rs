@@ -11,6 +11,7 @@ use dpp::data_contract::v1::DataContractV1;
 use dpp::data_contract::TokenConfiguration;
 use drive_proof_verifier::types::{NoParamQuery, ShieldedAnchors, TokenShieldedPoolQuery};
 use grovedb_commitment_tree::ProvingKey;
+use std::assert_matches;
 use std::collections::BTreeMap;
 
 const WALLET_ID: [u8; 32] = [0x72; 32];
@@ -206,7 +207,7 @@ async fn should_refuse_a_zero_token_transfer_before_any_request() {
     let sdk = Arc::new(SdkBuilder::new_mock().build().unwrap());
     let store = store_with(&dir, &[], &[]).await;
     let err = transfer(&sdk, &store, 0).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedBuildError(_),
         "got {err:?}"
@@ -225,7 +226,7 @@ async fn should_refuse_a_token_transfer_its_token_notes_cannot_cover_without_res
     .await;
 
     let err = transfer(&sdk, &store, 11).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedInsufficientBalance {
             available: 10,
@@ -244,7 +245,7 @@ async fn should_release_the_token_notes_when_the_fee_cannot_be_paid() {
     let store = store_with(&dir, &[credit_note(1, 0)], &[token_note(10, 0)]).await;
 
     let err = transfer(&sdk, &store, 5).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedInsufficientBalance { .. },
         "got {err:?}"
@@ -425,7 +426,7 @@ async fn should_keep_an_unconfirmed_transfer_pending_with_its_notes_held() {
     )
     .await
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedSpendUnconfirmed { .. },
         "got {err:?}"
@@ -451,7 +452,7 @@ async fn should_release_both_reservations_of_a_transfer_never_delivered() {
     )
     .await
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedBroadcastFailed(_),
         "got {err:?}"
@@ -473,7 +474,7 @@ async fn should_refuse_and_release_a_token_unshield_as_the_transfer_does() {
     )
     .await;
     let err = unshield(&sdk, &store, 11).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedInsufficientBalance { .. },
         "got {err:?}"
@@ -500,13 +501,13 @@ async fn should_preview_the_refusals_a_token_pool_spend_meets_on_its_notes() {
     let err = token_pool_spend_preview(&store, subwallet(), token_id(), kind, 0, platform_version)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedBuildError(_),
         "got {err:?}"
     );
     let err = preview(&store).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedInsufficientBalance { .. },
         "got {err:?}"
@@ -524,7 +525,7 @@ async fn should_preview_the_refusals_a_token_pool_spend_meets_on_its_notes() {
     let err = preview(&store)
         .await
         .expect_err("the fee needs more notes than fit");
-    std::assert_matches!(
+    assert_matches!(
             err,
             PlatformWalletError::ShieldedTooManyNotes { max_notes, .. }
                 if max_notes == max_fee_notes,
@@ -557,7 +558,7 @@ async fn should_refuse_a_token_spend_preview_when_the_sdk_is_not_at_the_network_
     let err = token_pool_spend_preview_for(&skewed, &store, subwallet(), token_id(), kind, 5)
         .await
         .expect_err("the SDK is not at the network's version");
-    std::assert_matches!(
+    assert_matches!(
             err,
             PlatformWalletError::ShieldedProtocolVersionMismatch { sdk_version, network_version }
                 if sdk_version == latest.protocol_version
@@ -589,7 +590,7 @@ async fn should_class_every_token_spend_preview_refusal_as_never_sent() {
     let zero = token_pool_spend_preview_for(&sdk, &store, subwallet(), token_id(), kind, 0)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         zero.dispatched_source(),
         PlatformWalletError::ShieldedBuildError(_),
         "got {zero:?}"
@@ -602,7 +603,7 @@ async fn should_class_every_token_spend_preview_refusal_as_never_sent() {
     let short = token_pool_spend_preview_for(&sdk, &store, subwallet(), token_id(), kind, 5)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         short,
         PlatformWalletError::ShieldedInsufficientBalance { .. },
         "got {short:?}"
@@ -643,7 +644,7 @@ async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
     let over = preview(TokenPoolSpendKind::Unshield, MAX_DISTRIBUTION_PARAM + 1)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         over,
         PlatformWalletError::InvalidParameter(_),
         "got {over:?}"
@@ -656,7 +657,7 @@ async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
         ),
     ] {
         let err = preview(kind, amount).await.unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
             err,
             PlatformWalletError::TokenShieldedInsufficientBalance { .. },
             "{kind:?} {amount}: got {err:?}"
@@ -667,7 +668,7 @@ async fn should_bound_a_token_unshield_amount_and_not_a_transfer() {
     let err = unshield(&sdk, &store, MAX_DISTRIBUTION_PARAM + 1)
         .await
         .unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_), "got {err:?}");
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_), "got {err:?}");
     assert_nothing_held(&store, 1).await;
 }
 
@@ -754,7 +755,7 @@ async fn should_preview_a_token_pool_spend_without_reserving() {
     )
     .await
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedInsufficientBalance { .. },
         "got {err:?}"

@@ -1,5 +1,6 @@
 //! Orchestrated batch seeding of the shielded pool's anonymity set.
 
+use crate::WalletResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::types::shielded::fetch_shielded_notes_count;
 use dpp::address_funds::OrchardAddress;
@@ -99,7 +100,7 @@ impl PlatformWallet {
         asset_lock_signer: &AS,
         progress: F,
         settings: Option<PutSettings>,
-    ) -> Result<SeedPoolOutcome, PlatformWalletError>
+    ) -> WalletResult<SeedPoolOutcome>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         F: Fn(SeedPoolProgress) + Send + Sync,
@@ -251,10 +252,7 @@ impl PlatformWallet {
     }
 
     #[cfg(feature = "shielded")]
-    async fn seed_pool_recipient(
-        &self,
-        account: u32,
-    ) -> Result<OrchardAddress, PlatformWalletError> {
+    async fn seed_pool_recipient(&self, account: u32) -> WalletResult<OrchardAddress> {
         let raw = self
             .shielded_default_address(account)
             .await
@@ -275,10 +273,10 @@ async fn fund_seed_batch<F, Fut>(
     batches_submitted: u64,
     mut funding: AssetLockFunding,
     mut fund: F,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     F: FnMut(AssetLockFunding) -> Fut,
-    Fut: std::future::Future<Output = Result<(), PlatformWalletError>>,
+    Fut: std::future::Future<Output = WalletResult<()>>,
 {
     let mut attempt = 0u32;
     loop {

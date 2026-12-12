@@ -1,7 +1,49 @@
+use crate::wallet::identity::ManagedIdentity;
+use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
 use dashcore::{Transaction, TxIn, TxOut};
 use dpp::identity::{v0::IdentityV0, Identity, IdentityPublicKey};
 use dpp::prelude::Identifier;
+use key_wallet_manager::WalletManager;
 use std::collections::BTreeMap;
+
+pub(crate) trait FixtureWallets {
+    fn info(&self, id: &WalletId) -> &PlatformWalletInfo;
+    fn info_mut(&mut self, id: &WalletId) -> &mut PlatformWalletInfo;
+}
+
+impl FixtureWallets for WalletManager<PlatformWalletInfo> {
+    #[track_caller]
+    fn info(&self, id: &WalletId) -> &PlatformWalletInfo {
+        self.get_wallet_info(id)
+            .unwrap_or_else(|| panic!("missing fixture wallet {id:?}"))
+    }
+
+    #[track_caller]
+    fn info_mut(&mut self, id: &WalletId) -> &mut PlatformWalletInfo {
+        self.get_wallet_info_mut(id)
+            .unwrap_or_else(|| panic!("missing fixture wallet {id:?}"))
+    }
+}
+
+impl PlatformWalletInfo {
+    #[track_caller]
+    pub(crate) fn managed(&self, id: &Identifier) -> &ManagedIdentity {
+        self.identity_manager
+            .managed_identity(id)
+            .unwrap_or_else(|| panic!("missing fixture identity {id}"))
+    }
+
+    #[track_caller]
+    pub(crate) fn managed_mut(&mut self, id: &Identifier) -> &mut ManagedIdentity {
+        self.identity_manager
+            .managed_identity_mut(id)
+            .unwrap_or_else(|| panic!("missing fixture identity {id}"))
+    }
+}
+
+pub(crate) fn identifier(byte: u8) -> Identifier {
+    Identifier::from([byte; 32])
+}
 
 pub(crate) fn identity(id: Identifier, public_keys: BTreeMap<u32, IdentityPublicKey>) -> Identity {
     Identity::V0(IdentityV0 {

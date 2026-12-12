@@ -1,5 +1,6 @@
 //! Orchestrated shielded funding from a Core asset lock.
 
+use crate::WalletResult;
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dashcore::OutPoint;
@@ -52,7 +53,7 @@ pub(crate) fn shield_from_asset_lock_num_actions(dummy_outputs: usize) -> usize 
 pub(crate) fn ensure_shield_batch_fits(
     num_actions: usize,
     platform_version: &dpp::version::PlatformVersion,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let max_actions = max_shielded_actions_per_transition(platform_version);
     if num_actions > usize::from(max_actions) {
         return Err(PlatformWalletError::ShieldedBuildError(format!(
@@ -82,7 +83,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         effective_proof: &AssetLockProof,
         chain_lock_timeout: Option<Duration>,
         drain_operation_id: Option<[u8; 16]>,
-    ) -> Result<Option<T>, PlatformWalletError> {
+    ) -> WalletResult<Option<T>> {
         if let (Err(error), Some(operation_id)) = (&result, drain_operation_id) {
             if is_asset_lock_already_consumed(error, out_point) {
                 self.complete_wallet_drain(*out_point, operation_id)
@@ -209,7 +210,7 @@ impl PlatformWallet {
         settings: Option<PutSettings>,
         cl_wait: Option<Duration>,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         P: OrchardProver + Copy + Send + 'static,
@@ -281,7 +282,7 @@ impl PlatformWallet {
         settings: Option<PutSettings>,
         cl_wait: Option<Duration>,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
         P: OrchardProver + Copy + Send + 'static,
@@ -809,7 +810,7 @@ impl PlatformWallet {
     pub(crate) fn shield_from_asset_lock_pool_fee(
         num_actions: usize,
         platform_version: &PlatformVersion,
-    ) -> Result<Credits, PlatformWalletError> {
+    ) -> WalletResult<Credits> {
         ensure_shield_batch_fits(num_actions, platform_version)?;
         let albc_duffs = platform_version
             .dpp
@@ -897,7 +898,7 @@ async fn lookup_asset_lock_value_credits(
     wallet: &PlatformWallet,
     proof: &AssetLockProof,
     tracked_out_point: Option<&dashcore::OutPoint>,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     let duffs = match proof {
         AssetLockProof::Instant(is) => {
             let out = is.output().ok_or_else(|| {
@@ -926,7 +927,7 @@ async fn lookup_asset_lock_value_credits(
 async fn tracked_lock_value_duffs(
     wallet: &PlatformWallet,
     out_point: &dashcore::OutPoint,
-) -> Result<u64, PlatformWalletError> {
+) -> WalletResult<u64> {
     wallet
         .asset_locks()
         .tracked_lock_amount(out_point)
@@ -959,7 +960,7 @@ async fn resolve_while_speculating<R, S>(
 
 async fn join_proof(
     proving: AbortOnDropHandle<Result<ProvedShieldFromAssetLockBundle, ProtocolError>>,
-) -> Result<ProvedShieldFromAssetLockBundle, PlatformWalletError> {
+) -> WalletResult<ProvedShieldFromAssetLockBundle> {
     match proving.await {
         Ok(proved) => proved.map_err(|e| PlatformWalletError::Sdk(e.into())),
         Err(e) if e.is_panic() => std::panic::resume_unwind(e.into_panic()),
@@ -980,7 +981,7 @@ async fn join_proof(
 async fn join_initial_proof(
     proving: AbortOnDropHandle<Result<ProvedShieldFromAssetLockBundle, ProtocolError>>,
     fresh_lock: bool,
-) -> Result<ProvedShieldFromAssetLockBundle, PlatformWalletError> {
+) -> WalletResult<ProvedShieldFromAssetLockBundle> {
     join_proof(proving).await.map_err(|error| {
         if fresh_lock {
             error.before_dispatch()
@@ -1124,7 +1125,7 @@ fn drain_lock_floor(caller_minimum: Option<u64>, pool_fee_credits: u64) -> u64 {
 fn shield_amount_after_fee(
     asset_lock_value_credits: Credits,
     pool_fee_credits: Credits,
-) -> Result<Credits, PlatformWalletError> {
+) -> WalletResult<Credits> {
     let shield_amount = asset_lock_value_credits
         .checked_sub(pool_fee_credits)
         .ok_or_else(|| {
@@ -1147,7 +1148,7 @@ pub(super) fn resume_recipient(
     status: &AssetLockStatus,
     recorded: Option<ShieldedRecipientRaw>,
     requested: OrchardAddress,
-) -> Result<OrchardAddress, PlatformWalletError> {
+) -> WalletResult<OrchardAddress> {
     const _: () = assert!(SHIELDED_RECIPIENT_SIZE == ORCHARD_ADDRESS_SIZE);
     if status.is_consumed() {
         return Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point));
@@ -1170,7 +1171,7 @@ pub(super) fn resume_recipient(
 
 pub(super) fn validate_shielded_recipients<T>(
     recipients: &[(T, Option<Credits>)],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     if recipients.is_empty() {
         return Err(PlatformWalletError::AddressOperation(
             "shielded_fund_from_asset_lock requires at least one recipient".to_string(),

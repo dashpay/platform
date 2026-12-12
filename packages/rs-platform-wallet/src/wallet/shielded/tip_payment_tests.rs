@@ -3,6 +3,8 @@
 //! keeps, and the refusals of a tip send.
 
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::identifier;
+use std::assert_matches;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -10,7 +12,6 @@ use std::sync::Arc;
 use dpp::address_funds::OrchardAddress;
 use dpp::address_funds::PlatformAddress;
 use dpp::platform_value::BinaryData;
-use dpp::prelude::Identifier;
 use dpp::serialization::{PlatformDeserializableTrusted, PlatformSerializable};
 use dpp::shielded::builder::{build_shielded_transfer_transition, SpendableNote};
 use dpp::shielded::SerializedAction;
@@ -183,7 +184,7 @@ fn store_at(tag: &str) -> (FileBackedShieldedStore, PathBuf) {
 
 fn recipient(identity: u8, address: [u8; 43]) -> ShieldedTipRecipient {
     ShieldedTipRecipient {
-        identity_id: Identifier::from([identity; 32]),
+        identity_id: identifier(identity),
         address,
     }
 }
@@ -226,7 +227,7 @@ fn should_parse_exact_tip_amounts_and_refuse_ambiguous_input() {
         "1.2.3",
         "\u{663}",
     ] {
-        std::assert_matches!(
+        assert_matches!(
             parse_shielded_tip_amount(refused),
             Err(PlatformWalletError::InvalidParameter(_))
         );
@@ -391,7 +392,7 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
             },
         )
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         unresolved_transfer_recipients(&store, WALLET, &keys),
         Err(PlatformWalletError::ShieldedRecoveryCorrupted {
             account_index: Some(0),
@@ -403,7 +404,7 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
     store
         .arm_redrive(id, transfer_record(1, vec![output_to(paid, None)]))
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         unresolved_transfer_recipients(&store, WALLET, &keys),
         Err(PlatformWalletError::ShieldedRecoveryCorrupted {
             account_index: Some(0),
@@ -427,7 +428,7 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
             },
         )
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         unresolved_transfer_recipients(&store, WALLET, &keys),
         Err(PlatformWalletError::ShieldedRecoveryCorrupted {
             account_index: Some(0),
@@ -445,7 +446,7 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
             },
         )
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         unresolved_transfer_recipients(&store, WALLET, &keys),
         Err(PlatformWalletError::ShieldedRecoveryCorrupted {
             account_index: Some(0),
@@ -463,7 +464,7 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
             .len(),
         1
     );
-    std::assert_matches!(
+    assert_matches!(
         unresolved_transfer_recipients(&store, WALLET, &BTreeMap::from([(0, keys_of(3, 0))])),
         Err(PlatformWalletError::ShieldedRecoveryCorrupted {
             account_index: Some(0),
@@ -482,7 +483,7 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
             },
         )
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         unresolved_transfer_recipients(&store, WALLET, &keys),
         Err(PlatformWalletError::ShieldedRecoveryCorrupted {
             account_index: Some(0),
@@ -497,7 +498,7 @@ fn should_fail_closed_when_a_saved_transfer_does_not_say_whom_it_pays() {
             transfer_paying(&keys_of(1, 5), paid),
         )
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         unresolved_transfer_recipients(&store, WALLET, &keys),
         Err(PlatformWalletError::ShieldedRecoveryKeysRequired {
             account_index: 5,
@@ -537,7 +538,7 @@ fn should_keep_unloaded_a_transfer_whose_row_lost_its_note_list() {
             .unwrap(),
         1
     );
-    std::assert_matches!(
+    assert_matches!(
         unresolved_transfer_recipients(&store, WALLET, &keys),
         Err(PlatformWalletError::ShieldedRecoveryCorrupted {
             account_index: None,
@@ -598,11 +599,11 @@ fn should_keep_confirmed_recipients_across_a_restart_and_a_clear_until_the_walle
 async fn should_admit_one_tip_at_a_time_and_only_on_its_own_wallet() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tip_admission").await;
     let first = wallet.admit_shielded_tip().unwrap();
-    std::assert_matches!(
+    assert_matches!(
         wallet.admit_shielded_tip(),
         Err(PlatformWalletError::ShieldedTipPending)
     );
-    std::assert_matches!(
+    assert_matches!(
         wallet.clone().admit_shielded_tip(),
         Err(PlatformWalletError::ShieldedTipPending)
     );
@@ -624,15 +625,15 @@ async fn should_admit_one_tip_at_a_time_and_only_on_its_own_wallet() {
             &CachedOrchardProver::new(),
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::InvalidParameter(_)));
+    assert_matches!(result, Err(PlatformWalletError::InvalidParameter(_)));
 }
 
 #[tokio::test]
 async fn should_refuse_a_name_that_belongs_to_another_identity_than_expected() {
-    let (contact, moved_to) = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+    let (contact, moved_to) = (identifier(1), identifier(2));
     assert!(ensure_expected_identity(None, &moved_to).is_ok());
     assert!(ensure_expected_identity(Some(&contact), &contact).is_ok());
-    std::assert_matches!(
+    assert_matches!(
         ensure_expected_identity(Some(&contact), &moved_to),
         Err(PlatformWalletError::ShieldedTipRecipientMismatch { expected, resolved })
             if expected == contact && resolved == moved_to);
@@ -654,7 +655,7 @@ async fn should_refuse_a_name_that_belongs_to_another_identity_than_expected() {
             &prover,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedTipRecipientMismatch { .. })
     );
@@ -673,7 +674,7 @@ async fn should_refuse_a_name_that_belongs_to_another_identity_than_expected() {
         )
         .await;
     let error = result.unwrap_err();
-    std::assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
+    assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
 }
 
@@ -687,10 +688,10 @@ fn should_refuse_a_recipient_whose_address_alone_changed_as_not_sent() {
     };
     let refused = ensure_recipient_unchanged(&moved_address, &reviewed)
         .expect_err("a changed address is a changed recipient");
-    std::assert_matches!(refused, PlatformWalletError::InvalidIdentityData(_));
+    assert_matches!(refused, PlatformWalletError::InvalidIdentityData(_));
     let refused = refused.before_dispatch();
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
-    std::assert_matches!(
+    assert_matches!(
         refused.dispatched_source(),
         PlatformWalletError::InvalidIdentityData(_)
     );
@@ -698,7 +699,7 @@ fn should_refuse_a_recipient_whose_address_alone_changed_as_not_sent() {
 
 #[tokio::test]
 async fn should_report_a_moved_name_before_reading_its_new_owners_profile() {
-    let (contact, new_owner) = (Identifier::from([1; 32]), Identifier::from([2; 32]));
+    let (contact, new_owner) = (identifier(1), identifier(2));
     let address = keys_of(2, 0).default_address.to_raw_address_bytes();
 
     let result = resolve_recipient(
@@ -708,7 +709,7 @@ async fn should_report_a_moved_name_before_reading_its_new_owners_profile() {
         |_| async { panic!("the profile of another identity than expected was read") },
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
             result,
             Err(PlatformWalletError::ShieldedTipRecipientMismatch { expected, resolved })
                 if expected == contact && resolved == new_owner);
@@ -719,7 +720,7 @@ async fn should_report_a_moved_name_before_reading_its_new_owners_profile() {
         |_| async move { Ok(Some(address)) },
     )
     .await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedTipRecipientMismatch { .. })
     );
@@ -757,7 +758,7 @@ async fn should_report_a_moved_name_before_reading_its_new_owners_profile() {
         )
         .await,
     ] {
-        std::assert_matches!(result, Err(PlatformWalletError::InvalidIdentityData(_)));
+        assert_matches!(result, Err(PlatformWalletError::InvalidIdentityData(_)));
     }
 }
 
@@ -778,7 +779,7 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
             &CachedOrchardProver::new(),
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::InvalidParameter(_)));
+    assert_matches!(result, Err(PlatformWalletError::InvalidParameter(_)));
     let result = wallet
         .send_resolved_shielded_tip(
             &coordinator,
@@ -792,7 +793,7 @@ async fn should_refuse_a_zero_tip_before_confirming_its_recipient() {
             &CachedOrchardProver::new(),
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::ShieldedKeyDerivation(_)));
+    assert_matches!(result, Err(PlatformWalletError::ShieldedKeyDerivation(_)));
     assert_eq!(
         coordinator
             .store()
@@ -818,7 +819,7 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     let busy = wallet
         .shielded_identity_balance_now(&coordinator, &id)
         .await;
-    std::assert_matches!(busy, Err(PlatformWalletError::ShieldedBalanceBusy));
+    assert_matches!(busy, Err(PlatformWalletError::ShieldedBalanceBusy));
     let mut waiting = Box::pin(wallet.shielded_identity_balance(&coordinator, &id));
     assert!(futures::poll!(&mut waiting).is_pending());
     let admission = coordinator
@@ -829,7 +830,7 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
     let during = tokio::time::timeout(std::time::Duration::from_secs(5), waiting)
         .await
         .expect("the balance read finishes while the Clear is admitted");
-    std::assert_matches!(during, Err(PlatformWalletError::ShieldedBalanceBusy));
+    assert_matches!(during, Err(PlatformWalletError::ShieldedBalanceBusy));
 
     drop(admission);
     assert!(!coordinator.clear_in_progress());
@@ -860,9 +861,9 @@ async fn should_not_refuse_a_clear_while_a_balance_read_waits_for_the_store() {
             .unwrap(),
         ShieldedIdentityBalance::Unverified
     );
-    std::assert_matches!(
+    assert_matches!(
         wallet
-            .shielded_identity_balance_now(&coordinator, &Identifier::from([0x01; 32]))
+            .shielded_identity_balance_now(&coordinator, &identifier(0x01))
             .await,
         Err(PlatformWalletError::IdentityNotFound(_))
     );
@@ -896,7 +897,7 @@ async fn should_refuse_a_tip_to_the_account_it_is_paid_from() {
             &prover,
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::InvalidParameter(_)));
+    assert_matches!(result, Err(PlatformWalletError::InvalidParameter(_)));
     assert_eq!(
         coordinator
             .store()
@@ -937,11 +938,11 @@ async fn should_refuse_a_review_and_a_balance_on_a_coordinator_the_wallet_is_not
         .await
         .unwrap();
     let other = coordinator_at(&temp_dir("tip_other_coordinator_second"));
-    std::assert_matches!(
+    assert_matches!(
         wallet.review_shielded_tip(&other, "alice", None).await,
         Err(PlatformWalletError::ShieldedNotBound)
     );
-    std::assert_matches!(
+    assert_matches!(
         wallet.shielded_identity_balance(&other, &id).await,
         Err(PlatformWalletError::ShieldedNotBound)
     );
@@ -973,7 +974,7 @@ async fn should_refuse_a_bind_that_drops_the_account_of_an_unresolved_spend() {
     arm_spend(&mut *coordinator.store().write().await, payer_id, record);
 
     let result = wallet.bind_shielded(&seed[..], &[0], &coordinator).await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedRecoveryKeysRequired {
             account_index: 1,
@@ -1009,7 +1010,7 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
     let identity_account = shielded_identity_account_index(2).unwrap();
     let payer = SubwalletId::new(wallet.wallet_id(), identity_account);
     let paid = recipient(2, keys_of(3, 0).default_address.to_raw_address_bytes());
-    let gone = ShieldedTipSource::Identity(Identifier::from([0x01; 32]));
+    let gone = ShieldedTipSource::Identity(identifier(0x01));
     let prover = CachedOrchardProver::new();
 
     let result = wallet
@@ -1025,7 +1026,7 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
             &prover,
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::ShieldedNoUnspentNotes));
+    assert_matches!(result, Err(PlatformWalletError::ShieldedNoUnspentNotes));
 
     coordinator
         .store()
@@ -1061,11 +1062,11 @@ async fn should_release_the_claimed_notes_when_the_tips_source_no_longer_stands(
             "{error:?}"
         );
         match source {
-            ShieldedTipSource::Identity(_) => std::assert_matches!(
+            ShieldedTipSource::Identity(_) => assert_matches!(
                 error.dispatched_source(),
                 PlatformWalletError::IdentityNotFound(_)
             ),
-            ShieldedTipSource::Account(_) => std::assert_matches!(
+            ShieldedTipSource::Account(_) => assert_matches!(
                 error.dispatched_source(),
                 PlatformWalletError::InvalidIdentityData(_)
             ),
@@ -1100,7 +1101,7 @@ async fn should_refuse_a_first_bind_without_the_account_of_an_unresolved_spend()
     let coordinator = coordinator_at(&dir);
 
     let result = wallet.bind_shielded(&BIND_SEED, &[0], &coordinator).await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedRecoveryKeysRequired {
             account_index: 1,
@@ -1152,7 +1153,7 @@ async fn should_refuse_a_bind_that_drops_an_account_while_a_damaged_spend_record
         .await
         .unwrap();
     let result = wallet.bind_shielded(&BIND_SEED, &[0], &coordinator).await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedRecoveryCorrupted {
             account_index: None,
@@ -1233,7 +1234,7 @@ async fn should_pay_an_identitys_tip_from_the_account_the_seed_proves() {
     );
 
     let misplaced = {
-        let misplaced = Identifier::from([0x77; 32]);
+        let misplaced = identifier(0x77);
         let mut wm = wallet.wallet_manager().write().await;
         wm.get_wallet_info_mut(&wallet.wallet_id())
             .unwrap()
@@ -1247,25 +1248,22 @@ async fn should_pay_an_identitys_tip_from_the_account_the_seed_proves() {
             .unwrap();
         misplaced
     };
-    std::assert_matches!(
+    assert_matches!(
         wallet
             .tip_source_account(&seed[..], ShieldedTipSource::Identity(misplaced))
             .await,
         Err(PlatformWalletError::InvalidIdentityData(_))
     );
-    std::assert_matches!(
+    assert_matches!(
         wallet
-            .tip_source_account(
-                &seed[..],
-                ShieldedTipSource::Identity(Identifier::from([0x01; 32]))
-            )
+            .tip_source_account(&seed[..], ShieldedTipSource::Identity(identifier(0x01)))
             .await,
         Err(PlatformWalletError::IdentityNotFound(_))
     );
 
     for held in [2, 3] {
         let account = shielded_identity_account_index(held).unwrap();
-        std::assert_matches!(
+        assert_matches!(
             wallet
                 .tip_source_account(&seed[..], ShieldedTipSource::Account(account))
                 .await,
@@ -1325,7 +1323,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
             &prover,
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::ShieldedTipPending));
+    assert_matches!(result, Err(PlatformWalletError::ShieldedTipPending));
     coordinator
         .store()
         .write()
@@ -1350,7 +1348,7 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
             &prover,
         )
         .await;
-    std::assert_matches!(result, Err(PlatformWalletError::ShieldedTipPending));
+    assert_matches!(result, Err(PlatformWalletError::ShieldedTipPending));
     assert_eq!(
         coordinator
             .store()
@@ -1395,9 +1393,9 @@ async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unreso
 #[tokio::test]
 async fn should_report_an_identitys_shielded_balance_only_once_it_is_known() {
     let (wallet, seed, id, coordinator) = tip_race_fixture("tip_identity_balance").await;
-    std::assert_matches!(
+    assert_matches!(
         wallet
-            .shielded_identity_balance(&coordinator, &Identifier::from([0x01; 32]))
+            .shielded_identity_balance(&coordinator, &identifier(0x01))
             .await,
         Err(PlatformWalletError::IdentityNotFound(_))
     );

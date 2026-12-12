@@ -6,6 +6,7 @@
 
 use crate::test_support::mock_testnet;
 use crate::test_support::{NoopTestEventHandler as NoopEventHandler, UnreachableProver};
+use std::assert_matches;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -201,7 +202,7 @@ async fn should_refuse_a_credit_pool_spend_from_a_wallet_no_longer_current() {
     manager.remove_wallet(&wallet_id).await.unwrap();
     for spend in CREDIT_POOL_SPENDS {
         let refused = spend_from_credit_pool(spend, &removed, &coordinator).await;
-        std::assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
+        assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
                 if *id == hex::encode(wallet_id),
             "{spend:?}: {refused:?}");
     }
@@ -210,13 +211,13 @@ async fn should_refuse_a_credit_pool_spend_from_a_wallet_no_longer_current() {
     assert_eq!(recreated.wallet_id(), wallet_id);
     for spend in CREDIT_POOL_SPENDS {
         let refused = spend_from_credit_pool(spend, &removed, &coordinator).await;
-        std::assert_matches!(
+        assert_matches!(
             refused,
             Err(PlatformWalletError::WalletRemovedBeforeSend(_)),
             "{spend:?}: {refused:?}"
         );
         let current = spend_from_credit_pool(spend, &recreated, &coordinator).await;
-        std::assert_matches!(
+        assert_matches!(
             current,
             Err(PlatformWalletError::ShieldedNotBound),
             "{spend:?}: {current:?}"
@@ -236,7 +237,7 @@ async fn should_refuse_a_credit_pool_spend_after_a_clear_until_the_wallet_is_bou
     assert!(wallet.is_shielded_bound().await);
     for spend in CREDIT_POOL_SPENDS {
         let refused = spend_from_credit_pool(spend, &wallet, &coordinator).await;
-        std::assert_matches!(
+        assert_matches!(
             refused,
             Err(PlatformWalletError::ShieldedNotBound),
             "{spend:?}: {refused:?}"
@@ -435,7 +436,7 @@ async fn should_refuse_a_queued_shield_class_spend_whose_wallet_was_removed_mean
             .await
             .unwrap()
             .unwrap();
-        std::assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
+        assert_matches!(&refused, Err(PlatformWalletError::WalletRemovedBeforeSend(id))
                 if *id == hex::encode(wallet_id),
             "{spend:?}: {refused:?}");
     }
@@ -561,7 +562,7 @@ async fn should_refuse_a_clear_while_a_credit_pool_spend_runs() {
     let refused = tokio::time::timeout(REACHED, coordinator.clear())
         .await
         .expect("a Clear does not wait for the spend");
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
     );
@@ -607,11 +608,11 @@ async fn should_tell_a_spend_queued_after_a_clear_that_the_wallet_is_not_bound()
     )
     .await
     .expect("a spend queued after the Clear does not wait for its turn");
-    std::assert_matches!(late, Err(PlatformWalletError::ShieldedNotBound));
+    assert_matches!(late, Err(PlatformWalletError::ShieldedNotBound));
 
     drop(in_flight);
     let waited = tokio::time::timeout(REACHED, waiting)
         .await
         .expect("the waiting spend takes its turn");
-    std::assert_matches!(waited, Err(PlatformWalletError::ShieldedNotBound));
+    assert_matches!(waited, Err(PlatformWalletError::ShieldedNotBound));
 }

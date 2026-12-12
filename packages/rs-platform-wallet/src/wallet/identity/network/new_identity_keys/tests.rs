@@ -6,6 +6,7 @@ use dash_sdk::platform::identity_keys::{
 use dpp::state_transition::public_key_in_creation::IdentityPublicKeyInCreation;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::{ExtendedPrivKey, ExtendedPubKey, KeyDerivationType};
+use std::assert_matches;
 
 use crate::wallet::identity::network::identity_auth_derivation_path_for_type;
 
@@ -146,7 +147,7 @@ fn should_refuse_a_key_count_past_the_hardened_range_before_deriving_any_key() {
     for key_count in [u32::MAX, (1 << 31) + 1] {
         let error =
             classical_new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, key_count).unwrap_err();
-        std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(message)
+        assert_matches!(&error, PlatformWalletError::InvalidIdentityData(message)
                 if message.contains("Invalid key index"));
     }
     assert!(ChildIndex::new((1 << 31) - 1).is_ok());
@@ -161,7 +162,7 @@ fn should_refuse_a_key_count_past_the_hardened_range_before_deriving_any_key() {
 #[test]
 fn should_refuse_a_network_version_this_build_does_not_know() {
     let error = new_identity_keys(&SEED, NETWORK, IDENTITY_INDEX, u32::MAX).unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::NetworkProtocolVersionUnsupported { network, .. }
                 if *network == u32::MAX);
@@ -203,7 +204,7 @@ async fn should_refuse_when_the_networks_version_cannot_be_proved() {
     let error = new_identity_keys_now(&sdk, &SEED, NETWORK, IDENTITY_INDEX)
         .await
         .unwrap_err();
-    std::assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
+    assert_matches!(error.dispatched_source(), PlatformWalletError::Sdk(_));
     assert_refused_before_dispatch(&error);
 }
 
@@ -421,7 +422,7 @@ async fn should_refuse_keys_an_sdk_pinned_below_their_version_cannot_build() {
     let error = new_identity_keys_now(&sdk, &SEED, NETWORK, IDENTITY_INDEX)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::IdentityKeysNeedNewerSdkVersion {
                 sdk_version,
@@ -435,7 +436,7 @@ async fn should_refuse_keys_an_sdk_pinned_below_their_version_cannot_build() {
     let error = new_identity_funding_minimum_now(&sdk, NETWORK, true)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::IdentityKeysNeedNewerSdkVersion { .. }
     );
@@ -462,7 +463,7 @@ async fn should_refuse_to_derive_the_keys_of_a_wallet_from_another_wallets_seed(
         .new_identity_keys_now(&[0x11; 64], 0)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::SeedMismatch { .. }
     );
@@ -527,7 +528,7 @@ async fn should_hand_the_keys_to_the_store_only_while_the_wallet_is_the_managers
         })
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::WalletRemovedBeforeKeysStored(_));
+    assert_matches!(error, PlatformWalletError::WalletRemovedBeforeKeysStored(_));
     assert_refused_before_dispatch(&error);
     assert_eq!(calls, 0);
 
@@ -552,7 +553,7 @@ async fn should_hand_the_keys_to_the_store_only_while_the_wallet_is_the_managers
         })
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::WalletRemovedBeforeKeysStored(_));
+    assert_matches!(error, PlatformWalletError::WalletRemovedBeforeKeysStored(_));
     assert_eq!(calls, 0);
     assert!(identity.refuse_if_wallet_replaced().await.is_err());
 }
@@ -576,6 +577,6 @@ async fn should_stop_at_the_first_key_the_store_refuses() {
         })
         .await
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::Persistence(_));
+    assert_matches!(error, PlatformWalletError::Persistence(_));
     assert_eq!(calls, 1);
 }

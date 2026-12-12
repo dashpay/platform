@@ -1,8 +1,8 @@
 use super::*;
+use crate::test_support::fixtures::identifier;
 use crate::wallet::identity::ContactRequest;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 use dpp::identity::v0::IdentityV0;
-use dpp::prelude::Identifier;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -12,7 +12,7 @@ fn noop_persister() -> WalletPersister {
 
 fn create_test_identity() -> Identity {
     let identity_v0 = IdentityV0 {
-        id: Identifier::from([1u8; 32]),
+        id: identifier(1u8),
         public_keys: BTreeMap::new(),
         balance: 1000,
         revision: 1,
@@ -25,7 +25,7 @@ fn test_managed_identity_creation() {
     let identity = create_test_identity();
     let managed = ManagedIdentity::new(identity, 0);
 
-    assert_eq!(managed.id(), Identifier::from([1u8; 32]));
+    assert_eq!(managed.id(), identifier(1u8));
     assert_eq!(managed.balance(), 1000);
     assert_eq!(managed.revision(), 1);
     assert_eq!(managed.last_updated_balance_block_time, None);
@@ -113,8 +113,8 @@ fn test_auto_establish_on_sent_request() {
     let mut managed = ManagedIdentity::new(identity, 0);
     let p = noop_persister();
 
-    let contact_id = Identifier::from([2u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
+    let contact_id = identifier(2u8);
+    let our_id = identifier(1u8);
 
     let incoming_request = ContactRequest::new(
         contact_id,
@@ -162,8 +162,8 @@ fn test_auto_establish_on_incoming_request() {
     let mut managed = ManagedIdentity::new(identity, 0);
     let p = noop_persister();
 
-    let contact_id = Identifier::from([2u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
+    let contact_id = identifier(2u8);
+    let our_id = identifier(1u8);
 
     let outgoing_request = ContactRequest::new(
         our_id,
@@ -211,8 +211,8 @@ fn test_no_auto_establish_without_reciprocal() {
     let mut managed = ManagedIdentity::new(identity, 0);
     let p = noop_persister();
 
-    let contact_id = Identifier::from([2u8; 32]);
-    let our_id = Identifier::from([1u8; 32]);
+    let contact_id = identifier(2u8);
+    let our_id = identifier(1u8);
 
     let outgoing_request = ContactRequest::new(
         our_id,
@@ -231,7 +231,7 @@ fn test_no_auto_establish_without_reciprocal() {
     assert_eq!(managed.dashpay.sent_contact_requests.len(), 1);
     assert_eq!(managed.dashpay.established_contacts.len(), 0);
 
-    let other_contact_id = Identifier::from([3u8; 32]);
+    let other_contact_id = identifier(3u8);
     let incoming_request = ContactRequest::new(
         other_contact_id,
         our_id,

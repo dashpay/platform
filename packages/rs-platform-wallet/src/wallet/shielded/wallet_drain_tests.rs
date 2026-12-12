@@ -3,6 +3,8 @@
 //! covered at the manager level in `fund_from_asset_lock.rs`.
 
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -409,8 +411,7 @@ async fn signed_wallet_fixture_on(
     manager
         .write()
         .await
-        .get_wallet_info_mut(&id)
-        .unwrap()
+        .info_mut(&id)
         .tracked_asset_locks
         .insert(lock.out_point, lock.clone());
     *wallet.shielded().keys.write().await = Some(keys);
@@ -436,8 +437,7 @@ async fn restart_wallet(
     old.wallet_manager()
         .write()
         .await
-        .get_wallet_info_mut(&old.wallet_id())
-        .unwrap()
+        .info_mut(&old.wallet_id())
         .tracked_asset_locks = restored
         .unused_asset_locks
         .into_values()
@@ -503,11 +503,11 @@ async fn should_release_registration_after_returned_prebuild_load_failure() {
             )
             .await;
         if failed_load {
-            std::assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
+            assert_matches!(result, Err(PlatformWalletError::Persistence(_)));
             assert_eq!(operation.snapshot().state, AssetLockOperationState::Pending);
         } else {
             let error = result.unwrap_err();
-            std::assert_matches!(
+            assert_matches!(
                 error.dispatched_source(),
                 PlatformWalletError::AddressOperation(_)
             );
@@ -753,7 +753,7 @@ async fn should_keep_drain_pending_when_completion_persistence_fails() {
     let (wallet, persistence, _, _dir) = wallet_fixture(&lock, keys).await;
     {
         persistence.fail_store.store(true, Ordering::SeqCst);
-        std::assert_matches!(
+        assert_matches!(
             wallet
                 .asset_locks()
                 .complete_wallet_drain(lock.out_point, OPERATION_ID)
@@ -898,7 +898,7 @@ async fn should_resume_the_same_lock_for_a_reused_uuid_without_a_second_core_loc
 
     let retry = Arc::new(AssetLockOperationContext::new(OPERATION_ID));
     let _retry_registration = wallet.register_wallet_drain_operation(retry.clone());
-    std::assert_matches!(
+    assert_matches!(
         wallet.asset_locks().begin_wallet_drain(&retry).await,
         Err(PlatformWalletError::AssetLockAlreadyConsumed(out_point)) if out_point == lock.out_point);
     assert_eq!(retry.snapshot().state, AssetLockOperationState::Completed);
@@ -924,7 +924,7 @@ async fn status_reads_durable_state_without_network_or_guards() {
     let mut future = Box::pin(wallet.shielded_wallet_drain_operation_status(OPERATION_ID));
     let result = futures::poll!(&mut future);
     drop(future);
-    std::assert_matches!(
+    assert_matches!(
         result,
         std::task::Poll::Ready(Ok(snapshot))
             if snapshot.state == AssetLockOperationState::Pending
@@ -954,7 +954,7 @@ async fn should_name_no_held_lock_when_a_resumed_shield_fails_to_prove() {
         signed_wallet_fixture(&fixture_lock, keys).await;
     let lock = {
         let mut manager = wallet.wallet_manager().write().await;
-        let info = manager.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
+        let info = manager.info_mut(&wallet.wallet_id());
         let credit_address = info
             .core_wallet
             .accounts
@@ -1141,7 +1141,7 @@ fn assert_surplus_refused_as_deprecated_before_any_lock(
     let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
         panic!("expected the SDK's consensus refusal, got {error:?}");
     };
-    std::assert_matches!(
+    assert_matches!(
             source.consensus_error(),
             Some(ConsensusError::BasicError(
                 BasicError::DeprecatedPlatformAddressTypeError(refused)
@@ -1215,7 +1215,7 @@ async fn should_refuse_a_p2pkh_surplus_output_before_building_a_shield_lock_when
     assert!(seen.is_empty(), "no lock may be built: {seen:?}");
     assert_eq!(tracked_after, tracked_before);
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
-    std::assert_matches!(
+    assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::Sdk(
             dash_sdk::Error::DapiClientError(_) | dash_sdk::Error::NoAvailableAddressesToRetry(_)
@@ -1370,7 +1370,7 @@ async fn should_refuse_resuming_a_built_shield_lock_for_a_p2pkh_surplus_output_o
     let PlatformWalletError::Sdk(source) = error.dispatched_source() else {
         panic!("expected the consensus refusal, got {error:?}");
     };
-    std::assert_matches!(
+    assert_matches!(
             source.consensus_error(),
             Some(ConsensusError::BasicError(
                 BasicError::DeprecatedPlatformAddressTypeError(refused)
@@ -1549,7 +1549,7 @@ async fn should_refuse_a_generic_resume_to_a_recipient_other_than_the_recorded_o
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::AssetLockRecipientMismatch {
                 out_point,
@@ -1600,7 +1600,7 @@ async fn should_refuse_a_repeated_uuid_drain_to_a_recipient_other_than_the_recor
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::AssetLockRecipientMismatch { .. },
         "{error}"
@@ -1653,7 +1653,7 @@ async fn should_accept_the_callers_recipient_for_a_legacy_row_without_one() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         error,
         PlatformWalletError::AssetLockTransaction(_),
         "a legacy row must not refuse the caller's recipient: {error}"
@@ -1769,7 +1769,7 @@ async fn should_abort_typed_amount_funding_when_the_recipient_cannot_be_made_dur
 
         switch.store(true, Ordering::SeqCst);
         let (error, seen) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
-        std::assert_matches!(&error, PlatformWalletError::Persistence(message)
+        assert_matches!(&error, PlatformWalletError::Persistence(message)
                 if message.contains("shielded recipient was not made durable"),
             "fail_flush={fail_flush}: {error}");
         assert_eq!(seen.len(), 1, "fail_flush={fail_flush}");
@@ -1817,7 +1817,7 @@ async fn should_report_a_typed_amount_funding_as_unconfirmed_when_its_row_remova
 
         switch.store(true, Ordering::SeqCst);
         let (error, seen) = fund_typed_amount(&wallet, &coordinator, &signer, recipient).await;
-        std::assert_matches!(&error, PlatformWalletError::TransactionBroadcastUnconfirmed(message)
+        assert_matches!(&error, PlatformWalletError::TransactionBroadcastUnconfirmed(message)
                 if message.contains("a restart may still resume it"),
             "fail_flush={fail_flush}: {error}");
         assert_eq!(seen.len(), 1, "fail_flush={fail_flush}");
@@ -1912,7 +1912,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
             )
             .await
             .expect_err("a batch no proof can carry is refused");
-        std::assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("17 actions"),
+        assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("17 actions"),
             "{label}: got {error:?}");
         assert_eq!(error.payment_delivery(), expected_delivery, "{label}");
         assert!(!error.is_retryable(), "{label}");
@@ -1934,7 +1934,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
         .shielded_wallet_drain_preview(0, dummy_outputs)
         .await
         .map(|_| ());
-    std::assert_matches!(
+    assert_matches!(
         preview,
         Err(PlatformWalletError::ShieldedBuildError(_)),
         "the preview quotes no fee for it: {preview:?}"
@@ -1962,7 +1962,7 @@ async fn should_class_a_failed_spend_plan_as_never_sent() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         zero.dispatched_source(),
         PlatformWalletError::ShieldedBuildError(_)
     );
@@ -1977,7 +1977,7 @@ async fn should_class_a_failed_spend_plan_as_never_sent() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         unbound.dispatched_source(),
         PlatformWalletError::ShieldedKeyDerivation(_)
     );

@@ -1,5 +1,6 @@
 //! Wrong-seed / wrong-wallet self-check for a seedless wallet at unlock.
 
+use crate::WalletResult;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 use key_wallet::bip32::{ChildIndex, DerivationPath, ExtendedPrivKey, ExtendedPubKey};
@@ -91,7 +92,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub async fn verify_seed_binds<C: ContactCryptoProvider + Sync>(
         &self,
         crypto: &C,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.verify_seed_binds_with_marker(crypto, None, None)
             .await
             .map(|_| ())
@@ -106,7 +107,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         crypto: &C,
         marker: Option<&str>,
         keychain_stamp: Option<&str>,
-    ) -> Result<(SeedBindingVerification, Option<String>), PlatformWalletError> {
+    ) -> WalletResult<(SeedBindingVerification, Option<String>)> {
         let (path, expected, _) = self.binding_account_xpub().await?;
 
         let candidate = keychain_stamp.map(|stamp| format!("{expected}|{stamp}"));
@@ -129,10 +130,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Refuses `seed` unless it is this wallet's: the BIP44 account-0 extended public key it
     /// derives, at the path the wallet's account was rooted at, must be the one the wallet
     /// holds, the same comparison [`Self::verify_seed_binds`] makes through a host signer.
-    pub async fn refuse_a_seed_of_another_wallet(
-        &self,
-        seed: &[u8; 64],
-    ) -> Result<(), PlatformWalletError> {
+    pub async fn refuse_a_seed_of_another_wallet(&self, seed: &[u8; 64]) -> WalletResult<()> {
         let (path, expected, network) = self.binding_account_xpub().await?;
         let master = ExtendedPrivKey::new_master(network, seed).map_err(|e| {
             PlatformWalletError::KeyDerivation(format!("could not make the seed's master key: {e}"))
@@ -153,7 +151,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 
     async fn binding_account_xpub(
         &self,
-    ) -> Result<(DerivationPath, ExtendedPubKey, Network), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, ExtendedPubKey, Network)> {
         let guard = self.core.wallet_manager.read().await;
         let wallet = guard
             .get_wallet(&self.core.wallet_id)
@@ -304,7 +302,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         crypto: &C,
         deadline: Option<std::time::Instant>,
-    ) -> Result<usize, PlatformWalletError>
+    ) -> WalletResult<usize>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -334,7 +332,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         crypto: &'c C,
         deadline: Option<std::time::Instant>,
-    ) -> Result<(usize, ProviderBinding<'c, C>), PlatformWalletError>
+    ) -> WalletResult<(usize, ProviderBinding<'c, C>)>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -391,7 +389,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &S,
         deadline: Option<std::time::Instant>,
         binding: ProviderBinding<'_, C>,
-    ) -> Result<usize, PlatformWalletError>
+    ) -> WalletResult<usize>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -410,7 +408,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         crypto: &'c C,
         deadline: Option<std::time::Instant>,
-    ) -> Result<ProviderBinding<'c, C>, PlatformWalletError>
+    ) -> WalletResult<ProviderBinding<'c, C>>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -450,7 +448,7 @@ impl PlatformWallet {
     pub async fn verify_seed_binds<C: ContactCryptoProvider + Sync>(
         &self,
         crypto: &C,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.identity().verify_seed_binds(crypto).await
     }
 
@@ -461,7 +459,7 @@ impl PlatformWallet {
         crypto: &C,
         marker: Option<&str>,
         keychain_stamp: Option<&str>,
-    ) -> Result<(SeedBindingVerification, Option<String>), PlatformWalletError> {
+    ) -> WalletResult<(SeedBindingVerification, Option<String>)> {
         self.identity()
             .verify_seed_binds_with_marker(crypto, marker, keychain_stamp)
             .await
@@ -474,7 +472,7 @@ impl PlatformWallet {
         crypto: &C,
         identity_signer: Option<&S>,
         deadline: Option<std::time::Instant>,
-    ) -> Result<usize, PlatformWalletError>
+    ) -> WalletResult<usize>
     where
         C: ContactCryptoProvider + Sync,
         S: Signer<IdentityPublicKey> + Send + Sync,

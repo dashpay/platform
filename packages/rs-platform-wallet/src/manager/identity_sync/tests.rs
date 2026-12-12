@@ -1,4 +1,5 @@
 use super::*;
+use crate::test_support::fixtures::identifier;
 
 use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletChangeSet};
 use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
@@ -132,10 +133,10 @@ fn make_recording_manager() -> (
 #[tokio::test]
 async fn register_and_read_identity_state() {
     let mgr = make_manager();
-    let id_a = Identifier::from([1u8; 32]);
-    let id_b = Identifier::from([2u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
-    let token_y = Identifier::from([11u8; 32]);
+    let id_a = identifier(1u8);
+    let id_b = identifier(2u8);
+    let token_x = identifier(10u8);
+    let token_y = identifier(11u8);
 
     mgr.register_identity(id_a, [token_x, token_y]).await;
     mgr.register_identity(id_b, [token_x]).await;
@@ -153,7 +154,7 @@ async fn register_and_read_identity_state() {
 
     assert_eq!(mgr.last_sync_unix_for_identity(&id_a).await, None);
 
-    let unknown = Identifier::from([99u8; 32]);
+    let unknown = identifier(99u8);
     assert!(mgr.state_for_identity(&unknown).await.is_none());
     assert_eq!(mgr.last_sync_unix_for_identity(&unknown).await, None);
 
@@ -166,10 +167,10 @@ async fn register_and_read_identity_state() {
 #[tokio::test]
 async fn register_identity_is_idempotent() {
     let mgr = make_manager();
-    let id_a = Identifier::from([1u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
-    let token_y = Identifier::from([11u8; 32]);
-    let token_z = Identifier::from([12u8; 32]);
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
+    let token_y = identifier(11u8);
+    let token_z = identifier(12u8);
 
     mgr.register_identity(id_a, [token_x, token_y]).await;
     mgr.register_identity(id_a, [token_z]).await;
@@ -183,8 +184,8 @@ async fn register_identity_is_idempotent() {
 #[tokio::test]
 async fn unregister_identity_is_idempotent() {
     let mgr = make_manager();
-    let id_a = Identifier::from([1u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
 
     mgr.register_identity(id_a, [token_x]).await;
     assert!(mgr.state_for_identity(&id_a).await.is_some());
@@ -194,14 +195,14 @@ async fn unregister_identity_is_idempotent() {
 
     // Idempotent: calling again on an unknown identity must not panic.
     mgr.unregister_identity(&id_a).await;
-    mgr.unregister_identity(&Identifier::from([99u8; 32])).await;
+    mgr.unregister_identity(&identifier(99u8)).await;
 }
 
 #[tokio::test]
 async fn unregistered_identity_does_not_persist_fresh_balances() {
     let (mgr, persister) = make_recording_manager();
-    let id_a = Identifier::from([1u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
     let mut fresh = BTreeMap::new();
     fresh.insert(token_x, Some(5u64));
 
@@ -273,8 +274,8 @@ async fn quiesce_within_times_out_and_leaves_gate_up_when_pass_never_drains() {
 #[tokio::test]
 async fn sync_now_bails_when_quiescing() {
     let (mgr, persister) = make_recording_manager();
-    let id_a = Identifier::from([1u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
     mgr.register_identity(id_a, [token_x]).await;
 
     let gate_hold = mgr
@@ -293,9 +294,9 @@ async fn sync_now_bails_when_quiescing() {
 
 #[tokio::test]
 async fn should_report_proved_balances_and_block_for_each_identity_read() {
-    let id_a = Identifier::from([1u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
-    let token_y = Identifier::from([11u8; 32]);
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
+    let token_y = identifier(11u8);
     let query = IdentityTokenBalancesQuery {
         identity_id: id_a,
         token_ids: vec![token_x, token_y],
@@ -328,9 +329,9 @@ async fn should_report_proved_balances_and_block_for_each_identity_read() {
 
 #[tokio::test]
 async fn should_report_typed_failure_for_identity_whose_read_fails() {
-    let id_a = Identifier::from([1u8; 32]);
-    let id_b = Identifier::from([2u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
+    let id_a = identifier(1u8);
+    let id_b = identifier(2u8);
+    let token_x = identifier(10u8);
     let query_a = IdentityTokenBalancesQuery {
         identity_id: id_a,
         token_ids: vec![token_x],
@@ -362,7 +363,7 @@ async fn should_report_typed_failure_for_identity_whose_read_fails() {
 
 #[tokio::test]
 async fn should_report_each_batch_when_one_batch_of_an_identity_fails() {
-    let id_a = Identifier::from([1u8; 32]);
+    let id_a = identifier(1u8);
     let tokens: Vec<Identifier> = (0..=MAX_TOKENS_PER_BALANCE_BATCH)
         .map(|i| {
             let mut bytes = [0u8; 32];
@@ -407,10 +408,10 @@ async fn should_report_pass_with_no_watched_identities_as_ran() {
 #[tokio::test]
 async fn update_watched_tokens_round_trip() {
     let mgr = make_manager();
-    let id_a = Identifier::from([1u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
-    let token_y = Identifier::from([11u8; 32]);
-    let token_z = Identifier::from([12u8; 32]);
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
+    let token_y = identifier(11u8);
+    let token_z = identifier(12u8);
 
     mgr.register_identity(id_a, [token_x, token_y]).await;
 
@@ -441,7 +442,7 @@ async fn update_watched_tokens_round_trip() {
     assert_eq!(added.identity_contract_nonce, 0);
     assert_eq!(added.contract_id, Identifier::default());
 
-    let unknown = Identifier::from([99u8; 32]);
+    let unknown = identifier(99u8);
     mgr.update_watched_tokens(unknown, [token_x]).await;
     assert!(mgr.state_for_identity(&unknown).await.is_none());
 }
@@ -449,9 +450,9 @@ async fn update_watched_tokens_round_trip() {
 #[tokio::test]
 async fn should_watch_a_repeated_token_id_once() {
     let mgr = make_manager();
-    let id_a = Identifier::from([1u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
-    let token_y = Identifier::from([11u8; 32]);
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
+    let token_y = identifier(11u8);
 
     mgr.register_identity(id_a, [token_x, token_y, token_x])
         .await;
@@ -468,9 +469,9 @@ async fn should_watch_a_repeated_token_id_once() {
 #[tokio::test]
 async fn should_not_persist_a_result_for_a_token_no_longer_watched() {
     let (mgr, persister) = make_recording_manager();
-    let id_a = Identifier::from([1u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
-    let token_y = Identifier::from([11u8; 32]);
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
+    let token_y = identifier(11u8);
     mgr.register_identity(id_a, [token_x]).await;
     mgr.register_identity(id_a, [token_y]).await;
 
@@ -488,8 +489,8 @@ async fn should_not_persist_a_result_for_a_token_no_longer_watched() {
 #[tokio::test]
 async fn should_not_persist_a_result_after_the_gate_is_sealed() {
     let (mgr, persister) = make_recording_manager();
-    let id_a = Identifier::from([1u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
     mgr.register_identity(id_a, [token_x]).await;
     assert!(mgr.wedge_sync_slot_for_test());
     assert!(!mgr.quiesce_sealed_within(Duration::from_millis(50)).await);
@@ -611,9 +612,9 @@ async fn should_report_within_one_budget_while_a_store_holds_slot_and_lock() {
 #[tokio::test]
 async fn should_keep_watching_a_token_proved_absent() {
     let (mgr, persister) = make_recording_manager();
-    let id_a = Identifier::from([1u8; 32]);
-    let token_x = Identifier::from([10u8; 32]);
-    let token_y = Identifier::from([11u8; 32]);
+    let id_a = identifier(1u8);
+    let token_x = identifier(10u8);
+    let token_y = identifier(11u8);
     mgr.register_identity(id_a, [token_x, token_y]).await;
 
     let mut fresh = BTreeMap::new();

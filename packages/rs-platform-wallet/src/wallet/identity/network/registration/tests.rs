@@ -6,13 +6,18 @@ use crate::changeset::{
 };
 use crate::error::is_instant_lock_timeout;
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use crate::wallet::asset_lock::tracked::{AssetLockStatus, TrackedAssetLock};
 use crate::wallet::identity::network::new_identity_keys;
 use crate::wallet::platform_wallet::WalletId;
 use dashcore::Txid;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::KeyType;
+use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
 use dpp::version::PlatformVersion;
+use key_wallet::bip32::ChildIndex;
+use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
+use std::assert_matches;
 use std::sync::{Arc, Mutex};
 use zeroize::Zeroizing;
 
@@ -49,7 +54,7 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
     let out_point = OutPoint::new(transaction.txid(), 0);
     {
         let mut wm = wallet.core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet.core.wallet_id).unwrap();
+        let info = wm.info_mut(&wallet.core.wallet_id);
         info.tracked_asset_locks.insert(
             out_point,
             TrackedAssetLock {
@@ -74,7 +79,7 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
         .await;
 
     let wm = wallet.core.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet.core.wallet_id).unwrap();
+    let info = wm.info(&wallet.core.wallet_id);
     assert!(info.identity_manager.identity(&identity.id()).is_some());
     assert_eq!(
         info.tracked_asset_locks[&out_point].status,
@@ -250,7 +255,7 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
 
     {
         let wm = wallet.core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet.core.wallet_id).unwrap();
+        let info = wm.info(&wallet.core.wallet_id);
         assert!(info.identity_manager.identity(&identity.id()).is_some());
     }
     for key in &keys {
@@ -260,10 +265,6 @@ async fn should_give_no_breadcrumb_from_the_seed_of_another_wallet() {
 
 #[test]
 fn should_refuse_a_new_lock_below_the_estimate_for_its_keys() {
-    use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
-    use key_wallet::bip32::ChildIndex;
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-
     let latest = PlatformVersion::latest();
     let keys = new_identity_keys(
         &[0x5A; 64],
@@ -291,14 +292,14 @@ fn should_refuse_a_new_lock_below_the_estimate_for_its_keys() {
         0,
     )
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             refused.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum { funding_duffs, minimum_duffs: minimum }
                 if *funding_duffs == minimum_duffs - 1 && *minimum == minimum_duffs);
     assert_eq!(refused.payment_delivery(), crate::PaymentDelivery::NotSent);
     assert!(!refused.is_retryable());
 
-    std::assert_matches!(
+    assert_matches!(
         refuse_funding_below_the_keys_minimum(
             from_wallet(minimum_duffs),
             &public_keys,
@@ -320,14 +321,14 @@ fn should_refuse_a_new_lock_below_the_estimate_for_its_keys() {
             0,
         )
         .unwrap();
-        std::assert_matches!(
+        assert_matches!(
             raised,
             AssetLockFunding::DrainAccountBalance { minimum_lock_duffs: Some(raised), .. }
                 if raised == floor.unwrap_or(0).max(minimum_duffs));
     }
 
     let out_point = OutPoint::new(Txid::from_byte_array([9; 32]), 0);
-    std::assert_matches!(
+    assert_matches!(
         refuse_funding_below_the_keys_minimum(
             AssetLockFunding::FromExistingAssetLock {
                 out_point,
@@ -342,10 +343,6 @@ fn should_refuse_a_new_lock_below_the_estimate_for_its_keys() {
 
 #[test]
 fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
-    use dpp::state_transition::identity_create_transition::IdentityCreateTransition;
-    use key_wallet::bip32::ChildIndex;
-    use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount;
-
     const INCREASE: UserFeeIncrease = 2_000;
     let latest = PlatformVersion::latest();
     let public_keys: Vec<IdentityPublicKey> = new_identity_keys(
@@ -383,7 +380,7 @@ fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
         INCREASE,
     )
     .expect_err("enough at default pricing, short at the increase");
-    std::assert_matches!(
+    assert_matches!(
             refused.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum { funding_duffs, minimum_duffs }
                 if *funding_duffs == default_minimum && *minimum_duffs == raised_minimum);
@@ -400,7 +397,7 @@ fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
         INCREASE,
     )
     .is_ok());
-    std::assert_matches!(
+    assert_matches!(
         refuse_funding_below_the_keys_minimum(
             AssetLockFunding::DrainAccountBalance {
                 account: AssetLockFundingAccount::Bip44 {
@@ -422,7 +419,7 @@ fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
         INCREASE,
     )
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             refused.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum { minimum_duffs, .. }
                 if *minimum_duffs == raised_minimum);

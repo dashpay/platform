@@ -1,5 +1,6 @@
 //! Identity discovery via gap-limit HD scan.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 
 use dash_sdk::platform::identity_keys::look_up_identity_index;
@@ -134,10 +135,7 @@ impl IdentityWallet {
     /// manager and returned. Resume position is derived from
     /// [`IdentityManager::highest_registration_index`] — no separate
     /// watermark to maintain.
-    pub async fn discover(
-        &self,
-        opts: IdentityDiscoveryOptions,
-    ) -> Result<Vec<Identity>, PlatformWalletError> {
+    pub async fn discover(&self, opts: IdentityDiscoveryOptions) -> WalletResult<Vec<Identity>> {
         self.discover_inner(opts, KeyHashSource::ResidentWallet, None)
             .await
     }
@@ -146,7 +144,7 @@ impl IdentityWallet {
         &self,
         opts: IdentityDiscoveryOptions,
         enrichment_deadline: Option<std::time::Instant>,
-    ) -> Result<Vec<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Vec<Identity>> {
         self.discover_inner(opts, KeyHashSource::ResidentWallet, enrichment_deadline)
             .await
     }
@@ -171,7 +169,7 @@ impl IdentityWallet {
         &self,
         opts: IdentityDiscoveryOptions,
         seed: &[u8; 64],
-    ) -> Result<Vec<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Vec<Identity>> {
         self.discover_inner(opts, KeyHashSource::Seed(seed), None)
             .await
     }
@@ -181,7 +179,7 @@ impl IdentityWallet {
         opts: IdentityDiscoveryOptions,
         seed: &[u8; 64],
         enrichment_deadline: Option<std::time::Instant>,
-    ) -> Result<Vec<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Vec<Identity>> {
         self.discover_inner(opts, KeyHashSource::Seed(seed), enrichment_deadline)
             .await
     }
@@ -192,7 +190,7 @@ impl IdentityWallet {
         identity_index: u32,
         network: key_wallet::Network,
         seed: Option<&[u8; 64]>,
-    ) -> Result<Vec<KeyWithBreadcrumb>, PlatformWalletError> {
+    ) -> WalletResult<Vec<KeyWithBreadcrumb>> {
         let mut candidate_private_keys: BTreeMap<KeyID, Zeroizing<Vec<u8>>> = BTreeMap::new();
         let resident_seed: Option<Zeroizing<[u8; 64]>> = match seed {
             Some(_) => None,
@@ -245,7 +243,7 @@ impl IdentityWallet {
         opts: IdentityDiscoveryOptions,
         source: KeyHashSource<'_>,
         enrichment_deadline: Option<std::time::Instant>,
-    ) -> Result<Vec<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Vec<Identity>> {
         use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 
         let (network, cached_start_index, wallet_id) = {
@@ -283,7 +281,7 @@ impl IdentityWallet {
         // the missed-identity shape on the local-fault path, so the error is
         // carried out to the publish below rather than thrown from the middle
         // of the walk.
-        let scan_outcome: Result<(), PlatformWalletError> = async {
+        let scan_outcome: WalletResult<()> = async {
             while tally.should_continue(gap_limit) {
                 // Derive the MASTER key hashes this identity index is looked
                 // up by from whichever source the caller picked. The read lock
@@ -403,11 +401,9 @@ impl IdentityWallet {
                                         block_time,
                                         &self.persister,
                                     )
-                                    .map_err(|e| {
-                                        PlatformWalletError::Persistence(format!(
-                                            "identity keys not persisted during discovery: {e}"
-                                        ))
-                                    })?;
+                                    .map_err(PlatformWalletError::persistence_failure(
+                                        "identity keys not persisted during discovery",
+                                    ))?;
                             }
                         }
                         drop(wm_guard);

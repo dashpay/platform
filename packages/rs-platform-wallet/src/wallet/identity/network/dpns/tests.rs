@@ -1,9 +1,11 @@
 use super::*;
+use crate::wallet::persister::NoPlatformPersistence;
 use crate::PaymentDelivery;
 use async_trait::async_trait;
 use dpp::address_funds::AddressWitness;
 use dpp::platform_value::BinaryData;
 use dpp::ProtocolError;
+use std::assert_matches;
 
 fn key_unavailable() -> dash_sdk::Error {
     dash_sdk::Error::Protocol(ProtocolError::Generic(format!(
@@ -20,12 +22,12 @@ fn should_class_a_domain_refusal_after_the_preorder_as_dispatched() {
     let after = dpns_registration_failure(key_unavailable(), "alice", true);
     assert_eq!(after.payment_delivery(), PaymentDelivery::MaybeSent);
     assert!(!after.is_retryable());
-    std::assert_matches!(after.dispatched_source(), PlatformWalletError::Sdk(_));
+    assert_matches!(after.dispatched_source(), PlatformWalletError::Sdk(_));
     assert_eq!(after.to_string(), before.to_string());
 
     let transport =
         dpns_registration_failure(dash_sdk::Error::Generic("transport".into()), "alice", false);
-    std::assert_matches!(transport, PlatformWalletError::InvalidIdentityData(_));
+    assert_matches!(transport, PlatformWalletError::InvalidIdentityData(_));
 }
 
 /// A signer with no key for anything it is asked to sign: the SDK's
@@ -134,7 +136,6 @@ async fn registration_sdk(pending_preorder: bool) -> dash_sdk::Sdk {
 #[tokio::test]
 async fn should_class_a_domain_refusal_after_a_revealed_preorder_as_dispatched() {
     use super::super::signing_key::tests::wallet_with_signing_keys_on;
-    use crate::wallet::persister::NoPlatformPersistence;
 
     let owner = Identifier::default();
     let wallet = wallet_with_signing_keys_on(
@@ -149,7 +150,7 @@ async fn should_class_a_domain_refusal_after_a_revealed_preorder_as_dispatched()
         .await
         .unwrap_err();
 
-    std::assert_matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(m)))
                 if m.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX));
@@ -162,7 +163,6 @@ async fn should_register_with_the_next_key_the_signer_holds() {
     use super::super::signing_key::tests::{
         assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
     };
-    use crate::wallet::persister::NoPlatformPersistence;
 
     let owner = Identifier::default();
     let wallet = wallet_with_signing_keys_on(
@@ -206,7 +206,6 @@ async fn should_reveal_a_pending_preorder_with_the_next_key_the_signer_holds() {
     use super::super::signing_key::tests::{
         assert_sent_once_with_the_next_key, wallet_with_signing_keys_on, MismatchedStoredKeys,
     };
-    use crate::wallet::persister::NoPlatformPersistence;
 
     let wallet = wallet_with_signing_keys_on(
         registration_sdk(true).await,

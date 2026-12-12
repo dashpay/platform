@@ -1795,67 +1795,24 @@ pub struct PlatformWalletChangeSet {
     pub shielded: Option<crate::changeset::ShieldedChangeSet>,
 }
 
-impl From<PlatformAddressChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: PlatformAddressChangeSet) -> Self {
-        Self {
-            platform_addresses: Some(cs),
-            ..Default::default()
+macro_rules! wallet_deltas {
+    ($($field:ident: $delta:ty),+ $(,)?) => {$(
+        impl From<$delta> for PlatformWalletChangeSet {
+            fn from(cs: $delta) -> Self {
+                Self { $field: Some(cs), ..Self::default() }
+            }
         }
-    }
+    )+};
 }
 
-impl From<IdentityChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: IdentityChangeSet) -> Self {
-        Self {
-            identities: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<IdentityKeysChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: IdentityKeysChangeSet) -> Self {
-        Self {
-            identity_keys: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<ContactChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: ContactChangeSet) -> Self {
-        Self {
-            contacts: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<AssetLockChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: AssetLockChangeSet) -> Self {
-        Self {
-            asset_locks: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<TokenBalanceChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: TokenBalanceChangeSet) -> Self {
-        Self {
-            token_balances: Some(cs),
-            ..Default::default()
-        }
-    }
-}
-
-impl From<DpnsNameStateChangeSet> for PlatformWalletChangeSet {
-    fn from(cs: DpnsNameStateChangeSet) -> Self {
-        Self {
-            dpns_name_states: Some(cs),
-            ..Default::default()
-        }
-    }
+wallet_deltas! {
+    platform_addresses: PlatformAddressChangeSet,
+    identities: IdentityChangeSet,
+    identity_keys: IdentityKeysChangeSet,
+    contacts: ContactChangeSet,
+    asset_locks: AssetLockChangeSet,
+    token_balances: TokenBalanceChangeSet,
+    dpns_name_states: DpnsNameStateChangeSet,
 }
 
 impl Merge for PlatformWalletChangeSet {

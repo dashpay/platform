@@ -1,6 +1,7 @@
 //! One paid erase attempt, with its eligibility and observations owned by Rust.
 
 use super::signing_key::SignerRef;
+use crate::WalletResult;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -26,7 +27,7 @@ use dpp::prelude::{DataContract, Identifier};
 use super::document::document_signing_key;
 use super::signing_key::SigningAttempts;
 use super::{IdentityWallet, SigningScope, WALLET_SIGNING_KEY_TYPES};
-use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
+use crate::error::PlatformWalletError;
 
 /// A proved lifecycle, or a read that could not establish one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -95,7 +96,7 @@ impl DocumentEraseGate {
         &self,
         contract: Identifier,
         document: Identifier,
-    ) -> Result<DocumentEraseGuard<'_>, PlatformWalletError> {
+    ) -> WalletResult<DocumentEraseGuard<'_>> {
         if !self
             .0
             .lock()
@@ -132,7 +133,7 @@ fn select_erase_key(
     contract_id: Identifier,
     signer: &impl Signer<IdentityPublicKey>,
     stopped: &StoppedKeyTypes,
-) -> Result<IdentityPublicKey, PlatformWalletError> {
+) -> WalletResult<IdentityPublicKey> {
     let requirement = document_type.security_level_requirement();
     let scope = SigningScope::DocumentType {
         contract_id,
@@ -156,7 +157,7 @@ fn observation(history: Option<&DocumentHistory>) -> DocumentLifecycleObservatio
         .unwrap_or(DocumentLifecycleObservation::Unavailable)
 }
 
-fn validate_erasable_type(document_type: &DocumentType) -> Result<(), PlatformWalletError> {
+fn validate_erasable_type(document_type: &DocumentType) -> WalletResult<()> {
     if !document_type.documents_keep_history()
         || !document_type.documents_can_be_erased()
         || document_type.find_contested_index().is_some()
@@ -189,7 +190,7 @@ impl IdentityWallet {
         document_type_name: &str,
         document_id: &Identifier,
         signer: &S,
-    ) -> Result<DocumentEraseOutcome, PlatformWalletError>
+    ) -> WalletResult<DocumentEraseOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -237,7 +238,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         signer: &SigningAttempts<'_, S>,
         submit: F,
-    ) -> Result<DocumentEraseOutcome, PlatformWalletError>
+    ) -> WalletResult<DocumentEraseOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         F: Fn(Arc<DataContract>, IdentityPublicKey) -> Fut,
@@ -322,13 +323,9 @@ impl IdentityWallet {
         let (contract, submit) = (&contract, &submit);
         signer
             .sign_with_a_usable_key_after(select_key().await?, select_key, |key| async move {
-                submit(Arc::clone(contract), key).await.map_err(|error| {
-                    preserve_signer_key_unavailable_or(error, |error| {
-                        PlatformWalletError::InvalidIdentityData(format!(
-                            "Failed to erase document: {error}"
-                        ))
-                    })
-                })
+                submit(Arc::clone(contract), key).await.map_err(
+                    PlatformWalletError::signed_write_failure("Failed to erase document"),
+                )
             })
             .await?;
         let after = observation(self.read_erase_history(query).await.as_ref());

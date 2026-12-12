@@ -4,6 +4,7 @@
 //! arrival orders that produce each classification.
 
 use crate::test_support::fixtures;
+use key_wallet::transaction_checking::WalletTransactionChecker;
 
 use dashcore::{BlockHash, OutPoint, ScriptBuf, Transaction, TxIn, TxOut, Txid, Witness};
 use key_wallet::account::{AccountType, StandardAccountType};
@@ -328,7 +329,6 @@ fn spend_record_kept(
 
 #[tokio::test]
 async fn a_spend_counts_after_the_chain_lock_drops_its_record() {
-    use key_wallet::transaction_checking::WalletTransactionChecker;
     use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
     let (mut wm, wallet_id, coin, spend) = wallet_with_a_spent_coin().await;
@@ -352,8 +352,6 @@ async fn a_spend_counts_after_the_chain_lock_drops_its_record() {
 
 #[tokio::test]
 async fn a_spend_first_seen_chain_locked_counts() {
-    use key_wallet::transaction_checking::WalletTransactionChecker;
-
     let (mut wm, wallet_id, coin, spend) = wallet_with_a_spent_coin().await;
     let (wallet, info) = wm.get_wallet_mut_and_info_mut(&wallet_id).unwrap();
     let block = in_block(100_001).block_info().copied().unwrap();

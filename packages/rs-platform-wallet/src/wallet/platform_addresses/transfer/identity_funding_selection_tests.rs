@@ -5,6 +5,7 @@ use crate::wallet::identity::network::{
 use dpp::identity::IdentityPublicKey;
 use dpp::version::LATEST_PLATFORM_VERSION;
 use key_wallet::Network;
+use std::assert_matches;
 
 const DASH: Credits = 100_000_000_000;
 
@@ -104,7 +105,7 @@ fn should_refuse_before_signing_when_no_selection_fits() {
         latest,
     )
     .expect_err("ten ML-DSA-65 inputs are needed, and they do not fit");
-    std::assert_matches!(&error, PlatformWalletError::AddressOperation(message)
+    assert_matches!(&error, PlatformWalletError::AddressOperation(message)
             if message.contains("registration of") && message.contains("65535"));
 }
 
@@ -128,7 +129,7 @@ fn should_keep_the_fee_the_increase_raises_on_the_first_input() {
     );
     let error = select_identity_funding_inputs(keeps_the_default, amount, fee_at(2_000), latest)
         .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::AddressOperation(_));
+    assert_matches!(error, PlatformWalletError::AddressOperation(_));
 
     let keeps_the_raised = vec![(p2pkh(1), amount + raised_fee)];
     let selected =
@@ -214,5 +215,5 @@ fn should_refuse_when_no_input_can_keep_the_fee() {
     let error =
         select_identity_funding_inputs(balances, 2 * DASH, |_| 30_000_000, LATEST_PLATFORM_VERSION)
             .unwrap_err();
-    std::assert_matches!(error, PlatformWalletError::AddressOperation(_));
+    assert_matches!(error, PlatformWalletError::AddressOperation(_));
 }

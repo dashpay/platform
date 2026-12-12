@@ -1,5 +1,6 @@
 //! Identity registration and top-up flows.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 
 use dashcore::OutPoint;
@@ -106,7 +107,7 @@ impl IdentityWallet {
         asset_lock_signer: &AS,
         key_seed: Option<IdentityKeySeedResolver<'_>>,
         settings: Option<PutSettings>,
-    ) -> Result<Identity, PlatformWalletError>
+    ) -> WalletResult<Identity>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -336,7 +337,7 @@ fn keys_minimum_duffs<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
-) -> Result<u64, PlatformWalletError> {
+) -> WalletResult<u64> {
     Ok(
         identity_funding_minimum(keys, network_version, user_fee_increase)?
             .div_ceil(CREDITS_PER_DUFF),
@@ -348,7 +349,7 @@ fn refuse_funding_below_the_keys_minimum<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
-) -> Result<AssetLockFunding, PlatformWalletError> {
+) -> WalletResult<AssetLockFunding> {
     let minimum_duffs = keys_minimum_duffs(keys, network_version, user_fee_increase)?;
     let raised = |floor: Option<u64>| Some(floor.unwrap_or(0).max(minimum_duffs));
     match funding {
@@ -386,7 +387,7 @@ fn refuse_a_lock_below_the_keys_minimum<'a>(
     keys: impl IntoIterator<Item = &'a IdentityPublicKey>,
     network_version: u32,
     user_fee_increase: UserFeeIncrease,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let minimum_duffs = keys_minimum_duffs(keys, network_version, user_fee_increase)?;
     if amount_duffs < minimum_duffs {
         return Err(PlatformWalletError::IdentityFundingBelowMinimum {
@@ -420,7 +421,7 @@ impl IdentityWallet {
         funding: AssetLockFunding,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<u64, PlatformWalletError>
+    ) -> WalletResult<u64>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {

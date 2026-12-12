@@ -1,6 +1,7 @@
 //! Spends of an account's notes in a token's shielded pool that an identity signs and pays for
 //! in credits.
 
+use crate::WalletResult;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
@@ -141,7 +142,7 @@ pub(crate) struct IdentitySpendKind {
     /// The name the kind goes by in logs and in an unconfirmed outcome.
     pub operation: &'static str,
     /// The most token notes one batch of the kind may spend at a protocol version.
-    pub max_notes: fn(&PlatformVersion) -> Result<usize, PlatformWalletError>,
+    pub max_notes: fn(&PlatformVersion) -> WalletResult<usize>,
     /// What the result proof of an accepted spend of the kind shows.
     pub evidence: SpendEvidence,
 }
@@ -209,11 +210,11 @@ fn unshield_batch_wire_size(actions: usize) -> Result<u64, ProtocolError> {
 fn max_notes_fitting(
     wire_size: fn(usize) -> Result<u64, ProtocolError>,
     platform_version: &PlatformVersion,
-) -> Result<usize, PlatformWalletError> {
+) -> WalletResult<usize> {
     let mut fitting = 0;
     for notes in 1..=max_bundle_actions(platform_version) {
         let size = wire_size(token_pool_spend_token_actions(notes))
-            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_build)?;
         if validate_state_transition_size(size, platform_version).is_err() {
             break;
         }
@@ -222,15 +223,11 @@ fn max_notes_fitting(
     Ok(fitting)
 }
 
-pub(crate) fn max_transfer_notes(
-    platform_version: &PlatformVersion,
-) -> Result<usize, PlatformWalletError> {
+pub(crate) fn max_transfer_notes(platform_version: &PlatformVersion) -> WalletResult<usize> {
     max_notes_fitting(transfer_batch_wire_size, platform_version)
 }
 
-pub(crate) fn max_unshield_notes(
-    platform_version: &PlatformVersion,
-) -> Result<usize, PlatformWalletError> {
+pub(crate) fn max_unshield_notes(platform_version: &PlatformVersion) -> WalletResult<usize> {
     max_notes_fitting(unshield_batch_wire_size, platform_version)
 }
 
@@ -248,10 +245,10 @@ fn spend_sizing_version(
 /// SDK refuses to send a transition above the size limit of its own version, so a batch
 /// sized for a network ahead of a pinned SDK would be proved, written down and never sent.
 fn max_sendable_notes(
-    max_notes: fn(&PlatformVersion) -> Result<usize, PlatformWalletError>,
+    max_notes: fn(&PlatformVersion) -> WalletResult<usize>,
     sdk_version: &'static PlatformVersion,
     verified_network_version: Option<u32>,
-) -> Result<usize, PlatformWalletError> {
+) -> WalletResult<usize> {
     let network = max_notes(spend_sizing_version(sdk_version, verified_network_version))?;
     Ok(network.min(max_notes(sdk_version)?))
 }
@@ -269,11 +266,11 @@ fn record_spend(
     spender: &TokenPoolIdentitySpender,
     marker: [u8; 32],
     built: &BuiltSpend,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let transition = built
         .state_transition
         .serialize_to_bytes()
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
     conn.execute(
         "INSERT OR REPLACE INTO shielded_token_pool_identity_spends \
          (wallet_id, account_index, token_id, marker, identity_id, data_contract_id, nonce, \
@@ -316,7 +313,7 @@ struct OpenSpend {
 }
 
 impl OpenSpend {
-    fn delete(&self, conn: &Connection) -> Result<(), PlatformWalletError> {
+    fn delete(&self, conn: &Connection) -> WalletResult<()> {
         forget_spend(conn, self.id, self.token_id, self.marker)
     }
 }
@@ -326,7 +323,7 @@ fn forget_spend(
     id: SubwalletId,
     token_id: Identifier,
     marker: [u8; 32],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     conn.execute(
         "DELETE FROM shielded_token_pool_identity_spends \
          WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4",
@@ -346,7 +343,7 @@ fn forget_unclaimed_spend(
     id: SubwalletId,
     token_id: Identifier,
     marker: [u8; 32],
-) -> Result<bool, PlatformWalletError> {
+) -> WalletResult<bool> {
     let dropped = conn
         .execute(
             "DELETE FROM shielded_token_pool_identity_spends \
@@ -363,7 +360,7 @@ fn forget_unclaimed_spend(
     Ok(dropped > 0)
 }
 
-fn bytes32(bytes: Vec<u8>, what: &str) -> Result<[u8; 32], PlatformWalletError> {
+fn bytes32(bytes: Vec<u8>, what: &str) -> WalletResult<[u8; 32]> {
     <[u8; 32]>::try_from(bytes.as_slice()).map_err(|_| {
         PlatformWalletError::ShieldedStoreError(format!(
             "a spend record's {what} is {} bytes long",
@@ -379,7 +376,7 @@ type OpenSpendRow = (
     (i64, i64),
 );
 
-fn open_spends(conn: &Connection) -> Result<Vec<OpenSpend>, PlatformWalletError> {
+fn open_spends(conn: &Connection) -> WalletResult<Vec<OpenSpend>> {
     let mut statement = conn
         .prepare(
             "SELECT r.wallet_id, r.account_index, r.token_id, r.marker, r.identity_id, \
@@ -445,9 +442,7 @@ fn open_spends(conn: &Connection) -> Result<Vec<OpenSpend>, PlatformWalletError>
         .collect()
 }
 
-pub(super) fn open_spend_markers(
-    conn: &Connection,
-) -> Result<BTreeSet<[u8; 32]>, PlatformWalletError> {
+pub(super) fn open_spend_markers(conn: &Connection) -> WalletResult<BTreeSet<[u8; 32]>> {
     let mut statement = conn
         .prepare("SELECT marker FROM shielded_token_pool_identity_spends")
         .map_err(storage("read spend markers"))?;
@@ -462,11 +457,7 @@ pub(super) fn open_spend_markers(
         .collect()
 }
 
-fn mark_consumed(
-    conn: &Connection,
-    spend: &OpenSpend,
-    height: u64,
-) -> Result<(), PlatformWalletError> {
+fn mark_consumed(conn: &Connection, spend: &OpenSpend, height: u64) -> WalletResult<()> {
     conn.execute(
         "UPDATE shielded_token_pool_identity_spends SET consumed_height = ?5 \
          WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
@@ -483,11 +474,7 @@ fn mark_consumed(
     Ok(())
 }
 
-fn mark_anchor_gone(
-    conn: &Connection,
-    spend: &OpenSpend,
-    height: u64,
-) -> Result<(), PlatformWalletError> {
+fn mark_anchor_gone(conn: &Connection, spend: &OpenSpend, height: u64) -> WalletResult<()> {
     conn.execute(
         "UPDATE shielded_token_pool_identity_spends SET anchor_gone_height = ?5 \
          WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
@@ -507,7 +494,7 @@ fn mark_anchor_gone(
 /// Claim one more sending of the batch of `spend`: counted when its record is there and has
 /// sendings left. `false` means nothing may be sent: the record is gone (the spend that
 /// wrote it took it back as never delivered) or its sendings are used up.
-fn claim_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<bool, PlatformWalletError> {
+fn claim_rebroadcast(conn: &Connection, spend: &OpenSpend) -> WalletResult<bool> {
     let claimed = conn
         .execute(
             "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = rebroadcasts + 1 \
@@ -525,7 +512,7 @@ fn claim_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<bool, Platf
     Ok(claimed > 0)
 }
 
-fn return_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<(), PlatformWalletError> {
+fn return_rebroadcast(conn: &Connection, spend: &OpenSpend) -> WalletResult<()> {
     conn.execute(
         "UPDATE shielded_token_pool_identity_spends SET rebroadcasts = rebroadcasts - 1 \
          WHERE wallet_id = ?1 AND account_index = ?2 AND token_id = ?3 AND marker = ?4 \
@@ -544,7 +531,7 @@ fn return_rebroadcast(conn: &Connection, spend: &OpenSpend) -> Result<(), Platfo
 pub(in crate::wallet) fn accounts_with_open_spends(
     conn: &Connection,
     wallet_id: WalletId,
-) -> Result<BTreeSet<u32>, PlatformWalletError> {
+) -> WalletResult<BTreeSet<u32>> {
     let mut statement = conn
         .prepare(
             "SELECT DISTINCT account_index FROM shielded_token_pool_identity_spends \
@@ -670,7 +657,7 @@ async fn rebroadcast<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
     spend: &OpenSpend,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let claimed = store
         .read()
         .await
@@ -707,7 +694,7 @@ async fn rebroadcast<S: TokenPoolConnection>(
 async fn settle_spends<S: TokenPoolConnection>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &RwLock<S>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let (open, covered) = store.read().await.with_token_pool_conn(|conn| {
         let mut open = Vec::new();
         let mut covered = BTreeMap::new();
@@ -815,8 +802,8 @@ async fn reserve_spend<S: TokenPoolConnection>(
     store: &RwLock<S>,
     spender: &TokenPoolIdentitySpender,
     amount: TokenAmount,
-    max_notes: fn(&PlatformVersion) -> Result<usize, PlatformWalletError>,
-) -> Result<(Vec<TokenPoolNote>, TokenNoteReservation, HashSet<[u8; 32]>), PlatformWalletError> {
+    max_notes: fn(&PlatformVersion) -> WalletResult<usize>,
+) -> WalletResult<(Vec<TokenPoolNote>, TokenNoteReservation, HashSet<[u8; 32]>)> {
     ensure_positive_amount(amount)?;
     sdk.ensure_protocol_requirement(token_pool_batch_requirement())
         .await?;
@@ -856,7 +843,7 @@ async fn ensure_identity_holds_floor(
     sdk: &Arc<dash_sdk::Sdk>,
     spender: &TokenPoolIdentitySpender,
     actions: usize,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let required: Credits = token_pool_batch_credit_floor(
         actions,
         spend_sizing_version(sdk.version(), sdk.protocol_version_info().verified_version),
@@ -881,7 +868,7 @@ async fn spend_inputs<S: TokenPoolConnection>(
     token_id: Identifier,
     notes: &[TokenPoolNote],
     token_anchors: &HashSet<[u8; 32]>,
-) -> Result<TokenPoolSpendInputs, PlatformWalletError> {
+) -> WalletResult<TokenPoolSpendInputs> {
     let (paths, anchor) = store
         .read()
         .await
@@ -908,7 +895,7 @@ fn ensure_anchor_recorded(
     token_id: Identifier,
     anchor: &Anchor,
     token_anchors: &HashSet<[u8; 32]>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     if token_anchors.contains(&anchor.to_bytes()) {
         return Ok(());
     }
@@ -925,7 +912,7 @@ async fn dispatch_recorded_spend<S: TokenPoolConnection>(
     reservation: TokenNoteReservation,
     built: &BuiltSpend,
     kind: &IdentitySpendKind,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenSpendOutcome> {
     let operation = kind.operation;
     let marker = reservation.marker();
     let token_id = spender.token_id();
@@ -999,11 +986,11 @@ pub(crate) async fn submit_identity_signed_token_pool_spend<S, B, Fut>(
     amount: TokenAmount,
     kind: IdentitySpendKind,
     build: B,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: TokenPoolConnection,
     B: FnOnce(TokenPoolSpendInputs, IdentityNonce) -> Fut,
-    Fut: Future<Output = Result<StateTransition, PlatformWalletError>>,
+    Fut: Future<Output = WalletResult<StateTransition>>,
 {
     let operation = kind.operation;
     let (notes, reservation, token_anchors) =
@@ -1058,7 +1045,7 @@ pub(in crate::wallet) async fn token_shielded_transfer_from_identity<S, Sig, P>(
     amount: TokenAmount,
     signer: &Sig,
     prover: &P,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: TokenPoolConnection,
     Sig: Signer<IdentityPublicKey>,
@@ -1115,7 +1102,7 @@ pub(in crate::wallet) async fn token_unshield_from_identity<S, Sig, P>(
     amount: TokenAmount,
     signer: &Sig,
     prover: &P,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: TokenPoolConnection,
     Sig: Signer<IdentityPublicKey>,

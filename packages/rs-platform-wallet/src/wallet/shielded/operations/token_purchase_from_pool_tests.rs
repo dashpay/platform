@@ -16,6 +16,7 @@ use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::Tok
 use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
 use drive_proof_verifier::types::{NoParamQuery, ShieldedAnchors};
 use grovedb_commitment_tree::ProvingKey;
+use std::assert_matches;
 use std::collections::BTreeMap;
 
 const WALLET_ID: [u8; 32] = [0x71; 32];
@@ -194,7 +195,7 @@ async fn should_refuse_a_token_purchase_its_notes_cannot_pay_without_reserving_t
     let err = purchase(&sdk, &store, price)
         .await
         .expect_err("the notes cannot pay price plus fee");
-    std::assert_matches!(
+    assert_matches!(
             err,
             PlatformWalletError::ShieldedInsufficientBalance { available, required }
                 if available == price + fee - 1 && required == price + fee,
@@ -240,7 +241,7 @@ async fn should_refuse_a_token_purchase_count_out_of_bounds_before_reserving() {
         let err = purchase_count(&sdk, &store, token_count, 1_000)
             .await
             .unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
             err,
             PlatformWalletError::InvalidParameter(_),
             "count {token_count}: {err:?}"
@@ -297,7 +298,7 @@ async fn should_refuse_a_token_purchase_needing_more_notes_than_fit() {
     let four: Vec<ShieldedNote> = (0..4).map(|i| note(value, i)).collect();
     let store = store_with(&four).await;
     let err = purchase(&sdk, &store, 3 * value).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedTooManyNotes {
             required_notes: 4,
@@ -316,7 +317,7 @@ async fn should_refuse_a_token_purchase_before_its_activation_without_reserving(
     let store = store_with(std::slice::from_ref(&funded)).await;
 
     let err = purchase(&sdk, &store, 1_000).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive { required: 14, .. }),
         "got {err:?}"
@@ -334,7 +335,7 @@ async fn should_refuse_a_token_purchase_signed_for_another_network_version() {
         let store = store_with(std::slice::from_ref(&funded)).await;
 
         let err = purchase(&sdk, &store, 1_000).await.unwrap_err();
-        std::assert_matches!(
+        assert_matches!(
                 err,
                 PlatformWalletError::ShieldedProtocolVersionMismatch {
                     sdk_version: s,
@@ -354,7 +355,7 @@ async fn should_check_the_signing_version_after_every_network_read() {
     let unread = sdk_answering(v14, Some(token_contract(true)), Some(15), false).await;
     let store = store_with(std::slice::from_ref(&funded)).await;
     let err = purchase(&unread, &store, 1_000).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::Sdk(_),
         "the anchor read runs before the version check: {err:?}"
@@ -366,7 +367,7 @@ async fn should_check_the_signing_version_after_every_network_read() {
     let err = purchase(&read, &store, 1_000)
         .await
         .expect_err("the versions differ after the reads");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedProtocolVersionMismatch {
             sdk_version: 14,
@@ -388,7 +389,7 @@ fn should_sign_a_token_pool_transition_at_the_network_version() {
             15
         );
     }
-    std::assert_matches!(
+    assert_matches!(
         token_pool_paid_signing_version(v15, Some(16)),
         Err(PlatformWalletError::ShieldedProtocolVersionMismatch {
             sdk_version: 15,
@@ -404,14 +405,14 @@ async fn should_refuse_a_token_purchase_for_a_token_without_a_shielded_pool() {
     let no_pool = sdk_with(PlatformVersion::latest(), Some(token_contract(false)), None).await;
     let store = store_with(std::slice::from_ref(&funded)).await;
     let err = purchase(&no_pool, &store, 1_000).await.unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::TokenShieldedPoolDisabled { token_id: t } if t == token_id(),
+    assert_matches!(err, PlatformWalletError::TokenShieldedPoolDisabled { token_id: t } if t == token_id(),
         "got {err:?}");
     assert_nothing_held(&store, std::slice::from_ref(&funded)).await;
 
     let unreadable = sdk_with(PlatformVersion::latest(), None, None).await;
     let store = store_with(std::slice::from_ref(&funded)).await;
     let err = purchase(&unreadable, &store, 1_000).await.unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::TokenConfigurationUnavailable { token_id: t, .. } if t == token_id(),
+    assert_matches!(err, PlatformWalletError::TokenConfigurationUnavailable { token_id: t, .. } if t == token_id(),
         "got {err:?}");
     assert_nothing_held(&store, &[funded]).await;
 }
@@ -542,7 +543,7 @@ async fn should_keep_an_unconfirmed_purchase_pending_and_report_it() {
     )
     .await
     .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedSpendUnconfirmed { .. },
         "got {err:?}"

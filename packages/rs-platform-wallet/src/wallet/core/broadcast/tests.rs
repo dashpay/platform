@@ -1,3 +1,4 @@
+use std::assert_matches;
 use std::sync::Arc;
 
 use super::GuardedDispatch;
@@ -93,7 +94,7 @@ async fn aged_finalized_handle_refusal_releases_for_rebuild() {
         advance_processed_height(&core, stamped + RESERVATION_MAX_AGE_BLOCKS + 2).await;
 
         let sent = core.broadcast_finalized_transaction(&finalized).await;
-        std::assert_matches!(
+        assert_matches!(
             sent,
             Err(PlatformWalletError::StaleReservation),
             "an aged handle must refuse with StaleReservation for \
@@ -196,7 +197,7 @@ async fn finalized_handle_age_guard_boundary_is_exact() {
         let at_stamped = at_core.last_processed_height().await.unwrap();
         let at = finalize_tx(&at_core, account_type, &at_outputs, &at_signer).await;
         advance_processed_height(&at_core, at_stamped + RESERVATION_MAX_AGE_BLOCKS).await;
-        std::assert_matches!(
+        assert_matches!(
             at_core.broadcast_finalized_transaction(&at).await,
             Err(PlatformWalletError::StaleReservation),
             "exactly at the bound must refuse with StaleReservation ({account_type:?})"
@@ -696,7 +697,7 @@ async fn definitively_rejected_dispatch_installs_no_fence() {
     let finalized = finalize_tx(&core, AccountTypePreference::BIP44, &outputs, &signer).await;
 
     let sent = core.broadcast_finalized_transaction(&finalized).await;
-    std::assert_matches!(
+    assert_matches!(
         sent,
         Err(PlatformWalletError::TransactionBroadcast(_)),
         "the fixture must reject the first send, got {sent:?}"

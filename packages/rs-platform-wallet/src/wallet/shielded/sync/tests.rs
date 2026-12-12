@@ -6,6 +6,7 @@ use crate::wallet::shielded::shielded_identity_account_index;
 use crate::wallet::shielded::store::{
     InMemoryShieldedStore, ShieldedNote, ShieldedStore, SubwalletId,
 };
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use tokio::sync::RwLock;
@@ -17,7 +18,7 @@ fn should_check_wallet_wide_balance_overflow() {
     summary.balances = BTreeMap::from([(0, u64::MAX - 1), (1, 1)]);
     assert_eq!(summary.balance_total().unwrap(), u64::MAX);
     summary.balances.insert(2, 1);
-    std::assert_matches!(summary.balance_total(),
+    assert_matches!(summary.balance_total(),
         Err(PlatformWalletError::ShieldedStoreError(message))
             if message.contains("wallet-wide shielded balance exceeds u64"));
 }
@@ -48,7 +49,7 @@ fn should_check_ordinary_balance_overflow() {
     };
     assert_eq!(summary.ordinary_balance_total().unwrap(), u64::MAX - 1);
     summary.balances.insert(1, 2);
-    std::assert_matches!(summary.ordinary_balance_total(),
+    assert_matches!(summary.ordinary_balance_total(),
         Err(PlatformWalletError::ShieldedStoreError(message))
             if message.contains("wallet-wide shielded balance exceeds u64"));
 }
@@ -65,7 +66,7 @@ async fn should_propagate_account_balance_overflow_from_sync_read() {
     store.save_note(sub(0), &note).unwrap();
     let store = Arc::new(RwLock::new(store));
     let keys = fixtures::orchard_keys(&[0x42; 64], 0).viewing_keys();
-    std::assert_matches!(balances_across(&store, &[(sub(0), keys)]).await,
+    assert_matches!(balances_across(&store, &[(sub(0), keys)]).await,
         Err(PlatformWalletError::ShieldedStoreError(message))
             if message.contains("exceeds u64"));
 }

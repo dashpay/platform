@@ -1,6 +1,7 @@
 //! Proof lifecycle: waiting for proofs, validation, and IS-lock to ChainLock upgrade.
 
 use crate::broadcaster::TransactionBroadcaster;
+use crate::WalletResult;
 use std::time::Duration;
 
 use dashcore::{BlockHash, OutPoint, Txid};
@@ -335,7 +336,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         proof: dpp::prelude::AssetLockProof,
         account_index: u32,
         out_point: &OutPoint,
-    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+    ) -> WalletResult<dpp::prelude::AssetLockProof> {
         use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
         use key_wallet::transaction_checking::TransactionContext;
 
@@ -380,7 +381,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+    ) -> WalletResult<dpp::prelude::AssetLockProof> {
         let chain_proof = self.upgrade_to_chain_lock_proof(out_point, timeout).await?;
         let cs = self
             .advance_asset_lock_status(
@@ -397,7 +398,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+    ) -> WalletResult<dpp::prelude::AssetLockProof> {
         use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
         use key_wallet::transaction_checking::TransactionContext;
 
@@ -464,7 +465,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         account_index: u32,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-    ) -> Result<u32, PlatformWalletError> {
+    ) -> WalletResult<u32> {
         let deadline = timeout.map(|t| tokio::time::Instant::now() + t);
         let mut read_state = PollReadState::default();
         let mut locate_state = LocateState::default();
@@ -798,7 +799,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+    ) -> WalletResult<dpp::prelude::AssetLockProof> {
         self.wait_for_proof_with(out_point, timeout, MinedHeightLookup::Off)
             .await
     }
@@ -807,7 +808,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+    ) -> WalletResult<dpp::prelude::AssetLockProof> {
         self.wait_for_proof_with(out_point, timeout, MinedHeightLookup::WhenRecordCannotProve)
             .await
     }
@@ -817,7 +818,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
         lookup: MinedHeightLookup,
-    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+    ) -> WalletResult<dpp::prelude::AssetLockProof> {
         use dpp::identity::state_transition::asset_lock_proof::chain::ChainAssetLockProof;
         use dpp::identity::state_transition::asset_lock_proof::InstantAssetLockProof;
         use key_wallet::transaction_checking::TransactionContext;

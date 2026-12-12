@@ -2,6 +2,7 @@
 //! height a completed pass covers.
 
 use crate::test_support::fixtures;
+use std::assert_matches;
 use std::sync::Arc;
 
 use dash_sdk::platform::shielded::notes_sync::types::ShieldedChunkBatch;
@@ -94,7 +95,7 @@ async fn run(
 }
 
 fn assert_cancelled(outcome: NoteSyncOutcome) {
-    std::assert_matches!(
+    assert_matches!(
         outcome,
         NoteSyncOutcome::Cancelled,
         "a cut-short pass publishes nothing, got {outcome:?}"
@@ -522,7 +523,7 @@ async fn should_checkpoint_leaves_a_failed_pass_appended_on_the_next_pass() {
     {
         let store = store.read().await;
         assert_eq!(store.tree_size().unwrap(), 8);
-        std::assert_matches!(store.witness(7), Ok(None));
+        assert_matches!(store.witness(7), Ok(None));
     }
 
     drop(store);
@@ -538,7 +539,7 @@ async fn should_checkpoint_leaves_a_failed_pass_appended_on_the_next_pass() {
 
     let store = store.read().await;
     assert_eq!(store.tree_size().unwrap(), 8);
-    std::assert_matches!(store.witness(7), Ok(Some(_)));
+    assert_matches!(store.witness(7), Ok(Some(_)));
 
     let _ = std::fs::remove_file(&path);
 }

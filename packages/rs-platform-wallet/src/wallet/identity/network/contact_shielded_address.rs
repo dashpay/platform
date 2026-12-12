@@ -14,6 +14,7 @@ use crate::wallet::platform_wallet::PlatformWalletInfo;
 use crate::wallet::shielded::shielded_identity_account_index;
 #[cfg(feature = "shielded")]
 use crate::wallet::shielded::tips::carries_master_key;
+use crate::WalletResult;
 #[cfg(feature = "shielded")]
 use dash_sdk::platform::dashpay::dashpay_contact_requests_carry_shielded_address;
 #[cfg(feature = "shielded")]
@@ -75,7 +76,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         to_user_id: &Identifier,
         account_reference: u32,
         crypto: &C,
-    ) -> Result<Option<ContactShieldedAddress>, PlatformWalletError>
+    ) -> WalletResult<Option<ContactShieldedAddress>>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -200,7 +201,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) async fn check_contact_shielded_address(
         &self,
         address: &ContactShieldedAddress,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         #[cfg(not(feature = "shielded"))]
         {
             let _ = address;
@@ -316,7 +317,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     }
 
     #[cfg(feature = "shielded")]
-    async fn contact_requests_carry_shielded_address(&self) -> Result<bool, PlatformWalletError> {
+    async fn contact_requests_carry_shielded_address(&self) -> WalletResult<bool> {
         let contract = DataContract::fetch(&self.core.sdk, SystemDataContract::Dashpay.id())
             .await?
             .ok_or_else(|| {

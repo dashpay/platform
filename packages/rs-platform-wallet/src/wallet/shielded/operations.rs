@@ -27,6 +27,7 @@ use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 use crate::wallet::identity::network::{refuse_keys_the_network_refuses_now, PaymentStarted};
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
+use crate::WalletResult;
 use sha2::{Digest, Sha256};
 
 use std::collections::{BTreeMap, HashSet};
@@ -104,11 +105,9 @@ const SHIELD_FEE_RESERVE_MULTIPLIER: u64 = 2;
 /// (`reserve − actual fee`). Deriving it from the versioned fee formula keeps
 /// all three tracking fee-constant bumps instead of freezing a magic number
 /// that overstates the fee and understates capacity.
-pub fn shield_fee_reserve_credits(
-    platform_version: &PlatformVersion,
-) -> Result<Credits, PlatformWalletError> {
+pub fn shield_fee_reserve_credits(platform_version: &PlatformVersion) -> WalletResult<Credits> {
     let fee = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
     fee.checked_mul(SHIELD_FEE_RESERVE_MULTIPLIER)
         .ok_or_else(|| {
             PlatformWalletError::ShieldedBuildError("shield fee reserve overflows u64".to_string())
@@ -398,7 +397,7 @@ pub(super) async fn record_activity_status_by_id<S: ShieldedStore>(
 fn reserve_shield_fee_on_input_0(
     mut inputs: BTreeMap<PlatformAddress, Credits>,
     fee: Credits,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     let Some((&input_0_addr, _)) = inputs.iter().next() else {
         return Err(PlatformWalletError::ShieldedBuildError(
             "shield has no inputs to carry the shielded fee".to_string(),
@@ -428,7 +427,7 @@ struct ShieldRecipient {
 fn resolve_shield_recipient(
     keys: &AccountViewingKeys,
     recipient: Option<&PaymentAddress>,
-) -> Result<ShieldRecipient, PlatformWalletError> {
+) -> WalletResult<ShieldRecipient> {
     match recipient {
         Some(payment_address) => {
             if keys
@@ -473,7 +472,7 @@ pub async fn shield<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: OrchardPr
     amount: u64,
     signer: &Sig,
     prover: &P,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     shield_to(
         sdk, store, persister, wallet_id, keys, account, None, inputs, amount,
         [0u8; 36], // empty memo
@@ -506,7 +505,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     memo: [u8; 36],
     signer: &Sig,
     prover: &P,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let ShieldRecipient {
         address: recipient_addr,
         counterparty: external_counterparty,
@@ -516,7 +515,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     let id = SubwalletId::new(wallet_id, account);
 
     let fee = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, sdk.version())
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
     let inputs = reserve_shield_fee_on_input_0(inputs, fee)?;
 
     use dash_sdk::platform::transition::fetch_inputs_with_nonce;
@@ -560,7 +559,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
         sdk.version(),
     )
     .await
-    .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+    .map_err(PlatformWalletError::shielded_build)?;
 
     trace!("Shield credits: state transition built, broadcasting...");
     let network = sdk.network;
@@ -637,7 +636,7 @@ async fn broadcast_shield<S, D>(
     pending_entry: &Option<super::activity::ShieldedActivityEntry>,
     state_transition: &StateTransition,
     describe: D,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
@@ -669,7 +668,7 @@ async fn settle_shield<S, D, W, Fut>(
     delivery: BroadcastDelivery,
     describe: D,
     wait: W,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
@@ -793,7 +792,7 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
     id: SubwalletId,
     pending_entry: &Option<super::activity::ShieldedActivityEntry>,
     state_transition: &StateTransition,
-) -> Result<[u8; 32], PlatformWalletError> {
+) -> WalletResult<[u8; 32]> {
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 
@@ -829,7 +828,7 @@ async fn arm_identity_shield_redrive<S: ShieldedStore>(
                 anchor_height: None,
             },
         )
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     Ok(entry.id)
 }
 
@@ -851,7 +850,7 @@ pub(in crate::wallet) async fn shield_from_identity_to<
     memo: [u8; 36],
     signer: &Sig,
     prover: &P,
-) -> Result<(Credits, ResponseMetadata), PlatformWalletError> {
+) -> WalletResult<(Credits, ResponseMetadata)> {
     let ShieldRecipient {
         address: recipient_addr,
         counterparty: external_counterparty,
@@ -1227,7 +1226,7 @@ pub async fn identity_top_up_from_pool<S: ShieldedStore, P: OrchardProver>(
     identity_id: Identifier,
     amount: u64,
     prover: &P,
-) -> Result<Option<Credits>, PlatformWalletError> {
+) -> WalletResult<Option<Credits>> {
     identity_top_up_from_pool_with_plan(
         sdk,
         store,
@@ -1259,7 +1258,7 @@ pub async fn identity_top_up_from_pool_with_plan<S: ShieldedStore, P: OrchardPro
     amount: u64,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> Result<Option<Credits>, PlatformWalletError> {
+) -> WalletResult<Option<Credits>> {
     identity_top_up_from_pool_with_metadata(
         sdk,
         store,
@@ -1293,7 +1292,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     amount: u64,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> Result<(Option<Credits>, ResponseMetadata), PlatformWalletError> {
+) -> WalletResult<(Option<Credits>, ResponseMetadata)> {
     ensure_positive_amount(amount)?;
     sdk.ensure_protocol_requirement(identity_top_up_from_shielded_pool_requirement())
         .await?;
@@ -1387,7 +1386,7 @@ pub(super) async fn ensure_token_has_shielded_pool(
     sdk: &Arc<dash_sdk::Sdk>,
     data_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     fetch_shielded_pool_token_contract(sdk, data_contract_id, token_contract_position)
         .await
         .map(|_| ())
@@ -1397,7 +1396,7 @@ pub(super) async fn fetch_shielded_pool_token_contract(
     sdk: &Arc<dash_sdk::Sdk>,
     data_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
-) -> Result<Arc<DataContract>, PlatformWalletError> {
+) -> WalletResult<Arc<DataContract>> {
     let token_id = Identifier::from(calculate_token_id(
         &data_contract_id.to_buffer(),
         token_contract_position,
@@ -1438,7 +1437,7 @@ pub(super) fn token_bundle_binds_fee_bundle(platform_version: &PlatformVersion) 
 pub(crate) fn token_pool_paid_signing_version(
     sdk_version: &'static PlatformVersion,
     verified_network_version: Option<u32>,
-) -> Result<&'static PlatformVersion, PlatformWalletError> {
+) -> WalletResult<&'static PlatformVersion> {
     match verified_network_version {
         Some(network) if network != sdk_version.protocol_version => {
             Err(PlatformWalletError::ShieldedProtocolVersionMismatch {
@@ -1467,7 +1466,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
     token_count: TokenAmount,
     total_agreed_price: Credits,
     prover: &P,
-) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenPurchaseOutcome> {
     ensure_token_purchase_count(token_count)?;
     sdk.ensure_protocol_requirement(token_purchase_from_shielded_pool_requirement())
         .await?;
@@ -1478,7 +1477,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
         sdk.protocol_version_info().verified_version,
     )?;
     let max_notes = max_token_purchase_fee_notes(platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
 
     let views = keys.viewing_keys();
     let own_addr = default_orchard_address(&views)?;
@@ -1528,7 +1527,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
             prover,
             platform_version,
         )
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
         debug_assert_eq!(
             fee_used, exact_fee,
             "builder fee must match the reserved token purchase fee"
@@ -1631,7 +1630,7 @@ async fn settle_token_purchase<S: ShieldedStore>(
     pending_entry: &Option<super::activity::ShieldedActivityEntry>,
     reservation: NoteReservation<S>,
     result: Result<StateTransitionProofResult, SpendFailure>,
-) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenPurchaseOutcome> {
     match result {
         Ok(proof) => {
             match proof {
@@ -1687,7 +1686,7 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
         let mut locked = store.write().await;
         locked
             .save_activity(id, &pending_entry)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         mark_notes_pending(&mut *locked, store, id, notes)?
     };
     let pending_entry = Some(pending_entry);
@@ -1801,7 +1800,7 @@ pub async fn token_pool_spend_preview<S>(
     kind: TokenPoolSpendKind,
     amount: TokenAmount,
     platform_version: &PlatformVersion,
-) -> Result<ShieldedTokenSpendPreview, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendPreview>
 where
     S: ShieldedStore + TokenPoolConnection,
 {
@@ -1821,7 +1820,7 @@ where
         .map_err(build)?;
     let unspent = store
         .get_unspent_notes(id)
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     let (selected, _, fee) = select_notes_with_fee(
         &unspent,
         0,
@@ -1858,7 +1857,7 @@ pub async fn token_pool_spend_preview_for<S>(
     token_id: Identifier,
     kind: TokenPoolSpendKind,
     amount: TokenAmount,
-) -> Result<ShieldedTokenSpendPreview, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendPreview>
 where
     S: ShieldedStore + TokenPoolConnection,
 {
@@ -1875,14 +1874,14 @@ where
 pub(super) async fn fetch_token_pool_anchor_set(
     sdk: &Arc<dash_sdk::Sdk>,
     token_id: Identifier,
-) -> Result<HashSet<[u8; 32]>, PlatformWalletError> {
+) -> WalletResult<HashSet<[u8; 32]>> {
     Ok(fetch_token_pool_anchor_set_at(sdk, token_id).await?.0)
 }
 
 pub(super) async fn fetch_token_pool_anchor_set_at(
     sdk: &Arc<dash_sdk::Sdk>,
     token_id: Identifier,
-) -> Result<(HashSet<[u8; 32]>, u64), PlatformWalletError> {
+) -> WalletResult<(HashSet<[u8; 32]>, u64)> {
     let (anchors, metadata) = dash_sdk::query_types::ShieldedAnchors::fetch_with_metadata(
         sdk,
         dash_sdk::query_types::TokenShieldedPoolQuery { token_id },
@@ -1922,7 +1921,7 @@ pub async fn token_shielded_transfer<S, P>(
     recipient: &OrchardAddress,
     amount: TokenAmount,
     prover: &P,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: ShieldedStore + TokenPoolConnection,
     P: OrchardProver,
@@ -1960,7 +1959,7 @@ pub async fn token_unshield<S, P>(
     recipient_id: Identifier,
     amount: TokenAmount,
     prover: &P,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: ShieldedStore + TokenPoolConnection,
     P: OrchardProver,
@@ -1994,7 +1993,7 @@ async fn token_pool_spend<S, P>(
     target: TokenPoolSpendTarget<'_>,
     amount: TokenAmount,
     prover: &P,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: ShieldedStore + TokenPoolConnection,
     P: OrchardProver,
@@ -2020,7 +2019,7 @@ where
     )?;
     let max_token_notes = kind
         .max_token_notes(platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
 
     let views = keys.viewing_keys();
     let own_addr = default_orchard_address(&views)?;
@@ -2031,7 +2030,7 @@ where
     let token_actions = token_pool_spend_token_actions(token_notes.len());
     let max_fee_notes = kind
         .max_fee_notes(token_actions, platform_version)
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()));
+        .map_err(PlatformWalletError::shielded_build);
     let fee_reserved = match max_fee_notes {
         Ok(max_fee_notes) => {
             reserve_notes_covering_at_most(
@@ -2139,7 +2138,7 @@ where
                 )
             }
         }
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
         debug_assert_eq!(
             fee_used, exact_fee,
             "builder fee must match the reserved token pool spend fee"
@@ -2264,7 +2263,7 @@ async fn settle_token_pool_spend<S>(
     token_reservation: TokenNoteReservation,
     operation: &'static str,
     result: Result<StateTransitionProofResult, SpendFailure>,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: ShieldedStore + TokenPoolConnection,
 {
@@ -2325,7 +2324,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
     purpose: PrivateDocumentPurpose,
     payment_started: &PaymentStarted,
     prover: &P,
-) -> Result<ResponseMetadata, PlatformWalletError> {
+) -> WalletResult<ResponseMetadata> {
     let private_contact = purpose.journaled_payment();
     let views = keys.viewing_keys();
     let change_addr = default_orchard_address(&views)?;
@@ -2376,7 +2375,7 @@ pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
                 prover,
                 sdk.version(),
             )
-            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_build)?;
         debug_assert_eq!(
             fee_used, exact_fee,
             "builder fee must match the reserved private document create fee"
@@ -2535,7 +2534,7 @@ struct PrivateDocumentSubmission<'a, S: ShieldedStore> {
 async fn submit_private_document_payment<S, B, Fut>(
     submission: PrivateDocumentSubmission<'_, S>,
     broadcast: B,
-) -> Result<ResponseMetadata, PlatformWalletError>
+) -> WalletResult<ResponseMetadata>
 where
     S: ShieldedStore,
     B: FnOnce(StateTransition) -> Fut,
@@ -2674,7 +2673,7 @@ async fn settle_private_document_payment<S: ShieldedStore>(
     journaled: Option<&[[u8; 32]]>,
     payment_started: &PaymentStarted,
     result: Result<ResponseMetadata, SpendFailure>,
-) -> Result<ResponseMetadata, PlatformWalletError> {
+) -> WalletResult<ResponseMetadata> {
     match result {
         Ok(metadata) => {
             reservation.hand_over();
@@ -2788,7 +2787,7 @@ pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
         let mut locked = store.write().await;
         locked
             .save_activity(id, &pending_entry)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_store)?;
         mark_notes_pending(&mut *locked, store, id, notes)?
     };
     let journaled = private_document_commitments(&state_transition).ok_or_else(|| {
@@ -2845,7 +2844,7 @@ pub async fn unshield<S: ShieldedStore, P: OrchardProver>(
     to_address: &PlatformAddress,
     amount: u64,
     prover: &P,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     unshield_with_plan(
         sdk,
         store,
@@ -2876,7 +2875,7 @@ pub async fn unshield_with_plan<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     execute_payout(
         sdk,
         store,
@@ -2909,7 +2908,7 @@ pub async fn transfer<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     memo: [u8; 36],
     prover: &P,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     transfer_with_plan(
         sdk,
         store,
@@ -2944,7 +2943,7 @@ pub async fn transfer_with_plan<S: ShieldedStore, P: OrchardProver>(
     memo: [u8; 36],
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     transfer_once_claimed(
         sdk,
         store,
@@ -2978,12 +2977,12 @@ pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
     once_claimed: C,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     S: ShieldedStore,
     P: OrchardProver,
     C: FnOnce() -> CFut,
-    CFut: Future<Output = Result<(), PlatformWalletError>>,
+    CFut: Future<Output = WalletResult<()>>,
 {
     let recipient =
         payment_address_to_orchard(to_address).map_err(PlatformWalletError::before_dispatch)?;
@@ -3018,7 +3017,7 @@ pub async fn withdraw<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     core_fee_per_byte: u32,
     prover: &P,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     withdraw_with_plan(
         sdk,
         store,
@@ -3051,7 +3050,7 @@ pub async fn withdraw_with_plan<S: ShieldedStore, P: OrchardProver>(
     core_fee_per_byte: u32,
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     execute_payout(
         sdk,
         store,
@@ -3143,7 +3142,7 @@ impl Payout<'_> {
         anchor: Anchor,
         prover: &impl OrchardProver,
         platform_version: &PlatformVersion,
-    ) -> Result<(StateTransition, u64), PlatformWalletError> {
+    ) -> WalletResult<(StateTransition, u64)> {
         let viewing = &keys.full_viewing_key;
         let auth = &keys.spend_auth_key;
         match self {
@@ -3201,7 +3200,7 @@ impl Payout<'_> {
                 platform_version,
             ),
         }
-        .map_err(|error| PlatformWalletError::ShieldedBuildError(error.to_string()))
+        .map_err(PlatformWalletError::shielded_build)
     }
 }
 
@@ -3218,9 +3217,9 @@ async fn execute_payout<S: ShieldedStore, P: OrchardProver, Fut>(
     prover: &P,
     expected_plan: Option<&[u8; 32]>,
     once_claimed: impl FnOnce() -> Fut,
-) -> Result<(StateTransitionProofResult, ResponseMetadata), PlatformWalletError>
+) -> WalletResult<(StateTransitionProofResult, ResponseMetadata)>
 where
-    Fut: Future<Output = Result<(), PlatformWalletError>>,
+    Fut: Future<Output = WalletResult<()>>,
 {
     let wallet_id = id.wallet_id;
     let account = id.account_index;
@@ -3231,7 +3230,7 @@ where
         let change = default_orchard_address(&views)?;
         if let Payout::Unshield(address) = &payout {
             check_unshield_output_address(address, platform_version)
-                .map_err(|error| PlatformWalletError::ShieldedBuildError(error.to_string()))?;
+                .map_err(PlatformWalletError::shielded_build)?;
         }
         let (notes, total_input, exact_fee, reservation) = reserve_unspent_notes(
             sdk,
@@ -3389,7 +3388,7 @@ pub async fn identity_create_from_shielded_pool<S, P, IS>(
     send_to_address_on_creation_failure: PlatformAddress,
     identity_signer: &IS,
     prover: &P,
-) -> Result<(Identifier, Identity), PlatformWalletError>
+) -> WalletResult<(Identifier, Identity)>
 where
     S: ShieldedStore,
     P: OrchardProver,
@@ -3443,7 +3442,7 @@ where
             sdk.version(),
         )
         .await
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_build)?;
 
         let identity_id = build.identity_id;
         derived_identity_id = Some(identity_id);
@@ -3476,7 +3475,7 @@ where
                 send_to_address_on_creation_failure,
                 build.bundle,
             )
-            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_build)?;
 
         trace!("IdentityCreateFromShieldedPool: built, saving and broadcasting via SDK...");
         broadcast_identity_create_with_redrive(
@@ -3550,7 +3549,7 @@ where
 
 fn submitted_identity_create_keys(
     public_keys: &[(IdentityPublicKey, IdentityPublicKeyInCreation)],
-) -> Result<BTreeMap<u32, IdentityPublicKey>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<u32, IdentityPublicKey>> {
     let mut submitted = BTreeMap::new();
     for (key, in_creation) in public_keys {
         if IdentityPublicKey::from(in_creation) != *key {
@@ -3879,9 +3878,7 @@ fn judge_identity_create_reads(
     }
 }
 
-pub(super) fn default_orchard_address(
-    keys: &AccountViewingKeys,
-) -> Result<OrchardAddress, PlatformWalletError> {
+pub(super) fn default_orchard_address(keys: &AccountViewingKeys) -> WalletResult<OrchardAddress> {
     payment_address_to_orchard(&keys.default_address)
 }
 
@@ -3893,7 +3890,7 @@ async fn extract_spends_and_cached_anchor<S: ShieldedStore>(
     anchor_cache: &RecordedAnchorCache,
     notes: &[ShieldedNote],
     expected_plan: Option<&[u8; 32]>,
-) -> Result<(Vec<SpendableNote>, Anchor, u64), PlatformWalletError> {
+) -> WalletResult<(Vec<SpendableNote>, Anchor, u64)> {
     if notes.is_empty() {
         return Err(PlatformWalletError::ShieldedBuildError(
             "no spendable notes selected — anchor undefined".to_string(),
@@ -3917,11 +3914,11 @@ async fn select_spends_with_anchor_cache<S, F, Fut>(
     anchor_cache: &RecordedAnchorCache,
     notes: &[ShieldedNote],
     fetch: F,
-) -> Result<(Vec<SpendableNote>, Anchor, u64), PlatformWalletError>
+) -> WalletResult<(Vec<SpendableNote>, Anchor, u64)>
 where
     S: ShieldedStore,
     F: FnOnce() -> Fut,
-    Fut: std::future::Future<Output = Result<(HashSet<[u8; 32]>, u64), PlatformWalletError>>,
+    Fut: std::future::Future<Output = WalletResult<(HashSet<[u8; 32]>, u64)>>,
 {
     let tree_size_before_fetch = match store.try_read() {
         Ok(guard) => match guard.tree_size() {
@@ -3965,7 +3962,7 @@ async fn extract_spends_and_recorded_anchor<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     notes: &[ShieldedNote],
-) -> Result<(Vec<SpendableNote>, Anchor, u64), PlatformWalletError> {
+) -> WalletResult<(Vec<SpendableNote>, Anchor, u64)> {
     if notes.is_empty() {
         return Err(PlatformWalletError::ShieldedBuildError(
             "no spendable notes selected — anchor undefined".to_string(),
@@ -3983,7 +3980,7 @@ fn select_recorded_spends<S: ShieldedStore>(
     store: &S,
     notes: &[ShieldedNote],
     recorded: &HashSet<[u8; 32]>,
-) -> Result<(Vec<SpendableNote>, Anchor), PlatformWalletError> {
+) -> WalletResult<(Vec<SpendableNote>, Anchor)> {
     use grovedb_commitment_tree::ExtractedNoteCommitment;
 
     let prepared: Vec<(u64, grovedb_commitment_tree::Note, ExtractedNoteCommitment)> = notes
@@ -4005,11 +4002,11 @@ fn select_recorded_spends<S: ShieldedStore>(
                 })?;
             Ok((note.position, orchard_note, cmx))
         })
-        .collect::<Result<_, PlatformWalletError>>()?;
+        .collect::<WalletResult<_>>()?;
 
     let build_at_depth = |depth: usize,
                           strict: bool|
-     -> Result<Option<(Vec<SpendableNote>, Anchor)>, PlatformWalletError> {
+     -> WalletResult<Option<(Vec<SpendableNote>, Anchor)>> {
         let mut spends = Vec::with_capacity(prepared.len());
         let mut anchor: Option<Anchor> = None;
         for (position, note, cmx) in &prepared {
@@ -4098,13 +4095,13 @@ pub(super) async fn mark_notes_spent<S: ShieldedStore>(
     wallet_id: WalletId,
     id: SubwalletId,
     notes: &[ShieldedNote],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let mut changeset = ShieldedChangeSet::default();
     let mut store = store.write().await;
     for note in notes {
         if store
             .mark_spent(id, &note.nullifier)
-            .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?
+            .map_err(PlatformWalletError::shielded_store)?
         {
             if let Some(stored) = stored_note_to_save(&*store, id, &note.nullifier) {
                 changeset.record_note(id, stored);
@@ -4141,7 +4138,7 @@ async fn reserve_unspent_notes<S: ShieldedStore>(
     kind: ShieldedSpendKind,
     expected_plan: Option<&[u8; 32]>,
     platform_version: &PlatformVersion,
-) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
+) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
     ensure_verified_network_version_supported(sdk)?;
     ensure_positive_amount(amount)?;
     ensure_spend_kind_active(kind, platform_version)?;
@@ -4162,9 +4159,7 @@ async fn reserve_unspent_notes<S: ShieldedStore>(
     .await
 }
 
-fn ensure_verified_network_version_supported(
-    sdk: &Arc<dash_sdk::Sdk>,
-) -> Result<(), PlatformWalletError> {
+fn ensure_verified_network_version_supported(sdk: &Arc<dash_sdk::Sdk>) -> WalletResult<()> {
     match sdk.protocol_version_info().verified_version {
         Some(network) if PlatformVersion::get(network).is_err() => {
             Err(PlatformWalletError::NetworkProtocolVersionUnsupported {
@@ -4193,7 +4188,7 @@ fn ensure_version_unchanged(
     sdk: &Arc<dash_sdk::Sdk>,
     platform_version: &PlatformVersion,
     expected_plan: Option<&[u8; 32]>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let captured = platform_version.protocol_version;
     if network_applies_version(sdk, captured) {
         return Ok(());
@@ -4246,7 +4241,7 @@ fn recovery_context_holds(
 fn ensure_plan_version_matches_network(
     sdk: &Arc<dash_sdk::Sdk>,
     captured: &PlatformVersion,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let version = captured.protocol_version;
     let network = sdk
         .protocol_version_info()
@@ -4275,7 +4270,7 @@ fn ensure_built_fee(
     selected_fee: Credits,
     applied_fee: Credits,
     expected_plan: Option<&[u8; 32]>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     if built_fee == selected_fee && applied_fee == selected_fee {
         return Ok(());
     }
@@ -4315,12 +4310,12 @@ impl DispatchCheck<'_> {
         }
     }
 
-    fn ensure_holds(&self) -> Result<(), PlatformWalletError> {
+    fn ensure_holds(&self) -> WalletResult<()> {
         ensure_version_unchanged(self.sdk, self.platform_version, self.expected_plan)?;
         let applied_fee = self
             .fee_kind
             .compute(self.note_count.max(SPEND_MIN_ACTIONS), self.sdk.version())
-            .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
+            .map_err(PlatformWalletError::shielded_build)?;
         ensure_built_fee(
             self.built_fee,
             self.selected_fee,
@@ -4339,14 +4334,14 @@ pub async fn plan_spend<S: ShieldedStore>(
     account: u32,
     kind: ShieldedSpendKind,
     amount: ShieldedSpendAmount,
-) -> Result<ShieldedSpendPlan, PlatformWalletError> {
+) -> WalletResult<ShieldedSpendPlan> {
     let version = sdk.version();
     ensure_plan_version_matches_network(sdk, version)?;
     let unspent = store
         .read()
         .await
         .get_unspent_notes(SubwalletId::new(wallet_id, account))
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     ensure_plan_version_matches_network(sdk, version)?;
     super::note_selection::plan_spend(&unspent, kind, amount, version)
 }
@@ -4364,7 +4359,7 @@ async fn reserve_notes_covering<S: ShieldedStore>(
     amount: u64,
     outputs: usize,
     fee_kind: ShieldedFeeKind,
-) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
+) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
     reserve_notes_matching(
         None,
         store,
@@ -4387,7 +4382,7 @@ async fn reserve_notes_covering_at_most<S: ShieldedStore>(
     fee_kind: ShieldedFeeKind,
     max_notes: usize,
     platform_version: &PlatformVersion,
-) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
+) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
     reserve_notes_matching(
         None,
         store,
@@ -4413,7 +4408,7 @@ async fn reserve_notes_matching<S: ShieldedStore>(
     expected_plan: Option<(ShieldedSpendKind, &[u8; 32])>,
     max_notes: usize,
     platform_version: &PlatformVersion,
-) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
+) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
     let mut guard = store.write().await;
     if let Some(sdk) = network_version_gate {
         match expected_plan {
@@ -4423,7 +4418,7 @@ async fn reserve_notes_matching<S: ShieldedStore>(
     }
     let unspent = guard
         .get_unspent_notes(id)
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     let selection =
         match select_notes_with_fee(&unspent, amount, outputs, fee_kind, platform_version) {
             Err(
@@ -4464,7 +4459,7 @@ pub(super) fn mark_notes_pending<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
     notes: &[ShieldedNote],
-) -> Result<NoteReservation<S>, PlatformWalletError> {
+) -> WalletResult<NoteReservation<S>> {
     let reservation = next_note_reservation();
     let mut marked = Vec::with_capacity(notes.len());
     for note in notes {
@@ -4610,13 +4605,13 @@ async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
     denomination: u64,
     min_actions: usize,
     num_keys: usize,
-) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
+) -> WalletResult<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>)> {
     ensure_allowed_denomination(denomination, sdk.version())?;
 
     let mut guard = store.write().await;
     let unspent = guard
         .get_unspent_notes(id)
-        .map_err(|e| PlatformWalletError::ShieldedStoreError(e.to_string()))?;
+        .map_err(PlatformWalletError::shielded_store)?;
     let (selected, total_input, predicted_fee) = select_notes_for_denomination(
         &unspent,
         denomination,
@@ -4637,7 +4632,7 @@ pub(super) async fn settle_affected_state_spend<S: ShieldedStore>(
     pending_entry: &Option<super::activity::ShieldedActivityEntry>,
     selected_notes: &[ShieldedNote],
     operation: &'static str,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let proved_failed =
         confirm_unless_proved_failed(store, persister, wallet_id, id, pending_entry).await;
     if let Err(e) = finalize_pending(store, persister, wallet_id, id, selected_notes).await {
@@ -4667,7 +4662,7 @@ async fn finalize_pending<S: ShieldedStore>(
     wallet_id: WalletId,
     id: SubwalletId,
     notes: &[ShieldedNote],
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     mark_notes_spent(store, persister, wallet_id, id, notes).await
 }
 
@@ -4678,7 +4673,7 @@ async fn arm_pending_release<S: ShieldedStore>(
     anchor_height: u64,
     pending_entry: &Option<super::activity::ShieldedActivityEntry>,
     notes: &[ShieldedNote],
-) -> Result<bool, PlatformWalletError> {
+) -> WalletResult<bool> {
     let Some(entry) = pending_entry else {
         return Ok(false);
     };
@@ -4751,7 +4746,7 @@ async fn save_spend_then_broadcast<S, R, B, Fut, T>(
 ) -> Result<T, SpendFailure>
 where
     S: ShieldedStore,
-    R: FnOnce() -> Result<(), PlatformWalletError>,
+    R: FnOnce() -> WalletResult<()>,
     B: FnOnce() -> Fut,
     Fut: Future<Output = Result<T, SpendFailure>>,
 {
@@ -4869,7 +4864,7 @@ pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
     private_contact: Option<PrivateContactPayment>,
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     arm_redrive_with_context(
         store,
         id,
@@ -4899,7 +4894,7 @@ async fn arm_redrive_with_context<S: ShieldedStore>(
     payment_started: Option<&PaymentStarted>,
     anchor_recorded_at: u64,
     spend_context: Option<SpendContext>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     use dpp::serialization::PlatformSerializable;
 
     let activity_id = activity_id.ok_or_else(|| {
@@ -5505,7 +5500,7 @@ pub(super) async fn broadcast_shielded_spend_classified(
     state_transition: &StateTransition,
     operation: &'static str,
     wait: SpendResultWait,
-    still_dispatchable: impl FnMut() -> Result<(), PlatformWalletError>,
+    still_dispatchable: impl FnMut() -> WalletResult<()>,
 ) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
     let delivery =
         match broadcast_tracking_delivery_checked(sdk, state_transition, None, still_dispatchable)
@@ -5611,9 +5606,7 @@ impl SelectionResultOwned for (Vec<&ShieldedNote>, u64, u64) {
     }
 }
 
-fn payment_address_to_orchard(
-    addr: &PaymentAddress,
-) -> Result<OrchardAddress, PlatformWalletError> {
+fn payment_address_to_orchard(addr: &PaymentAddress) -> WalletResult<OrchardAddress> {
     let raw = addr.to_raw_address_bytes();
     OrchardAddress::from_raw_bytes(&raw).map_err(|_| {
         PlatformWalletError::ShieldedBuildError(

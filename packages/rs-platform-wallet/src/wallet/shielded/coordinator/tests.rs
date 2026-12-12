@@ -1,6 +1,8 @@
 use super::*;
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::identifier;
 use crate::wallet::persister::NoPlatformPersistence;
+use std::assert_matches;
 use std::time::Duration;
 
 use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletPersistence};
@@ -176,7 +178,7 @@ async fn should_require_scoped_acknowledgement_and_preserve_unknown_recovery_acr
         (id.wallet_id, 1, guard.activity_id, true),
         (id.wallet_id, 0, [0x99; 32], true),
     ] {
-        std::assert_matches!(
+        assert_matches!(
             coordinator
                 .abandon_identity_debit(wallet, account, activity, ack)
                 .await,
@@ -371,7 +373,7 @@ async fn should_surface_damaged_signed_recovery_and_allow_explicit_unknown_witho
         path.clone(),
         fixtures::open_store(&path),
     );
-    std::assert_matches!(
+    assert_matches!(
         restarted
             .register_wallet(
                 id.wallet_id,
@@ -447,7 +449,7 @@ async fn should_reject_unobservable_identity_debit_keys_after_restart() {
     );
     let persister = WalletPersister::new(id.wallet_id, Arc::new(NoPlatformPersistence));
     let wrong_keys = fixtures::orchard_keys(&[0x99; 64], 0).viewing_keys();
-    std::assert_matches!(
+    assert_matches!(
         restarted
             .register_wallet(
                 id.wallet_id,
@@ -808,7 +810,7 @@ async fn should_confirm_a_built_token_purchase_from_its_fee_bundle_change() {
     };
     let anchor = merkle_path.root(input_cmx);
 
-    let data_contract_id = Identifier::from([0x44; 32]);
+    let data_contract_id = identifier(0x44);
     let token_id = Identifier::from(calculate_token_id(&data_contract_id.to_buffer(), 0));
     let prover = CachedOrchardProver::new();
     let (transition, fee_used) = build_token_purchase_from_shielded_pool_transition(
@@ -975,7 +977,7 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
     };
     let anchor = merkle_path.root(input_cmx);
 
-    let data_contract_id = Identifier::from([0x44; 32]);
+    let data_contract_id = identifier(0x44);
     let prover = CachedOrchardProver::new();
     let (transition, fee_used) = build_private_document_create_from_shielded_pool_transition(
         vec![SpendableNote {
@@ -1039,7 +1041,7 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
     assert_eq!(document_row.note_cmxs, vec![change_cmx]);
     assert_eq!(document_row.spent_nullifiers, vec![input_nf]);
 
-    let recipient = Identifier::from([0x77; 32]);
+    let recipient = identifier(0x77);
     let row = record_pending_private_document_create(
         coordinator.store(),
         None,
@@ -1048,7 +1050,7 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         &views,
         data_contract_id,
         PrivateDocumentPurpose::ContactRequest {
-            sender: Identifier::from([0x66; 32]),
+            sender: identifier(0x66),
             recipient,
             account_reference: Some(3),
         },
@@ -1210,8 +1212,8 @@ async fn should_settle_a_token_pool_spend_from_how_it_was_signed_and_its_record_
             .map(|(id, views)| (*id, views.clone()))
             .collect();
         let token = ShieldedTokenPoolWatch {
-            token_id: Identifier::from([0x77; 32]),
-            data_contract_id: Identifier::from([0x66; 32]),
+            token_id: identifier(0x77),
+            data_contract_id: identifier(0x66),
             token_contract_position: 0,
         };
         let fee_nf = [0xF1u8; 32];
@@ -1360,8 +1362,8 @@ async fn should_keep_the_height_a_fee_note_was_seen_spent_at_before_dropping_its
         .map(|(id, views)| (*id, views.clone()))
         .collect();
     let token = ShieldedTokenPoolWatch {
-        token_id: Identifier::from([0x77; 32]),
-        data_contract_id: Identifier::from([0x66; 32]),
+        token_id: identifier(0x77),
+        data_contract_id: identifier(0x66),
         token_contract_position: 0,
     };
     let fee_nf = [0xF1u8; 32];
@@ -1507,8 +1509,8 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
         .map(|(id, views)| (*id, views.clone()))
         .collect();
     let token = ShieldedTokenPoolWatch {
-        token_id: Identifier::from([0x77; 32]),
-        data_contract_id: Identifier::from([0x66; 32]),
+        token_id: identifier(0x77),
+        data_contract_id: identifier(0x66),
         token_contract_position: 0,
     };
     let fee_nf = [0xF1u8; 32];
@@ -1566,7 +1568,7 @@ async fn should_settle_a_transfer_whose_token_note_another_spend_used() {
             .unwrap();
     }
     let unwatch = || coordinator.unwatch_token_pool(id.wallet_id, token.token_id);
-    std::assert_matches!(
+    assert_matches!(
         unwatch().await,
         Err(PlatformWalletError::TokenShieldedPoolSpendPending { .. })
     );
@@ -1624,8 +1626,8 @@ async fn should_keep_the_credit_height_from_a_pass_with_no_token_pool_scanned() 
         .map(|(id, views)| (*id, views.clone()))
         .collect();
     let token = ShieldedTokenPoolWatch {
-        token_id: Identifier::from([0x77; 32]),
-        data_contract_id: Identifier::from([0x66; 32]),
+        token_id: identifier(0x77),
+        data_contract_id: identifier(0x66),
         token_contract_position: 0,
     };
     let record_scan = |height: i64| {
@@ -1706,12 +1708,12 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
     use dpp::data_contract::v1::DataContractV1;
     use dpp::data_contract::{DataContract, TokenConfiguration};
 
-    let contract_id = Identifier::from([0x66; 32]);
+    let contract_id = identifier(0x66);
     let platform_version = PlatformVersion::latest();
     let without_pool = DataContract::V1(DataContractV1 {
         id: contract_id,
         version: 1,
-        owner_id: Identifier::from([0x67; 32]),
+        owner_id: identifier(0x67),
         document_types: BTreeMap::new(),
         config: DataContractConfig::default_for_version(platform_version).unwrap(),
         schema_defs: None,
@@ -1742,7 +1744,7 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
         .await
         .unwrap();
     sdk.mock()
-        .expect_fetch(Identifier::from([0x68; 32]), None::<DataContract>)
+        .expect_fetch(identifier(0x68), None::<DataContract>)
         .await
         .unwrap();
     let coordinator =
@@ -1762,16 +1764,16 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
         .watch_token_pool(wallet_id, contract_id, 0)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenShieldedPoolDisabled { .. },
         "got {err:?}"
     );
     let err = coordinator
-        .watch_token_pool(wallet_id, Identifier::from([0x68; 32]), 0)
+        .watch_token_pool(wallet_id, identifier(0x68), 0)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::TokenConfigurationUnavailable { .. },
         "got {err:?}"
@@ -1791,11 +1793,11 @@ async fn should_list_a_watched_token_pool_until_the_wallet_goes() {
     let wallet_id: WalletId = [0x11; 32];
     let watch = ShieldedTokenPoolWatch {
         token_id: Identifier::from(calculate_token_id(&[0x66; 32], 1)),
-        data_contract_id: Identifier::from([0x66; 32]),
+        data_contract_id: identifier(0x66),
         token_contract_position: 1,
     };
 
-    std::assert_matches!(
+    assert_matches!(
         coordinator.record_token_pool_watch([0x99; 32], watch).await,
         Err(PlatformWalletError::ShieldedNotBound)
     );
@@ -1875,7 +1877,7 @@ async fn should_refuse_a_clear_at_once_and_change_nothing_while_an_operation_is_
 
     let operation = coordinator.operation_guard().await;
     let refused = futures::poll!(std::pin::pin!(coordinator.clear()));
-    std::assert_matches!(
+    assert_matches!(
         refused,
         std::task::Poll::Ready(Err(PlatformWalletError::ShieldedOperationInProgress))
     );
@@ -3478,7 +3480,7 @@ async fn should_fail_an_expired_spend_s_row_before_a_waiting_result_can_confirm_
     drop(held);
     let ((), settled) = futures::join!(release, settlement);
 
-    std::assert_matches!(
+    assert_matches!(
         settled,
         Err(PlatformWalletError::ShieldedSpendNotExecuted { .. })
     );

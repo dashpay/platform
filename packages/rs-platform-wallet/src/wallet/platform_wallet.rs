@@ -1,5 +1,6 @@
 //! The main PlatformWallet struct combining core, identity (+DashPay), and platform sub-wallets.
 
+use crate::WalletResult;
 #[cfg(feature = "shielded")]
 mod binding;
 #[cfg(feature = "shielded")]
@@ -611,7 +612,7 @@ impl PlatformWallet {
         inputs: I,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<Credits, PlatformWalletError>
+    ) -> WalletResult<Credits>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
@@ -640,7 +641,7 @@ impl PlatformWallet {
         inputs: I,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<Credits, PlatformWalletError>
+    ) -> WalletResult<Credits>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
@@ -671,7 +672,7 @@ impl PlatformWallet {
         inputs: I,
         address_signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<Credits, PlatformWalletError>
+    ) -> WalletResult<Credits>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
@@ -687,7 +688,7 @@ impl PlatformWallet {
         address_signer: &S,
         settings: Option<PutSettings>,
         scope: TopUpScope,
-    ) -> Result<Credits, PlatformWalletError>
+    ) -> WalletResult<Credits>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         I: IntoIterator<Item = (PlatformAddress, Credits)> + Send,
@@ -709,12 +710,11 @@ impl PlatformWallet {
     pub(crate) async fn top_up_identity_with<T, SendFut>(
         &self,
         identity_id: &Identifier,
-        sign: impl Future<Output = Result<T, PlatformWalletError>>,
+        sign: impl Future<Output = WalletResult<T>>,
         send: impl FnOnce(T) -> SendFut,
-    ) -> Result<Credits, PlatformWalletError>
+    ) -> WalletResult<Credits>
     where
-        SendFut:
-            Future<Output = Result<(AddressInfos, Credits, ResponseMetadata), PlatformWalletError>>,
+        SendFut: Future<Output = WalletResult<(AddressInfos, Credits, ResponseMetadata)>>,
     {
         let removed =
             || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id()));
@@ -754,7 +754,7 @@ impl PlatformWallet {
         identity_signer: &IS,
         input_address_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<Identity, PlatformWalletError>
+    ) -> WalletResult<Identity>
     where
         IS: Signer<IdentityPublicKey>,
         AS: Signer<PlatformAddress> + Send + Sync,
@@ -850,7 +850,7 @@ impl PlatformWallet {
         recipient_addresses: BTreeMap<PlatformAddress, Credits>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<Credits, PlatformWalletError>
+    ) -> WalletResult<Credits>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -996,7 +996,7 @@ impl PlatformWallet {
     async fn admit_shielded_spend<'a>(
         &'a self,
         coordinator: &'a Arc<NetworkShieldedCoordinator>,
-    ) -> Result<ShieldedSpendAdmission<'a>, PlatformWalletError> {
+    ) -> WalletResult<ShieldedSpendAdmission<'a>> {
         let admission = self.admit_current_generation(coordinator).await?;
         {
             let _config = self.shielded().config.lock().await;
@@ -1045,7 +1045,7 @@ impl PlatformWallet {
     async fn admit_shielded_payment<'a>(
         &'a self,
         coordinator: &'a Arc<NetworkShieldedCoordinator>,
-    ) -> Result<ShieldedSpendAdmission<'a>, PlatformWalletError> {
+    ) -> WalletResult<ShieldedSpendAdmission<'a>> {
         let admission = self.admit_current_generation(coordinator).await?;
         self.ensure_shielded_bound_on(coordinator)?;
         Ok(admission)
@@ -1055,7 +1055,7 @@ impl PlatformWallet {
     async fn admit_current_generation<'a>(
         &'a self,
         coordinator: &'a Arc<NetworkShieldedCoordinator>,
-    ) -> Result<ShieldedSpendAdmission<'a>, PlatformWalletError> {
+    ) -> WalletResult<ShieldedSpendAdmission<'a>> {
         let lifecycle = self.core().generation_payment_guard().await;
         if !self.core().is_current_generation().await {
             return Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
@@ -1073,8 +1073,7 @@ impl PlatformWallet {
     async fn admit_single_flight_shielded_spend<'a>(
         &'a self,
         coordinator: &'a Arc<NetworkShieldedCoordinator>,
-    ) -> Result<(ShieldedSpendAdmission<'a>, tokio::sync::MutexGuard<'a, ()>), PlatformWalletError>
-    {
+    ) -> WalletResult<(ShieldedSpendAdmission<'a>, tokio::sync::MutexGuard<'a, ()>)> {
         let _turn = match self.shielded().turn.try_lock() {
             Ok(turn) => turn,
             Err(_) => {
@@ -1264,7 +1263,7 @@ impl PlatformWallet {
         input: ProfileUpdate,
         signer: &S,
         create: bool,
-    ) -> Result<DashPayProfile, PlatformWalletError>
+    ) -> WalletResult<DashPayProfile>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {

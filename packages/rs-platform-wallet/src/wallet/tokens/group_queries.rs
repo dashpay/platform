@@ -1,5 +1,6 @@
 //! Group-action discovery for token contracts.
 
+use crate::WalletResult;
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::associated_token::token_configuration_item::TokenConfigurationChangeItem;
 use dpp::data_contract::{GroupContractPosition, TokenContractPosition};
@@ -155,7 +156,7 @@ pub async fn pending_group_actions_external(
     status: GroupActionStatus,
     start_at_action_id: Option<(Identifier, bool)>,
     limit: Option<u16>,
-) -> Result<Vec<GroupActionEntry>, PlatformWalletError> {
+) -> WalletResult<Vec<GroupActionEntry>> {
     let query = GroupActionsQuery {
         contract_id,
         group_contract_position,
@@ -192,7 +193,7 @@ pub async fn group_action_signers_external(
     group_contract_position: GroupContractPosition,
     status: GroupActionStatus,
     action_id: Identifier,
-) -> Result<Vec<GroupActionSignerEntry>, PlatformWalletError> {
+) -> WalletResult<Vec<GroupActionSignerEntry>> {
     use dpp::data_contract::group::GroupMemberPower;
 
     let query = GroupActionSignersQuery {

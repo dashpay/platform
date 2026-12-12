@@ -1,3 +1,5 @@
+use crate::test_support::fixtures::FixtureWallets;
+use std::assert_matches;
 use std::sync::Arc;
 
 use crate::wallet::core::{core_fee_rate, core_transaction_builder};
@@ -158,7 +160,7 @@ async fn single_source_missing_account_still_errors() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::WalletNotFound(_)),
         "explicit single-source misses must stay strict, got {result:?}"
@@ -195,7 +197,7 @@ async fn pooled_spendable_balance_reports_the_funding_set_and_stays_strict() {
     let missed = core
         .pooled_spendable_balance(&[AccountTypePreference::BIP44], 7)
         .await;
-    std::assert_matches!(
+    assert_matches!(
         missed,
         Err(PlatformWalletError::WalletNotFound(_)),
         "a single-source miss must error as it does in finalize, got {missed:?}"
@@ -424,7 +426,7 @@ async fn pooled_max_sendable_refuses_a_fee_rate_that_would_overflow() {
     let refused = core
         .pooled_max_sendable(sources, 0, Some(FeeRate::new(u64::MAX)))
         .await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::TransactionBuild(_)),
         "an unrepresentable fee rate must be an error, not a panic: {refused:?}"
@@ -536,7 +538,7 @@ async fn should_reserve_nothing_when_finalizing_from_a_recreated_generation() {
             &signer,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::WalletRemovedBeforeSend(_)),
         "got {refused:?}"
@@ -637,7 +639,7 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
         )
         .await
         .expect_err("the account's other UTXO must not be reachable under the flag");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CoreInsufficientFunds { .. },
         "expected a funding shortfall, got {err:?}"
@@ -753,7 +755,7 @@ async fn validation_and_signing_failures_do_not_strand_reservations() {
             &signer,
         )
         .await;
-    std::assert_matches!(validation, Err(PlatformWalletError::TransactionBuild(_)));
+    assert_matches!(validation, Err(PlatformWalletError::TransactionBuild(_)));
 
     let signing = core
         .finalize_transaction(
@@ -763,7 +765,7 @@ async fn validation_and_signing_failures_do_not_strand_reservations() {
             &FailingSigner,
         )
         .await;
-    std::assert_matches!(signing, Err(PlatformWalletError::TransactionBuild(_)));
+    assert_matches!(signing, Err(PlatformWalletError::TransactionBuild(_)));
 
     assert!(core
         .finalize_transaction(payment_builder(21), &[preference(account_type)], 0, &signer)
@@ -785,7 +787,7 @@ async fn abandon_and_definitive_rejection_release_but_maybe_sent_retains() {
         .finalize_transaction(payment_builder(31), &[preference(account_type)], 0, &signer)
         .await
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         rejection_core
             .broadcast_finalized_transaction(&rejected)
             .await,
@@ -807,13 +809,13 @@ async fn abandon_and_definitive_rejection_release_but_maybe_sent_retains() {
         )
         .await
         .unwrap();
-    std::assert_matches!(
+    assert_matches!(
         ambiguous_core
             .broadcast_finalized_transaction(&ambiguous)
             .await,
         Err(PlatformWalletError::TransactionBroadcastUnconfirmed(_))
     );
-    std::assert_matches!(
+    assert_matches!(
         ambiguous_core
             .finalize_transaction(
                 payment_builder(34),
@@ -917,7 +919,7 @@ async fn should_refuse_a_send_only_the_masternode_collateral_could_cover() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CorePooledInsufficientFunds { .. },
         "expected a funding shortfall, got {err:?}"
@@ -948,7 +950,7 @@ async fn should_not_spend_a_seeded_masternode_collateral() {
     let (core, signer, collateral, _spare) = collateral_core().await;
     let seeded = {
         let wm = core.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&core.wallet_id()).unwrap();
+        let info = wm.info(&core.wallet_id());
         info.core_wallet
             .first_bip44_managed_account()
             .unwrap()
@@ -967,7 +969,7 @@ async fn should_not_spend_a_seeded_masternode_collateral() {
         )
         .await
         .expect_err("the seeded collateral must not fund the send");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CoreInsufficientFunds { .. },
         "expected a funding shortfall, got {err:?}"
@@ -979,7 +981,7 @@ async fn should_spend_the_masternode_collateral_after_an_explicit_unlock() {
     let (core, signer, collateral, _spare) = collateral_core().await;
     {
         let mut wm = core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&core.wallet_id()).unwrap();
+        let info = wm.info_mut(&core.wallet_id());
         assert!(info.core_wallet.unlock_outpoint(&collateral));
     }
     let finalized = core
@@ -1026,7 +1028,7 @@ async fn set_coin_finality<B: TransactionBroadcaster>(
     is_instantlocked: bool,
 ) -> key_wallet::Utxo {
     let mut manager = core.wallet_manager.write().await;
-    let info = manager.get_wallet_info_mut(&core.wallet_id()).unwrap();
+    let info = manager.info_mut(&core.wallet_id());
     let account = info
         .core_wallet
         .accounts
@@ -1079,7 +1081,7 @@ async fn should_report_funds_awaiting_finality_when_waiting_coins_would_cover_th
         .finalize_transaction(payment(101, 1_000_000), &BIP44, 0, &signer)
         .await
         .expect_err("the final coin alone cannot cover the payment");
-    std::assert_matches!(
+    assert_matches!(
         single,
         PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
         "expected the waiting coin to be named, got {single:?}"
@@ -1094,7 +1096,7 @@ async fn should_report_funds_awaiting_finality_when_waiting_coins_would_cover_th
         )
         .await
         .expect_err("the final coin alone cannot cover the pooled payment");
-    std::assert_matches!(
+    assert_matches!(
         pooled,
         PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
         "expected the waiting coin to be named, got {pooled:?}"
@@ -1110,7 +1112,7 @@ async fn should_keep_insufficient_funds_when_waiting_coins_would_not_cover_the_p
         .finalize_transaction(payment(103, 5_000_000), &BIP44, 0, &signer)
         .await
         .expect_err("no coin of the wallet covers the payment");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CoreInsufficientFunds { .. },
         "expected a funding shortfall, got {err:?}"
@@ -1126,7 +1128,7 @@ async fn should_spend_the_coin_once_it_is_instant_locked() {
         .finalize_transaction(payment(104, 1_000_000), &BIP44, 0, &signer)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CoreFundsAwaitingFinality { .. },
         "expected a waiting refusal, got {err:?}"
@@ -1150,7 +1152,7 @@ async fn should_build_again_after_an_awaiting_finality_refusal() {
         .finalize_transaction(payment(105, 1_000_000), &BIP44, 0, &signer)
         .await
         .expect_err("the final coin alone cannot cover the payment");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CoreFundsAwaitingFinality { .. },
         "expected a waiting refusal, got {err:?}"
@@ -1205,7 +1207,7 @@ async fn should_report_awaiting_finality_for_a_seeded_coin_that_is_not_final() {
         )
         .await
         .expect_err("the only chosen coin is not final");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
         "expected the chosen coin to be named as waiting, got {err:?}"
@@ -1245,7 +1247,7 @@ async fn should_refuse_a_seeded_coin_that_lost_its_finality_after_seeding() {
         )
         .await
         .expect_err("the account's coin is no longer final");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
         "expected the chosen coin to be named as waiting, got {err:?}"
@@ -1275,7 +1277,7 @@ async fn should_not_spend_the_wallets_own_trusted_change_before_it_is_final() {
     set_coin_finality(&core, 900_000, false, false).await;
     {
         let mut manager = core.wallet_manager.write().await;
-        let info = manager.get_wallet_info_mut(&core.wallet_id()).unwrap();
+        let info = manager.info_mut(&core.wallet_id());
         let account = info
             .core_wallet
             .accounts
@@ -1306,7 +1308,7 @@ async fn should_not_spend_the_wallets_own_trusted_change_before_it_is_final() {
         .finalize_transaction(payment(110, 1_000_000), &BIP44, 0, &signer)
         .await
         .expect_err("the payment needs the trusted change");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
         "expected the trusted change to be named as waiting, got {err:?}"
@@ -1329,7 +1331,7 @@ async fn should_require_final_inputs_for_a_builder_made_outside_the_wallet() {
         .finalize_transaction(builder, &BIP44, 0, &signer)
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
         "expected a waiting refusal, got {err:?}"

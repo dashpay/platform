@@ -21,6 +21,7 @@ use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoIn
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::{ChildIndex, Network, Wallet, WalletCoreBalance};
 use key_wallet_manager::WalletManager;
+use std::assert_matches;
 
 const WALLET_ID: WalletId = [9u8; 32];
 
@@ -585,7 +586,7 @@ async fn detection_then_confirmation_coalesces_to_the_confirmed_snapshot() {
     assert_eq!(merged.records.len(), 1);
     let row = &merged.records[0];
     assert_eq!(row.net_amount, -(FUNDING as i64));
-    std::assert_matches!(
+    assert_matches!(
         row.context,
         TransactionContext::InBlock(_),
         "the newest (confirmed) snapshot must win, got {:?}",
@@ -1355,7 +1356,7 @@ async fn should_re_emit_the_locked_record_on_an_instant_lock() {
         .contains_key(&spend.txid()));
     assert_eq!(cs.records.len(), 1);
     assert_eq!(cs.records[0].txid, spend.txid());
-    std::assert_matches!(
+    assert_matches!(
         cs.records[0].context,
         TransactionContext::InstantSend(_),
         "the row carries the lock, got {:?}",
@@ -1414,13 +1415,13 @@ async fn should_keep_each_confirmed_slice_as_it_was_when_a_lock_arrives() {
 
     let contexts = slice_contexts(&info, &txid);
     assert_eq!(contexts.len(), 2);
-    std::assert_matches!(
+    assert_matches!(
         contexts[&bip44_account_0()],
         TransactionContext::InBlock(_),
         "the mined slice keeps its block, got {:?}",
         contexts[&bip44_account_0()]
     );
-    std::assert_matches!(
+    assert_matches!(
         contexts[&bip32],
         TransactionContext::InChainLockedBlock(_),
         "the chain-locked slice keeps its finality, got {:?}",
@@ -1439,13 +1440,13 @@ async fn should_lock_only_the_unconfirmed_slice_of_a_partly_mined_transaction() 
     info.mark_instant_send_utxos(&txid, &InstantLock::default());
 
     let contexts = slice_contexts(&info, &txid);
-    std::assert_matches!(
+    assert_matches!(
         contexts[&bip44_account_0()],
         TransactionContext::InstantSend(_),
         "the mempool slice takes the lock, got {:?}",
         contexts[&bip44_account_0()]
     );
-    std::assert_matches!(
+    assert_matches!(
         contexts[&bip32],
         TransactionContext::InBlock(_),
         "the mined slice keeps its block, got {:?}",
@@ -1466,7 +1467,7 @@ async fn should_re_emit_a_partly_mined_send_with_its_block_and_its_change() {
         TransactionContext::Mempool,
     );
     let mined = slice_contexts(&info, &txid);
-    std::assert_matches!(
+    assert_matches!(
         mined[&bip44_account_0()],
         TransactionContext::InBlock(_),
         "the block confirms the slice with an output: {mined:?}"
@@ -1489,8 +1490,8 @@ async fn should_re_emit_a_partly_mined_send_with_its_block_and_its_change() {
         .iter()
         .map(|record| (record.account_type, &record.context))
         .collect();
-    std::assert_matches!(slices[&bip44_account_0()], TransactionContext::InBlock(_));
-    std::assert_matches!(
+    assert_matches!(slices[&bip44_account_0()], TransactionContext::InBlock(_));
+    assert_matches!(
         slices[&bip32_account_0()],
         TransactionContext::InstantSend(_)
     );
@@ -1541,7 +1542,7 @@ async fn should_not_re_emit_the_unconfirmed_sibling_of_a_chain_locked_slice() {
     let lock = InstantLock::default();
     info.mark_instant_send_utxos(&txid, &lock);
     let contexts = slice_contexts(&info, &txid);
-    std::assert_matches!(
+    assert_matches!(
         contexts[&bip32_account_0()],
         TransactionContext::InstantSend(_),
         "the sibling is still unconfirmed, got {contexts:?}"
@@ -1618,7 +1619,7 @@ async fn should_re_emit_own_slices_beside_a_chain_locked_contact_slice() {
     assert!(cs.instant_locks_for_non_final_records.contains_key(&txid));
     assert_eq!(cs.account_records.len(), 2);
     assert_eq!(cs.records.len(), 1);
-    std::assert_matches!(
+    assert_matches!(
         cs.records[0].context,
         TransactionContext::InstantSend(_),
         "got {:?}",
@@ -1680,7 +1681,7 @@ async fn should_re_emit_the_change_of_an_unmined_send_with_its_lock() {
     assert_eq!(slice.account_type, bip44_account_0());
     assert_eq!(slice.direction, TransactionDirection::Outgoing);
     assert_eq!(slice.input_details.len(), 1);
-    std::assert_matches!(
+    assert_matches!(
         slice.context,
         TransactionContext::InstantSend(_),
         "the slice carries the lock, got {:?}",

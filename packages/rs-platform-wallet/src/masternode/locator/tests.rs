@@ -1,6 +1,7 @@
 use super::super::list::test_support::{evonode, ip, masternode};
 use super::*;
 use dashcore::hashes::sha256;
+use std::assert_matches;
 
 const SECP_SECRET: [u8; 32] = [0x11u8; 32];
 
@@ -156,11 +157,11 @@ fn dashmate_node_key_parses_when_consistent() {
 
     let parsed = parse_locator_input(&b64, Network::Mainnet).unwrap();
     assert_eq!(parsed.candidates.len(), 1);
-    std::assert_matches!(
+    assert_matches!(
         &parsed.candidates[0],
         MasternodeLocatorInput::Secret(LocatorSecret::Ed25519(s)) if **s == seed);
     let parsed = parse_locator_input(&hex::encode(&node_key), Network::Mainnet).unwrap();
-    std::assert_matches!(
+    assert_matches!(
         &parsed.candidates[0],
         MasternodeLocatorInput::Secret(LocatorSecret::Ed25519(_))
     );
@@ -194,7 +195,6 @@ fn bls_keys_have_distinct_basic_and_legacy_forms() {
 
 #[test]
 fn node_id_is_sha256_prefix_of_the_public_key() {
-    use dashcore::hashes::sha256;
     let seed = [0x42u8; 32];
     let public = SigningKey::from_bytes(&seed).verifying_key().to_bytes();
     let digest = sha256::Hash::hash(&public).to_byte_array();
@@ -727,7 +727,7 @@ fn should_leave_list_backed_roles_unverifiable_while_the_list_is_refused() {
 
 #[test]
 fn should_report_the_list_as_unavailable_for_a_masternode_nobody_else_knows() {
-    std::assert_matches!(
+    assert_matches!(
         MasternodeKeyReference::resolve(Err(PlatformWalletError::MasternodeListUnavailable), None),
         Err(PlatformWalletError::MasternodeListUnavailable)
     );

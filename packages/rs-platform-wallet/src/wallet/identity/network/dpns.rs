@@ -3,6 +3,7 @@
 use super::document::{check_document_signing_key, document_signing_key};
 use super::key_selection::{SigningScope, WALLET_SIGNING_KEY_TYPES};
 use super::signing_key::SigningAttempts;
+use crate::WalletResult;
 
 use dash_sdk::platform::emergency_switches::StoppedKeyTypes;
 use dpp::fee::Credits;
@@ -192,7 +193,7 @@ impl IdentityWallet {
         name: &str,
         contest_fund: Option<Credits>,
         signer: &S,
-    ) -> Result<String, PlatformWalletError>
+    ) -> WalletResult<String>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -307,10 +308,7 @@ impl IdentityWallet {
     /// Resolve a DPNS name to an identity identifier.
     ///
     /// Accepts both "alice" and "alice.dash" formats.
-    pub async fn resolve_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<Identifier>, PlatformWalletError> {
+    pub async fn resolve_name(&self, name: &str) -> WalletResult<Option<Identifier>> {
         self.core.sdk.resolve_dpns_name(name).await.map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "Failed to resolve DPNS name '{}': {}",
@@ -352,10 +350,7 @@ impl IdentityWallet {
     /// and reconcile the local
     /// [`ManagedIdentity.dpns_names`](crate::wallet::identity::ManagedIdentity)
     /// cache with them.
-    pub async fn sync_dpns_names(
-        &self,
-        identity_id: &Identifier,
-    ) -> Result<u32, PlatformWalletError> {
+    pub async fn sync_dpns_names(&self, identity_id: &Identifier) -> WalletResult<u32> {
         let acquired_at = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map(|d| d.as_millis() as u64)
@@ -391,7 +386,7 @@ impl IdentityWallet {
     pub async fn sync_contested_dpns_names(
         &self,
         identity_id: &Identifier,
-    ) -> Result<Vec<String>, PlatformWalletError> {
+    ) -> WalletResult<Vec<String>> {
         let contests = self
             .core
             .sdk
@@ -422,7 +417,7 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
         label: &str,
-    ) -> Result<Option<ContestVoteState>, PlatformWalletError> {
+    ) -> WalletResult<Option<ContestVoteState>> {
         use dpp::voting::vote_info_storage::contested_document_vote_poll_winner_info::ContestedDocumentVotePollWinnerInfo;
 
         let contests = self
@@ -474,7 +469,7 @@ impl IdentityWallet {
         &self,
         prefix: &str,
         limit: Option<u32>,
-    ) -> Result<Vec<dash_sdk::platform::dpns_usernames::DpnsUsername>, PlatformWalletError> {
+    ) -> WalletResult<Vec<dash_sdk::platform::dpns_usernames::DpnsUsername>> {
         self.core
             .sdk
             .search_dpns_names(prefix, limit)

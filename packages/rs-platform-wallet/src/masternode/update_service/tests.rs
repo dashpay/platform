@@ -16,6 +16,7 @@ use dashcore::sml::masternode_list_entry::{EntryMasternodeType, MasternodeNetInf
 use dashcore::ProTxHash;
 use dpp::bls::{PublicKey as BlsPublicKey, Signature as BlsSignature};
 use key_wallet::account::StandardAccountType;
+use std::assert_matches;
 use std::sync::{Arc, Mutex};
 
 const OPERATOR_SECRET: [u8; 32] = [7u8; 32];
@@ -129,7 +130,7 @@ fn should_find_the_entry_in_wire_order_and_read_v24_from_the_whole_list() {
     display_order.copy_from_slice(&display);
     let err = update_service_target(&mixed, &display_order)
         .expect_err("a display-order hash is not the wire-order key");
-    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("not in the masternode list"),
+    assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("not in the masternode list"),
         "got {err:?}");
 }
 
@@ -217,7 +218,7 @@ fn should_convert_a_legacy_evonode_to_cores_v3_encoding_after_v24() {
         ScriptBuf::new(),
     )
     .expect_err("the converted address map needs the caller's P2P port");
-    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("requires the platform P2P port"),
+    assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("requires the platform P2P port"),
         "got {err:?}");
 }
 
@@ -235,7 +236,7 @@ fn should_hold_a_mainnet_legacy_evonode_conversion_to_port_26656() {
     };
 
     let err = build(Network::Mainnet, true, 26657).expect_err("another port is refused on mainnet");
-    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26657") && message.contains("26656"),
+    assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26657") && message.contains("26656"),
         "got {err:?}");
 
     let converted = build(Network::Mainnet, true, 26656).unwrap();
@@ -276,7 +277,7 @@ fn should_refuse_a_legacy_evonode_conversion_with_a_port_core_v24_refuses() {
     ];
     let assert_refused = |result: Result<_, PlatformWalletError>, purpose: &str, port: u16| {
         let err = result.unwrap_err();
-        std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("{purpose} port {port},")),
+        assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("{purpose} port {port},")),
             "{purpose} port {port}: got {err:?}");
     };
 
@@ -298,7 +299,7 @@ fn should_refuse_a_legacy_evonode_conversion_with_a_port_core_v24_refuses() {
 fn should_refuse_a_legacy_evonode_conversion_that_repeats_an_address() {
     for (port, other) in [(20001, "CoreP2P"), (1443, "PlatformHttps")] {
         let err = convert(20001, port, 1443).unwrap_err();
-        std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("port {port},")) && message.contains("PlatformP2P") && message.contains(other),
+        assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains(&format!("port {port},")) && message.contains("PlatformP2P") && message.contains(other),
             "Platform P2P port {port}: got {err:?}");
     }
     convert(20001, 26656, 1443).unwrap();
@@ -395,7 +396,7 @@ fn should_accept_a_v3_evonode_p2p_port_only_when_it_matches() {
         ScriptBuf::new(),
     )
     .unwrap_err();
-    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26657") && message.contains("26656"),
+    assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26657") && message.contains("26656"),
         "the refusal names both ports, got {err:?}");
     prepare_update_service_placeholder(&entry, Network::Devnet, true, Some(1443), ScriptBuf::new())
         .expect_err("the PlatformHttps port is not a Platform P2P port");
@@ -517,7 +518,7 @@ async fn should_refuse_an_unban_conversion_onto_an_endpoint_another_masternode_a
     };
 
     let err = build(V24_COINBASE_PAYLOAD_VERSION).await.unwrap_err();
-    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message)
+    assert_matches!(&err, PlatformWalletError::InvalidParameter(message)
             if message.contains("68.67.122.237:26656")
                 && message.contains("bad-protx-dup-netinfo-entry"),
         "got {err:?}");
@@ -546,7 +547,7 @@ async fn should_refuse_a_mainnet_conversion_off_port_26656_once_the_coinbase_sho
     )
     .await
     .expect_err("another port is refused on mainnet");
-    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26656"),
+    assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("26656"),
         "got {err:?}");
 }
 
@@ -588,7 +589,7 @@ async fn should_refuse_retryably_while_the_spv_client_has_no_coinbase() {
     let err = placeholder_for(&entry, false, Some(26656), async { None })
         .await
         .expect_err("V24 is unknown without a coinbase");
-    std::assert_matches!(&err, PlatformWalletError::TransactionBuild(message)
+    assert_matches!(&err, PlatformWalletError::TransactionBuild(message)
             if message.contains("cannot tell whether Dash Core's V24 fork is active")
                 && message.contains("try again"),
         "got {err:?}");
@@ -634,7 +635,7 @@ async fn should_read_the_coinbase_only_for_a_payload_core_refuses_after_v24() {
     let err = placeholder_for(&legacy_evonode, false, None, coinbase_not_read())
         .await
         .expect_err("an evonode request without its P2P port is refused");
-    std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("requires the platform P2P port"),
+    assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("requires the platform P2P port"),
         "got {err:?}");
 }
 
@@ -664,7 +665,7 @@ fn should_refuse_an_entry_with_nothing_to_reassert() {
             ScriptBuf::new(),
         )
         .unwrap_err();
-        std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("no service address"),
+        assert_matches!(&err, PlatformWalletError::InvalidParameter(message) if message.contains("no service address"),
             "got {err:?}");
     }
 }
@@ -730,7 +731,7 @@ fn should_refuse_rather_than_panic_on_a_version_and_address_mismatch() {
             ),
         };
         let err = finalize_update_service_payload(&unsigned, &OPERATOR_SECRET).unwrap_err();
-        std::assert_matches!(&err, BuilderError::InvalidData(message) if message.contains("cannot be encoded"),
+        assert_matches!(&err, BuilderError::InvalidData(message) if message.contains("cannot be encoded"),
             "got {err:?}");
     }
 }
@@ -741,7 +742,7 @@ fn should_carry_the_entry_address_as_a_legacy_entry() {
     let payload =
         prepare_update_service_placeholder(&entry, Network::Devnet, false, None, ScriptBuf::new())
             .unwrap();
-    std::assert_matches!(entry.service_address, MasternodeNetInfo::Legacy(_));
+    assert_matches!(entry.service_address, MasternodeNetInfo::Legacy(_));
     assert_eq!(payload.service_address, entry.service_address);
 }
 
@@ -753,14 +754,14 @@ fn payout_rule_reward_zero_requires_no_address() {
     let dummy = DashAddress::dummy(Network::Testnet, 3).to_string();
     let err = resolve_operator_payout_script(0, Some(&dummy), Network::Testnet)
         .expect_err("reward 0 with an address must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
 fn payout_rule_nonzero_reward_requires_an_explicit_address() {
     let err = resolve_operator_payout_script(500, None, Network::Testnet)
         .expect_err("a non-zero reward with no address must be refused, never cleared");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let dummy = DashAddress::dummy(Network::Testnet, 3);
     let script =
@@ -773,7 +774,7 @@ fn payout_rule_rejects_an_address_for_another_network() {
     let mainnet = DashAddress::dummy(Network::Mainnet, 3).to_string();
     let err = resolve_operator_payout_script(500, Some(&mainnet), Network::Testnet)
         .expect_err("network mismatch must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -785,11 +786,11 @@ fn operator_secret_matches_basic_or_legacy_serialization_only() {
 
     let err = verify_operator_secret(&[0x42; 48], &OPERATOR_SECRET)
         .expect_err("a different operator key must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let err = verify_operator_secret(&basic, &[0xFF; 32])
         .expect_err("an out-of-range scalar must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -824,7 +825,7 @@ fn placeholder_for_a_regular_masternode_omits_the_platform_fields() {
         ScriptBuf::new(),
     )
     .expect_err("a platform P2P port on a regular masternode must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -856,12 +857,11 @@ fn placeholder_for_an_evonode_requires_and_carries_the_platform_triplet() {
     let err =
         prepare_update_service_placeholder(&entry, Network::Devnet, false, None, ScriptBuf::new())
             .expect_err("an evonode payload without the P2P port must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 fn registration_transaction(operator_reward: u16) -> Transaction {
     use dashcore::blockdata::transaction::special_transaction::provider_registration::ProviderRegistrationPayload;
-    use dashcore::bls_sig_utils::BLSPublicKey;
     use dashcore::{OutPoint, PubkeyHash};
 
     Transaction {
@@ -926,7 +926,7 @@ fn should_read_the_payload_of_a_registration_transaction_only() {
     not_registration.special_transaction_payload = None;
     let err = registration_payload(&not_registration)
         .expect_err("a non-registration transaction must be refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -1050,7 +1050,7 @@ async fn should_reactivate_at_the_version_the_coinbase_shows_when_every_entry_is
 
     let after_v24 = build(4).await.unwrap();
     assert_eq!(after_v24.version, ProTxVersion::ExtAddr as u16);
-    std::assert_matches!(after_v24.service_address, MasternodeNetInfo::Extended(_));
+    assert_matches!(after_v24.service_address, MasternodeNetInfo::Extended(_));
 
     let before_v24 = build(3).await.expect("a pre-V24 coinbase keeps version 2");
     assert_eq!(before_v24.version, ProTxVersion::BasicBLS as u16);
@@ -1065,7 +1065,7 @@ async fn should_reactivate_at_the_version_the_coinbase_shows_when_every_entry_is
     )
     .await
     .expect_err("V24 is unknown without a coinbase");
-    std::assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("try again"),
+    assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("try again"),
         "got {err:?}");
 }
 
@@ -1087,7 +1087,7 @@ async fn should_refuse_a_version_3_map_listing_an_endpoint_another_masternode_ad
         )
         .await
         .unwrap_err();
-        std::assert_matches!(&err, PlatformWalletError::InvalidParameter(message)
+        assert_matches!(&err, PlatformWalletError::InvalidParameter(message)
                 if message.contains(taken) && message.contains("bad-protx-dup-netinfo-entry"),
             "{taken}: got {err:?}");
     }
@@ -1220,7 +1220,7 @@ fn should_refuse_values_that_do_not_fit_the_masternode_type() {
         ScriptBuf::new(),
     )
     .expect_err("an evonode needs the full platform triplet");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let err = prepare_update_service_placeholder_from_values(
         &reset_legacy_entry(0x67, false),
@@ -1229,7 +1229,7 @@ fn should_refuse_values_that_do_not_fit_the_masternode_type() {
         ScriptBuf::new(),
     )
     .expect_err("platform values on a regular masternode are refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -1241,7 +1241,7 @@ fn should_refuse_values_for_an_entry_whose_address_map_lists_addresses() {
         ScriptBuf::new(),
     )
     .expect_err("a live version-3 entry is refused");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
@@ -1257,7 +1257,7 @@ fn should_refuse_values_core_v24_refuses_in_a_version_3_address_map() {
         ScriptBuf::new(),
     )
     .expect_err("port 80 is refused in a version-3 address map");
-    std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
+    assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 fn plain_values(service: &str) -> UpdateServiceValues {
@@ -1482,7 +1482,7 @@ async fn removed_wallet_transaction_is_refused_not_broadcast() {
     let err = broadcast_special_transaction_guarded(&core, &prepared)
         .await
         .expect_err("a dead generation's transaction must be refused");
-    std::assert_matches!(err, PlatformWalletError::WalletNotFound(_));
+    assert_matches!(err, PlatformWalletError::WalletNotFound(_));
     assert!(broadcaster.sent.lock().unwrap().is_empty());
 }
 
@@ -1615,7 +1615,7 @@ async fn should_fail_before_broadcast_when_the_fee_cannot_be_covered() {
     .await
     .unwrap_err();
 
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CorePooledInsufficientFunds { .. },
         "an insufficient-funds error, got {err:?}"
@@ -1637,7 +1637,7 @@ async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
         .finalize_transaction(without_output, &SEND_FUNDING_SOURCES, 0, &signer)
         .await
         .expect_err("a transaction with no outputs is refused");
-    std::assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"),
+    assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"),
         "the refusal names the missing outputs, got {err:?}");
     assert_eq!(broadcaster.sent_count(), 0);
 
@@ -1699,7 +1699,7 @@ async fn should_fund_an_update_service_fee_without_the_masternode_collateral() {
         build_sign_update_service(&core, placeholder, Zeroizing::new(OPERATOR_SECRET), &signer)
             .await
             .expect_err("only the collateral is left to pay the fee");
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::CorePooledInsufficientFunds { .. },
         "expected a funding shortfall, got {err:?}"

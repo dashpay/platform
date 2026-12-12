@@ -1,6 +1,7 @@
 use super::*;
 use dash_sdk::dapi_client::transport::TransportError;
 use dash_sdk::dapi_client::DapiClientError;
+use dash_sdk::dapi_client::RequestSettings;
 use dash_sdk::dapi_grpc::tonic::{Code, Status};
 use dpp::address_funds::PlatformAddress;
 use dpp::consensus::state::address_funds::AddressInvalidNonceError;
@@ -8,6 +9,7 @@ use dpp::consensus::state::state_error::StateError;
 use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
 use dpp::state_transition::StateTransition;
+use std::assert_matches;
 use std::collections::BTreeMap;
 use std::sync::Mutex;
 use std::time::Duration;
@@ -136,14 +138,12 @@ async fn should_keep_a_broadcast_an_endpoint_refused_maybe_delivered() {
     };
     assert!(carries_consensus_rejection(&verdict()), "{:?}", verdict());
     let (delivery, dispatched) = tracked(|_| Err(verdict())).await;
-    std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
     assert_eq!(dispatched, 1);
 }
 
 #[tokio::test]
 async fn should_keep_the_sdk_s_configured_retry_budget() {
-    use dash_sdk::dapi_client::RequestSettings;
-
     let no_retries = dash_sdk::SdkBuilder::new_mock()
         .with_settings(RequestSettings {
             retries: Some(0),
@@ -171,14 +171,12 @@ async fn should_keep_the_sdk_s_configured_retry_budget() {
         },
     )
     .await;
-    std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
     assert_eq!(*dispatched.lock().unwrap(), 1);
 }
 
 #[test]
 fn should_send_each_dispatch_with_the_callers_settings() {
-    use dash_sdk::dapi_client::RequestSettings;
-
     let caller = PutSettings {
         request_settings: RequestSettings {
             connect_timeout: Some(Duration::from_secs(3)),
@@ -245,7 +243,7 @@ async fn should_keep_an_earlier_ambiguous_dispatch_over_later_refusals() {
                 _ => Err(copy(refusal)),
             })
             .await;
-            std::assert_matches!(
+            assert_matches!(
                 delivery,
                 BroadcastDelivery::MaybeDelivered(_),
                 "{lost:?} then a refusal: {delivery:?}"
@@ -264,7 +262,7 @@ async fn should_treat_every_transport_failure_as_maybe_delivered() {
         Code::Internal,
     ] {
         let (delivery, dispatched) = tracked(|_| Err(grpc(code))).await;
-        std::assert_matches!(
+        assert_matches!(
             delivery,
             BroadcastDelivery::MaybeDelivered(_),
             "{code:?}: {delivery:?}"
@@ -291,7 +289,7 @@ async fn should_count_a_broadcast_never_delivered_only_without_an_earlier_ambigu
     ] {
         let first = &first;
         let (delivery, dispatched) = tracked(|_| Err(copy(first))).await;
-        std::assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
+        assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
         assert_eq!(dispatched, 1);
     }
 }
@@ -302,10 +300,10 @@ async fn should_track_the_delivery_of_a_broadcast_through_a_network_sdk() {
 
     let delivery =
         broadcast_tracking_delivery(&test_sdks::sdk_without_addresses(), &transition, None).await;
-    std::assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
+    assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
     let (refusing, _port) = test_sdks::sdk_refusing_connections();
     let delivery = broadcast_tracking_delivery(&refusing, &transition, None).await;
-    std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
 }
 
 #[tokio::test]
@@ -314,13 +312,13 @@ async fn should_return_no_node_unless_a_dispatch_shows_it_holds_the_transition()
 
     let (delivery, endpoint) =
         broadcast_tracking_endpoint(&test_sdks::sdk_without_addresses(), &transition).await;
-    std::assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
+    assert_matches!(delivery, BroadcastDelivery::NeverDelivered(_));
     assert!(endpoint.is_none());
 
     let (refusing, _port) = test_sdks::sdk_refusing_connections();
     let node = refusing.address_list().get_live_addresses();
     let (delivery, endpoint) = broadcast_tracking_endpoint(&refusing, &transition).await;
-    std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
     assert!(endpoint.is_none());
     assert_eq!(refusing.address_list().get_live_addresses(), node);
 }
@@ -348,7 +346,7 @@ async fn tracked_endpoint(
 #[tokio::test]
 async fn should_return_the_node_that_admitted_the_transition() {
     let (delivery, endpoint, sent) = tracked_endpoint(2, |_| Ok(())).await;
-    std::assert_matches!(delivery, BroadcastDelivery::Admitted);
+    assert_matches!(delivery, BroadcastDelivery::Admitted);
     assert_eq!(sent.len(), 1);
     assert!(sent[0].is_some());
     assert_eq!(endpoint, sent[0]);
@@ -370,7 +368,7 @@ async fn should_return_the_later_node_that_admitted_after_an_ambiguous_dispatch(
             _ => admission(),
         })
         .await;
-        std::assert_matches!(delivery, BroadcastDelivery::Admitted);
+        assert_matches!(delivery, BroadcastDelivery::Admitted);
         assert_eq!(sent.len(), 2);
         let (first, second) = (sent[0].clone(), sent[1].clone());
         assert!(first.is_some() && second.is_some());
@@ -392,7 +390,7 @@ async fn should_send_a_later_dispatch_to_a_node_not_tried_wherever_the_rotation_
         std::future::ready(Err(grpc(Code::Unavailable)))
     })
     .await;
-    std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
     assert!(endpoint.is_none());
     let sent = sent.into_inner().unwrap();
     assert!(sent[0].is_some() && sent[1].is_some());
@@ -402,15 +400,13 @@ async fn should_send_a_later_dispatch_to_a_node_not_tried_wherever_the_rotation_
 #[tokio::test]
 async fn should_keep_no_node_from_a_dispatch_through_the_shared_sdk() {
     let (delivery, endpoint, sent) = tracked_endpoint(0, |_| Ok(())).await;
-    std::assert_matches!(delivery, BroadcastDelivery::Admitted);
+    assert_matches!(delivery, BroadcastDelivery::Admitted);
     assert_eq!(sent, vec![None]);
     assert!(endpoint.is_none());
 }
 
 #[test]
 fn should_read_only_an_admission_or_a_duplicate_as_the_node_holding_the_transition() {
-    use dash_sdk::dapi_client::DapiClientError;
-
     assert!(dispatch_reached_node(&Ok(())));
     assert!(dispatch_reached_node(&Err(dash_sdk::Error::AlreadyExists(
         "held".to_string()
@@ -437,12 +433,12 @@ async fn should_send_a_transition_a_node_is_behind_on_to_another_node() {
         _ => Ok(()),
     })
     .await;
-    std::assert_matches!(delivery, BroadcastDelivery::Admitted);
+    assert_matches!(delivery, BroadcastDelivery::Admitted);
     assert_eq!(dispatched, 3);
 
     let (delivery, dispatched) =
         tracked_for(&address_spend(), |_| Err(nonce_verdict(behind))).await;
-    std::assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
+    assert_matches!(delivery, BroadcastDelivery::MaybeDelivered(_));
     assert_eq!(dispatched, BUDGET);
 }
 
@@ -450,7 +446,7 @@ async fn should_send_a_transition_a_node_is_behind_on_to_another_node() {
 async fn should_end_the_dispatches_on_a_verdict_no_other_node_changes() {
     let (delivery, dispatched) =
         tracked_for(&address_spend(), |_| Err(nonce_verdict(SIGNED_NONCE + 1))).await;
-    std::assert_matches!(
+    assert_matches!(
         delivery,
         BroadcastDelivery::MaybeDelivered(_),
         "a nonce the node has passed: {delivery:?}"
@@ -469,7 +465,7 @@ async fn should_end_the_dispatches_on_a_verdict_no_other_node_changes() {
         )))
     };
     let (delivery, dispatched) = tracked_for(&address_spend(), |_| Err(another_address())).await;
-    std::assert_matches!(
+    assert_matches!(
         delivery,
         BroadcastDelivery::MaybeDelivered(_),
         "another address: {delivery:?}"
@@ -477,7 +473,7 @@ async fn should_end_the_dispatches_on_a_verdict_no_other_node_changes() {
     assert_eq!(dispatched, 1);
 
     let (delivery, dispatched) = tracked(|_| Err(nonce_verdict(SIGNED_NONCE - 1))).await;
-    std::assert_matches!(
+    assert_matches!(
         delivery,
         BroadcastDelivery::MaybeDelivered(_),
         "no address input: {delivery:?}"
@@ -496,7 +492,7 @@ async fn should_read_the_sdk_s_unconfirmed_outcome_as_maybe_delivered() {
     ] {
         let inner = &inner;
         let (delivery, dispatched) = tracked(|_| Err(unconfirmed(copy(inner)))).await;
-        std::assert_matches!(
+        assert_matches!(
             delivery,
             BroadcastDelivery::MaybeDelivered(_),
             "{inner:?}: {delivery:?}"
@@ -509,7 +505,7 @@ async fn should_read_the_sdk_s_unconfirmed_outcome_as_maybe_delivered() {
         )))
     })
     .await;
-    std::assert_matches!(delivery, BroadcastDelivery::Admitted);
+    assert_matches!(delivery, BroadcastDelivery::Admitted);
     assert_eq!(dispatched, 1);
     #[cfg(feature = "shielded")]
     {
@@ -527,13 +523,13 @@ async fn should_count_an_admitted_or_known_dispatch_as_admitted() {
         _ => Ok(()),
     })
     .await;
-    std::assert_matches!(delivery, BroadcastDelivery::Admitted);
+    assert_matches!(delivery, BroadcastDelivery::Admitted);
     let (delivery, _) = tracked(|dispatch| match dispatch {
         0 => Err(grpc(Code::DeadlineExceeded)),
         _ => Err(dash_sdk::Error::AlreadyExists("in the mempool".to_string())),
     })
     .await;
-    std::assert_matches!(delivery, BroadcastDelivery::Admitted);
+    assert_matches!(delivery, BroadcastDelivery::Admitted);
 }
 
 async fn tracked_with_moving_check(

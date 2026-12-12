@@ -1,3 +1,4 @@
+use std::assert_matches;
 #[test]
 fn should_bound_token_pool_spends_and_price_them_as_consensus_does() {
     let platform_version = PlatformVersion::latest();
@@ -87,7 +88,7 @@ fn test_select_for_denomination_rejects_non_member_before_proof() {
     let notes = vec![test_note(u64::MAX / 2, 0)];
     let err = select_notes_for_denomination(&notes, 12_345, 2, 1, platform_version)
         .expect_err("a non-member denomination must be rejected");
-    std::assert_matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member"),
+    assert_matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member"),
         "expected a not-a-member ShieldedBuildError, got: {err:?}");
 }
 
@@ -122,7 +123,7 @@ fn test_select_for_a_private_document_create_covers_its_fee_alone() {
     let (selected, total, exact_fee) =
         select_notes_with_fee(&notes, 0, 2, kind, platform_version).unwrap();
     assert_eq!((selected.len(), total, exact_fee), (1, fee, fee));
-    std::assert_matches!(
+    assert_matches!(
         select_notes_with_fee(&notes[1..], 0, 2, kind, platform_version),
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
     );
@@ -147,7 +148,7 @@ fn should_reserve_a_token_purchase_price_plus_the_fee_the_builder_charges() {
     let (selected, total, exact_fee) =
         select_notes_with_fee(&notes, price, 2, kind, platform_version).unwrap();
     assert_eq!((selected.len(), total, exact_fee), (1, price + fee, fee));
-    std::assert_matches!(
+    assert_matches!(
         select_notes_with_fee(&notes[1..], price, 2, kind, platform_version),
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
     );
@@ -185,7 +186,7 @@ fn should_check_a_token_purchase_count_as_basic_structure_does() {
     assert!(ensure_token_purchase_count(1).is_ok());
     assert!(ensure_token_purchase_count(MAX_DISTRIBUTION_PARAM).is_ok());
     for count in [0, MAX_DISTRIBUTION_PARAM + 1, u64::MAX] {
-        std::assert_matches!(
+        assert_matches!(
             ensure_token_purchase_count(count),
             Err(PlatformWalletError::InvalidParameter(_))
         );
@@ -251,7 +252,7 @@ fn test_select_insufficient_balance() {
 fn test_select_empty_notes() {
     let notes: Vec<ShieldedNote> = vec![];
     let result = select_notes(&notes, 100, 0);
-    std::assert_matches!(
+    assert_matches!(
         result.unwrap_err(),
         PlatformWalletError::ShieldedNoUnspentNotes
     );
@@ -394,7 +395,7 @@ fn test_select_notes_for_denomination_rejects_denomination_below_fee() {
     let notes = vec![test_note(denomination, 0)];
 
     let result = select_notes_for_denomination(&notes, denomination, 2, 1, platform_version);
-    std::assert_matches!(result, Err(PlatformWalletError::ShieldedBuildError(_)));
+    assert_matches!(result, Err(PlatformWalletError::ShieldedBuildError(_)));
 }
 
 #[test]
@@ -404,7 +405,7 @@ fn test_select_notes_for_denomination_insufficient_balance() {
     let notes = vec![test_note(denomination - 1, 0)];
 
     let result = select_notes_for_denomination(&notes, denomination, 2, 1, platform_version);
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
     );
@@ -512,7 +513,7 @@ fn should_refuse_a_sweep_the_fee_eats() {
     let platform_version = PlatformVersion::latest();
     let fee = compute_minimum_shielded_fee(2, platform_version).unwrap();
     let notes = vec![test_note(fee, 0)];
-    std::assert_matches!(
+    assert_matches!(
         plan_spend(
             &notes,
             ShieldedSpendKind::Transfer,
@@ -521,7 +522,7 @@ fn should_refuse_a_sweep_the_fee_eats() {
         ),
         Err(PlatformWalletError::ShieldedInsufficientBalance { .. })
     );
-    std::assert_matches!(
+    assert_matches!(
         plan_spend(
             &[],
             ShieldedSpendKind::Transfer,
@@ -535,7 +536,7 @@ fn should_refuse_a_sweep_the_fee_eats() {
 #[test]
 fn should_refuse_to_plan_a_zero_amount() {
     let notes = vec![test_note(NOTE, 0)];
-    std::assert_matches!(
+    assert_matches!(
         plan_spend(
             &notes,
             ShieldedSpendKind::Transfer,
@@ -569,7 +570,7 @@ fn should_hold_a_plan_only_for_its_own_selection() {
     let (moved, _, fee) = selected(&grown, kind, platform_version);
     let err =
         ensure_plan_holds(&plan.digest, kind, 2 * NOTE, fee, &moved, platform_version).unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         err,
         PlatformWalletError::ShieldedPlanChanged {
             fresh_selection: Some(ShieldedFreshSelection { note_count: 1, .. }),
@@ -591,7 +592,7 @@ fn should_hold_a_plan_only_for_its_own_selection() {
         platform_version,
     )
     .unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::ShieldedPlanChanged { .. });
+    assert_matches!(err, PlatformWalletError::ShieldedPlanChanged { .. });
 }
 
 #[test]
@@ -701,7 +702,7 @@ fn should_refuse_an_amount_that_needs_more_notes_than_one_transition_spends() {
             ShieldedSpendAmount::Exact(too_many),
             platform_version,
         );
-        std::assert_matches!(
+        assert_matches!(
                 planned,
                 Err(PlatformWalletError::ShieldedSpendTooManyNotes { needed, max: limit })
                     if needed == max + 1 && limit == max,
@@ -776,7 +777,7 @@ fn should_refuse_an_amount_that_needs_more_notes_than_fit_the_transition_size() 
             ShieldedSpendAmount::Exact(6 * NOTE),
             platform_version,
         );
-        std::assert_matches!(
+        assert_matches!(
             planned,
             Err(PlatformWalletError::ShieldedSpendTooManyNotes { needed: 7, max: 6 }),
             "{kind:?}: got {planned:?}"
@@ -836,7 +837,7 @@ fn should_bound_a_spend_by_the_action_cap_from_protocol_version_16() {
             ShieldedSpendAmount::Exact(16 * NOTE),
             platform_version,
         );
-        std::assert_matches!(
+        assert_matches!(
             planned,
             Err(PlatformWalletError::ShieldedSpendTooManyNotes {
                 needed: 17,
@@ -918,7 +919,7 @@ fn should_commit_a_withdrawal_plan_to_its_core_fee_rate() {
         platform_version,
     )
     .unwrap_err();
-    std::assert_matches!(err, PlatformWalletError::ShieldedPlanChanged { .. });
+    assert_matches!(err, PlatformWalletError::ShieldedPlanChanged { .. });
 }
 
 #[test]
@@ -935,7 +936,7 @@ fn should_refuse_a_withdrawal_amount_outside_the_protocol_bounds() {
             ShieldedSpendAmount::Exact(amount),
             platform_version,
         );
-        std::assert_matches!(
+        assert_matches!(
                 planned,
                 Err(PlatformWalletError::ShieldedWithdrawalAmountOutOfRange {
                     amount: a, min: lo, max: hi
@@ -974,7 +975,7 @@ fn should_cap_a_withdrawal_sweep_at_the_protocol_maximum_and_refuse_one_below_th
         ShieldedSpendAmount::Sweep,
         platform_version,
     );
-    std::assert_matches!(
+    assert_matches!(
         planned,
         Err(PlatformWalletError::ShieldedWithdrawalAmountOutOfRange { amount: 1, .. }),
         "got {planned:?}"
@@ -995,7 +996,7 @@ fn should_refuse_a_withdrawal_core_fee_rate_above_the_protocol_cap() {
         ShieldedSpendAmount::Exact(NOTE / 2),
         platform_version,
     );
-    std::assert_matches!(
+    assert_matches!(
         planned,
         Err(PlatformWalletError::ShieldedBuildError(_)),
         "got {planned:?}"
@@ -1058,7 +1059,7 @@ fn should_refuse_a_zero_or_non_fibonacci_withdrawal_rate_before_and_after_the_ca
                 ShieldedSpendAmount::Sweep,
             ] {
                 let planned = plan_spend(&notes, withdrawal(rate), amount, platform_version);
-                std::assert_matches!(
+                assert_matches!(
                     planned,
                     Err(PlatformWalletError::ShieldedBuildError(_)),
                     "v{version} rate {rate} {amount:?}: got {planned:?}"
@@ -1092,7 +1093,7 @@ fn should_refuse_an_identity_top_up_plan_before_the_version_that_activates_it() 
         )
     };
 
-    std::assert_matches!(plan_at(13), Err(PlatformWalletError::ShieldedBuildError(_)));
+    assert_matches!(plan_at(13), Err(PlatformWalletError::ShieldedBuildError(_)));
     plan_at(14).expect("an identity top-up is active at protocol 14");
 }
 
@@ -1112,7 +1113,7 @@ fn should_refuse_a_shielded_spend_plan_only_before_the_shielded_pool_activates()
                 PlatformVersion::get(version).unwrap(),
             )
         };
-        std::assert_matches!(
+        assert_matches!(
             plan_at(11),
             Err(PlatformWalletError::ShieldedBuildError(_)),
             "{kind:?} is not active at protocol 11"

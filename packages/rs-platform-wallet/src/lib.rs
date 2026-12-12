@@ -28,6 +28,8 @@ pub use address_paths::{
     derivation_path_for_derived_address, derivation_path_string_for_derived_address,
 };
 pub use dash_sdk::platform::private_document_seal::PrivateDocumentSenderAuth;
+pub(crate) type WalletResult<T> = Result<T, PlatformWalletError>;
+
 pub use error::{
     handback_failure_payment_class, panicked_payment_class, PaymentDelivery, PlatformWalletError,
     ShieldedFreshSelection,

@@ -9,8 +9,10 @@ use dpp::consensus::basic::identity::WithdrawalOutputScriptNotAllowedWhenSigning
 use dpp::consensus::basic::{BasicError, UnsupportedFeatureError};
 use dpp::consensus::ConsensusError;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
+use dpp::identity::v0::IdentityV0;
 use dpp::identity::{PartialIdentity, Purpose, SecurityLevel};
 use dpp::state_transition::identity_credit_withdrawal_transition::v1::IdentityCreditWithdrawalTransitionV1;
+use std::assert_matches;
 use std::cell::Cell;
 use std::str::FromStr;
 
@@ -136,7 +138,7 @@ async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent
         crate::error::PaymentDelivery::NotSent,
         "{error:?}"
     );
-    std::assert_matches!(
+    assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::InvalidIdentityData(_)
     );
@@ -156,7 +158,7 @@ async fn should_return_a_masternode_withdrawal_s_proved_balance() {
             || std::future::ready(Ok(proved_balance(Some(7)))),
         )
         .await;
-        std::assert_matches!(settled, Ok(7));
+        assert_matches!(settled, Ok(7));
     }
     let settled = settle_masternode_withdrawal(
         Identifier::from(WITHDRAWN_FROM),
@@ -200,7 +202,7 @@ async fn should_report_a_masternode_withdrawal_unconfirmed_when_its_node_refuses
         never_sent.payment_delivery(),
         crate::error::PaymentDelivery::NotSent
     );
-    std::assert_matches!(
+    assert_matches!(
         never_sent.dispatched_source(),
         PlatformWalletError::InvalidIdentityData(_)
     );
@@ -257,7 +259,6 @@ fn fixture() -> (FixedKeySigner, [u8; 20], IdentityPublicKey) {
 
 #[tokio::test]
 async fn should_report_a_withdrawal_refused_before_its_broadcast_as_not_sent() {
-    use dpp::identity::v0::IdentityV0;
     let (signer, hash, _) = fixture();
     let identity_id = Identifier::from(WITHDRAWN_FROM);
     let mut sdk = dash_sdk::Sdk::new_mock();
@@ -288,7 +289,7 @@ async fn should_report_a_withdrawal_refused_before_its_broadcast_as_not_sent() {
     .unwrap_err();
 
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::NotSent);
-    std::assert_matches!(
+    assert_matches!(
             error.dispatched_source(),
             PlatformWalletError::InvalidIdentityData(message) if message.contains("not broadcasting"));
 }
@@ -410,7 +411,7 @@ async fn should_refuse_an_owner_key_withdrawal_to_a_chosen_address_before_any_re
     };
 
     let result = wallet.masternode_withdraw(request, &keys, &signer).await;
-    std::assert_matches!(&result, Err(PlatformWalletError::InvalidParameter(message))
+    assert_matches!(&result, Err(PlatformWalletError::InvalidParameter(message))
             if message.contains("destination cannot be chosen"));
 }
 
@@ -419,7 +420,6 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
     use crate::wallet::identity::network::signature_refusal_of;
     use dpp::consensus::signature::SignatureError;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
-    use dpp::identity::v0::IdentityV0;
 
     let pro_tx_hash = [0x5A; 32];
     let mut id_bytes = pro_tx_hash;
@@ -460,7 +460,7 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
             crate::PaymentDelivery::NotSent,
             "{error:?}"
         );
-        std::assert_matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. });
+        assert_matches!(error, PlatformWalletError::RefusedBeforeDispatch { .. });
         Some(error.dispatched_source())
     }
     let refusal = |result: &Result<u64, PlatformWalletError>| match refused(result) {
@@ -472,7 +472,7 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
     let mut disabled = owner_key.clone();
     disabled.set_disabled_at(1);
     let result = withdraw(disabled, None).await;
-    std::assert_matches!(
+    assert_matches!(
         refusal(&result),
         Some(SignatureError::PublicKeyIsDisabledError(_))
     );
@@ -489,13 +489,13 @@ async fn should_refuse_a_withdrawal_key_platform_would_refuse() {
             ),
         );
         let result = withdraw(key, Some(destination)).await;
-        std::assert_matches!(refused(&result), Some(PlatformWalletError::Sdk(error))
+        assert_matches!(refused(&result), Some(PlatformWalletError::Sdk(error))
                 if error.consensus_error() == Some(&expected),
             "an OWNER key cannot withdraw to a chosen address: {result:?}");
     }
 
     let result = withdraw(owner_key, None).await;
-    std::assert_matches!(
+    assert_matches!(
             refused(&result),
             Some(PlatformWalletError::InvalidIdentityData(message))
                 if message.starts_with("masternode withdrawal failed")

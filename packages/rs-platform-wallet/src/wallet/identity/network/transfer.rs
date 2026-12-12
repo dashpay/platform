@@ -56,14 +56,9 @@ impl IdentityWallet {
                             settings,
                         )
                         .await
-                        .map_err(|e| {
-                            crate::error::preserve_signer_key_unavailable_or(e, |e| {
-                                PlatformWalletError::InvalidIdentityData(format!(
-                                    "Failed to transfer credits: {}",
-                                    e
-                                ))
-                            })
-                        })
+                        .map_err(PlatformWalletError::signed_write_failure(
+                            "Failed to transfer credits",
+                        ))
                 },
             )
             .await?;

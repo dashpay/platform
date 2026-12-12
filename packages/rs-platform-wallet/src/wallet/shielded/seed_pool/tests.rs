@@ -1,8 +1,9 @@
 use super::*;
+use crate::PaymentDelivery;
+use std::assert_matches;
 
 #[test]
 fn should_class_a_seed_failure_for_the_whole_run() {
-    use crate::PaymentDelivery;
     let refusal = || PlatformWalletError::AssetLockInsufficientFunds {
         available: 1,
         required: 2,
@@ -56,7 +57,6 @@ fn should_class_a_seed_failure_for_the_whole_run() {
 
 #[tokio::test(start_paused = true)]
 async fn should_class_a_refused_retry_of_the_first_batch_as_dispatched() {
-    use crate::PaymentDelivery;
     let out_point = dashcore::OutPoint::new(dashcore::Txid::from_byte_array([7; 32]), 0);
     let refusal = || PlatformWalletError::AssetLockNotTracked(out_point);
     let first_funding = || AssetLockFunding::FromWalletBalance {
@@ -79,7 +79,7 @@ async fn should_class_a_refused_retry_of_the_first_batch_as_dispatched() {
     .unwrap_err();
     assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     assert!(!error.is_retryable());
-    std::assert_matches!(
+    assert_matches!(
         calls.as_slice(),
         [
             AssetLockFunding::FromWalletBalance { .. },
@@ -129,7 +129,7 @@ fn seed_out_point() -> dashcore::OutPoint {
 async fn should_resume_a_batch_whose_timeout_holds_its_lock() {
     let (result, calls) = seed_batch_calls(timed_out(Some(seed_out_point()))).await;
     result.unwrap();
-    std::assert_matches!(
+    assert_matches!(
         calls.as_slice(),
         [
             AssetLockFunding::FromWalletBalance { .. },
@@ -144,7 +144,7 @@ async fn should_not_retry_a_batch_whose_timeout_names_no_held_lock() {
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
     assert_eq!(error.instant_lock_timeout(), Some(seed_out_point()));
     assert_eq!(error.held_asset_lock(), None);
-    std::assert_matches!(
+    assert_matches!(
         calls.as_slice(),
         [AssetLockFunding::FromWalletBalance { .. }]
     );

@@ -1,5 +1,6 @@
 //! Tracked masternodes: nodes the user follows that belong to NO wallet.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -459,8 +460,8 @@ fn mutate_registry_and_persist<T>(
     registry: &TrackedMasternodeRegistry,
     persister: &dyn PlatformWalletPersistence,
     network: Network,
-    mutation: impl FnOnce(&mut TrackedMasternodeMap) -> Result<T, PlatformWalletError>,
-) -> Result<T, PlatformWalletError> {
+    mutation: impl FnOnce(&mut TrackedMasternodeMap) -> WalletResult<T>,
+) -> WalletResult<T> {
     let mut guard = registry
         .rows
         .write()
@@ -498,7 +499,7 @@ async fn refresh_row_and_persist<F, Fut>(
     network: Network,
     pro_tx_hash: &[u8; 32],
     learn: F,
-) -> Result<(TrackedMasternode, RefreshOutcome), PlatformWalletError>
+) -> WalletResult<(TrackedMasternode, RefreshOutcome)>
 where
     F: FnOnce(TrackedMasternodeSnapshot) -> Fut,
     Fut: std::future::Future<Output = (TrackedMasternodeSnapshot, RefreshOutcome)>,
@@ -565,8 +566,8 @@ impl TrackedMasternodes {
 
     fn mutate_and_persist<T>(
         &self,
-        mutation: impl FnOnce(&mut TrackedMasternodeMap) -> Result<T, PlatformWalletError>,
-    ) -> Result<T, PlatformWalletError> {
+        mutation: impl FnOnce(&mut TrackedMasternodeMap) -> WalletResult<T>,
+    ) -> WalletResult<T> {
         mutate_registry_and_persist(
             self.registry.as_ref(),
             self.persister.as_ref(),
@@ -636,7 +637,7 @@ impl TrackedMasternodes {
         &self,
         pro_tx_hash: [u8; 32],
         label: Option<String>,
-    ) -> Result<MasternodeRecord, PlatformWalletError> {
+    ) -> WalletResult<MasternodeRecord> {
         let list_now = self.spv.masternode_list_summaries_blocking();
         let entry = list_now
             .as_ref()
@@ -670,7 +671,7 @@ impl TrackedMasternodes {
     /// host owns any attached keys (secure storage) and deletes them
     /// itself. The wallets stop watching the masternode's collateral; a
     /// lock already made stays. Blocking.
-    pub fn untrack_blocking(&self, pro_tx_hash: &[u8; 32]) -> Result<bool, PlatformWalletError> {
+    pub fn untrack_blocking(&self, pro_tx_hash: &[u8; 32]) -> WalletResult<bool> {
         let removed = self.mutate_and_persist(|guard| Ok(guard.remove(pro_tx_hash)))?;
         let collateral = removed
             .as_ref()
@@ -690,7 +691,7 @@ impl TrackedMasternodes {
         &self,
         pro_tx_hash: &[u8; 32],
         label: Option<String>,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.mutate_and_persist(|guard| {
             let tracked = guard
                 .get_mut(pro_tx_hash)
@@ -739,10 +740,7 @@ impl TrackedMasternodes {
     /// error is returned, so a flaky step never discards what an earlier
     /// step learned; `refreshed_at` advances only on a fully successful
     /// pass.
-    pub async fn refresh(
-        &self,
-        pro_tx_hash: &[u8; 32],
-    ) -> Result<MasternodeRecord, PlatformWalletError> {
+    pub async fn refresh(&self, pro_tx_hash: &[u8; 32]) -> WalletResult<MasternodeRecord> {
         let (tracked, outcome) = refresh_row_and_persist(
             self.registry.as_ref(),
             self.persister.as_ref(),
@@ -896,7 +894,7 @@ impl TrackedMasternodes {
         role: MasternodeKeyRole,
         secret: &[u8; 32],
         destination: Option<String>,
-    ) -> Result<u64, PlatformWalletError> {
+    ) -> WalletResult<u64> {
         let tracked = self
             .get(pro_tx_hash)
             .ok_or_else(|| not_tracked(pro_tx_hash))?;
@@ -1032,7 +1030,7 @@ fn fetched_registration(
     pro_tx_hash: &[u8; 32],
     transaction: &Transaction,
     height: u32,
-) -> Result<Option<RegistrationDetails>, PlatformWalletError> {
+) -> WalletResult<Option<RegistrationDetails>> {
     require_requested_transaction(transaction, pro_tx_hash, "registration transaction")?;
     Ok(registration_from_transaction(transaction, height))
 }

@@ -1,6 +1,7 @@
 //! Raising the limits of one of an identity's authentication keys (protocol version 14).
 
 use super::signing_key::SignerRef;
+use crate::WalletResult;
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::update_identity_key_limits::{
     raised_key_limits, signing_key_for_key_limits_update, UpdateIdentityKeyLimits,
@@ -52,7 +53,7 @@ fn preview_key_limits_update<S>(
     expires_at: Option<TimestampMillis>,
     proved_time: Option<TimestampMillis>,
     signer: &S,
-) -> Result<IdentityKeyLimitsUpdatePreview, PlatformWalletError>
+) -> WalletResult<IdentityKeyLimitsUpdatePreview>
 where
     S: Signer<IdentityPublicKey>,
 {
@@ -105,7 +106,7 @@ fn preview_to_submit<S>(
     proved_time: Option<TimestampMillis>,
     reviewed: Option<&IdentityKeyLimitsUpdatePreview>,
     signer: &S,
-) -> Result<IdentityKeyLimitsUpdatePreview, PlatformWalletError>
+) -> WalletResult<IdentityKeyLimitsUpdatePreview>
 where
     S: Signer<IdentityPublicKey>,
 {
@@ -144,7 +145,7 @@ impl IdentityWallet {
         add_budget: Option<Credits>,
         expires_at: Option<TimestampMillis>,
         signer: &S,
-    ) -> Result<IdentityKeyLimitsUpdatePreview, PlatformWalletError>
+    ) -> WalletResult<IdentityKeyLimitsUpdatePreview>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -162,7 +163,7 @@ impl IdentityWallet {
     async fn held_identity(
         &self,
         identity_id: &Identifier,
-    ) -> Result<(Identity, Option<TimestampMillis>), PlatformWalletError> {
+    ) -> WalletResult<(Identity, Option<TimestampMillis>)> {
         let wm = self.core.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         info.identity_manager
@@ -199,7 +200,7 @@ impl IdentityWallet {
         expires_at: Option<TimestampMillis>,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError>
+    ) -> WalletResult<IdentityPublicKey>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -274,7 +275,7 @@ impl IdentityWallet {
         reviewed: &IdentityKeyLimitsUpdatePreview,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError>
+    ) -> WalletResult<IdentityPublicKey>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -303,7 +304,7 @@ impl IdentityWallet {
         preview: IdentityKeyLimitsUpdatePreview,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError>
+    ) -> WalletResult<IdentityPublicKey>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -348,11 +349,11 @@ impl IdentityWallet {
                 managed.identity.public_keys().get(&key_id),
                 updated_key.clone(),
             );
-            managed.replace_key(merged, &self.persister).map_err(|e| {
-                PlatformWalletError::Persistence(format!(
-                    "identity key not persisted after the key limits update: {e}"
-                ))
-            })?;
+            managed.replace_key(merged, &self.persister).map_err(
+                PlatformWalletError::persistence_failure(
+                    "identity key not persisted after the key limits update",
+                ),
+            )?;
         }
 
         Ok(updated_key)
@@ -362,7 +363,7 @@ impl IdentityWallet {
 fn reviewed_change(
     key_id: KeyID,
     reviewed: &IdentityKeyLimitsUpdatePreview,
-) -> Result<(Option<Credits>, Option<TimestampMillis>), PlatformWalletError> {
+) -> WalletResult<(Option<Credits>, Option<TimestampMillis>)> {
     let add_budget = reviewed
         .new_total_budget
         .map(|new_total| {

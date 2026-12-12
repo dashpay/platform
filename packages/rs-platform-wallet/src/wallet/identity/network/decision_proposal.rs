@@ -1,6 +1,7 @@
 //! Decision proposal create and edit on `IdentityWallet` (protocol
 //! version 15).
 
+use crate::WalletResult;
 use dash_sdk::platform::decision_proposals::{
     build_decision_proposal_edit, DecisionProposalDocument, DecisionProposalEdit,
     DecisionProposalInput,
@@ -26,7 +27,7 @@ impl IdentityWallet {
         owner_identity_id: &Identifier,
         input: &DecisionProposalInput,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -77,7 +78,7 @@ impl IdentityWallet {
         proposal_id: &Identifier,
         edit: &DecisionProposalEdit,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -102,7 +103,7 @@ impl IdentityWallet {
     pub(super) async fn decision_proposals_document_type(
         &self,
         document_type_name: &str,
-    ) -> Result<DocumentType, PlatformWalletError> {
+    ) -> WalletResult<DocumentType> {
         let contract = self.core.sdk.fetch_decision_proposals_contract().await?;
         self.register_contract_for_proof_verification(&contract);
         contract
@@ -116,7 +117,7 @@ fn decision_proposal_replacement(
     proposal_id: &Identifier,
     read: Option<Document>,
     edit: &DecisionProposalEdit,
-) -> Result<Document, PlatformWalletError> {
+) -> WalletResult<Document> {
     let proposal = read.ok_or(PlatformWalletError::DecisionProposalNotFound {
         proposal_id: *proposal_id,
     })?;

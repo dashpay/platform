@@ -13,6 +13,7 @@ use dpp::identity::KeyType;
 use dpp::platform_value::Value;
 use dpp::system_data_contracts::load_system_data_contract;
 use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
+use std::assert_matches;
 
 #[test]
 fn should_ask_a_group_bound_key_only_for_the_memberships_platform_checks() {
@@ -130,13 +131,13 @@ async fn should_refuse_an_explicit_registration_key_before_signing() {
         )
     };
     let error = register(bound_to_domain).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         signature_refusal_of(&error),
         Some(SignatureError::ContractBoundedKeyOutOfBoundsError(_)),
         "a key bound to `domain` cannot sign the `preorder` document: {error:?}"
     );
     let error = register(key(0, SecurityLevel::MASTER)).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         signature_refusal_of(&error),
         Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
             _
@@ -146,7 +147,7 @@ async fn should_refuse_an_explicit_registration_key_before_signing() {
     let mut hash160 = key(2, SecurityLevel::HIGH);
     hash160.set_key_type(KeyType::ECDSA_HASH160);
     let error = register(hash160).await.unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         error,
         dash_sdk::Error::DapiClientError(_),
         "Platform verifies an ECDSA_HASH160 signature, so the request goes out: {error:?}"
@@ -172,7 +173,7 @@ async fn should_check_the_registration_key_against_the_contract_the_registration
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         signature_refusal_of(&error),
         Some(SignatureError::InvalidSignaturePublicKeySecurityLevelError(
             _
@@ -206,7 +207,7 @@ async fn should_class_a_failed_dpns_contract_read_as_not_sent() {
         )
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
         error.dispatched_source(),
         PlatformWalletError::InvalidIdentityData(_)
     );
@@ -233,7 +234,7 @@ async fn should_select_the_registration_key_by_the_contract_the_registration_sub
         .register_name_with_external_signer(&identity_id, "alice", None, &KeyFilter(|_| true))
         .await
         .unwrap_err();
-    std::assert_matches!(
+    assert_matches!(
             &error,
             PlatformWalletError::NoUsableSigningKey { security_levels, .. }
                 if *security_levels

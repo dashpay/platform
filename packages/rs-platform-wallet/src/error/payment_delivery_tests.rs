@@ -1,6 +1,7 @@
 use super::*;
 use crate::changeset::PersistenceError;
 use dashcore::sml::llmq_entry_verification::LLMQEntryVerificationSkipStatus;
+use std::assert_matches;
 use std::collections::BTreeSet;
 
 fn out_point() -> dashcore::OutPoint {
@@ -890,15 +891,15 @@ fn should_never_leave_a_refusal_after_a_dispatch_not_sent() {
     assert_eq!(after.held_asset_lock(), None);
     assert!(!after.is_retryable());
     assert_eq!(after.to_string(), refusal().to_string());
-    std::assert_matches!(
+    assert_matches!(
         after.dispatched_source(),
         PlatformWalletError::AssetLockNotTracked(_)
     );
 
     let held = PlatformWalletError::FinalityTimeout(out_point()).after_dispatch();
-    std::assert_matches!(held, PlatformWalletError::FinalityTimeout(_));
+    assert_matches!(held, PlatformWalletError::FinalityTimeout(_));
     let maybe = PlatformWalletError::TransactionBroadcastUnconfirmed("x".into()).after_dispatch();
-    std::assert_matches!(
+    assert_matches!(
         maybe,
         PlatformWalletError::TransactionBroadcastUnconfirmed(_)
     );
@@ -917,7 +918,7 @@ fn should_find_a_finality_timeout_through_the_class_wrappers() {
         assert_eq!(error.instant_lock_timeout(), Some(out_point()), "{error:?}");
         assert!(is_instant_lock_timeout(&error), "{error:?}");
     }
-    std::assert_matches!(
+    assert_matches!(
         timeout().without_held_lock(),
         PlatformWalletError::PaymentAlreadyDispatched { .. }
     );
@@ -968,8 +969,8 @@ fn should_report_a_refusal_proven_before_dispatch_as_not_sent() {
         );
     }
 
-    std::assert_matches!(E::WalletLocked.before_dispatch(), E::WalletLocked);
-    std::assert_matches!(
+    assert_matches!(E::WalletLocked.before_dispatch(), E::WalletLocked);
+    assert_matches!(
         E::FinalityTimeout(out_point()).before_dispatch(),
         E::FinalityTimeout(_)
     );

@@ -8,13 +8,16 @@ use super::super::master_key_lookup::test_support::{
 use super::{breadcrumb_decisions, IdentityDiscoveryOptions, PlatformWalletError, ScanTally};
 use crate::changeset::{IdentityKeyDerivationIndices, KeyWithBreadcrumb};
 use crate::test_support::fixtures;
+use crate::test_support::fixtures::FixtureWallets;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID, KeyType, Purpose, SecurityLevel};
 use dpp::prelude::Identifier;
+use dpp::util::hash::ripemd160_sha256;
 use key_wallet::mnemonic::Mnemonic;
 use key_wallet::Network;
+use std::assert_matches;
 use std::collections::BTreeMap;
 use zeroize::Zeroizing;
 
@@ -257,8 +260,6 @@ fn breadcrumb_decisions_leaves_non_reproducible_key_watch_only() {
 
 #[test]
 fn breadcrumb_decisions_matches_hash160_key() {
-    use dpp::util::hash::ripemd160_sha256;
-
     let wallet_id = [0xAB; 32];
     let hash = ripemd160_sha256(&derived_key_data(KeyType::ECDSA_SECP256K1, 0, 0)).to_vec();
     let identity = identity_with_keys(vec![auth_key(0, KeyType::ECDSA_HASH160, hash)]);
@@ -277,7 +278,6 @@ fn breadcrumb_decisions_matches_hash160_key() {
 fn breadcrumb_decision_matches_dpp_ownership_for_every_key() {
     use dpp::dashcore::crypto::ecdsa::EcdsaPublicKey;
     use dpp::identity::identity_public_key::methods::hash::IdentityPublicKeyHashMethodsV0;
-    use dpp::util::hash::ripemd160_sha256;
 
     let network = Network::Testnet;
     let identity_index = 0u32;
@@ -518,7 +518,7 @@ fn incomplete_error_carries_the_probe_failure_as_its_source() {
             assert_eq!(*start_index, 0);
             assert_eq!(*probed, 2);
             assert_eq!(*failed_probes, 2);
-            std::assert_matches!(**source, dash_sdk::Error::Generic(_));
+            assert_matches!(**source, dash_sdk::Error::Generic(_));
         }
         other => panic!("expected IdentityDiscoveryIncomplete, got {other:?}"),
     }
@@ -566,15 +566,14 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
 
     {
         let mut wm = manager.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.identity_manager
             .record_identity_scan(wallet_id, IdentityScanStateEntry::completed(0, 9));
     }
     {
         let wm = manager.wallet_manager.read().await;
         assert!(!wm
-            .get_wallet_info(&wallet_id)
-            .unwrap()
+            .info(&wallet_id)
             .identity_manager
             .identity_scan_is_incomplete(&wallet_id));
     }
@@ -593,7 +592,7 @@ async fn a_local_fault_mid_scan_replaces_a_stale_complete_verdict() {
     );
 
     let wm = manager.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet_id).unwrap();
+    let info = wm.info(&wallet_id);
     let verdict = info
         .identity_manager
         .identity_scan_state(&wallet_id)
@@ -625,8 +624,7 @@ async fn a_spent_enrichment_deadline_does_not_cut_the_scan() {
 
     let wm = manager.wallet_manager.read().await;
     let verdict = wm
-        .get_wallet_info(&wallet_id)
-        .unwrap()
+        .info(&wallet_id)
         .identity_manager
         .identity_scan_state(&wallet_id)
         .expect("the scan published a verdict despite the spent enrichment deadline")
@@ -684,7 +682,7 @@ async fn should_discover_identities_registered_with_post_quantum_and_secp256k1_m
     );
 
     let wm = wallet.identity().core.wallet_manager.read().await;
-    let manager = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
+    let manager = &wm.info(&wallet_id).identity_manager;
     assert_eq!(
         manager.identity_id_at_index(&wallet_id, 0),
         Some(post_quantum.id())
@@ -744,7 +742,7 @@ async fn should_not_count_an_index_as_empty_while_a_lookup_went_unanswered() {
             &SEED,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::IdentityDiscoveryIncomplete {
             failed_probes: 1,
@@ -753,8 +751,7 @@ async fn should_not_count_an_index_as_empty_while_a_lookup_went_unanswered() {
     );
     let wm = wallet.identity().core.wallet_manager.read().await;
     let verdict = wm
-        .get_wallet_info(&wallet_id)
-        .unwrap()
+        .info(&wallet_id)
         .identity_manager
         .identity_scan_state(&wallet_id)
         .unwrap()
@@ -786,7 +783,7 @@ async fn should_keep_the_identity_held_at_an_index_on_a_rescan() {
     let wallet_id = wallet.wallet_id();
     {
         let mut wm = wallet.identity().core.wallet_manager.write().await;
-        let info = wm.get_wallet_info_mut(&wallet_id).unwrap();
+        let info = wm.info_mut(&wallet_id);
         info.identity_manager
             .add_identity_unstored(bip32.clone(), 0, wallet_id)
             .unwrap();
@@ -806,7 +803,7 @@ async fn should_keep_the_identity_held_at_an_index_on_a_rescan() {
     assert!(discovered.is_empty(), "no identity is new: {discovered:?}");
 
     let wm = wallet.identity().core.wallet_manager.read().await;
-    let manager = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
+    let manager = &wm.info(&wallet_id).identity_manager;
     assert_eq!(
         manager.identity_id_at_index(&wallet_id, 0),
         Some(bip32.id())
@@ -854,7 +851,7 @@ async fn should_take_an_identity_found_though_other_lookups_went_unanswered() {
     );
 
     let wm = wallet.identity().core.wallet_manager.read().await;
-    let manager = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
+    let manager = &wm.info(&wallet_id).identity_manager;
     assert_eq!(
         manager.identity_id_at_index(&wallet_id, 0),
         Some(bip32.id())
@@ -913,7 +910,7 @@ async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
             &SEED,
         )
         .await;
-    std::assert_matches!(
+    assert_matches!(
         result,
         Err(PlatformWalletError::WalletNotFound(_)),
         "a stale handle's scan is refused: {result:?}"
@@ -925,7 +922,7 @@ async fn should_not_write_a_scan_into_a_wallet_recreated_under_the_same_id() {
     assert!(!published);
 
     let wm = replacement.identity().core.wallet_manager.read().await;
-    let identities = &wm.get_wallet_info(&wallet_id).unwrap().identity_manager;
+    let identities = &wm.info(&wallet_id).identity_manager;
     assert!(identities.identity(&on_chain.id()).is_none());
     assert!(identities.identity_scan_state(&wallet_id).is_none());
     assert!(store.take().iter().all(|changeset| {

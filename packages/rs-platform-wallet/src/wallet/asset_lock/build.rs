@@ -1,6 +1,7 @@
 //! Asset lock transaction building.
 
 use crate::broadcaster::TransactionBroadcaster;
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
@@ -141,7 +142,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(Transaction, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(Transaction, DerivationPath)> {
         self.build_asset_lock_transaction_with_funding(
             AssetLockBuildAmount::Exact(amount_duffs),
             &ASSET_LOCK_FUNDING_SOURCES,
@@ -198,15 +199,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<
-        (
-            Transaction,
-            DerivationPath,
-            Option<key_wallet::ReservationToken>,
-            Vec<AccountType>,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        Transaction,
+        DerivationPath,
+        Option<key_wallet::ReservationToken>,
+        Vec<AccountType>,
+    )> {
         if let AssetLockBuildAmount::ExactWithFeeCeiling { .. } = amount {
             return Err(PlatformWalletError::InvalidParameter(
                 "a fee ceiling is enforced only by the funded asset-lock pipeline".to_string(),
@@ -237,18 +235,15 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: ChildIndex,
         signer: &S,
-    ) -> Result<
-        (
-            Transaction,
-            DerivationPath,
-            Option<key_wallet::ReservationToken>,
-            Vec<AccountType>,
-            InBroadcastPin,
-            Vec<AccountAddressPoolEntry>,
-            u64,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        Transaction,
+        DerivationPath,
+        Option<key_wallet::ReservationToken>,
+        Vec<AccountType>,
+        InBroadcastPin,
+        Vec<AccountAddressPoolEntry>,
+        u64,
+    )> {
         let (amount_duffs, drain) = match amount {
             AssetLockBuildAmount::Exact(v)
             | AssetLockBuildAmount::ExactWithFeeCeiling {
@@ -399,7 +394,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: ChildIndex,
         issuance_floors: &BTreeMap<AccountType, u32>,
-    ) -> Result<DashAddress, PlatformWalletError> {
+    ) -> WalletResult<DashAddress> {
         let managed_account = match funding_type {
             AssetLockFundingType::IdentityRegistration => wallet_info
                 .accounts
@@ -514,7 +509,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         info: &mut PlatformWalletInfo,
         identity_index: ChildIndex,
         signer: &S,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let account_type = AccountType::IdentityTopUp {
             registration_index: identity_index,
         };
@@ -700,7 +695,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_observed(
             AssetLockBuildAmount::Exact(amount_duffs),
             account_index,
@@ -725,7 +720,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_pooled(
             amount,
             &ASSET_LOCK_FUNDING_SOURCES,
@@ -753,7 +748,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_with_funding_observed(
             amount,
             funding_account,
@@ -780,7 +775,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_pooled(
             amount,
             &[AccountTypePreference::from(funding_account)],
@@ -807,7 +802,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         let (path, out_point) = self
             .broadcast_funded_asset_lock_tracked(
                 amount,
@@ -835,7 +830,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_with_funding(
             AssetLockBuildAmount::Exact(amount_duffs),
             &ASSET_LOCK_FUNDING_SOURCES,
@@ -858,7 +853,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_with_operation(
             amount,
             funding_sources,
@@ -884,7 +879,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         operation: &AssetLockOperationContext,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.require_wallet_drain_persistence()?;
         let (path, out_point) = self
             .broadcast_funded_asset_lock_tracked(
@@ -917,7 +912,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         operation: Option<&AssetLockOperationContext>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_tracked(
             amount,
             funding_sources,
@@ -972,7 +967,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         operation: Option<&AssetLockOperationContext>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
         on_dispatch: impl FnOnce(OutPoint) + Send,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         let source_index = asset_lock_child_index(source_index, "funding account index")?;
         let identity_index = asset_lock_child_index(identity_index, "identity index")?;
         if operation.is_some() {
@@ -1179,11 +1174,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
                     ..Default::default()
                 })
                 .and_then(|()| self.persister.flush())
-                .map_err(|error| {
-                    PlatformWalletError::Persistence(format!(
-                        "drain asset lock was not made durable before dispatch: {error}"
-                    ))
-                })?;
+                .map_err(PlatformWalletError::persistence_failure(
+                    "drain asset lock was not made durable before dispatch",
+                ))?;
             self.track_asset_lock(tracked).await;
             operation.clear_checkpoint();
         } else if recipient_must_be_durable {
@@ -1384,7 +1377,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         account_index: u32,
-    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+    ) -> WalletResult<dpp::prelude::AssetLockProof> {
         self.with_funded_lock(Some(*out_point), async {
             let proof = self
                 .wait_for_proof(out_point, Some(Duration::from_secs(300)))
@@ -1409,7 +1402,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 }
 
-fn asset_lock_child_index(index: u32, name: &str) -> Result<ChildIndex, PlatformWalletError> {
+fn asset_lock_child_index(index: u32, name: &str) -> WalletResult<ChildIndex> {
     ChildIndex::new(index).map_err(|e| {
         PlatformWalletError::AssetLockTransaction(format!("Invalid {name} {index}: {e}"))
     })

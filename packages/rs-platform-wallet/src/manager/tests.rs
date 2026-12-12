@@ -1,5 +1,11 @@
 use super::*;
 use crate::test_support::fixtures;
+use crate::test_support::test_platform_wallet_manager;
+use key_wallet::mnemonic::Mnemonic;
+use key_wallet::wallet::balance::WalletCoreBalance;
+use key_wallet::wallet::initialization::WalletAccountCreationOptions;
+use std::assert_matches;
+use std::collections::BTreeMap;
 
 use std::sync::OnceLock;
 
@@ -111,7 +117,7 @@ async fn should_count_its_backfill_flush_in_the_wallet_ids_flush_ledger() {
     assert!(settled.is_err());
 
     assert!(earlier.buffered_writes_lost());
-    std::assert_matches!(earlier.flush_durably(), Err(NotDurable::Lost));
+    assert_matches!(earlier.flush_durably(), Err(NotDurable::Lost));
     let later = WalletPersister::new(
         wallet_id,
         Arc::clone(&persister) as Arc<dyn PlatformWalletPersistence>,
@@ -325,8 +331,6 @@ async fn shutdown_joins_started_coordinators_and_is_idempotent() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_joined_shutdown_commits_the_watermarks_a_live_manager_buffered() {
-    use key_wallet::mnemonic::Mnemonic;
-    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet_manager::WalletInterface;
 
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
@@ -388,7 +392,7 @@ async fn reset_platform_address_state_fails_closed_on_a_wedged_pass() {
     .await
     .expect("the reset must be bounded by the drain budget, not hang")
     .expect_err("a wedged pass must abort the reset");
-    std::assert_matches!(
+    assert_matches!(
         error,
         crate::error::PlatformWalletError::ShutdownIncomplete(_),
         "expected ShutdownIncomplete so the FFI surfaces the typed code, got {error:?}"
@@ -518,11 +522,7 @@ fn sync_slot_guard_clears_flag_on_panic_unwind() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn balance_snapshot_survives_wallets_map_write_contention() {
-    use std::collections::BTreeMap;
-
-    use crate::test_support::test_platform_wallet_manager;
     use crate::wallet::core::BalanceUpdateHandler;
-    use key_wallet::wallet::balance::WalletCoreBalance;
 
     let (manager, wallet_id) = test_platform_wallet_manager().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -599,7 +599,7 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
     let refused = tokio::time::timeout(REFUSAL_WAIT, manager.clear_shielded())
         .await
         .expect("a refused Clear returns without waiting for the operation");
-    std::assert_matches!(
+    assert_matches!(
         refused,
         Err(PlatformWalletError::ShieldedOperationInProgress)
     );
@@ -617,11 +617,6 @@ async fn should_refuse_a_shielded_clear_and_keep_the_sync_loop_while_an_operatio
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_deliver_a_balance_event_through_the_manager_fanout_to_a_live_wallet() {
-    use std::collections::BTreeMap;
-
-    use crate::test_support::test_platform_wallet_manager;
-    use key_wallet::wallet::balance::WalletCoreBalance;
-
     let (manager, wallet_id) = test_platform_wallet_manager().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
     assert_ne!(wallet.balance().confirmed(), 4_321);
@@ -670,9 +665,6 @@ async fn dropping_the_manager_does_not_abort_the_adapter_task() {
 
 #[tokio::test]
 async fn should_report_an_incomplete_reset_for_a_wallet_whose_registration_is_not_published() {
-    use key_wallet::mnemonic::Mnemonic;
-    use key_wallet::wallet::initialization::WalletAccountCreationOptions;
-
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
 
@@ -703,7 +695,7 @@ async fn should_report_an_incomplete_reset_for_a_wallet_whose_registration_is_no
 
     publish(&old);
     let incomplete = manager.reset_platform_address_sync_state().await;
-    std::assert_matches!(
+    assert_matches!(
         incomplete,
         Err(crate::error::PlatformWalletError::ShutdownIncomplete(_))
     );
