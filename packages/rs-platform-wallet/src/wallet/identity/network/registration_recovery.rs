@@ -348,8 +348,9 @@ impl IdentityWallet {
     /// `key_decisions` its keys' breadcrumb decisions ([`Self::derive_key_breadcrumbs`]).
     /// On a backend that commits a changeset whole, the identity, its keys and the lock's
     /// consumed row reach the store together or not at all. On any other, the row is
-    /// written only after the identity's store succeeded, since such a backend may keep
-    /// part of a changeset it refused. Either way memory follows only a store that
+    /// stored only after the identity's store succeeded, since such a backend may keep
+    /// part of a changeset it refused; a refusal of the row leaves the identity held and
+    /// the lock unconsumed, which a later call settles. Either way memory follows only a store that
     /// succeeded: a failed one leaves the lock, and an identity the wallet holds, as they
     /// were, for a later call. An identity the wallet already has at the index is written
     /// again with the lock, since holding it in memory does not show that an earlier store
@@ -418,6 +419,8 @@ impl IdentityWallet {
         // identity's store succeeded.
         let one_changeset = self.persister.commits_changesets_whole();
         let consumed_row = self.asset_locks.consumed_asset_lock_row(info, &out_point)?;
+        let row_after_identity =
+            (!one_changeset && !consumed_row.asset_locks.is_empty()).then(|| consumed_row.clone());
         let with = PlatformWalletChangeSet {
             asset_locks: (one_changeset && !consumed_row.asset_locks.is_empty())
                 .then_some(consumed_row),
@@ -468,12 +471,24 @@ impl IdentityWallet {
                 &self.persister,
             )?;
         }
-        // On file. Memory follows; the row this returns was stored with the identity
-        // where the backend commits a changeset whole, and is written now where not.
-        let consumed = self.asset_locks.consume_asset_lock_in(info, &out_point)?;
-        if !one_changeset {
-            self.asset_locks.queue_asset_lock_changeset(consumed);
+        // The identity is on file. Where the row did not go with it, the row is stored
+        // now, checked: a refusal leaves the lock as it was, with its identity held, and a
+        // later call writes both again.
+        if let Some(row) = row_after_identity {
+            self.persister
+                .store(PlatformWalletChangeSet {
+                    asset_locks: Some(row),
+                    ..Default::default()
+                })
+                .map_err(|error| {
+                    PlatformWalletError::Persistence(format!(
+                        "the consumed registration lock {out_point} of identity \
+                         {identity_id} was not persisted: {error}"
+                    ))
+                })?;
         }
+        // The lock's row is on file. Memory follows.
+        self.asset_locks.consume_asset_lock_in(info, &out_point)?;
         if let Some(verdict) = scan_owed {
             info.identity_manager
                 .record_identity_scan(wallet_id, verdict);
@@ -1272,6 +1287,71 @@ mod tests {
             .position(|changeset| changeset.asset_locks.is_some())
             .expect("the consumed lock reaches the store");
         assert!(identity_at < lock_at, "{stored:?}");
+    }
+
+    /// Keeps identities and refuses every changeset that brings an asset lock. It does
+    /// not commit a changeset whole.
+    #[derive(Default)]
+    struct LockRefusingStore;
+
+    impl PlatformWalletPersistence for LockRefusingStore {
+        fn store(
+            &self,
+            _: WalletId,
+            changeset: PlatformWalletChangeSet,
+        ) -> Result<(), PersistenceError> {
+            if changeset.asset_locks.is_some() {
+                return Err(PersistenceError::backend("lock rows refused"));
+            }
+            Ok(())
+        }
+        fn flush(&self, _: WalletId) -> Result<(), PersistenceError> {
+            Ok(())
+        }
+        fn load(&self) -> Result<ClientStartState, PersistenceError> {
+            Ok(ClientStartState::default())
+        }
+    }
+
+    /// The identity is stored and the lock's row, written after it, is refused: the wallet
+    /// holds the identity, the lock is not consumed, nothing is reported as recovered, and
+    /// a second call in the same process tries again.
+    #[tokio::test]
+    async fn should_keep_the_lock_unconsumed_when_its_row_cannot_be_stored_after_the_identity() {
+        let (_, out_point) = lock_out_point(0);
+        let on_chain = identity_created_by(out_point);
+        let manager = PlatformWalletManager::new(
+            Arc::new(sdk_holding(&on_chain).await),
+            Arc::new(LockRefusingStore),
+            Arc::new(Events),
+        );
+        let wallet = manager
+            .create_wallet_from_seed_bytes(
+                NETWORK,
+                &SEED,
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .unwrap();
+        track_registration(&wallet, AssetLockStatus::ChainLocked).await;
+
+        for _ in 0..2 {
+            let (recovery, _) = recover(&wallet).await;
+
+            assert_eq!(
+                recovery,
+                RegistrationRecovery {
+                    recovered: 0,
+                    unanswered: 1
+                }
+            );
+            assert_eq!(holder_of_index(&wallet).await, Some(on_chain.id()));
+            assert_eq!(
+                lock_status(&wallet, &out_point).await,
+                AssetLockStatus::ChainLocked
+            );
+        }
     }
 
     /// A settlement the store refuses leaves the identity the wallet holds as it was: a
