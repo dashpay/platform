@@ -147,11 +147,11 @@ Time-related fields use a compact encoding with a **bitfield** to indicate which
 - `$createdAtCoreBlockHeight`, `$updatedAtCoreBlockHeight`, `$transferredAtCoreBlockHeight`: **4 bytes big-endian u32** — core chain block height
 - `$moderatedAt`: **8 bytes big-endian u64**, milliseconds since Unix epoch
 - `$moderatedBy`: **32 bytes**, the moderator's identity id
-- `$editorId`: **32 bytes**, the identity that wrote the revision when it is not the owner
+- `$editorId`: **32 bytes**, the identity other than the stored owner that wrote a replace, price update or transfer
 
 Bits 9 and 10 are read only in version 3, the format of protocol version 14. They are set only on a document a moderator has written the fields only moderators write of (see [System Properties](../contract-keywords/system-properties.md#moderatedat-and-moderatedby)), so every other document's bitfield is as it was before the bits had a meaning. An earlier format has no place for them: serializing a stamped document in format 0, 1 or 2 is refused rather than dropping the stamp.
 
-Bit 11 is written and read only for a document type with `permissions` (protocol version 16), set on a revision written by an identity other than the document's owner (see [System Properties](../contract-keywords/system-properties.md#editorid)). Every other type reads its bytes as before, whatever bit 11 holds, and refuses to write one. A decoder that does not know bit 11 misreads every field after it on such a revision.
+Bit 11 is written and read only for a document type with `permissions` (protocol version 16), set on a revision a replace, price update or transfer wrote in the stored owner's name by another identity (see [System Properties](../contract-keywords/system-properties.md#editorid)). Every other type reads its bytes as before, whatever bit 11 holds, and refuses to write one. A decoder that does not know bit 11 misreads every field after it on such a revision.
 
 For example, if a document has `$createdAt` and `$updatedAt` set, the bitfield would be `0x0003`, followed by 16 bytes (8 for each timestamp).
 
