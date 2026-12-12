@@ -15,8 +15,11 @@ mod document_permissions_tests {
         assert_successful, create_document, process_and_commit,
     };
     use super::*;
+    use crate::execution::check_tx::CheckTxLevel;
+    use crate::platform_types::platform::PlatformRef;
     use crate::platform_types::platform_state::PlatformState;
     use crate::platform_types::state_transitions_processing_result::StateTransitionsProcessingResult;
+    use dpp::consensus::codes::ErrorWithCode;
     use dpp::consensus::state::document::document_action_not_permitted_error::DocumentActionRefusal;
     use dpp::data_contract::accessors::v0::DataContractV0Setters;
     use dpp::data_contract::config::moderation::ContractModerationReason;
@@ -921,7 +924,10 @@ mod document_permissions_tests {
 
     /// A barred identity's delete of another's document is refused by its bar, whether or not
     /// some rule of the type could name it: only the contract owner removes an editor, and the
-    /// banned stranger is told of the ban, as on a page whose editors may delete.
+    /// banned stranger is told of the ban, as on a page whose editors may delete. Check tx,
+    /// which does not judge the bar of a batch it does not validate against the state, still
+    /// keeps the delete out of the mempool, as it does for a stranger without a bar: no rule
+    /// could permit it whoever owns the enrolment.
     #[tokio::test]
     async fn should_refuse_a_barred_identitys_delete_with_the_bar_where_no_rule_names_it() {
         let mut setup = Setup::new().await;
@@ -936,7 +942,47 @@ mod document_permissions_tests {
         assert_successful(&result, "the contract owner enrols the author");
         setup.ban(Who::Stranger);
 
-        let result = setup.delete(Who::Stranger, "editor", &enrolment).await;
+        let stranger = &mut setup.stranger;
+        let nonce = stranger.next_nonce();
+        let deletion = BatchTransition::new_document_deletion_transition_from_document(
+            enrolment.clone(),
+            setup
+                .contract
+                .document_type_for_name("editor")
+                .expect("the type"),
+            &stranger.key,
+            nonce,
+            0,
+            None,
+            &stranger.signer,
+            PlatformVersion::latest(),
+            Some(StateTransitionCreationOptions {
+                signer_identity_id: Some(stranger.id),
+                ..Default::default()
+            }),
+        )
+        .await
+        .expect("expected the delete transition");
+        let raw = deletion
+            .serialize_to_bytes()
+            .expect("expected the transition to serialize");
+        let state = setup.platform.state.load();
+        let platform_ref = PlatformRef {
+            drive: &setup.platform.drive,
+            state: &state,
+            config: &setup.platform.config,
+            core_rpc: &setup.platform.core_rpc,
+        };
+        for level in [CheckTxLevel::FirstTimeCheck, CheckTxLevel::Recheck] {
+            let checked = setup
+                .platform
+                .check_tx(&raw, level, &platform_ref, PlatformVersion::latest())
+                .expect("expected to check the transaction");
+            let codes: Vec<u32> = checked.errors.iter().map(|error| error.code()).collect();
+            assert_eq!(codes, vec![40156], "refused before any read at {level:?}");
+        }
+
+        let result = process(&setup.platform, &setup.platform_state, &deletion);
         match result.execution_results().as_slice() {
             [StateTransitionExecutionResult::PaidConsensusError {
                 error: ConsensusError::StateError(StateError::ContractUserBannedError(_)),
