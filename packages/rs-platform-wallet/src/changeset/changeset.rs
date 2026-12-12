@@ -24,7 +24,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use dashcore::blockdata::transaction::{OutPoint, Transaction};
 use dashcore::ephemerealdata::chain_lock::ChainLock;
 use dashcore::ephemerealdata::instant_lock::InstantLock;
-use dashcore::Txid;
+use dashcore::{ScriptBuf, Txid};
 
 use dash_sdk::platform::address_sync::AddressFunds;
 use dpp::prelude::AssetLockProof;
@@ -228,6 +228,16 @@ pub struct CoreChangeSet {
     /// parent changeset.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub addresses_marked_used: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
+
+    /// Reserved, not yet used, wallet keys that an asset-lock credit in
+    /// this batch pays — ownership evidence for a persister's history
+    /// repair, carrying each key's reservation. Kept apart from
+    /// [`Self::addresses_marked_used`], whose entries are all used.
+    /// De-duplicated on merge by the same key.
+    ///
+    /// `#[serde(skip)]`: same rationale as `addresses_derived`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub reserved_credit_keys: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
 
     /// Post-batch highest-used derivation indexes for every account
     /// that had an address marked used in this batch, read from the
@@ -495,7 +505,7 @@ impl HighestUsedIndexes {
 ///   stays out: an asset lock nets `−(credit + fee)`, not `−fee`.
 /// - `direction` is [`wallet_direction`](super::wallet_direction): account-local slices that said
 ///   `Outgoing`/`Incoming` for a cross-account move become `Internal`, and
-///   an asset lock with no change is `Internal` like one with change.
+///   an asset lock is `Internal` only when every payload credit is owned.
 ///   Deriving direction from the net's sign instead would erase
 ///   `Internal` and `CoinJoin`.
 /// - A group or record with no details at all (keys markers only) keeps
@@ -507,10 +517,13 @@ impl HighestUsedIndexes {
 /// ahead of the folded transaction. Contact-watch-only records never
 /// reach here (filtered at projection — see
 /// `core_bridge::is_contact_watch_only`).
-pub(crate) fn fold_same_txid_records(records: &mut Vec<TransactionRecord>) {
+pub(crate) fn fold_same_txid_records(
+    records: &mut Vec<TransactionRecord>,
+    owned_credit_scripts: &BTreeSet<ScriptBuf>,
+) {
     fold_groups(records);
     for record in records.iter_mut() {
-        apply_wallet_accounting(record);
+        apply_wallet_accounting(record, owned_credit_scripts);
     }
 }
 
@@ -704,6 +717,30 @@ fn context_rank(context: &key_wallet::transaction_checking::TransactionContext) 
     }
 }
 
+/// Append `other`'s entries to `into`, first-seen-wins on
+/// `(account_type, pool_type, index)`.
+fn merge_address_infos(
+    into: &mut Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
+    other: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
+) {
+    if other.is_empty() {
+        return;
+    }
+    let mut seen: std::collections::HashSet<(
+        key_wallet::account::AccountType,
+        key_wallet::managed_account::address_pool::AddressPoolType,
+        u32,
+    )> = into
+        .iter()
+        .map(|d| (d.account_type, d.pool_type, d.info.index))
+        .collect();
+    for d in other {
+        if seen.insert((d.account_type, d.pool_type, d.info.index)) {
+            into.push(d);
+        }
+    }
+}
+
 impl Merge for CoreChangeSet {
     fn merge(&mut self, other: Self) {
         // A record arriving after a sweep that removed the same transaction
@@ -874,23 +911,8 @@ impl Merge for CoreChangeSet {
         // key as the derived-address dedup above. Re-emitting a used
         // flip is idempotent at the persister, so first-seen-wins is
         // purely a payload-size optimization.
-        if !other.addresses_marked_used.is_empty() {
-            let mut seen: std::collections::HashSet<(
-                key_wallet::account::AccountType,
-                key_wallet::managed_account::address_pool::AddressPoolType,
-                u32,
-            )> = self
-                .addresses_marked_used
-                .iter()
-                .map(|d| (d.account_type, d.pool_type, d.info.index))
-                .collect();
-            for d in other.addresses_marked_used {
-                let key = (d.account_type, d.pool_type, d.info.index);
-                if seen.insert(key) {
-                    self.addresses_marked_used.push(d);
-                }
-            }
-        }
+        merge_address_infos(&mut self.addresses_marked_used, other.addresses_marked_used);
+        merge_address_infos(&mut self.reserved_credit_keys, other.reserved_credit_keys);
 
         // Highest-used watermarks: monotonic-max per account per pool
         // slot, same forward-only discipline as the height watermarks.
@@ -927,6 +949,7 @@ impl Merge for CoreChangeSet {
             && self.synced_height.is_none()
             && self.addresses_derived.is_empty()
             && self.addresses_marked_used.is_empty()
+            && self.reserved_credit_keys.is_empty()
             && self.account_highest_used.is_empty()
             && self.last_applied_chain_lock.is_none()
             && self.utxo_credit_verdicts.is_empty()
