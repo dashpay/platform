@@ -15,6 +15,7 @@ use crate::drive::tokens::paths::{
 };
 use crate::drive::RootTree;
 use crate::structure::{ElementKind, FlagsKind, KeyEncoding, KeyMatcher, StructureNode};
+use platform_version::version::feature_initial_protocol_versions::TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION;
 
 const SOURCE: &str = "packages/rs-drive/src/drive/tokens/paths.rs";
 const QUEUED_RELEASE_FLAGS: &str =
@@ -382,7 +383,7 @@ fn order_escrow() -> StructureNode {
         "TOKEN_ORDER_ESCROW_KEY",
     )
     .kind(ElementKind::BigSumTree)
-    .since(18)
+    .since(TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION)
     .source(SOURCE)
     .book("data-model/token-marketplace.md")
     .describe(

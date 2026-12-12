@@ -726,11 +726,16 @@ mod tradeable {
     /// is transferable: the refusal comes before the transferable rule (10281), which the update
     /// first reaches at protocol version 18.
     #[tokio::test]
-    async fn should_refuse_making_a_token_tradeable_unpaid_as_not_active_at_protocol_versions_15_and_16(
+    async fn should_refuse_making_a_token_tradeable_unpaid_as_not_active_at_protocol_versions_15_16_and_17(
     ) {
-        for (protocol_version, non_transferable) in
-            [(15, false), (15, true), (16, false), (16, true)]
-        {
+        for (protocol_version, non_transferable) in [
+            (15, false),
+            (15, true),
+            (16, false),
+            (16, true),
+            (17, false),
+            (17, true),
+        ] {
             let (check_tx_errors, result, is_tradeable) =
                 make_tradeable(protocol_version, non_transferable).await;
             assert_matches!(
@@ -739,14 +744,14 @@ mod tradeable {
                     if error.state_transition_type()
                         == "TokenConfigUpdateMarketplaceTradeModeTradeable"
                         && error.required_protocol_version() == 18,
-                "non_transferable {non_transferable}: {check_tx_errors:?}"
+                "protocol version {protocol_version}, non_transferable {non_transferable}: {check_tx_errors:?}"
             );
             assert_matches!(
                 &result,
                 StateTransitionExecutionResult::UnpaidConsensusError(
                     error @ ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(_))
                 ) if error.code() == 10603,
-                "non_transferable {non_transferable}: {result:?}"
+                "protocol version {protocol_version}, non_transferable {non_transferable}: {result:?}"
             );
             assert!(!is_tradeable);
         }
