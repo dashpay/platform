@@ -780,12 +780,30 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///       what its operations meter at every entry size up to 16,384.
 ///     - A transition of 65,535 bytes (note 9) carries three entries of 16,384 bytes.
 ///
+/// 25. **The key exchange contract**: a system contract in which two identities establish one
+///     secret, for any application to use from its own documents
+///     (`SystemDataContract::KeyExchange`, `KEY_EXCHANGE_CONTRACT_INITIAL_PROTOCOL_VERSION`).
+///     `SYSTEM_DATA_CONTRACT_VERSIONS_V5`'s `key_exchange: 1` selects its schema: it is
+///     registered at genesis from this version (`create_genesis_state` v1, behind a `>= 16`
+///     branch) and written to state by the upgrade to it (`transition_to_version_16`), without
+///     storage flags, as every system contract is. Below this version it does not exist.
+///     - Its only type, `keyExchange`, is private. The shielded pool pays for an append of
+///       5,120-byte entries to one of 256 buckets (note 27). The schema describes one field
+///       inside the encrypted payload, a 32-byte `exchangeId`. A Batch cannot create a public
+///       exchange. There are no indexes, owners, references, replacements or deletions.
+///     - `requiresIdentityDecryptionBoundedKey` 2 lets a recipient bind decryption keys to the
+///       type and keeps a pointer to the newest. Clients check the recipient key (note 23),
+///       the sender's authentication and the contents. Consensus sees only the opaque entry,
+///       so there is no identity-key lookup on append and the ordinary private entry fee applies.
+///     - `parse_private_document` 1 reads the optional `buckets` in the contract's JSON source
+///       and in a schema written back from a typed definition. Protocol version 15 keeps
+///       generation 0, which accepts only `entrySize`.
+///
 /// 27. **Private document types in buckets**: a private document type may spread its entries
 ///     over up to 256 stores, its buckets (`private: { "entrySize": n, "buckets": b }`,
 ///     `max_private_document_buckets`, `SYSTEM_LIMITS_V6`), so that a reader downloads only the
 ///     buckets it needs. Which bucket an entry is for is the clients' convention: the chain
-///     never reads an entry. (Numbered 27 for now: 25 and 26 are those of the key exchange
-///     contract and DashPay's contact request, in flight.)
+///     never reads an entry. Note 26 is reserved for DashPay's contact request.
 ///     - `buckets` is an optional keyword of the typed definition of `private`, available from
 ///       this version, the first that carries definitions; a type that leaves it out has one
 ///       bucket, bucket 0. Registration refuses 0 and more than 256 (`InvalidContractStructure`)
@@ -830,7 +848,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
@@ -839,7 +857,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         state_transition_serialization_versions: STATE_TRANSITION_SERIALIZATION_VERSIONS_V5, // changed: a private document create of version 1 names a bucket (note 27)
         ..PLATFORM_V15.dpp
     },
-    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22)
+    system_data_contracts: SYSTEM_DATA_CONTRACT_VERSIONS_V5, // changed: DashPay v4, whose profile publishes a post-quantum Platform address (note 22); the key exchange contract (note 25)
     system_limits: SYSTEM_LIMITS_V6, // changed: max_state_transition_size is 65,535 bytes, where every earlier version takes 20,480 (note 9); max_expanded_definitions_size caps what a contract's document types expand to at 262,144 bytes (note 10); max_elected_moderated_field_value_size is 64,000 bytes (note 11); max_p2pqsh_keys holds a P2pqsh address to a set of at most 16 keys (note 12); max_withdrawal_amount is 4000 Dash, pooling considers 16 queued withdrawals per block, and large_withdrawal_min_total_credits holds a withdrawal above 1500 Dash to a Platform of 50,000 Dash (note 19); max_private_document_entry_size is 16,384 bytes, where protocol version 15 takes 4096 (note 24); max_private_document_buckets holds a private type to 256 buckets and max_private_document_stores_per_contract a contract's private types to 1024 stores (note 27)
     ..PLATFORM_V15
 };

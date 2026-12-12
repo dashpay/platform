@@ -114,6 +114,12 @@ impl ConfigurationForSystemContract for SystemDataContract {
                 config.set_sized_integer_types_enabled(false);
                 Ok(config)
             }
+            // `recipientKeyIndex` is stored as the four bytes of a key id.
+            SystemDataContract::KeyExchange => {
+                let mut config = DataContractConfig::default_for_version(platform_version)?;
+                config.set_sized_integer_types_enabled(true);
+                Ok(config)
+            }
         }
     }
 }
@@ -271,6 +277,7 @@ mod tests {
                         contract_versions.decision_proposals == 0
                     }
                     SystemDataContract::TokenMarket => contract_versions.token_market == 0,
+                    SystemDataContract::KeyExchange => contract_versions.key_exchange == 0,
                     SystemDataContract::Withdrawals
                     | SystemDataContract::MasternodeRewards
                     | SystemDataContract::DPNS
@@ -2378,6 +2385,110 @@ mod token_market_tests {
                 PlatformVersion::get(protocol_version).expect("expected the protocol version");
             assert!(
                 load_system_data_contract(SystemDataContract::TokenMarket, platform_version)
+                    .is_err(),
+                "protocol version {protocol_version}"
+            );
+        }
+    }
+}
+
+#[cfg(all(test, feature = "key-exchange-contract", feature = "validation"))]
+mod key_exchange_tests {
+    use super::*;
+    use crate::data_contract::accessors::v0::DataContractV0Getters;
+    use crate::data_contract::document_type::accessors::{
+        DocumentTypeV0Getters, DocumentTypeV2Getters,
+    };
+    use crate::data_contract::document_type::{
+        decode_private_document_payload, encode_private_document_payload, DocumentTypeRef,
+    };
+    use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
+    use crate::document::transfer::Transferable;
+    use crate::nft::TradeMode;
+    use crate::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+    use crate::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+    use platform_value::Value;
+    use std::collections::BTreeMap;
+
+    /// The key exchange contract, registered as the chain registers it, under full validation.
+    fn contract() -> DataContract {
+        load_system_data_contract(SystemDataContract::KeyExchange, PlatformVersion::latest())
+            .expect("the key exchange contract registers under full validation")
+    }
+
+    fn document_type(contract: &DataContract) -> DocumentTypeRef<'_> {
+        contract
+            .document_type_for_name(key_exchange::NAME)
+            .expect("the keyExchange type")
+    }
+
+    #[test]
+    fn should_register_only_a_private_key_exchange_type() {
+        let contract = contract();
+        assert_eq!(contract.id(), key_exchange_contract::ID);
+        assert_eq!(contract.owner_id(), key_exchange_contract::OWNER_ID);
+        assert_eq!(contract.document_types().len(), 1);
+
+        let document_type = document_type(&contract);
+        let private = document_type
+            .private_document()
+            .expect("keyExchange is private");
+        assert_eq!(private.entry_size(), key_exchange::ENTRY_SIZE);
+        assert_eq!(private.buckets(), key_exchange::BUCKETS);
+        assert!(document_type.indexes().is_empty());
+        assert!(!document_type.documents_mutable());
+        assert!(!document_type.documents_can_be_deleted());
+        assert_eq!(document_type.documents_transferable(), Transferable::Never);
+        assert_eq!(document_type.trade_mode(), TradeMode::None);
+        // Any number of decryption keys may be bound to the type, with a pointer to the
+        // newest, and no encryption key: the sender needs none.
+        assert_eq!(
+            document_type.requires_identity_decryption_bounded_key(),
+            Some(StorageKeyRequirements::MultipleReferenceToLatest)
+        );
+        assert_eq!(
+            document_type.requires_identity_encryption_bounded_key(),
+            None
+        );
+    }
+
+    #[test]
+    fn should_leave_room_for_the_envelope_after_both_hybrid_primitives() {
+        let contract = contract();
+        let entry_size = document_type(&contract)
+            .private_document()
+            .expect("private exchange")
+            .entry_size() as usize;
+        // The SDK also needs the exchange id, version, identities, key ids,
+        // recovery data, authentication tags and padding inside the fixed slot.
+        let primitives =
+            ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE + ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE;
+        assert_eq!(entry_size, primitives + 578);
+    }
+
+    #[test]
+    fn should_round_trip_the_private_exchange_id_in_the_client_payload() {
+        let contract = contract();
+        let document_type = document_type(&contract);
+        let properties = BTreeMap::from([(
+            key_exchange::properties::EXCHANGE_ID.to_string(),
+            Value::Bytes32([0x42; 32]),
+        )]);
+        let encoded = encode_private_document_payload(document_type, properties.clone())
+            .expect("encode exchange payload");
+        let decoded =
+            decode_private_document_payload(document_type, &encoded, PlatformVersion::latest())
+                .expect("decode exchange payload");
+        assert_eq!(decoded, properties);
+    }
+
+    #[test]
+    fn should_not_exist_before_protocol_version_16() {
+        for protocol_version in [14, 15] {
+            let platform_version =
+                PlatformVersion::get(protocol_version).expect("expected the protocol version");
+            assert!(
+                load_system_data_contract(SystemDataContract::KeyExchange, platform_version)
                     .is_err(),
                 "protocol version {protocol_version}"
             );

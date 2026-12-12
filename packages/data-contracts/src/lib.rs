@@ -13,6 +13,9 @@ pub use dashpay_contract;
 #[cfg(feature = "dpns")]
 pub use dpns_contract;
 
+#[cfg(feature = "key-exchange")]
+pub use key_exchange_contract;
+
 #[cfg(feature = "keyword-search")]
 pub use keyword_search_contract;
 
@@ -71,6 +74,10 @@ pub enum SystemDataContract {
     /// from protocol version 17 on: registered at genesis by chains born at 17 and inserted by
     /// the upgrade to 17.
     TokenMarket = 12,
+    /// One secret shared by two identities, for any application to use (protocol version 16).
+    /// Registered from protocol version 16 on: registered at genesis by chains born at 16 and
+    /// inserted by the upgrade to 16.
+    KeyExchange = 13,
 }
 
 pub struct DataContractSource {
@@ -87,7 +94,7 @@ impl SystemDataContract {
     /// Deliberately kept beside the enum so that adding a variant and adding it here are the
     /// same edit. `assert_every_variant_is_listed` below makes that mechanical rather than
     /// remembered: a new variant makes its match non-exhaustive and the crate stops compiling.
-    pub const ALL: [SystemDataContract; 13] = [
+    pub const ALL: [SystemDataContract; 14] = [
         SystemDataContract::Withdrawals,
         SystemDataContract::MasternodeRewards,
         SystemDataContract::FeatureFlags,
@@ -101,6 +108,7 @@ impl SystemDataContract {
         SystemDataContract::ModerationCharters,
         SystemDataContract::DecisionProposals,
         SystemDataContract::TokenMarket,
+        SystemDataContract::KeyExchange,
     ];
 
     /// A new variant must also be added to [`SystemDataContract::ALL`]; this match is where the
@@ -208,6 +216,14 @@ impl SystemDataContract {
             SystemDataContract::TokenMarket => [
                 137, 20, 125, 33, 9, 113, 160, 140, 158, 199, 2, 183, 75, 230, 71, 38, 213, 195,
                 65, 13, 129, 32, 10, 91, 226, 116, 230, 164, 77, 101, 0, 147,
+            ],
+
+            #[cfg(feature = "key-exchange")]
+            SystemDataContract::KeyExchange => key_exchange_contract::ID_BYTES,
+            #[cfg(not(feature = "key-exchange"))]
+            SystemDataContract::KeyExchange => [
+                114, 110, 248, 108, 81, 133, 62, 67, 139, 251, 141, 63, 142, 90, 197, 13, 72, 180,
+                199, 66, 10, 224, 23, 6, 239, 72, 42, 187, 83, 69, 94, 166,
             ],
         };
         Identifier::new(bytes)
@@ -369,6 +385,17 @@ impl SystemDataContract {
             }),
             #[cfg(not(feature = "token-market"))]
             SystemDataContract::TokenMarket => Err(Error::ContractNotIncluded("token-market")),
+
+            #[cfg(feature = "key-exchange")]
+            SystemDataContract::KeyExchange => Ok(DataContractSource {
+                id_bytes: key_exchange_contract::ID_BYTES,
+                owner_id_bytes: key_exchange_contract::OWNER_ID_BYTES,
+                version: platform_version.system_data_contracts.key_exchange as u32,
+                definitions: key_exchange_contract::load_definitions(platform_version)?,
+                document_schemas: key_exchange_contract::load_documents_schemas(platform_version)?,
+            }),
+            #[cfg(not(feature = "key-exchange"))]
+            SystemDataContract::KeyExchange => Err(Error::ContractNotIncluded("key-exchange")),
         }
     }
 }
@@ -426,6 +453,9 @@ mod tests {
                 }
                 SystemDataContract::TokenMarket => {
                     published("AE6yYq65VdfGCg2MSyV9vV7cWGiFWjbwBuy7THesDh4e")
+                }
+                SystemDataContract::KeyExchange => {
+                    published("8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu")
                 }
             };
 

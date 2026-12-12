@@ -31,6 +31,7 @@ rs-sdk-trusted-context-provider = { path = "../rs-sdk-trusted-context-provider",
     "moderation-charters-contract",
     "decision-proposals-contract",
     "token-market-contract",
+    "key-exchange-contract",
 ] }
 simple-signer = { path = "../simple-signer" }
 async-trait = { version = "0.1.83" }

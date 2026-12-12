@@ -283,16 +283,43 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// The `private` object of a private document type, a rule of protocol version 15 alone:
-    /// `entrySize`, an integer from 1, and nothing else. The parse holds `entrySize` to
-    /// `max_private_document_entry_size` and the type to what a private type may declare.
+    /// Use the parser's generation for the closed set of fields. Older schema rules
+    /// exclude the private keyword at the root, before this check.
     fn private_document(&self, value: &JsonValue) -> Checked {
+        match self
+            .platform_version
+            .dpp
+            .contract_versions
+            .document_type_versions
+            .schema
+            .parse_private_document
+        {
+            None | Some(0) => self.private_document_v0(value),
+            Some(1) => self.private_document_v1(value),
+            Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+                method: "DocumentType::parse_private_document".to_string(),
+                known_versions: vec![0, 1],
+                received: version,
+            }),
+        }
+    }
+
+    fn private_document_v0(&self, value: &JsonValue) -> Checked {
+        self.private_document_fields(value, &["entrySize"])
+    }
+
+    fn private_document_v1(&self, value: &JsonValue) -> Checked {
+        self.private_document_fields(value, &["entrySize", "buckets"])
+    }
+
+    /// The parser checks the sizes against the system limits.
+    fn private_document_fields(&self, value: &JsonValue, fields: &[&str]) -> Checked {
         let map = self.object(value)?;
         self.required(map, &["entrySize"])?;
-        self.closed(map, &["entrySize"])?;
-        for (name, entry_size) in map {
+        self.closed(map, fields)?;
+        for (name, field) in map {
             self.at(name, |c| {
-                c.integer(entry_size, Some(1), Some(i64::from(u32::MAX)))
+                c.integer(field, Some(1), Some(i64::from(u32::MAX)))
             })?;
         }
         Ok(())

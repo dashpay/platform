@@ -23,6 +23,7 @@ use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v0::DataContractConfigGettersV0;
 #[cfg(feature = "server")]
 use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+#[cfg(feature = "server")]
 use dpp::data_contract::document_type::PrivateDocumentConfig;
 #[cfg(feature = "server")]
 use dpp::data_contract::DataContract;

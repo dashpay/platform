@@ -1,0 +1,27 @@
+{
+  "keyExchange": {
+    "type": "object",
+    "description": "A private exchange of one secret between two identities",
+    "private": {
+      "entrySize": 5120,
+      "buckets": 256
+    },
+    "documentsMutable": false,
+    "canBeDeleted": false,
+    "requiresIdentityDecryptionBoundedKey": 2,
+    "properties": {
+      "exchangeId": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 32,
+        "maxItems": 32,
+        "description": "A fresh random identifier inside the encrypted exchange",
+        "position": 0
+      }
+    },
+    "required": [
+      "exchangeId"
+    ],
+    "additionalProperties": false
+  }
+}

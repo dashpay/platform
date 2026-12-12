@@ -748,7 +748,7 @@ async fn should_preserve_single_entry_full_processor_fees_and_result() {
                 .value
                 .unwrap()
         ),
-        "140117bedce0d96e6fe8e84ffabf416fb27876a7f2c183c5ea902e6ef5b09180"
+        "2eebc46db47e98e3018d5675e5ec3e3393c41aa1239f22af87b2ee2178f9a001"
     );
     assert_eq!(
         pool.platform
@@ -1787,17 +1787,19 @@ async fn should_reject_a_duplicate_payment_before_its_failing_trigger_without_ch
 
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution() {
-    // PROTOCOL_VERSION_16: as protocol version 15: the token market contract, which would
-    // change the actual processing fee, comes with the token marketplace in 17.
+    // PROTOCOL_VERSION_16: the key exchange contract joins the genesis contracts tree. A
+    // contract more changes the shape of that tree, and so what a write below it costs: the
+    // actual processing fee is 45,920 credits lower than at protocol version 15. No fee rate
+    // changed.
     run_real_single_payment_sponsor_at_protocol_version(
         PlatformVersion::latest().protocol_version,
-        3_916_360,
-        92_785_480,
+        3_870_440,
+        92_739_560,
     )
     .await;
 }
 
-/// PROTOCOL_VERSION_15: the genesis contracts tree without the token market contract. Pinned so
+/// PROTOCOL_VERSION_15: the genesis contracts tree without the key exchange contract. Pinned so
 /// v15 chain history stays bit-for-bit reproducible.
 #[tokio::test]
 async fn should_preserve_a_real_single_payment_sponsor_on_first_check_recheck_and_execution_protocol_version_15(
@@ -2273,42 +2275,44 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // again, and so every settled hash, and no validation hash.
         // DashPay v4, the contract a chain born at protocol version 16 stores at genesis,
         // moved every root again, and so every settled hash, and no validation hash.
+        // The private key exchange contract and its 256 stores in protocol version 16
+        // genesis change each state root and settled hash. No validation hash changes.
         let (expected_validation, expected_settled) = match case {
             "shield" => (
                 "7e3cf25f4080c94ef028ede8d3bdc982d0055feaef0d9e75dcae11287146d425",
-                "e4aba93b4e20097dc7d1646b873a27c449e9efe121f01879be4bb2ebcd3e6c42",
+                "a7f91ab616871fd59db5b112bb82427cb3a60bf86f3c5c529001dd3d456f0a76",
             ),
             "valid-payment" => (
                 "83ae5b969711414e9effc878eb3e74fd3b860c459f00acf934e6dd0120b88bb7",
-                "7df9d8e67ef6d29d434ec8818b30958b0938eb0eba3395f8461c6d9f878a7438",
+                "4493431b87dbdf84eee2a7d2ae4cf27f692429f1740f9e4ded20ffe9b494ab44",
             ),
             "failed-payment" => (
                 "d9b5fe191841bea952494f2a45e3833f925f4d367a1937b2ef1235a1aa01f51e",
-                "f30f59361fadd67745301aa585f897414a60eb852c1e78827cc17073cf0f9a54",
+                "ee4212f6f8e63917c0b7d0276d498b3a39c942ac170455ffd530cdf27c37a054",
             ),
             "within-bundle-repeat" => (
                 "8023e03a697a20f6a78396a05503a4bc583ca8f69e19bd7ee07a6ae0ce7be478",
-                "4f88700177ac5dc1e11ad3d6f74f048347b8008a1b57409234163995360f7d3a",
+                "d08d07963851d319c5874aafc358603c655dec7afc6b20d48fb6fc4e1b701d52",
             ),
             "stored-repeat" => (
                 "05652ac85c972902e8c09d20a7d8586e17e9434a478b335da136ad85f73def01",
-                "ed4094c42a72677ca2bb20b36402aa34e3550f2f2b5685f07d75c93938a9e1a3",
+                "6eb8ff8a5e9f8576f1329cdb476765fd02faf988ad2b2163bee2e063b2ed82b3",
             ),
             "open-mint-group" => (
                 "7f694d1f3507aaca0c5b5b1254eef3f8cd595379c23c32dea1d0a9c21d302088",
-                "6c0f1d42f646648ccea74cb3f50b7c03a597ce851b53c470cfeb26523ac4632a",
+                "a891843c7ca6d3479b8971ed1ce311777c3d3983e677504c3808d1e0ce65aa59",
             ),
             "closing-mint-group" => (
                 "1901253314ac7c543ffa24ae22b91f6790365b66bfa9b477dce90bacd3c97e75",
-                "97075eef53d7972189702e9116025ccb607e5dca3e2449f946825e4f17b454be",
+                "fe4024ab149af40dd09a705b57168c52f7127bf68061e2da1c91539520ebeaf4",
             ),
             "open-burn-group" => (
                 "eb4786ab90fb36ffc33d8167e199316929ef28cceb0dcff61e6612cd6fcc1d73",
-                "5f0c71d3c54ddba4ada64327b0da01f3be6a1d8705dd4c1b88dfa11f2fb15d8c",
+                "4f2fcb2e23759f1518edb53942ddd2a045125f2f7de5074e36b1a3e31a0459a6",
             ),
             "closing-burn-group" => (
                 "dbb52b37ff8c4b451cf36ee3a6a8b1d299d0f786f55cad6c700ef1b947bc1179",
-                "28dd31f5c04ce70bbd366cbe92b69dea383c6c25a637bcfa2b30b769051c75a5",
+                "d4a525d31ae95654e8401078ec2fb5bc7890eb6bdf5ca41231cf04ac8c079212",
             ),
             _ => unreachable!("enumerated characterization case"),
         };

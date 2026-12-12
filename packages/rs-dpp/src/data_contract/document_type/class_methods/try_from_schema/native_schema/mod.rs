@@ -19,7 +19,8 @@
 //! the list, as the native document validator compares them. A document schema may
 //! declare `private` (`{ "entrySize": n }`, an integer from 1 and no other key), which the
 //! meta-schema refused as an unknown key: a private document type, read by
-//! `parse_private_document` 0. Every version selecting this check parses the key (a test over
+//! `parse_private_document` 0. Generation 1 also permits `buckets` from protocol version 16.
+//! Every version selecting this check parses the key (a test over
 //! the version tables holds them to it), so a type is never registered public with a schema
 //! saying it is private. And no object of a document schema as sent, at its root or below
 //! it, or of the contract's `$defs`, names a key twice ([`refuse_a_repeated_doctype_key`]),
@@ -495,15 +496,20 @@ struct Checker<'a> {
     /// Whether a `type` may name the integer type a value is stored as, `u8` to `i64`
     /// (`integer_type_names`, from protocol version 16).
     integer_type_names: bool,
+    /// The private declaration uses the same version slot as its parser.
+    platform_version: &'a PlatformVersion,
 }
 
 type Checked = Result<(), ProtocolError>;
 
-impl Checker<'_> {
+impl<'a> Checker<'a> {
     /// The check of a document schema against `rules`, under the limits of
     /// `platform_version`. Refuses a generation of `integer_type_names` this check does not
     /// know, as the parser and the validation schema's builder do.
-    fn new(rules: SchemaRules, platform_version: &PlatformVersion) -> Result<Self, ProtocolError> {
+    fn new(
+        rules: SchemaRules,
+        platform_version: &'a PlatformVersion,
+    ) -> Result<Self, ProtocolError> {
         let integer_type_names = reads_integer_type_names(platform_version)?;
         Ok(Self {
             parent: None,
@@ -517,6 +523,7 @@ impl Checker<'_> {
                     .max_document_type_requirement_condition_text_length,
             ),
             integer_type_names,
+            platform_version,
         })
     }
 
@@ -543,6 +550,7 @@ impl Checker<'_> {
             max_index_property_name_bytes: self.max_index_property_name_bytes,
             max_requirement_condition_text_length: self.max_requirement_condition_text_length,
             integer_type_names: self.integer_type_names,
+            platform_version: self.platform_version,
         })
     }
 

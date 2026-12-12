@@ -294,7 +294,8 @@ pub struct DocumentTypeSchemaVersions {
     /// (meta-schemas v1 to v3 close the doctype level), and no stored contract carries it: the
     /// protocol version 12 migration stripped the keys meta-schema v1 does not declare from
     /// the contracts admitted under meta-schema v0, which left the doctype level open. 0
-    /// (protocol version 15).
+    /// (protocol version 15) accepts only `entrySize`. 1 also reads the optional `buckets`
+    /// of a typed definition from a schema, bounded by `max_private_document_buckets`.
     pub parse_private_document: OptionalFeatureVersion,
     /// `ContestedIndexResolution::try_from_schema_value`: reads the `resolution` a contested
     /// index declares. Version 0 also reads 2
