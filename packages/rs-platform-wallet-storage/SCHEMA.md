@@ -464,31 +464,51 @@ one-time-funding-key restoration invariants.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
 - Index: `idx_core_credit_key_evidence_pool(wallet_id, account_type, account_index, key_class, user_identity_id, friend_identity_id, pool_type, address_index)` for per-pool restoration on load.
 - Columns: `account_type`, `account_index`, `key_class`, `user_identity_id`,
-  `friend_identity_id`, `pool_type`, `address_index` (coordinates to overlay
-  in-window entries into restored pools), nullable `public_key` and `key_type`
-  (with `CHECK ((public_key IS NULL) = (key_type IS NULL))`, allowing
-  script-only owned addresses), `state` (`0` = available, `1` = reserved,
-  `2` = used), and `reserved_at` (`CHECK ((state = 1) = (reserved_at IS NOT NULL))`).
+  `friend_identity_id`, `pool_type`, `address_index` (`CHECK (address_index
+  BETWEEN 0 AND 2147483647)`, the BIP-32 child-index range, providing the
+  coordinates to overlay in-window entries into restored pools), nullable
+  `public_key` and `key_type` (with `CHECK ((public_key IS NULL) = (key_type IS
+  NULL))`, allowing script-only owned addresses), `state` (`0` = available, `1`
+  = reserved, `2` = used), and `reserved_at` (`CHECK ((state = 1) = (reserved_at
+  IS NOT NULL))`).
 - Conflict precedence is strictly monotonic: `Used (2)` beats `Reserved (1)`
-  beats `Available (0)`. A later `Used` flip clears `reserved_at`; stale
-  observations never downgrade a stored row and never rewrite `core_address_pool`.
+  beats `Available (0)`. Between two `Reserved` observations, the later
+  `reserved_at` wins (`0` never beats a non-zero timestamp) across changeset
+  merge, batch folding, SQL upsert, recordless upgrades, and pool restore. A
+  later `Used` flip clears `reserved_at`; stale observations never downgrade a
+  stored row and never rewrite `core_address_pool`.
+- Excluded accounts (`dashpay_external` and `platform_payment`) are filtered
+  before folding or upgrading evidence candidates so an excluded account can
+  never occupy the evidence row of a wallet-owned script.
 - On load (`restore_pools`), entries whose `address_index` falls within the
-  pool's restorable derivation window overlay their `Used` / `Reserved` state
-  onto the derived pool entry (preserving the reuse guard). Entries beyond the
-  derivation budget are skipped without error while remaining available for
-  credit-ownership checks.
+  pool's shared per-pool derivation ceiling (computed once across
+  `core_address_pool` and `core_credit_key_evidence`) overlay their `Used` /
+  `Reserved` state onto the derived pool entry (preserving the reuse guard).
+  Entries beyond that ceiling are skipped without error while remaining
+  available for SQLite credit-ownership checks.
 - Ownership checks (`owned_credit_scripts`) query the union of
   `core_address_pool` and `core_credit_key_evidence`, excluding
   `dashpay_external` and `platform_payment` in both tables.
 
-**Known upgrade gap (V026 / V027).** V026 re-ran the historical accounting
-backfill before `core_credit_key_evidence` existed, judging credit ownership
-solely from `core_address_pool`. No backfill is possible in V027 because
-historical `core_transactions` blobs record only each credit's `script_pubkey`,
-not whether the wallet owned an unpersisted deep key. An asset lock observed
-before V027 whose own credit key lay beyond the last persisted pool snapshot
-therefore stays labeled `Outgoing` after upgrade until a live re-emission
-supplies the ownership evidence.
+**Known limitations.**
+
+- **V026 / V027 upgrade gap.** V026 re-ran the historical accounting backfill
+  before `core_credit_key_evidence` existed, judging credit ownership solely
+  from `core_address_pool`. No backfill is possible in V027 because historical
+  `core_transactions` blobs record only each credit's `script_pubkey`, not
+  whether the wallet owned an unpersisted deep key. An asset lock observed
+  before V027 whose own credit key lay beyond the last persisted pool snapshot
+  therefore stays labeled `Outgoing` after upgrade until a live re-emission
+  supplies the ownership evidence.
+- **Beyond-budget credit keys after reload.** A credit key whose
+  `address_index` sits above its pool's derivation budget (`stored_rows +
+  UNSTORED_INDEX_ALLOWANCE`, 10,000 unstored indices) is skipped during
+  `restore_pools` and not materialized into the reopened in-memory pool. It
+  stays owned for SQLite direction repair (`owned_credit_scripts`), while live
+  projection (`credit_ownership`) only searches reconstructed pools — so a
+  subsequent wallet-funded asset lock paying that same beyond-budget credit key
+  projects as `Outgoing` live and repairs to `Internal` once persisted to
+  SQLite.
 
 ### `core_utxos`
 
@@ -1053,4 +1073,4 @@ table-rebuild migration, as V004 does.
 | V024 | `V024__contact_request_columns.rs` | Adds one nullable column per `ContactRequest` field for each of a row's two requests (`contacts.outgoing_<field>`, `contacts.incoming_<field>`; 22 columns), including `encrypted_shielded_address` (the DashPay v3 `encryptedShieldedAddress` of a contact request), which no stored request has. A typed step (`sqlite::migrations::v024`) then moves each bincode record in `outgoing_request` / `incoming_request` into the columns and sets the record column NULL. A record that does not decode fails the migration under `Strict`; under `Recovery` it is skipped and stays in its record column, and that side of the row reads as having no request. The two record columns are retired, not dropped. |
 | V025 | `V025__platform_p2pqkh_addresses.rs` | Adds `platform_p2pqkh_addresses`, one row per `P2pqkh` platform address a wallet derived, keyed by `(wallet_id, account_index, key_class, key_type, address_index)` with the 32-byte address hash and the address's proven `balance` / `nonce` / `as_of_height` (all NULL until a proof has spoken for it), and a `used` marker that is only ever set. A table of its own rather than rows of `platform_addresses`, whose address is a 20-byte HASH160 and whose index is one of the account's BIP32 pool. Purely additive; an upgraded database starts with no such address. |
 | V026 | `V026__core_transaction_credit_accounting.rs` | Re-applies the historical transaction accounting backfill (`sqlite::migrations::v026` delegating to `v022::backfill_accounting`) with the credit-aware asset-lock direction rule so databases that ran V022 earlier reclassify foreign-credit asset locks as `Outgoing` and end identical to fresh databases. Preserves `Strict`/`Recovery` policy and per-row savepoints; no schema DDL changes. |
-| V027 | `V027__core_credit_key_evidence.rs` | Adds `core_credit_key_evidence`, keyed by `(wallet_id, script_pubkey)`, carrying monotonic credit-key state (`available` / `reserved` + `reserved_at` / `used`), optional public key, and pool coordinates so asset-lock ownership evidence lives outside `core_address_pool`'s derivation budget and one-time-key restoration checks. Purely additive; no backfill is possible from history (see `core_credit_key_evidence` above for the known V026 deep-key relabel gap). |
+| V027 | `V027__core_credit_key_evidence.rs` | Adds `core_credit_key_evidence`, keyed by `(wallet_id, script_pubkey)`, carrying monotonic credit-key state (`available` / `reserved` + `reserved_at` / `used`), optional public key, and pool coordinates so asset-lock ownership evidence lives outside `core_address_pool`'s derivation budget and one-time-key restoration checks. Purely additive; no backfill is possible from history (see `core_credit_key_evidence` above for known limitations). |

@@ -17,7 +17,7 @@ use key_wallet::account::{derivation::AccountDerivation, AccountType};
 use rusqlite::{params, Connection, Transaction};
 
 use platform_wallet::changeset::{
-    asset_lock_credit_outputs, AccountAddressPoolEntry, CoreChangeSet,
+    asset_lock_credit_outputs, merge_credit_key_state, AccountAddressPoolEntry, CoreChangeSet,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
 
@@ -82,8 +82,9 @@ const EVIDENCE_STATE_RESERVED: i64 = 1;
 const EVIDENCE_STATE_USED: i64 = 2;
 
 // Monotonic state precedence: Used (2) beats Reserved (1) beats Available (0).
-// Stored account/pool coordinates and non-null public key stand on conflict;
-// a script-only row (`public_key IS NULL`) adopts incoming key material.
+// Between two Reserved observations the later `reserved_at` wins (`0` never
+// beats a non-zero timestamp). Stored account/pool coordinates and non-null
+// public key stand on conflict; a script-only row adopts incoming key material.
 const UPSERT_EVIDENCE_SQL: &str = "INSERT INTO core_credit_key_evidence \
         (wallet_id, script_pubkey, account_type, account_index, key_class, \
          user_identity_id, friend_identity_id, pool_type, address_index, \
@@ -99,6 +100,8 @@ const UPSERT_EVIDENCE_SQL: &str = "INSERT INTO core_credit_key_evidence \
         state = MAX(core_credit_key_evidence.state, excluded.state), \
         reserved_at = CASE \
             WHEN MAX(core_credit_key_evidence.state, excluded.state) = 2 THEN NULL \
+            WHEN core_credit_key_evidence.state = 1 AND excluded.state = 1 \
+                THEN MAX(core_credit_key_evidence.reserved_at, excluded.reserved_at) \
             WHEN core_credit_key_evidence.state = 1 THEN core_credit_key_evidence.reserved_at \
             WHEN excluded.state = 1 THEN excluded.reserved_at \
             ELSE NULL \
@@ -109,8 +112,13 @@ const UPGRADE_EVIDENCE_USED_SQL: &str = "UPDATE core_credit_key_evidence \
      WHERE wallet_id = ?1 AND script_pubkey = ?2 AND state < 2";
 
 const UPGRADE_EVIDENCE_RESERVED_SQL: &str = "UPDATE core_credit_key_evidence \
-     SET state = 1, reserved_at = ?3 \
-     WHERE wallet_id = ?1 AND script_pubkey = ?2 AND state = 0";
+     SET state = 1, \
+         reserved_at = CASE \
+             WHEN state = 1 THEN MAX(reserved_at, ?3) \
+             ELSE ?3 \
+         END \
+     WHERE wallet_id = ?1 AND script_pubkey = ?2 \
+       AND (state = 0 OR (state = 1 AND reserved_at < ?3))";
 
 const TYPED_POOL_CONFLICT_SQL: &str = "SELECT EXISTS( \
         SELECT 1 FROM core_address_pool \
@@ -248,6 +256,20 @@ fn encode_optional_public_key<'a>(
     Ok((bytes, key_type))
 }
 
+/// Whether `account_type` is excluded from Core credit-key ownership evidence:
+/// contact watch-only chains (`dashpay_external`) and `PlatformPayment` pools
+/// sit outside the wallet's Core credit-ownership domain.
+fn is_credit_evidence_account_excluded(account_type: &AccountType) -> bool {
+    account_type.is_contact_owned() || matches!(account_type, AccountType::PlatformPayment { .. })
+}
+
+fn validate_evidence_state(state: AddressState) -> Result<(), WalletStorageError> {
+    if let AddressState::Reserved { at } = state {
+        u64_to_i64("core_credit_key_evidence.reserved_at", at)?;
+    }
+    Ok(())
+}
+
 fn encode_evidence_state(state: AddressState) -> Result<(i64, Option<i64>), WalletStorageError> {
     match state {
         AddressState::Available => Ok((EVIDENCE_STATE_AVAILABLE, None)),
@@ -264,8 +286,7 @@ struct EvidenceRow {
     pool_type: AddressPoolType,
     address_index: u32,
     public_key: Option<PublicKeyType>,
-    state: i64,
-    reserved_at: Option<i64>,
+    state: AddressState,
 }
 
 fn merge_evidence_candidate(
@@ -275,13 +296,18 @@ fn merge_evidence_candidate(
 ) {
     match rows.get_mut(&script) {
         Some(existing) => {
-            if candidate.state > existing.state {
+            if matches!(
+                (existing.state, candidate.state),
+                (
+                    AddressState::Available,
+                    AddressState::Reserved { .. } | AddressState::Used
+                ) | (AddressState::Reserved { .. }, AddressState::Used)
+            ) {
                 existing.account_type = candidate.account_type;
                 existing.pool_type = candidate.pool_type;
                 existing.address_index = candidate.address_index;
-                existing.state = candidate.state;
-                existing.reserved_at = candidate.reserved_at;
             }
+            existing.state = merge_credit_key_state(existing.state, candidate.state);
             if existing.public_key.is_none() && candidate.public_key.is_some() {
                 existing.public_key = candidate.public_key;
             }
@@ -295,12 +321,17 @@ fn merge_evidence_candidate(
 /// Whether `cs` carries credit-key ownership evidence or a state transition
 /// that can update `core_credit_key_evidence` (and therefore restored pools).
 pub(crate) fn has_credit_key_evidence(cs: &CoreChangeSet) -> bool {
-    if !cs.credit_key_evidence.is_empty()
-        || !cs.reserved_credit_keys.is_empty()
-        || cs
-            .addresses_marked_used
-            .iter()
-            .any(|entry| entry.info.is_used())
+    if cs
+        .credit_key_evidence
+        .iter()
+        .any(|entry| !is_credit_evidence_account_excluded(&entry.account_type))
+        || cs.reserved_credit_keys.iter().any(|entry| {
+            !is_credit_evidence_account_excluded(&entry.account_type)
+                && entry.info.reserved_at().is_some()
+        })
+        || cs.addresses_marked_used.iter().any(|entry| {
+            !is_credit_evidence_account_excluded(&entry.account_type) && entry.info.is_used()
+        })
     {
         return true;
     }
@@ -314,18 +345,21 @@ pub(crate) fn has_credit_key_evidence(cs: &CoreChangeSet) -> bool {
         .map(|output| &output.script_pubkey)
         .collect();
     !credits.is_empty()
-        && cs
-            .addresses_derived
-            .iter()
-            .any(|derived| credits.contains(&derived.address.script_pubkey()))
+        && cs.addresses_derived.iter().any(|derived| {
+            !is_credit_evidence_account_excluded(&derived.account_type)
+                && credits.contains(&derived.address.script_pubkey())
+        })
 }
 
 /// Persist ownership evidence for wallet-owned keys paid by asset-lock
 /// credits into `core_credit_key_evidence`, leaving `core_address_pool`
 /// untouched. Precedence is strictly monotonic (`Used` > `Reserved` >
-/// `Available`) both within a single batch and against stored rows; a later
-/// `addresses_marked_used` or `reserved_credit_keys` transition upgrades an
-/// already-stored evidence row even when the asset lock is not re-emitted.
+/// `Available`, with later `reserved_at` breaking `Reserved` ties) both within
+/// a single batch and against stored rows; excluded accounts
+/// (`dashpay_external`, `platform_payment`) are filtered before folding or
+/// upgrading, and a later `addresses_marked_used` or `reserved_credit_keys`
+/// transition upgrades matching evidence even when the asset lock is not
+/// re-emitted.
 pub(super) fn apply_credit_key_evidence(
     tx: &Transaction<'_>,
     wallet_id: &WalletId,
@@ -341,8 +375,11 @@ pub(super) fn apply_credit_key_evidence(
     let mut rows: BTreeMap<Vec<u8>, EvidenceRow> = BTreeMap::new();
 
     for entry in &cs.credit_key_evidence {
+        if is_credit_evidence_account_excluded(&entry.account_type) {
+            continue;
+        }
+        validate_evidence_state(entry.info.state)?;
         let script = entry.info.address.script_pubkey();
-        let (state, reserved_at) = encode_evidence_state(entry.info.state)?;
         merge_evidence_candidate(
             &mut rows,
             script.into_bytes(),
@@ -351,14 +388,16 @@ pub(super) fn apply_credit_key_evidence(
                 pool_type: entry.pool_type,
                 address_index: entry.info.index,
                 public_key: entry.info.public_key.clone(),
-                state,
-                reserved_at,
+                state: entry.info.state,
             },
         );
     }
 
     if !credits.is_empty() {
         for derived in &cs.addresses_derived {
+            if is_credit_evidence_account_excluded(&derived.account_type) {
+                continue;
+            }
             let script = derived.address.script_pubkey();
             if !credits.contains(&script) {
                 continue;
@@ -371,21 +410,23 @@ pub(super) fn apply_credit_key_evidence(
                     pool_type: derived.pool_type,
                     address_index: derived.derivation_index,
                     public_key: Some(PublicKeyType::ECDSA(derived.public_key.to_bytes())),
-                    state: EVIDENCE_STATE_AVAILABLE,
-                    reserved_at: None,
+                    state: AddressState::Available,
                 },
             );
         }
-        for entry in cs
-            .reserved_credit_keys
-            .iter()
-            .chain(&cs.addresses_marked_used)
-        {
-            let script = entry.info.address.script_pubkey();
-            if !credits.contains(&script) {
-                continue;
-            }
-            let (state, reserved_at) = encode_evidence_state(entry.info.state)?;
+    }
+
+    // Fold reserved/used entries into `rows` whenever their script is paid by
+    // an asset lock in this batch OR already present in `rows` (so merging a
+    // recordless transition with explicit evidence yields the same state as
+    // separate writes).
+    for entry in &cs.reserved_credit_keys {
+        if is_credit_evidence_account_excluded(&entry.account_type) {
+            continue;
+        }
+        let script = entry.info.address.script_pubkey();
+        if credits.contains(&script) {
+            validate_evidence_state(entry.info.state)?;
             merge_evidence_candidate(
                 &mut rows,
                 script.into_bytes(),
@@ -394,10 +435,39 @@ pub(super) fn apply_credit_key_evidence(
                     pool_type: entry.pool_type,
                     address_index: entry.info.index,
                     public_key: entry.info.public_key.clone(),
-                    state,
-                    reserved_at,
+                    state: entry.info.state,
                 },
             );
+        } else if let Some(existing) = rows.get_mut(script.as_bytes()) {
+            if let Some(at) = entry.info.reserved_at() {
+                u64_to_i64("core_credit_key_evidence.reserved_at", at)?;
+                existing.state =
+                    merge_credit_key_state(existing.state, AddressState::Reserved { at });
+            }
+        }
+    }
+    for entry in &cs.addresses_marked_used {
+        if is_credit_evidence_account_excluded(&entry.account_type) {
+            continue;
+        }
+        let script = entry.info.address.script_pubkey();
+        if credits.contains(&script) {
+            validate_evidence_state(entry.info.state)?;
+            merge_evidence_candidate(
+                &mut rows,
+                script.into_bytes(),
+                EvidenceRow {
+                    account_type: entry.account_type,
+                    pool_type: entry.pool_type,
+                    address_index: entry.info.index,
+                    public_key: entry.info.public_key.clone(),
+                    state: entry.info.state,
+                },
+            );
+        } else if let Some(existing) = rows.get_mut(script.as_bytes()) {
+            if entry.info.is_used() {
+                existing.state = merge_credit_key_state(existing.state, AddressState::Used);
+            }
         }
     }
 
@@ -420,6 +490,7 @@ pub(super) fn apply_credit_key_evidence(
                 row.public_key.as_ref(),
                 "core_credit_key_evidence.public_key has the wrong length for key_type",
             )?;
+            let (state, reserved_at) = encode_evidence_state(row.state)?;
             upsert_stmt.execute(params![
                 wallet_id.as_slice(),
                 script.as_slice(),
@@ -432,22 +503,20 @@ pub(super) fn apply_credit_key_evidence(
                 i64::from(row.address_index),
                 public_key,
                 key_type,
-                row.state,
-                row.reserved_at,
+                state,
+                reserved_at,
             ])?;
         }
     }
 
     // Apply later used/reserved flips onto already-stored evidence rows even
     // when the asset-lock record itself is not re-emitted in this batch.
-    if cs
-        .addresses_marked_used
-        .iter()
-        .any(|entry| entry.info.is_used())
-    {
+    if cs.addresses_marked_used.iter().any(|entry| {
+        !is_credit_evidence_account_excluded(&entry.account_type) && entry.info.is_used()
+    }) {
         let mut upgrade_used = tx.prepare_cached(UPGRADE_EVIDENCE_USED_SQL)?;
         for entry in &cs.addresses_marked_used {
-            if !entry.info.is_used() {
+            if is_credit_evidence_account_excluded(&entry.account_type) || !entry.info.is_used() {
                 continue;
             }
             let script = entry.info.address.script_pubkey();
@@ -457,13 +526,15 @@ pub(super) fn apply_credit_key_evidence(
             upgrade_used.execute(params![wallet_id.as_slice(), script.as_bytes()])?;
         }
     }
-    if cs
-        .reserved_credit_keys
-        .iter()
-        .any(|entry| entry.info.reserved_at().is_some())
-    {
+    if cs.reserved_credit_keys.iter().any(|entry| {
+        !is_credit_evidence_account_excluded(&entry.account_type)
+            && entry.info.reserved_at().is_some()
+    }) {
         let mut upgrade_reserved = tx.prepare_cached(UPGRADE_EVIDENCE_RESERVED_SQL)?;
         for entry in &cs.reserved_credit_keys {
+            if is_credit_evidence_account_excluded(&entry.account_type) {
+                continue;
+            }
             let Some(at) = entry.info.reserved_at() else {
                 continue;
             };
@@ -797,18 +868,27 @@ pub fn load_used_addresses_with_ctx(
 /// could have resolved is restored here too.
 const UNSTORED_INDEX_ALLOWANCE: u32 = MAX_REHYDRATION_DERIVATION_INDEX;
 
-/// Derive `pool` from its account's public key towards `highest_stored`, so
-/// the stored rows meet entries this wallet derived itself.
-///
-/// At most `stored_rows` + [`UNSTORED_INDEX_ALLOWANCE`] indices are derived.
-/// A row left above that is not restored: an `AddressPool` holds no gaps.
+/// Highest `address_index` reachable for `pool` across both `core_address_pool`
+/// restoration and `core_credit_key_evidence` overlay, sharing one
+/// [`UNSTORED_INDEX_ALLOWANCE`] per pool load.
+fn pool_derivation_ceiling(pool: &AddressPool, stored_rows: u32) -> u32 {
+    let derived = pool
+        .highest_generated()
+        .map_or(0, |highest| highest.saturating_add(1));
+    derived
+        .saturating_add(stored_rows.saturating_add(UNSTORED_INDEX_ALLOWANCE))
+        .saturating_sub(1)
+}
+
+/// Derive `pool` from its account's public key towards `highest_target`, capped
+/// at `ceiling` (inclusive).
 ///
 /// Hardened pools are left as they are; see [`restore_pools`].
-fn derive_towards(
+fn derive_within_ceiling(
     pool: &mut AddressPool,
     key_source: Option<&KeySource>,
-    highest_stored: u32,
-    stored_rows: u32,
+    highest_target: u32,
+    ceiling: u32,
 ) -> Result<(), WalletStorageError> {
     if pool.pool_type() == AddressPoolType::AbsentHardened {
         return Ok(());
@@ -816,7 +896,8 @@ fn derive_towards(
     let derived = pool
         .highest_generated()
         .map_or(0, |highest| highest.saturating_add(1));
-    if highest_stored < derived {
+    let target = highest_target.min(ceiling);
+    if target < derived {
         return Ok(());
     }
     // Without key material nothing is derived, and the overlay refuses the
@@ -824,11 +905,28 @@ fn derive_towards(
     let Some(key_source) = key_source else {
         return Ok(());
     };
-    let missing = (highest_stored - derived).saturating_add(1);
-    let budget = stored_rows.saturating_add(UNSTORED_INDEX_ALLOWANCE);
-    pool.generate_addresses(missing.min(budget), key_source)
+    let to_generate = (target - derived).saturating_add(1);
+    pool.generate_addresses(to_generate, key_source)
         .map_err(|e| WalletStorageError::AccountRecordInvalid { e })?;
     Ok(())
+}
+
+/// Derive `pool` from its account's public key towards `highest_stored`, so
+/// the stored rows meet entries this wallet derived itself.
+///
+/// At most `stored_rows` + [`UNSTORED_INDEX_ALLOWANCE`] indices are derived.
+/// A row left above that is not restored: an `AddressPool` holds no gaps.
+///
+/// Hardened pools are left as they are; see [`restore_pools`].
+#[cfg(test)]
+fn derive_towards(
+    pool: &mut AddressPool,
+    key_source: Option<&KeySource>,
+    highest_stored: u32,
+    stored_rows: u32,
+) -> Result<(), WalletStorageError> {
+    let ceiling = pool_derivation_ceiling(pool, stored_rows);
+    derive_within_ceiling(pool, key_source, highest_stored, ceiling)
 }
 
 /// Labels of the accounts whose keys each fund one asset lock.
@@ -1016,13 +1114,15 @@ pub(crate) fn restore_pools(
             }
             let (highest_stored, stored): (Option<i64>, i64) =
                 highest_stored_index.query_row(pool_rows, |row| Ok((row.get(0)?, row.get(1)?)))?;
+            // Saturating: a larger count only widens the budget.
+            let stored_count = u32::try_from(stored).unwrap_or(u32::MAX);
+            let derivation_ceiling = pool_derivation_ceiling(pool, stored_count);
             if let Some(highest_stored) = highest_stored {
-                derive_towards(
+                derive_within_ceiling(
                     pool,
                     key_source,
                     i64_to_u32("core_address_pool.address_index", highest_stored)?,
-                    // Saturating: a larger count only widens the budget.
-                    u32::try_from(stored).unwrap_or(u32::MAX),
+                    derivation_ceiling,
                 )?;
             }
             let mut stale_rows = 0;
@@ -1290,8 +1390,15 @@ pub(crate) fn restore_pools(
                      not restored",
                 );
             }
-            if label != accounts::DASHPAY_EXTERNAL_LABEL {
-                restore_pool_credit_key_evidence(conn, wallet_id, &account_type, pool, key_source)?;
+            if !is_credit_evidence_account_excluded(&account_type) {
+                restore_pool_credit_key_evidence(
+                    conn,
+                    wallet_id,
+                    &account_type,
+                    pool,
+                    key_source,
+                    derivation_ceiling,
+                )?;
             }
         }
     }
@@ -1385,35 +1492,36 @@ pub(crate) fn restore_pools(
 
 /// Overlay in-window `core_credit_key_evidence` rows onto `pool`.
 ///
-/// Evidence rows whose `address_index` sits within the pool's derivation
-/// budget derive the pool through that index and merge their monotonic state
-/// (`Used` > `Reserved` > `Available`) into the derived entry. Rows beyond
-/// the derivation budget (or whose script disagrees with the derived child)
-/// are skipped without failing the wallet load.
+/// Evidence rows whose `address_index` sits within `derivation_ceiling` (the
+/// per-pool ceiling computed once before the `core_address_pool` pass) derive
+/// the pool through that index using only the remaining derivation budget and
+/// merge their monotonic state (`Used` > `Reserved` > `Available`, later
+/// `reserved_at` winning ties) into the derived entry.
+///
+/// Known limitation: rows beyond the per-pool derivation ceiling are skipped
+/// without failing the wallet load and are not materialized into the reopened
+/// in-memory pool; they remain owned for SQLite direction repair
+/// (`owned_credit_scripts`), while live projection (`credit_ownership`) only
+/// searches reconstructed pools until SQLite repair runs.
 fn restore_pool_credit_key_evidence(
     conn: &Connection,
     wallet_id: &WalletId,
     account_type: &AccountType,
     pool: &mut AddressPool,
     key_source: Option<&KeySource>,
+    derivation_ceiling: u32,
 ) -> Result<(), WalletStorageError> {
     let label = accounts::account_type_db_label(account_type);
     let account_index = i64::from(accounts::account_index(account_type));
     let key_class = i64::from(accounts::account_key_class(account_type));
     let (user, friend) = accounts::account_dashpay_ids(account_type);
     let pool_type = pool_type_to_i64(pool.pool_type());
-    let derived_end = pool
-        .highest_generated()
-        .map_or(0, |highest| highest.saturating_add(1));
-    let max_reachable = derived_end
-        .saturating_add(UNSTORED_INDEX_ALLOWANCE)
-        .saturating_sub(1);
     let highest_in_window: Option<i64> = conn
         .prepare_cached(
             "SELECT MAX(address_index) FROM core_credit_key_evidence \
              WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
                AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
-               AND pool_type = ?7 AND address_index >= 0 AND address_index <= ?8",
+               AND pool_type = ?7 AND address_index <= ?8",
         )?
         .query_row(
             params![
@@ -1424,13 +1532,13 @@ fn restore_pool_credit_key_evidence(
                 user.as_slice(),
                 friend.as_slice(),
                 pool_type,
-                i64::from(max_reachable),
+                i64::from(derivation_ceiling),
             ],
             |row| row.get(0),
         )?;
     if let Some(highest) = highest_in_window {
         let highest = i64_to_u32("core_credit_key_evidence.address_index", highest)?;
-        derive_towards(pool, key_source, highest, 0)?;
+        derive_within_ceiling(pool, key_source, highest, derivation_ceiling)?;
     }
     let Some(pool_end) = pool.highest_generated() else {
         return Ok(());
@@ -1440,7 +1548,7 @@ fn restore_pool_credit_key_evidence(
          FROM core_credit_key_evidence \
          WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
            AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
-           AND pool_type = ?7 AND address_index >= 0 AND address_index <= ?8 \
+           AND pool_type = ?7 AND address_index <= ?8 \
          ORDER BY address_index",
     )?;
     let mut rows = stmt.query(params![
@@ -1473,18 +1581,15 @@ fn restore_pool_credit_key_evidence(
             .get::<_, Option<i64>>(4)?
             .map(|at| i64_to_u64("core_credit_key_evidence.reserved_at", at))
             .transpose()?;
-        let merged_state = if existing.is_used() || state == EVIDENCE_STATE_USED {
-            AddressState::Used
-        } else if let Some(at) = existing.reserved_at() {
-            AddressState::Reserved { at }
-        } else if state == EVIDENCE_STATE_RESERVED {
-            match reserved_at {
+        let evidence_state = match state {
+            EVIDENCE_STATE_USED => AddressState::Used,
+            EVIDENCE_STATE_RESERVED => match reserved_at {
                 Some(at) => AddressState::Reserved { at },
                 None => continue,
-            }
-        } else {
-            AddressState::Available
+            },
+            _ => AddressState::Available,
         };
+        let merged_state = merge_credit_key_state(existing.state, evidence_state);
         if merged_state != existing.state {
             let mut updated = existing;
             updated.state = merged_state;
@@ -2036,5 +2141,117 @@ mod tests {
         let key_discriminants: BTreeSet<_> = key_variants.iter().map(key_type_to_i64).collect();
         assert_eq!(key_discriminants, BTreeSet::from([0, 1, 2]));
         assert_eq!(key_discriminants.len(), key_variants.len());
+    }
+
+    /// Pool restoration must share one per-pool derivation ceiling across
+    /// `core_address_pool` and `core_credit_key_evidence`: the last reachable
+    /// index is restored and its successor is left out.
+    #[test]
+    fn should_share_derivation_budget_between_pool_and_credit_key_evidence() {
+        let mut conn = migrated_conn();
+        let (wallet, mut info, address) = wallet_with_stored_external_pool(&mut conn);
+        let initial_derived = with_pool_of(&mut info, &address, |pool, _| {
+            pool.highest_generated().map_or(0, |h| h + 1)
+        });
+        let account = &wallet.accounts.standard_bip44_accounts[&ChildIndex::ZERO];
+        let pool_type = AddressPoolType::External;
+
+        // Replace core_address_pool with a single sparse row that consumes half
+        // the unstored-index allowance during the ordinary pool pass.
+        let sparse_index = initial_derived + UNSTORED_INDEX_ALLOWANCE / 2;
+        let sparse_address = account
+            .derive_address_at(pool_type, sparse_index, None)
+            .unwrap();
+        conn.execute("DELETE FROM core_address_pool", []).unwrap();
+        conn.execute(
+            "INSERT INTO core_address_pool \
+                (wallet_id, account_type, account_index, key_class, pool_type, \
+                 address_index, script, used) \
+             VALUES (?1, 'standard_bip44', 0, 0, 0, ?2, ?3, 0)",
+            params![
+                wallet.wallet_id.as_slice(),
+                i64::from(sparse_index),
+                sparse_address.script_pubkey().as_bytes()
+            ],
+        )
+        .unwrap();
+
+        let stored_rows = 1u32;
+        let last_reachable = initial_derived + stored_rows + UNSTORED_INDEX_ALLOWANCE - 1;
+        let successor = last_reachable + 1;
+        for index in [last_reachable, successor] {
+            let derived = account.derive_address_at(pool_type, index, None).unwrap();
+            conn.execute(
+                "INSERT INTO core_credit_key_evidence \
+                    (wallet_id, script_pubkey, account_type, account_index, key_class, \
+                     pool_type, address_index, state) \
+                 VALUES (?1, ?2, 'standard_bip44', 0, 0, 0, ?3, 2)",
+                params![
+                    wallet.wallet_id.as_slice(),
+                    derived.script_pubkey().as_bytes(),
+                    i64::from(index)
+                ],
+            )
+            .unwrap();
+        }
+
+        restore_pools(
+            &conn,
+            &wallet.wallet_id,
+            &wallet,
+            &mut info,
+            &LoadCtx::strict(),
+        )
+        .unwrap();
+
+        with_pool_of(&mut info, &address, |pool, _| {
+            assert_eq!(
+                pool.highest_generated(),
+                Some(last_reachable),
+                "evidence overlay must stop at the shared per-pool derivation ceiling"
+            );
+            assert!(
+                pool.addresses()[&last_reachable].is_used(),
+                "last reachable evidence index must be restored"
+            );
+            assert!(
+                !pool.addresses().contains_key(&successor),
+                "successor beyond the shared ceiling must not be derived or restored"
+            );
+        });
+    }
+
+    /// `core_credit_key_evidence.address_index` must enforce the BIP-32 child
+    /// index range `[0, 2^31 - 1]` at the DDL level.
+    #[test]
+    fn should_enforce_child_index_range_on_credit_key_evidence_ddl() {
+        let conn = migrated_conn();
+        let wallet = [0x61u8; 32];
+        conn.execute(
+            "INSERT INTO wallets (wallet_id, network, birth_height) VALUES (?1, 'testnet', 0)",
+            params![wallet.as_slice()],
+        )
+        .unwrap();
+
+        let insert = |tag: u8, address_index: i64| {
+            conn.execute(
+                "INSERT INTO core_credit_key_evidence \
+                    (wallet_id, script_pubkey, account_type, account_index, key_class, \
+                     pool_type, address_index, state) \
+                 VALUES (?1, ?2, 'standard_bip44', 0, 0, 0, ?3, 2)",
+                params![wallet.as_slice(), vec![0x51, tag], address_index],
+            )
+        };
+
+        assert!(
+            insert(1, -1).is_err(),
+            "negative address_index must violate DDL CHECK"
+        );
+        assert!(
+            insert(2, i64::from(i32::MAX) + 1).is_err(),
+            "address_index >= 2^31 must violate DDL CHECK"
+        );
+        insert(3, 0).expect("address_index = 0 must be accepted");
+        insert(4, i64::from(i32::MAX)).expect("address_index = 2^31 - 1 must be accepted");
     }
 }

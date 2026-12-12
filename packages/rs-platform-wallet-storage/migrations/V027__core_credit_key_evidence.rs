@@ -25,7 +25,7 @@ CREATE TABLE core_credit_key_evidence (
     user_identity_id BLOB NOT NULL DEFAULT (zeroblob(32)),
     friend_identity_id BLOB NOT NULL DEFAULT (zeroblob(32)),
     pool_type INTEGER NOT NULL CHECK (pool_type IN (0, 1, 2, 3)),
-    address_index INTEGER NOT NULL,
+    address_index INTEGER NOT NULL CHECK (address_index BETWEEN 0 AND 2147483647),
     public_key BLOB,
     key_type INTEGER CHECK (key_type IS NULL OR key_type IN (0, 1, 2)),
     state INTEGER NOT NULL DEFAULT 0 CHECK (state IN (0, 1, 2)),

@@ -30,8 +30,9 @@ use dash_sdk::platform::address_sync::AddressFunds;
 use dpp::prelude::AssetLockProof;
 use key_wallet::account::AccountType;
 use key_wallet::bip32::ExtendedPubKey;
-use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType};
+use key_wallet::managed_account::address_pool::{AddressPool, AddressPoolType, AddressState};
 use key_wallet::managed_account::transaction_record::TransactionRecord;
+use key_wallet::transaction_checking::DerivedAddressInfo;
 use key_wallet::{AddressInfo, Network, PlatformP2PKHAddress, Utxo};
 
 use crate::changeset::dashpay_backfill::DashPayBackfillRecord;
@@ -233,23 +234,27 @@ pub struct CoreChangeSet {
     /// this batch pays — ownership evidence for a persister's history
     /// repair, carrying each key's reservation. Kept apart from
     /// [`Self::addresses_marked_used`], whose entries are all used.
-    /// De-duplicated on merge by the same key.
+    /// Merged monotonically by `(account_type, pool_type, index)` using
+    /// [`merge_credit_key_state`]: the later `reserved_at` wins (so clockless
+    /// `0` never beats a non-zero timestamp).
     ///
     /// `#[serde(skip)]`: same rationale as `addresses_derived`.
     #[cfg_attr(feature = "serde", serde(skip))]
-    pub reserved_credit_keys: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
+    pub reserved_credit_keys: Vec<DerivedAddressInfo>,
 
     /// Wallet-owned keys paid by an asset-lock credit in this batch, each
     /// carrying its full [`key_wallet::AddressInfo`] (including optional
     /// public key and `Available` / `Reserved` / `Used` state) for dedicated
     /// credit-key ownership-evidence persistence.
     ///
-    /// Merged monotonically per `(account_type, pool_type, index)`:
-    /// `Used` beats `Reserved` beats `Available`.
+    /// Merged monotonically per `(account_type, pool_type, index)` via
+    /// [`merge_credit_key_state`]: `Used` beats `Reserved` beats `Available`,
+    /// and between two `Reserved` states the later `reserved_at` wins (`0`
+    /// never beats a non-zero timestamp).
     ///
     /// `#[serde(skip)]`: same rationale as `addresses_derived`.
     #[cfg_attr(feature = "serde", serde(skip))]
-    pub credit_key_evidence: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
+    pub credit_key_evidence: Vec<DerivedAddressInfo>,
 
     /// Post-batch highest-used derivation indexes for every account
     /// that had an address marked used in this batch, read from the
@@ -753,33 +758,31 @@ fn merge_address_infos(
     }
 }
 
-fn address_state_rank(state: key_wallet::managed_account::address_pool::AddressState) -> u8 {
-    match state {
-        key_wallet::managed_account::address_pool::AddressState::Available => 0,
-        key_wallet::managed_account::address_pool::AddressState::Reserved { .. } => 1,
-        key_wallet::managed_account::address_pool::AddressState::Used => 2,
+/// Monotonic state merge for credit-key ownership evidence:
+/// `Used` beats `Reserved` beats `Available`, and between two `Reserved`
+/// states the later `reserved_at` wins (so clockless `0` never beats a
+/// non-zero timestamp).
+pub fn merge_credit_key_state(existing: AddressState, incoming: AddressState) -> AddressState {
+    match (existing, incoming) {
+        (AddressState::Used, _) | (_, AddressState::Used) => AddressState::Used,
+        (AddressState::Reserved { at: a }, AddressState::Reserved { at: b }) => {
+            AddressState::Reserved { at: a.max(b) }
+        }
+        (AddressState::Reserved { at }, AddressState::Available)
+        | (AddressState::Available, AddressState::Reserved { at }) => AddressState::Reserved { at },
+        (AddressState::Available, AddressState::Available) => AddressState::Available,
     }
 }
 
-fn merge_credit_key_evidence(
-    into: &mut Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
-    other: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
-) {
+fn merge_credit_key_evidence(into: &mut Vec<DerivedAddressInfo>, other: Vec<DerivedAddressInfo>) {
     if other.is_empty() {
         return;
     }
-    let mut index_by_key: std::collections::HashMap<
-        (
-            key_wallet::account::AccountType,
-            key_wallet::managed_account::address_pool::AddressPoolType,
-            u32,
-        ),
-        usize,
-    > = into
-        .iter()
-        .enumerate()
-        .map(|(pos, d)| ((d.account_type, d.pool_type, d.info.index), pos))
-        .collect();
+    let mut index_by_key: std::collections::HashMap<(AccountType, AddressPoolType, u32), usize> =
+        into.iter()
+            .enumerate()
+            .map(|(pos, d)| ((d.account_type, d.pool_type, d.info.index), pos))
+            .collect();
     for incoming in other {
         let key = (
             incoming.account_type,
@@ -788,9 +791,7 @@ fn merge_credit_key_evidence(
         );
         if let Some(&pos) = index_by_key.get(&key) {
             let existing = &mut into[pos];
-            if address_state_rank(incoming.info.state) > address_state_rank(existing.info.state) {
-                existing.info.state = incoming.info.state;
-            }
+            existing.info.state = merge_credit_key_state(existing.info.state, incoming.info.state);
             if existing.info.public_key.is_none() && incoming.info.public_key.is_some() {
                 existing.info.public_key = incoming.info.public_key;
             }
@@ -972,7 +973,7 @@ impl Merge for CoreChangeSet {
         // flip is idempotent at the persister, so first-seen-wins is
         // purely a payload-size optimization.
         merge_address_infos(&mut self.addresses_marked_used, other.addresses_marked_used);
-        merge_address_infos(&mut self.reserved_credit_keys, other.reserved_credit_keys);
+        merge_credit_key_evidence(&mut self.reserved_credit_keys, other.reserved_credit_keys);
         merge_credit_key_evidence(&mut self.credit_key_evidence, other.credit_key_evidence);
 
         // Highest-used watermarks: monotonic-max per account per pool
@@ -4476,6 +4477,69 @@ mod utxo_credit_verdict_merge_tests {
         ));
         older.merge(newer);
         assert!(older.utxo_credit_verdicts.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod credit_key_evidence_merge_tests {
+    use super::*;
+    use dashcore::address::Payload;
+    use dashcore::{Address, PubkeyHash};
+    use key_wallet::bip32::DerivationPath;
+
+    #[test]
+    fn should_pick_later_reservation_timestamp_on_credit_key_merge() {
+        let addr = Address::new(
+            Network::Testnet,
+            Payload::PubkeyHash(PubkeyHash::from_byte_array([0x33; 20])),
+        );
+        let entry_at = |at: u64| DerivedAddressInfo {
+            account_type: AccountType::IdentityRegistration,
+            pool_type: AddressPoolType::Absent,
+            info: AddressInfo {
+                address: addr.clone(),
+                public_key: None,
+                index: 5,
+                path: DerivationPath::master(),
+                state: AddressState::Reserved { at },
+            },
+        };
+
+        for (first, second, expected) in [
+            (10, 20, 20),
+            (20, 10, 20),
+            (0, 20, 20),
+            (20, 0, 20),
+            (0, 0, 0),
+        ] {
+            let mut merged_evidence = CoreChangeSet {
+                credit_key_evidence: vec![entry_at(first)],
+                ..Default::default()
+            };
+            merged_evidence.merge(CoreChangeSet {
+                credit_key_evidence: vec![entry_at(second)],
+                ..Default::default()
+            });
+            assert_eq!(
+                merged_evidence.credit_key_evidence[0].info.state,
+                AddressState::Reserved { at: expected },
+                "credit_key_evidence merge ({first}, {second})"
+            );
+
+            let mut merged_reserved = CoreChangeSet {
+                reserved_credit_keys: vec![entry_at(first)],
+                ..Default::default()
+            };
+            merged_reserved.merge(CoreChangeSet {
+                reserved_credit_keys: vec![entry_at(second)],
+                ..Default::default()
+            });
+            assert_eq!(
+                merged_reserved.reserved_credit_keys[0].info.state,
+                AddressState::Reserved { at: expected },
+                "reserved_credit_keys merge ({first}, {second})"
+            );
+        }
     }
 }
 
