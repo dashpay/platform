@@ -82,6 +82,16 @@ pub struct StateTransitionCreationOptions {
     pub signer_identity_id: Option<Identifier>,
 }
 
+/// Which kind of document write a signer is resolved for
+/// ([`StateTransitionCreationOptions::write_signer_id`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DocumentWriteKind {
+    /// A create, signed by the document's new owner.
+    Create,
+    /// A write of a stored document: a replace, delete, erase, transfer or price update.
+    StoredDocument,
+}
+
 impl StateTransitionCreationOptions {
     /// Fails when the options name an action fee agreement and the document base they select
     /// under `platform_version` is too old to carry it, which the builders would only find out
@@ -181,6 +191,26 @@ impl StateTransitionCreationOptions {
                 Ok(signer_id)
             }
             _ => Ok(document_owner_id),
+        }
+    }
+
+    /// The identity a `write` of a document of `document_type` owned by `document_owner_id` is
+    /// signed as, which a rule reads as `$actorId`: on a create the document's owner, whom the
+    /// create makes its owner, whatever signer the options name; on a write of a stored
+    /// document [`Self::batch_owner_id`], refused as it refuses. The builders sign with it and
+    /// the client pre-checks judge with it, so the two cannot disagree on who acts.
+    pub fn write_signer_id(
+        &self,
+        write: DocumentWriteKind,
+        document_type: DocumentTypeRef,
+        document_owner_id: Identifier,
+        platform_version: &PlatformVersion,
+    ) -> Result<Identifier, ProtocolError> {
+        match write {
+            DocumentWriteKind::Create => Ok(document_owner_id),
+            DocumentWriteKind::StoredDocument => {
+                self.batch_owner_id(document_type, document_owner_id, platform_version)
+            }
         }
     }
 
@@ -1862,6 +1892,71 @@ mod signer_option_tests {
                 "expected the refusal, got {refused:?}"
             );
         }
+    }
+
+    /// A create makes its signer the document's owner, so naming another signer must not
+    /// change who a pre-check judges as acting, while every other write is signed as named on
+    /// a type with permissions and refused on one without, as the builders refuse it.
+    #[test]
+    fn should_sign_a_create_as_its_owner_and_any_other_write_as_named() {
+        let version = PlatformVersion::latest();
+        let (create, stored) = (DocumentWriteKind::Create, DocumentWriteKind::StoredDocument);
+        let permissioned = DataContract::from_value(
+            platform_value::to_value(crate::tests::fixtures::document_permissions::dpns_like())
+                .expect("the contract converts"),
+            true,
+            version,
+        )
+        .expect("the DPNS-like contract registers");
+        let document_type = permissioned
+            .document_type_for_name("domain")
+            .expect("the domain type");
+        let named = signed_by(Some(EDITOR));
+        assert_eq!(
+            named
+                .write_signer_id(create, document_type, OWNER, version)
+                .ok(),
+            Some(OWNER)
+        );
+        assert_eq!(
+            named
+                .write_signer_id(stored, document_type, OWNER, version)
+                .ok(),
+            Some(EDITOR)
+        );
+
+        let unnamed = signed_by(None);
+        assert_eq!(
+            unnamed
+                .write_signer_id(create, document_type, OWNER, version)
+                .ok(),
+            Some(OWNER)
+        );
+        assert_eq!(
+            unnamed
+                .write_signer_id(stored, document_type, OWNER, version)
+                .ok(),
+            Some(OWNER)
+        );
+
+        let dpns = crate::system_data_contracts::load_system_data_contract(
+            crate::system_data_contracts::SystemDataContract::DPNS,
+            version,
+        )
+        .expect("the DPNS contract");
+        let owner_only = dpns
+            .document_type_for_name("domain")
+            .expect("the domain type");
+        assert_eq!(
+            named
+                .write_signer_id(create, owner_only, OWNER, version)
+                .ok(),
+            Some(OWNER)
+        );
+        assert!(matches!(
+            named.write_signer_id(stored, owner_only, OWNER, version),
+            Err(ProtocolError::NotSupported(_))
+        ));
     }
 }
 

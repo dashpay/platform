@@ -152,6 +152,10 @@ export class DocumentsFacade {
    * document.revision += 1n;
    * document.properties = { ...document.properties, name: 'New name' };
    * await sdk.documents.replace({ document, identityKey, signer });
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`.
    */
   async replace(options: wasm.DocumentReplaceOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
@@ -163,6 +167,10 @@ export class DocumentsFacade {
    * indexOnly type the proof shows the document's entry gone at the proof's
    * block, not that this delete removed it: no stronger proof exists for one.
    * A delete carries no revision: pass the document as fetched.
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`.
    */
   async delete(options: wasm.DocumentDeleteOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
@@ -173,8 +181,10 @@ export class DocumentsFacade {
    * Erases a chunk of the retained revisions of an already deleted document.
    *
    * A document with more retained revisions than one transition may remove
-   * needs several calls. The first must be signed by the document's owner and
-   * commits the document to erasure; any identity may sign the ones after it.
+   * needs several calls. The first must be signed by the document's owner, or
+   * on a document type with `permissions` by an identity a rule grants
+   * `erase`, named as `identityId`, and commits the document to erasure; any
+   * identity may sign the ones after it.
    * Read `history` to see how many revisions are left.
    */
   async erase(options: wasm.DocumentEraseOptions): Promise<void> {
@@ -195,6 +205,10 @@ export class DocumentsFacade {
    * if (document?.revision === undefined) throw new Error('no stored revision');
    * document.revision += 1n;
    * await sdk.documents.transfer({ document, recipientId, identityKey, signer });
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`; the recipient becomes the owner.
    */
   async transfer(options: wasm.DocumentTransferOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();
@@ -238,6 +252,10 @@ export class DocumentsFacade {
    * if (document?.revision === undefined) throw new Error('no stored revision');
    * document.revision += 1n;
    * await sdk.documents.setPrice({ document, price: 5000000n, identityKey, signer });
+   *
+   * To write a document another identity owns, where the document type's
+   * `permissions` grant it the action, pass `signerIdentityId` with that
+   * identity's `identityKey` and `signer`.
    */
   async setPrice(options: wasm.DocumentSetPriceOptions): Promise<void> {
     const w = await this.sdk.getWasmSdkConnected();

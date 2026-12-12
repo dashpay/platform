@@ -659,6 +659,13 @@ pub struct DashSDKDocumentInfo {
     pub data_fields_count: usize,
     /// Array of data fields
     pub data_fields: *mut DashSDKDocumentField,
+    /// The revision's optional `$editorId` in Base58 (null-terminated), on a document type
+    /// with permissions (protocol version 16): set by a replace, price update or transfer
+    /// whose signer was not the owner before the write, cleared by one the owner then signed
+    /// and by a purchase, and left as it was by a moderator's field change. Null when the
+    /// revision holds none. It is the stored value only: a null editor after a transfer
+    /// means the previous owner signed it, not the owner this info names.
+    pub editor_id: *mut c_char,
 }
 
 /// Put settings for platform operations
@@ -727,6 +734,15 @@ pub struct DashSDKStateTransitionCreationOptions {
     /// Most a contested document create pays into the contest it joins, in credits (0 means
     /// the fund to join read just before the create is signed). Only document creates read it.
     pub contest_fund: u64,
+    /// The identity (32 bytes) signing a replace, delete, erase, transfer or price update of a
+    /// document it does not own, one the document type's permissions grant the action
+    /// (protocol version 16): the transition is signed with its key and identity contract
+    /// nonce. A transfer makes the recipient the owner; the other writes leave the owner as
+    /// it is. Null signs as the document's owner, as does the owner's own id. A create, which
+    /// its owner signs, and a purchase, which its buyer signs, do not sign with it but still
+    /// read a non-null pointer: pass null there. Token transitions do not read it. When
+    /// non-null it must point to 32 readable bytes for the duration of the call.
+    pub signer_identity_id: *const u8,
 }
 
 /// Free a string allocated by the FFI
@@ -796,6 +812,7 @@ pub unsafe extern "C" fn dash_sdk_document_info_free(info: *mut DashSDKDocumentI
     dash_sdk_string_free(info.owner_id);
     dash_sdk_string_free(info.data_contract_id);
     dash_sdk_string_free(info.document_type);
+    dash_sdk_string_free(info.editor_id);
 
     // Free data fields
     if !info.data_fields.is_null() && info.data_fields_count > 0 {

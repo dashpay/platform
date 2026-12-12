@@ -1042,6 +1042,11 @@ extension SDK {
             "$createdAt": documentInfo.created_at,
             "$updatedAt": documentInfo.updated_at
         ]
+        // The revision's stored `$editorId`, when it holds one (see the FFI field's docs:
+        // after a transfer the owner is the recipient, whoever signed)
+        if let editorId = documentInfo.editor_id {
+            json["$editorId"] = String(cString: editorId)
+        }
 
         // Add data fields
         if documentInfo.data_fields_count > 0 && documentInfo.data_fields != nil {

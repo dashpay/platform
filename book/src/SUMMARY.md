@@ -83,6 +83,7 @@
 - [Moderator Abilities](contract-keywords/moderator-abilities.md)
 - [Time To Live (ttl)](contract-keywords/ttl.md)
 - [Creation, Transfers and Trading](contract-keywords/ownership-and-trading.md)
+- [Permissions](contract-keywords/permissions.md)
 - [History](contract-keywords/history.md)
 - [Signing and Keys](contract-keywords/signing-keys.md)
 - [References (refersTo)](contract-keywords/refers-to.md)

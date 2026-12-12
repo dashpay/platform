@@ -988,4 +988,48 @@ class DocumentPropertyConstraintsTest {
             }
         }
     }
+
+    // Signer
+
+    /**
+     * `$actorId`, the identity signing the write, is no property of the
+     * document: a rule comparing a property with it lists only the property
+     * and reports the signer read as [DocumentPropertyConstraint.readsActor].
+     */
+    @Test
+    fun `should decode a rule reading the signer apart from the document reads`() {
+        val rules = DocumentPropertyConstraint.listFromJson(
+            """[{"name":"onlyRecipient","readsOwner":false,"readsActor":true,"reads":[{"kind":"identifier","path":"recipient"}],"readsSystem":[],"readsStored":false,"readsTotals":[],"rule":{"equal":["recipient","${'$'}actorId"]}}]""",
+        )
+
+        val rule = rules.single()
+        assertTrue(rule.readsActor)
+        assertFalse(rule.readsOwner)
+        assertEquals(
+            listOf(PropertyConstraintRead("recipient", PropertyConstraintRead.Kind.Identifier)),
+            rule.reads,
+        )
+    }
+
+    /** A native library built before `readsActor` leaves the key out. */
+    @Test
+    fun `should read a rule without readsActor as not reading the signer`() {
+        val rules = DocumentPropertyConstraint.listFromJson(
+            """[{"name":"r","readsOwner":false,"reads":[],"readsSystem":[],"readsStored":false,"rule":{"present":"a"}}]""",
+        )
+
+        assertFalse(rules.single().readsActor)
+    }
+
+    /** Present, `readsActor` must be a JSON boolean; only a missing key means false. */
+    @Test
+    fun `should refuse a malformed readsActor`() {
+        for (readsActor in listOf("1", "0", "\"true\"", "null", "[]", "{}")) {
+            val json =
+                """[{"name":"r","readsOwner":false,"reads":[],"readsSystem":[],"readsActor":$readsActor,"rule":{"present":"a"}}]"""
+            assertThrows(json, DashSdkError.SerializationError::class.java) {
+                DocumentPropertyConstraint.listFromJson(json)
+            }
+        }
+    }
 }

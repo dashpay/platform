@@ -103,6 +103,23 @@ fn creation_options_of(settings: &mut Option<PutSettings>) -> &mut StateTransiti
         .get_or_insert_with(Default::default)
 }
 
+/// The `signerIdentityId` option: the identity that signs an action on a document it does not
+/// own, one the document type's permissions grant it (protocol version 16). The transition is
+/// signed with that identity's key and identity contract nonce, and the document keeps its
+/// owner. Left out, the document's owner signs.
+fn apply_signer_identity_option(
+    options: &JsValue,
+    settings: &mut Option<PutSettings>,
+) -> Result<(), WasmSdkError> {
+    let Some(signer_identity_id) =
+        try_from_options_optional::<IdentifierWasm>(options, "signerIdentityId")?
+    else {
+        return Ok(());
+    };
+    creation_options_of(settings).signer_identity_id = Some(signer_identity_id.into());
+    Ok(())
+}
+
 fn apply_action_fee_agreement_option(
     options: &JsValue,
     settings: &mut Option<PutSettings>,
@@ -397,6 +414,15 @@ export interface DocumentReplaceOptions {
   document: Document;
 
   /**
+   * The identity signing this action when it is not the document's owner: one
+   * the document type's `permissions` grant the action (protocol version 16).
+   * `identityKey` and `signer` are then that identity's, its identity contract
+   * nonce is consumed, and the document keeps its owner. Defaults to the
+   * document's owner.
+   */
+  signerIdentityId?: IdentifierLike;
+
+  /**
    * The identity public key to use for signing the transition.
    * Get this from the owner identity's public keys.
    */
@@ -474,6 +500,7 @@ impl WasmSdk {
         let mut settings: Option<PutSettings> =
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
         apply_action_fee_agreement_option(&options, &mut settings)?;
+        apply_signer_identity_option(&options, &mut settings)?;
         let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
 
         // Fetch the data contract (using cache)
@@ -529,6 +556,15 @@ export interface DocumentDeleteOptions {
     dataContractId: IdentifierLike;
     documentTypeName: string;
   };
+
+  /**
+   * The identity signing this action when it is not the document's owner: one
+   * the document type's `permissions` grant the action (protocol version 16).
+   * `identityKey` and `signer` are then that identity's, its identity contract
+   * nonce is consumed, and the document keeps its owner. Defaults to the
+   * document's owner.
+   */
+  signerIdentityId?: IdentifierLike;
 
   /**
    * The identity public key to use for signing the transition.
@@ -643,6 +679,7 @@ impl WasmSdk {
         let mut settings: Option<PutSettings> =
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
         apply_action_fee_agreement_option(&options, &mut settings)?;
+        apply_signer_identity_option(&options, &mut settings)?;
         let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
 
         // Fetch the data contract (using cache)
@@ -750,16 +787,16 @@ export interface DocumentEraseOptions {
   /**
    * The identity submitting and paying for this erase. It is the identity the
    * key and signer below belong to, and its contract nonce is consumed.
-   * Defaults to the document's owner, which is who the first erase must come
-   * from; the erases after it may come from any identity, which then names
-   * itself here.
+   * Defaults to the document's owner. The first erase must come from the
+   * owner, or on a document type with `permissions` (protocol version 16)
+   * from an identity a rule grants `erase`, which then names itself here; the
+   * erases after it may come from any identity, which names itself here too.
    */
   identityId?: IdentifierLike;
 
   /**
-   * The identity public key to use for signing the transition.
-   * The first erase must be signed by the document's owner; any identity may
-   * sign the ones after it.
+   * The identity public key to use for signing the transition: a key of
+   * `identityId`, the document's owner by default.
    */
   identityKey: IdentityPublicKey;
 
@@ -910,6 +947,15 @@ export interface DocumentTransferOptions {
   recipientId: Identifier;
 
   /**
+   * The identity signing this action when it is not the document's owner: one
+   * the document type's `permissions` grant the action (protocol version 16).
+   * `identityKey` and `signer` are then that identity's and its identity
+   * contract nonce is consumed. The recipient becomes the owner, whoever
+   * signs. Defaults to the document's owner.
+   */
+  signerIdentityId?: IdentifierLike;
+
+  /**
    * The identity public key to use for signing the transition.
    * Get this from the owner identity's public keys.
    */
@@ -998,6 +1044,7 @@ impl WasmSdk {
         let mut settings: Option<PutSettings> =
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
         apply_action_fee_agreement_option(&options, &mut settings)?;
+        apply_signer_identity_option(&options, &mut settings)?;
         let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
 
         // Fetch the data contract (using cache)
@@ -1214,6 +1261,15 @@ export interface DocumentSetPriceOptions {
   price: bigint;
 
   /**
+   * The identity signing this action when it is not the document's owner: one
+   * the document type's `permissions` grant the action (protocol version 16).
+   * `identityKey` and `signer` are then that identity's, its identity contract
+   * nonce is consumed, and the document keeps its owner. Defaults to the
+   * document's owner.
+   */
+  signerIdentityId?: IdentifierLike;
+
+  /**
    * The identity public key to use for signing the transition.
    * Get this from the owner identity's public keys.
    */
@@ -1293,6 +1349,7 @@ impl WasmSdk {
         let mut settings: Option<PutSettings> =
             try_from_options_optional::<PutSettingsInput>(&options, "settings")?.map(Into::into);
         apply_action_fee_agreement_option(&options, &mut settings)?;
+        apply_signer_identity_option(&options, &mut settings)?;
         let token_payment_info = try_from_options_optional_token_payment_info(&options)?;
 
         // Fetch the data contract (using cache)
@@ -1392,6 +1449,22 @@ mod tests {
         );
         let settings = builder.settings.expect("the other settings are kept");
         assert!(settings.state_transition_creation_options.is_none());
+    }
+
+    #[test]
+    fn should_hand_the_delete_builder_the_identity_it_signs_as() {
+        let signer_identity_id = Identifier::new([9; 32]);
+        let mut settings = None;
+        creation_options_of(&mut settings).signer_identity_id = Some(signer_identity_id);
+
+        let builder = builder_for(settings);
+
+        assert_eq!(
+            builder
+                .state_transition_creation_options
+                .and_then(|creation_options| creation_options.signer_identity_id),
+            Some(signer_identity_id)
+        );
     }
 
     #[test]
@@ -1504,6 +1577,41 @@ mod wasm_tests {
                 .and_then(|settings| settings.state_transition_creation_options)
                 .and_then(|creation_options| creation_options.action_fee_agreement),
             None
+        );
+    }
+
+    /// A grantee's action is signed as the grantee, whose nonce Platform checks: the option
+    /// must reach the builders beside what the other options set.
+    #[wasm_bindgen_test]
+    fn a_signer_identity_is_stored_beside_the_other_creation_options() {
+        let signer_identity_id = Identifier::new([9; 32]);
+        let options = object(&[(
+            "signerIdentityId",
+            JsValue::from(IdentifierWasm::from(signer_identity_id)),
+        )]);
+        let mut settings = settings_with_other_options();
+
+        apply_signer_identity_option(&options, &mut settings).expect("a valid identifier");
+
+        let settings = settings.expect("settings are kept");
+        assert_eq!(settings.user_fee_increase, Some(3));
+        let creation_options = settings
+            .state_transition_creation_options
+            .expect("creation options are kept");
+        assert_eq!(
+            creation_options.signer_identity_id,
+            Some(signer_identity_id)
+        );
+        assert_eq!(creation_options.contest_fund, Some(5));
+    }
+
+    #[wasm_bindgen_test]
+    fn no_signer_identity_leaves_the_owner_signing() {
+        let mut settings = None;
+        apply_signer_identity_option(&object(&[]), &mut settings).expect("no signer");
+        assert!(
+            settings.is_none(),
+            "no settings are created for an absent signer"
         );
     }
 
