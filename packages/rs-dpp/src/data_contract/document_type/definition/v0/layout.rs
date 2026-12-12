@@ -883,6 +883,7 @@ Immutable at 1 map When(ImmutableWhen)
 ImmutableWhen always 0 "property": String
 ImmutableWhen always 1 "when": Rule
 PrivateDocument always 0 "entrySize": u32
+PrivateDocument bit 0 "buckets": u16
 Scalar at 0 bool Boolean(bool)
 Scalar at 1 number Integer(Integer)
 Scalar at 2 str Text(String)

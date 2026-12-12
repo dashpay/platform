@@ -1,7 +1,9 @@
-//! The store of a private document type (protocol version 15). A private type's entries are
+//! The stores of a private document type (protocol version 15). A private type's entries are
 //! fixed-size encrypted blobs the chain never reads, appended by an anonymous transition paid
-//! from the shielded pool. They live in a grovedb `PrivateDocumentStore` at the type's key
-//! `[0]`, where every other type keeps its primary-key tree, and the type has no index trees.
+//! from the shielded pool. They live in grovedb `PrivateDocumentStore`s, one for each bucket of
+//! the type (`private.buckets`, protocol version 16), at the one-byte key of the bucket's index
+//! under the type's tree: bucket 0 at `[0]`, where every other type keeps its primary-key tree.
+//! A type without buckets has bucket 0 alone, its one store. The type has no index trees.
 
 #[cfg(feature = "server")]
 use crate::drive::document::paths::contract_document_type_path;
@@ -30,7 +32,7 @@ use grovedb::{Element, TransactionArg};
 #[cfg(feature = "server")]
 use v0::append_private_document_entries_operations_v0;
 #[cfg(feature = "server")]
-use v0::insert_empty_private_document_store_operation_v0;
+use v0::insert_empty_private_document_store_operations_v0;
 use v0::private_document_store_chunk_power_v0;
 
 #[cfg(feature = "server")]
@@ -46,9 +48,39 @@ mod v0;
 /// number: a different header is a different entry format, with its own append generation.
 pub const PRIVATE_DOCUMENT_ENTRY_HEADER_SIZE: u32 = 16;
 
-/// The key of a private type's store under its document type tree: the key every other type
-/// keeps its primary-key tree at.
+/// The key of bucket 0 of a private type under its document type tree, the store of a type
+/// without buckets: the key every other type keeps its primary-key tree at.
 pub const PRIVATE_DOCUMENT_STORE_KEY: u8 = 0;
+
+/// The key of bucket `bucket` of a private type under its document type tree: the one byte of
+/// its index, so bucket 0 is at [`PRIVATE_DOCUMENT_STORE_KEY`]. A type has at most 256 buckets
+/// (`max_private_document_buckets`), so every bucket's index fits the byte; one that does not
+/// names no store.
+pub fn private_document_store_key(bucket: u16) -> Result<u8, Error> {
+    u8::try_from(bucket).map_err(|_| {
+        Error::Drive(DriveError::CorruptedCodeExecution(
+            "a private document type's bucket is below 256, the most the store keys take",
+        ))
+    })
+}
+
+/// Refuses `bucket` unless the private type `document_type_name` declaring `private_document`
+/// has it: from 0 to one below its `buckets`.
+pub(crate) fn ensure_private_document_bucket(
+    private_document: PrivateDocumentConfig,
+    document_type_name: &str,
+    bucket: u16,
+) -> Result<(), Error> {
+    if private_document.has_bucket(bucket) {
+        Ok(())
+    } else {
+        Err(Error::Query(QuerySyntaxError::InvalidParameter(format!(
+            "the private document type \"{document_type_name}\" has {} bucket(s), not bucket \
+             {bucket}",
+            private_document.buckets()
+        ))))
+    }
+}
 
 /// The bytes each stored entry of a private type takes: Drive's header and the client's entry.
 pub fn private_document_stored_entry_size(
@@ -188,19 +220,20 @@ pub(crate) fn private_document_entries_page_limit(
 
 #[cfg(feature = "server")]
 impl Drive {
-    /// The chunk power the store of the private type at `type_path` committed when its
-    /// contract created it, which settles a page of the store
+    /// The chunk power the store of bucket `bucket` of the private type at `type_path`
+    /// committed when its contract created it, which settles a page of the store
     /// (`private_document_entries_page_limit`).
     fn committed_private_document_store_chunk_power(
         &self,
         type_path: [&[u8]; 4],
         document_type_name: &str,
+        bucket: u16,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<u8, Error> {
         let element = self.grove_get_raw(
             type_path.as_slice().into(),
-            &[PRIVATE_DOCUMENT_STORE_KEY],
+            &[private_document_store_key(bucket)?],
             DirectQueryType::StatefulDirectQuery,
             transaction,
             &mut vec![],
@@ -214,25 +247,27 @@ impl Drive {
         }
     }
 
-    /// The chunk power the store of the private type `document_type_name` of `contract_id`
-    /// committed, if it takes entries of `entry_size` bytes: the element at the type's key `[0]`
-    /// is a private document store whose committed stored entry size is Drive's header and
-    /// `entry_size`. `None` otherwise. A `PrivateDocumentCreateFromShieldedPool` asks before
-    /// execution, where an append to a missing store, or one of another size, would fail, and
-    /// its append describes the store at this chunk power when it is estimated. The read is not
-    /// billed: the transition pays a fixed fee.
+    /// The chunk power the store of bucket `bucket` of the private type `document_type_name`
+    /// of `contract_id` committed, if it takes entries of `entry_size` bytes: the element at the
+    /// bucket's key under the type is a private document store whose committed stored entry
+    /// size is Drive's header and `entry_size`. `None` otherwise. A
+    /// `PrivateDocumentCreateFromShieldedPool` asks before execution, where an append to a
+    /// missing store, or one of another size, would fail, and its append describes the store at
+    /// this chunk power when it is estimated. The read is not billed: the transition pays a
+    /// fixed fee.
     pub fn private_document_store_chunk_power_taking_entries(
         &self,
         contract_id: &[u8; 32],
         document_type_name: &str,
         entry_size: u32,
+        bucket: u16,
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<Option<u8>, Error> {
         let type_path = contract_document_type_path(contract_id, document_type_name);
         let element = self.grove_get_raw_optional(
             type_path.as_slice().into(),
-            &[PRIVATE_DOCUMENT_STORE_KEY],
+            &[private_document_store_key(bucket)?],
             DirectQueryType::StatefulDirectQuery,
             transaction,
             &mut vec![],
@@ -280,23 +315,24 @@ pub fn private_document_store_chunk_power(
     }
 }
 
-/// The operation creating the empty store of a private type under its document type tree,
-/// `type_path`, sized from `platform_version`'s private document store limits. Only a protocol
-/// version admitting private types selects a version of it.
+/// The operations creating the empty stores of a private type under its document type tree,
+/// `type_path`, one for each of its buckets, at the key of its index, each sized from
+/// `platform_version`'s private document store limits. A type without buckets has one. Only a
+/// protocol version admitting private types selects a version of it.
 #[cfg(feature = "server")]
-pub fn insert_empty_private_document_store_operation(
+pub fn insert_empty_private_document_store_operations(
     type_path: [&[u8]; 4],
     private_document: PrivateDocumentConfig,
     storage_flags: Option<&StorageFlags>,
     platform_version: &PlatformVersion,
-) -> Result<LowLevelDriveOperation, Error> {
+) -> Result<Vec<LowLevelDriveOperation>, Error> {
     match platform_version
         .drive
         .methods
         .document
         .insert_empty_private_document_store_operation
     {
-        Some(0) => insert_empty_private_document_store_operation_v0(
+        Some(0) => insert_empty_private_document_store_operations_v0(
             type_path,
             private_document,
             storage_flags,
@@ -314,8 +350,8 @@ pub fn insert_empty_private_document_store_operation(
     }
 }
 
-/// The operations appending `entries`, in order, to the store of the private type
-/// `document_type_name` of `contract`, each after Drive's header: the height and then the time
+/// The operations appending `entries`, in order, to the store of bucket `bucket` of the private
+/// type `document_type_name` of `contract`, each after Drive's header: the height and then the time
 /// in milliseconds of `block_info` (`encode_stored_private_document_entry`). Every entry must
 /// take the type's `entrySize`; GroveDB refuses an entry of another size, so the caller checks
 /// it before execution. When the batch is estimated, it describes the layers down to the store,
@@ -325,8 +361,9 @@ pub fn insert_empty_private_document_store_operation(
 /// # Parameters
 /// - `contract`: the contract defining the private type
 /// - `document_type_name`: the private type
+/// - `bucket`: the bucket of the type whose store takes them
 /// - `entries`: the client's entries, appended in this order
-/// - `chunk_power`: the chunk power the type's store committed
+/// - `chunk_power`: the chunk power the bucket's store committed
 /// - `block_info`: the block whose height and time head each entry
 /// - `estimated_costs_only_with_layer_info`: the layer descriptions of an estimated batch
 /// - `platform_version`: the protocol version
@@ -334,9 +371,11 @@ pub fn insert_empty_private_document_store_operation(
 /// # Returns
 /// One GroveDB append per entry.
 #[cfg(feature = "server")]
+#[allow(clippy::too_many_arguments)]
 pub fn append_private_document_entries_operations(
     contract: &DataContract,
     document_type_name: &str,
+    bucket: u16,
     entries: &[Vec<u8>],
     chunk_power: u8,
     block_info: &BlockInfo,
@@ -352,6 +391,7 @@ pub fn append_private_document_entries_operations(
         Some(0) => append_private_document_entries_operations_v0(
             contract,
             document_type_name,
+            bucket,
             entries,
             chunk_power,
             block_info,
@@ -373,26 +413,32 @@ pub fn append_private_document_entries_operations(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drive::contract::DataContractFetchInfo;
     use crate::drive::{Drive, RootTree};
     use crate::error::query::QuerySyntaxError;
     use crate::query::document_history_drive_query::{
         DocumentHistoryDriveQuery, DocumentHistoryFilter,
     };
     use crate::query::DriveDocumentQuery;
+    use crate::util::batch::drive_op_batch::{DriveOperation, PrivateDocumentOperationType};
     use crate::util::test_helpers::setup::setup_drive_with_initial_state_structure;
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
     use dpp::data_contract::document_type::accessors::DocumentTypeV2Getters;
+    use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::data_contract::DataContract;
     use dpp::fee::fee_result::FeeResult;
     use dpp::platform_value::string_encoding::Encoding;
     use dpp::platform_value::Identifier;
+    use dpp::version::TryFromPlatformVersioned;
     use dpp::version::{PlatformVersion, PLATFORM_VERSIONS};
     use grovedb::Element;
     use grovedb_path::SubtreePath;
     use serde_json::json;
     use std::ops::Range;
+    use std::sync::Arc;
 
     const CONTRACT_ID: [u8; 32] = [7; 32];
 
@@ -577,6 +623,240 @@ mod tests {
         assert_the_estimate_covers(&estimated, &applied);
     }
 
+    /// The contract of [`contract`], its `secret` type spreading its entries over `buckets`, as
+    /// a contract carries it from protocol version 16: as typed definitions, the only form that
+    /// declares buckets.
+    fn contract_in_buckets(version: u32, buckets: u16) -> DataContract {
+        let platform_version = PlatformVersion::latest();
+        // The schemas of `contract`, each integer property naming its type, as a definition does
+        let contract = DataContract::from_value(
+            dpp::platform_value::to_value(json!({
+                "$formatVersion": "1",
+                "id": Identifier::from(CONTRACT_ID).to_string(Encoding::Base58),
+                "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
+                "version": version,
+                "documentSchemas": {
+                    "note": {
+                        "type": "object",
+                        "properties": {
+                            "text": { "type": "string", "maxLength": 63, "position": 0 }
+                        },
+                        "additionalProperties": false
+                    },
+                    "secret": {
+                        "type": "object",
+                        "private": { "entrySize": 585 },
+                        "documentsMutable": false,
+                        "canBeDeleted": false,
+                        "properties": {
+                            "accountReference": { "type": "u32", "position": 0 }
+                        },
+                        "additionalProperties": false
+                    }
+                }
+            }))
+            .expect("the contract converts"),
+            true,
+            platform_version,
+        )
+        .expect("the contract registers");
+        let format = DataContractInSerializationFormat::try_from_platform_versioned(
+            contract,
+            platform_version,
+        )
+        .expect("the contract serializes");
+        let mut definitions = format
+            .try_as_definitions(platform_version)
+            .expect("the schemas read as definitions");
+        match definitions.document_definitions.get_mut("secret") {
+            Some(DocumentTypeDefinition::V0(secret)) => {
+                secret
+                    .private
+                    .as_mut()
+                    .expect("the secret type is private")
+                    .buckets = Some(buckets);
+            }
+            other => panic!("expected the secret type's definition, got {other:?}"),
+        }
+        DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::V3(definitions),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("the contract registers")
+    }
+
+    /// The element at the key of bucket `bucket` of the private type `secret`, if any.
+    fn store_of_bucket(drive: &Drive, bucket: u16) -> Option<Element> {
+        let type_path: [&[u8]; 4] = [
+            &[RootTree::DataContractDocuments as u8],
+            &CONTRACT_ID,
+            &[1],
+            b"secret",
+        ];
+        drive
+            .grove
+            .get_raw_optional(
+                SubtreePath::from(&type_path[..]),
+                &[private_document_store_key(bucket).expect("a bucket below 256")],
+                None,
+                &PlatformVersion::latest().drive.grove_version,
+            )
+            .unwrap()
+            .expect("expected to read the type's tree")
+    }
+
+    /// A private type of 16 buckets gets 16 empty stores, one at the key of each bucket's
+    /// index, all of the type's entry size and chunk power, and nothing past them; one without
+    /// buckets keeps its one store at `[0]`.
+    #[test]
+    fn should_create_a_store_for_each_bucket_of_a_private_type() {
+        let drive = setup_drive_with_initial_state_structure(None);
+        let contract = contract_in_buckets(1, 16);
+        assert_eq!(
+            contract
+                .document_type_for_name("secret")
+                .expect("secret")
+                .private_document()
+                .expect("private")
+                .buckets(),
+            16
+        );
+        register(&drive, &contract, true);
+        for bucket in 0..16 {
+            let store = store_of_bucket(&drive, bucket);
+            assert!(
+                matches!(store, Some(Element::PrivateDocumentStore(0, 601, 10, _))),
+                "bucket {bucket}: expected an empty store of 601-byte entries, got {store:?}"
+            );
+        }
+        assert_eq!(store_of_bucket(&drive, 16), None);
+    }
+
+    /// Registering a type of buckets is estimated, as check_tx estimates it, at its applied fees
+    /// or more, for the most buckets a type may declare too.
+    #[test]
+    fn should_estimate_a_registration_creating_every_bucket_at_its_applied_fees_or_more() {
+        for buckets in [2, 16, 256] {
+            let contract = contract_in_buckets(1, buckets);
+            let estimated = register(
+                &setup_drive_with_initial_state_structure(None),
+                &contract,
+                false,
+            );
+            let applied = register(
+                &setup_drive_with_initial_state_structure(None),
+                &contract,
+                true,
+            );
+            assert_the_estimate_covers(&estimated, &applied);
+        }
+    }
+
+    /// Entries appended to one bucket are read and proved from that bucket alone: the other
+    /// buckets stay empty, and a bucket the type does not have is refused by the read, the
+    /// proof and the verification.
+    #[test]
+    fn should_append_to_one_bucket_and_read_and_prove_it_alone() {
+        let drive = setup_drive_with_initial_state_structure(None);
+        let platform_version = PlatformVersion::latest();
+        let contract = contract_in_buckets(1, 16);
+        register(&drive, &contract, true);
+        let entries: Vec<Vec<u8>> = (0..3u8).map(|i| vec![i + 1; 585]).collect();
+        let fetch_info = Arc::new(DataContractFetchInfo {
+            contract: contract.clone(),
+            storage_flags: None,
+            cost: Default::default(),
+            fee: None,
+            parsed_under_protocol_version: platform_version.protocol_version,
+        });
+        drive
+            .apply_drive_operations(
+                vec![DriveOperation::PrivateDocumentOperation(
+                    PrivateDocumentOperationType::AppendEntries {
+                        contract: fetch_info,
+                        document_type_name: "secret".to_string(),
+                        bucket: 5,
+                        entries: entries.clone(),
+                        chunk_power: 10,
+                    },
+                )],
+                true,
+                &BlockInfo::default(),
+                None,
+                platform_version,
+            )
+            .expect("expected to append to bucket 5");
+        let secret = contract.document_type_for_name("secret").expect("secret");
+        for bucket in [0u16, 5, 15] {
+            let page = drive
+                .fetch_private_document_entries(
+                    CONTRACT_ID,
+                    secret,
+                    bucket,
+                    0,
+                    None,
+                    platform_version,
+                )
+                .expect("expected to read the bucket");
+            let proof = drive
+                .prove_private_document_entries(CONTRACT_ID, secret, bucket, 0, platform_version)
+                .expect("expected to prove the bucket");
+            let (_, proved) = Drive::verify_private_document_entries(
+                &proof,
+                CONTRACT_ID,
+                secret,
+                bucket,
+                0,
+                platform_version,
+            )
+            .expect("expected to verify the bucket");
+            assert_eq!(page.entries, proved.entries, "bucket {bucket}");
+            let expected = if bucket == 5 { 3 } else { 0 };
+            assert_eq!(page.total_count, expected, "bucket {bucket}");
+            assert_eq!(
+                page.entries
+                    .iter()
+                    .map(|entry| entry.data.clone())
+                    .collect::<Vec<_>>(),
+                if bucket == 5 { entries.clone() } else { vec![] },
+                "bucket {bucket}"
+            );
+        }
+        // A proof of bucket 5 is not one of bucket 6
+        let proof = drive
+            .prove_private_document_entries(CONTRACT_ID, secret, 5, 0, platform_version)
+            .expect("expected to prove bucket 5");
+        assert!(
+            Drive::verify_private_document_entries(
+                &proof,
+                CONTRACT_ID,
+                secret,
+                6,
+                0,
+                platform_version
+            )
+            .is_err(),
+            "a proof of bucket 5 verified as bucket 6"
+        );
+        assert!(drive
+            .fetch_private_document_entries(CONTRACT_ID, secret, 16, 0, None, platform_version)
+            .is_err());
+        assert!(drive
+            .prove_private_document_entries(CONTRACT_ID, secret, 16, 0, platform_version)
+            .is_err());
+        assert!(Drive::verify_private_document_entries(
+            &proof,
+            CONTRACT_ID,
+            secret,
+            16,
+            0,
+            platform_version
+        )
+        .is_err());
+    }
+
     #[test]
     fn should_refuse_a_document_query_on_a_private_type() {
         let drive = setup_drive_with_initial_state_structure(None);
@@ -749,15 +1029,16 @@ mod tests {
             .document_type_for_name("secret")
             .expect("the secret type");
         let page = drive
-            .fetch_private_document_entries(CONTRACT_ID, secret, start, None, platform_version)
+            .fetch_private_document_entries(CONTRACT_ID, secret, 0, start, None, platform_version)
             .expect("expected to read the page");
         let proof = drive
-            .prove_private_document_entries(CONTRACT_ID, secret, start, platform_version)
+            .prove_private_document_entries(CONTRACT_ID, secret, 0, start, platform_version)
             .expect("expected to prove the page");
         let (proved_root_hash, proved_page) = Drive::verify_private_document_entries(
             &proof,
             CONTRACT_ID,
             secret,
+            0,
             start,
             platform_version,
         )
@@ -854,12 +1135,13 @@ mod tests {
                 (platform_version, &changed_limits),
             ] {
                 let proof = drive
-                    .prove_private_document_entries(CONTRACT_ID, secret, start, prover)
+                    .prove_private_document_entries(CONTRACT_ID, secret, 0, start, prover)
                     .expect("expected to prove the page");
                 let (_, proved_page) = Drive::verify_private_document_entries(
                     &proof,
                     CONTRACT_ID,
                     secret,
+                    0,
                     start,
                     verifier,
                 )
@@ -889,20 +1171,27 @@ mod tests {
         };
         refused(
             drive
-                .fetch_private_document_entries(CONTRACT_ID, note, 0, None, platform_version)
+                .fetch_private_document_entries(CONTRACT_ID, note, 0, 0, None, platform_version)
                 .map(drop),
         );
         refused(
             drive
-                .prove_private_document_entries(CONTRACT_ID, note, 0, platform_version)
+                .prove_private_document_entries(CONTRACT_ID, note, 0, 0, platform_version)
                 .map(drop),
         );
         let proof = drive
-            .prove_private_document_entries(CONTRACT_ID, secret, 0, platform_version)
+            .prove_private_document_entries(CONTRACT_ID, secret, 0, 0, platform_version)
             .expect("expected to prove the first page");
         refused(
-            Drive::verify_private_document_entries(&proof, CONTRACT_ID, note, 0, platform_version)
-                .map(drop),
+            Drive::verify_private_document_entries(
+                &proof,
+                CONTRACT_ID,
+                note,
+                0,
+                0,
+                platform_version,
+            )
+            .map(drop),
         );
     }
 
@@ -915,11 +1204,18 @@ mod tests {
             .expect("the secret type");
         let protocol_version_14 = PlatformVersion::get(14).expect("protocol version 14");
         assert!(matches!(
-            drive.fetch_private_document_entries(CONTRACT_ID, secret, 0, None, protocol_version_14),
+            drive.fetch_private_document_entries(
+                CONTRACT_ID,
+                secret,
+                0,
+                0,
+                None,
+                protocol_version_14
+            ),
             Err(Error::Drive(DriveError::VersionNotActive { .. }))
         ));
         assert!(matches!(
-            drive.prove_private_document_entries(CONTRACT_ID, secret, 0, protocol_version_14),
+            drive.prove_private_document_entries(CONTRACT_ID, secret, 0, 0, protocol_version_14),
             Err(Error::Drive(DriveError::VersionNotActive { .. }))
         ));
         assert!(matches!(
@@ -927,6 +1223,7 @@ mod tests {
                 &[],
                 CONTRACT_ID,
                 secret,
+                0,
                 0,
                 protocol_version_14
             ),
@@ -1052,7 +1349,7 @@ mod tests {
             .private_document()
             .expect("a private type");
         assert!(matches!(
-            insert_empty_private_document_store_operation(
+            insert_empty_private_document_store_operations(
                 secret_type_path,
                 private_document,
                 None,
@@ -1060,7 +1357,7 @@ mod tests {
             ),
             Err(Error::Drive(DriveError::VersionNotActive { .. }))
         ));
-        assert!(insert_empty_private_document_store_operation(
+        assert!(insert_empty_private_document_store_operations(
             secret_type_path,
             private_document,
             None,
