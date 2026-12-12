@@ -10,7 +10,8 @@
 //! - [`account_label`] — `encryptedAccountLabel`.
 //! - [`contact_info`] — `contactInfo` (`encToUserId` + `privateData`).
 //! - [`account_reference`] — the masked `accountReference`.
-//! - [`key_exchange`]: the key of each use of a key exchange document and its `senderRecovery`.
+//! - [`key_exchange`]: the private key exchange entry (format version 1), its routing and the
+//!   key of each use of its secret.
 //! - [`private_document_envelope`] — the standard private document envelope (version 1).
 //! - [`shielded_address`]: `encryptedShieldedAddress` and the per-contact index rule.
 //! - [`error`] — the shared [`CryptoError`].
@@ -45,10 +46,12 @@ pub use contact_info::{
 pub use ecdh::derive_shared_key_ecdh;
 pub use error::CryptoError;
 pub use key_exchange::{
-    key_exchange_sender_recovery_key, key_exchange_use_key, open_key_exchange_sender_recovery,
-    seal_key_exchange_sender_recovery, KEY_EXCHANGE_KEM_CIPHERTEXT_LEN,
-    KEY_EXCHANGE_SENDER_RECOVERY_LEN, KEY_EXCHANGE_SENDER_RECOVERY_NONCE_LEN,
-    KEY_EXCHANGE_SHARED_SECRET_LEN,
+    key_exchange_bucket, key_exchange_column, key_exchange_entry_parts, key_exchange_recovery,
+    key_exchange_row, key_exchange_signing_message, key_exchange_use_key, open_key_exchange_body,
+    open_key_exchange_recovery, seal_key_exchange_entry, KeyExchangeEntryParts,
+    KeyExchangeEnvelopeError, KeyExchangeHeader, OpenedKeyExchangeBody, KEY_EXCHANGE_BUCKETS,
+    KEY_EXCHANGE_ENTRY_LEN, KEY_EXCHANGE_FORMAT_VERSION, KEY_EXCHANGE_KEM_CIPHERTEXT_LEN,
+    KEY_EXCHANGE_RECOVERY_LEN, KEY_EXCHANGE_SHARED_SECRET_LEN, KEY_EXCHANGE_SIGNATURE_LEN,
 };
 pub use private_document_envelope::{
     open_private_document_entry, private_document_outgoing_viewing_key,

@@ -132,7 +132,7 @@ fn document_and_owner_balance(
 }
 
 /// The id of the one document a batch transition modifies.
-pub(crate) fn single_document_id(state_transition: &StateTransition) -> Result<Identifier, Error> {
+fn single_document_id(state_transition: &StateTransition) -> Result<Identifier, Error> {
     if let StateTransition::Batch(transition) = state_transition {
         let ids = transition.modified_data_ids();
         if ids.len() != 1 {

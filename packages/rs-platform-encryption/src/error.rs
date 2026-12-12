@@ -20,7 +20,4 @@ pub enum CryptoError {
 
     #[error("Invalid shielded address length (expected 43 bytes, got {0})")]
     InvalidShieldedAddressLength(usize),
-
-    #[error("Invalid sender recovery length (expected 60 bytes, got {0})")]
-    InvalidSenderRecoveryLength(usize),
 }
