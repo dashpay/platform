@@ -687,8 +687,14 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                 return
             }
 
-            print(
-                "⚠️ KEYCHAIN_SIGNER_PUBLIC_KEY_MISS keyType=\(keyType) requestedBytes=\(pubkeyHex)"
+            Self.logIdentitySignFailure(
+                "identity_sign_stored_key_missing",
+                publicKey: publicKey,
+                keyType: keyType,
+                fields: [
+                    "row_found": .boolean(row != nil),
+                    "row_has_keychain_identifier": .boolean(row?.privateKeyKeychainIdentifier != nil),
+                ]
             )
             captured = .failure(.publicKeyNotFound)
         }
@@ -891,9 +897,18 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         case .success(let sig)?:
             return .success(sig)
         case .failure(let err)?:
-            print("⚠️ IDENTITY_SIGN_FALLBACK resolver-failed: \(err.localizedDescription)")
+            Self.logIdentitySignFailure(
+                "identity_sign_resolver_failed",
+                publicKey: publicKey,
+                keyType: keyType,
+                fields: ["reason": .publicText(err.diagnosticName)]
+            )
         case nil:
-            print("⚠️ IDENTITY_SIGN_FALLBACK no-breadcrumb")
+            Self.logIdentitySignFailure(
+                "identity_sign_no_breadcrumb",
+                publicKey: publicKey,
+                keyType: keyType
+            )
         }
 
         var privateKey: Data
@@ -1200,14 +1215,37 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             }
         }
 
+        let breadcrumbFields: [String: SDKLogValue] = [
+            "wallet_reference": .reference(walletId),
+            "wallet_has_mnemonic": .boolean(mnemonicStorage.hasMnemonic(for: walletId)),
+            "derivation_path": .publicText(derivationPath),
+        ]
         do {
             try result.check()
         } catch PlatformWalletError.notFound(let message, _) {
+            Self.logIdentitySignFailure(
+                "identity_sign_derived_key_mismatch",
+                publicKey: publicKey,
+                keyType: keyType,
+                fields: breadcrumbFields
+            )
             return .failure(.derivedKeyNotTheKey(keyType: keyType, message: message))
         } catch PlatformWalletError.signingKeyUnavailable {
+            Self.logIdentitySignFailure(
+                "identity_sign_mnemonic_unavailable",
+                publicKey: publicKey,
+                keyType: keyType,
+                fields: breadcrumbFields
+            )
             let walletHex = walletId.map { String(format: "%02x", $0) }.joined()
             return .failure(.mnemonicMissing(walletIdHex: walletHex))
         } catch {
+            Self.logIdentitySignFailure(
+                "identity_sign_resolver_call_failed",
+                publicKey: publicKey,
+                keyType: keyType,
+                fields: breadcrumbFields
+            )
             return .failure(.ffiSignFailed(message: error.localizedDescription))
         }
 
@@ -1215,6 +1253,25 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             return .failure(.ffiSignFailed(message: "the resolver returned no signature"))
         }
         return .success(Data(bytes: signaturePtr, count: Int(signatureLen)))
+    }
+
+    /// Writes why signing with an identity key failed to `swift/run.log`. The
+    /// signer reports only the last step's error to its caller, so without
+    /// this line a failed seed-derived signature reaches a report as the
+    /// stored-key fallback's `publicKeyNotFound`. The key is written as a
+    /// reference, never as its bytes.
+    static func logIdentitySignFailure(
+        _ event: String,
+        publicKey: Data,
+        keyType: UInt8,
+        fields extra: [String: SDKLogValue] = [:]
+    ) {
+        var fields: [String: SDKLogValue] = [
+            "key_reference": .reference(publicKey),
+            "key_type": .unsignedInteger(UInt64(keyType)),
+        ]
+        fields.merge(extra) { _, new in new }
+        SDKLogger.event(event, category: .lifecycle, severity: .warning, fields: fields)
     }
 
     /// Signs with an identity key's stored private key through
@@ -1863,5 +1920,32 @@ func keychainSignerCompletionErrorCode(for error: KeychainSigner.Error) -> Int32
         return KeychainSignerCompletionErrorCode.signingKeyUnavailable
     default:
         return KeychainSignerCompletionErrorCode.generic
+    }
+}
+
+extension KeychainSigner.Error {
+    /// The case name, for a log line: the associated values can carry a
+    /// wallet id, an account or Rust's message, which stay out of the log.
+    var diagnosticName: String {
+        switch self {
+        case .publicKeyNotFound: return "publicKeyNotFound"
+        case .privateKeyMissingFromKeychain: return "privateKeyMissingFromKeychain"
+        case .ffiSignerCreationFailed: return "ffiSignerCreationFailed"
+        case .ffiSignFailed: return "ffiSignFailed"
+        case .modelContainerUnavailable: return "modelContainerUnavailable"
+        case .platformAddressNotFound: return "platformAddressNotFound"
+        case .derivationPathMissing: return "derivationPathMissing"
+        case .mnemonicMissing: return "mnemonicMissing"
+        case .walletIdInvalidLength: return "walletIdInvalidLength"
+        case .signWithMnemonicFailed(let tag): return "signWithMnemonicFailed(tag: \(tag))"
+        case .votingKeyNotStored: return "votingKeyNotStored"
+        case .votingKeyUnreadable(let status): return "votingKeyUnreadable(status: \(status))"
+        case .invalidVotingKey: return "invalidVotingKey"
+        case .unsupportedKeyType(let keyType): return "unsupportedKeyType(keyType: \(keyType))"
+        case .storedPrivateKeyUnusable: return "storedPrivateKeyUnusable"
+        case .derivedKeyNotTheKey: return "derivedKeyNotTheKey"
+        case .breadcrumbKeyTypeDiffers(let requested, let stored):
+            return "breadcrumbKeyTypeDiffers(requested: \(requested), stored: \(stored))"
+        }
     }
 }
