@@ -12,7 +12,9 @@
 //! it back to attribute an outpoint to its owning account.
 
 use key_wallet::account::{derivation::AccountDerivation, AccountType};
-use rusqlite::{params, Connection, Transaction};
+use key_wallet::bip32::{ChildIndex, ChildNumber};
+use key_wallet::error::Error as KeyWalletError;
+use rusqlite::{params, Connection, Row, Transaction};
 
 use platform_wallet::changeset::AccountAddressPoolEntry;
 use platform_wallet::wallet::platform_wallet::WalletId;
@@ -341,8 +343,9 @@ pub fn load_used_addresses_with_ctx(
          WHERE wallet_id = ?1 AND used = 1",
         wallet_id,
     )?;
-    // Order by script then the pool PK so the first row per script is the
-    // tie-break winner; a `HashSet` on script drops the trailing duplicates.
+    // Order by script then the pool PK so the first row per decoded address is
+    // the tie-break winner; decode every row first so each undecodable script
+    // is counted before deduplicating valid addresses.
     let mut stmt = conn.prepare(
         "SELECT script, account_type, account_index, \
                 length(user_identity_id), user_identity_id, \
@@ -372,9 +375,6 @@ pub fn load_used_addresses_with_ctx(
             "core_address_pool.friend_identity_id",
         )?;
         let friend = row.get::<_, Vec<u8>>(6)?;
-        if !seen.insert(raw_script.clone()) {
-            continue;
-        }
         let address = match blob::decode_script_to_address(raw_script, network) {
             Ok(address) => address,
             Err(error) => {
@@ -382,8 +382,10 @@ pub fn load_used_addresses_with_ctx(
                 continue;
             }
         };
-        let account_index =
-            crate::sqlite::util::safe_cast::i64_to_u32("core_address_pool.account_index", index)?;
+        if !seen.insert(address.clone()) {
+            continue;
+        }
+        let account_index = i64_to_u32("core_address_pool.account_index", index)?;
         let user_identity_id = super::id32("core_address_pool.user_identity_id", &user)?;
         let friend_identity_id = super::id32("core_address_pool.friend_identity_id", &friend)?;
         out.push((
@@ -494,6 +496,127 @@ fn refuse_pool_row(
         "core pool row refused; its wallet does not load"
     );
     WalletStorageError::blob_decode(reason)
+}
+
+/// Validate and read the optional `(public_key, key_type)` columns of a
+/// `core_address_pool` row (`3` = `length(public_key)`, `4` = `public_key`,
+/// `5` = `key_type`).
+fn read_pool_public_key(
+    row: &Row<'_>,
+    wallet_id: &WalletId,
+    account_type: &AccountType,
+    contact: Option<&str>,
+    pool_type: &AddressPoolType,
+    index: u32,
+) -> Result<Option<PublicKeyType>, WalletStorageError> {
+    let key_len: Option<i64> = row.get(3)?;
+    let key_type: Option<i64> = row.get(5)?;
+    let is_platform_node_pool = *account_type == AccountType::ProviderPlatformKeys
+        && *pool_type == AddressPoolType::AbsentHardened;
+    if is_platform_node_pool {
+        if let Some(len) = key_len {
+            blob::check_size(len)?;
+        }
+        return match (key_len, key_type) {
+            (None, None) => Ok(None),
+            (Some(len), Some(kind)) => {
+                let expected = match kind {
+                    KEY_TYPE_ECDSA => ECDSA_PUBLIC_KEY_LEN,
+                    KEY_TYPE_EDDSA => EDDSA_PUBLIC_KEY_LEN,
+                    KEY_TYPE_BLS => BLS_PUBLIC_KEY_LEN,
+                    _ => {
+                        return Err(refuse_pool_row(
+                            wallet_id,
+                            account_type,
+                            contact,
+                            pool_type,
+                            Some(index),
+                            "core_address_pool.key_type is outside 0..=2",
+                        ));
+                    }
+                };
+                blob::check_fixed_width(
+                    len,
+                    expected,
+                    "core_address_pool.public_key has the wrong length for key_type",
+                )?;
+                if kind != KEY_TYPE_EDDSA {
+                    return Err(refuse_pool_row(
+                        wallet_id,
+                        account_type,
+                        contact,
+                        pool_type,
+                        Some(index),
+                        "provider platform pool row does not carry an EdDSA public key",
+                    ));
+                }
+                Ok(Some(PublicKeyType::EdDSA(row.get(4)?)))
+            }
+            _ => Err(refuse_pool_row(
+                wallet_id,
+                account_type,
+                contact,
+                pool_type,
+                Some(index),
+                "core_address_pool.public_key and key_type nullability differ",
+            )),
+        };
+    }
+
+    match (key_len, key_type) {
+        (None, None) => Ok(None),
+        (Some(len), Some(kind)) => {
+            let expected_kind = match account_type {
+                AccountType::ProviderOperatorKeys => KEY_TYPE_BLS,
+                AccountType::ProviderPlatformKeys => KEY_TYPE_EDDSA,
+                _ => KEY_TYPE_ECDSA,
+            };
+            if kind != expected_kind {
+                return Err(refuse_pool_row(
+                    wallet_id,
+                    account_type,
+                    contact,
+                    pool_type,
+                    Some(index),
+                    "core pool key type does not match its account",
+                ));
+            }
+            let expected = match kind {
+                KEY_TYPE_ECDSA => ECDSA_PUBLIC_KEY_LEN,
+                KEY_TYPE_EDDSA => EDDSA_PUBLIC_KEY_LEN,
+                KEY_TYPE_BLS => BLS_PUBLIC_KEY_LEN,
+                _ => {
+                    return Err(refuse_pool_row(
+                        wallet_id,
+                        account_type,
+                        contact,
+                        pool_type,
+                        Some(index),
+                        "core_address_pool.key_type is outside 0..=2",
+                    ));
+                }
+            };
+            blob::check_fixed_width(
+                len,
+                expected,
+                "core_address_pool.public_key has the wrong length for key_type",
+            )?;
+            let bytes = row.get(4)?;
+            Ok(Some(match kind {
+                KEY_TYPE_ECDSA => PublicKeyType::ECDSA(bytes),
+                KEY_TYPE_EDDSA => PublicKeyType::EdDSA(bytes),
+                _ => PublicKeyType::BLS(bytes),
+            }))
+        }
+        _ => Err(refuse_pool_row(
+            wallet_id,
+            account_type,
+            contact,
+            pool_type,
+            Some(index),
+            "core_address_pool.public_key and key_type nullability differ",
+        )),
+    }
 }
 
 pub(crate) type StaleContactAddresses = std::collections::HashMap<dashcore::Address, AccountType>;
@@ -643,11 +766,27 @@ pub(crate) fn restore_pools(
             }
             let mut stale_rows = 0;
             let mut beyond_budget = 0usize;
+            let is_platform_node_pool = account_type == AccountType::ProviderPlatformKeys
+                && pool_type == AddressPoolType::AbsentHardened;
             let mut rows = stored_rows.query(pool_rows)?;
             while let Some(row) = rows.next()? {
                 let index = i64_to_u32("core_address_pool.address_index", row.get(0)?)?;
                 blob::check_size(row.get(1)?)?;
                 let script = dashcore::ScriptBuf::from_bytes(row.get(2)?);
+                // Validate platform-node key columns before script tolerance so a
+                // row carrying both corruptions still fails hard instead of skipping.
+                let mut public_key = if is_platform_node_pool {
+                    read_pool_public_key(
+                        row,
+                        wallet_id,
+                        &account_type,
+                        contact.as_deref(),
+                        &pool_type,
+                        index,
+                    )?
+                } else {
+                    None
+                };
                 let address = match dashcore::Address::from_script(&script, pool.network()) {
                     Ok(address) => address,
                     Err(source) => {
@@ -682,86 +821,42 @@ pub(crate) fn restore_pools(
                         continue;
                     }
                 };
-                let key_len: Option<i64> = row.get(3)?;
-                let key_type: Option<i64> = row.get(5)?;
-                let public_key = match (key_len, key_type) {
-                    (None, None) => None,
-                    (Some(len), Some(kind)) => {
-                        let expected = match kind {
-                            KEY_TYPE_ECDSA => ECDSA_PUBLIC_KEY_LEN,
-                            KEY_TYPE_EDDSA => EDDSA_PUBLIC_KEY_LEN,
-                            KEY_TYPE_BLS => BLS_PUBLIC_KEY_LEN,
-                            _ => {
-                                return Err(refuse_pool_row(
-                                    wallet_id,
-                                    &account_type,
-                                    contact.as_deref(),
-                                    &pool_type,
-                                    Some(index),
-                                    "core_address_pool.key_type is outside 0..=2",
-                                ));
-                            }
-                        };
-                        let expected_kind = match account_type {
-                            AccountType::ProviderOperatorKeys => KEY_TYPE_BLS,
-                            AccountType::ProviderPlatformKeys => KEY_TYPE_EDDSA,
-                            _ => KEY_TYPE_ECDSA,
-                        };
-                        if kind != expected_kind {
-                            let reason = if account_type == AccountType::ProviderPlatformKeys {
-                                "provider platform pool row does not carry an EdDSA public key"
-                            } else {
-                                "core pool key type does not match its account"
-                            };
-                            return Err(refuse_pool_row(
-                                wallet_id,
-                                &account_type,
-                                contact.as_deref(),
-                                &pool_type,
-                                Some(index),
-                                reason,
-                            ));
-                        }
-                        blob::check_fixed_width(
-                            len,
-                            expected,
-                            "core_address_pool.public_key has the wrong length for key_type",
-                        )?;
-                        let bytes = row.get(4)?;
-                        Some(match kind {
-                            KEY_TYPE_ECDSA => PublicKeyType::ECDSA(bytes),
-                            KEY_TYPE_EDDSA => PublicKeyType::EdDSA(bytes),
-                            _ => PublicKeyType::BLS(bytes),
-                        })
-                    }
-                    _ => {
-                        return Err(refuse_pool_row(
-                            wallet_id,
-                            &account_type,
-                            contact.as_deref(),
-                            &pool_type,
-                            Some(index),
-                            "core_address_pool.public_key and key_type nullability differ",
-                        ))
-                    }
-                };
+                if !is_platform_node_pool {
+                    public_key = read_pool_public_key(
+                        row,
+                        wallet_id,
+                        &account_type,
+                        contact.as_deref(),
+                        &pool_type,
+                        index,
+                    )?;
+                }
                 let used: bool = row.get(6)?;
                 let reserved: Option<i64> = row.get(7)?;
                 let reserved = reserved
                     .map(|at| i64_to_u64("core_address_pool.reserved_at", at))
                     .transpose()?;
-                let child = if pool_type == AddressPoolType::AbsentHardened {
-                    key_wallet::bip32::ChildIndex::new(index)
-                        .map(key_wallet::bip32::ChildNumber::Hardened)
+                let is_typed_platform_node = is_platform_node_pool && public_key.is_some();
+                // Typed platform-node entries build their hardened path inside
+                // `insert_platform_node_entry`, keeping row-coordinate logs for
+                // invalid child indices (`>= 2^31`).
+                let generic_path = if is_typed_platform_node {
+                    None
                 } else {
-                    key_wallet::bip32::ChildIndex::new(index)
-                        .map(key_wallet::bip32::ChildNumber::Normal)
-                }
-                .map_err(|source| WalletStorageError::AccountRecordInvalid {
-                    e: key_wallet::error::Error::Bip32(source),
-                })?;
-                let mut path = pool.base_path().clone();
-                path.push(child);
+                    let child = if pool_type == AddressPoolType::AbsentHardened {
+                        ChildIndex::new(index).map(ChildNumber::Hardened)
+                    } else {
+                        ChildIndex::new(index).map(ChildNumber::Normal)
+                    }
+                    .map_err(|source| {
+                        WalletStorageError::AccountRecordInvalid {
+                            e: KeyWalletError::Bip32(source),
+                        }
+                    })?;
+                    let mut path = pool.base_path().clone();
+                    path.push(child);
+                    Some(path)
+                };
                 if let Some(external) = external {
                     // A sparse row still needs a single child check before its coins can be routed.
                     let derived = match pool.address_at_index(index) {
@@ -844,36 +939,33 @@ pub(crate) fn restore_pools(
                 }
                 let resolved_key =
                     public_key.or_else(|| previous.and_then(|info| info.public_key.clone()));
-                let is_typed_platform_node = account_type == AccountType::ProviderPlatformKeys
-                    && pool_type == AddressPoolType::AbsentHardened
-                    && resolved_key.is_some();
-                // Typed platform-node rows go straight to `insert_platform_node_entry`,
-                // which preserves the pool's `AccountRecordInvalid` refusal and log shape.
-                if !is_typed_platform_node
-                    && pool
-                        .address_index(&address)
-                        .is_some_and(|other| other != index)
-                {
-                    return Err(refuse_pool_row(
-                        wallet_id,
-                        &account_type,
-                        contact.as_deref(),
-                        &pool_type,
-                        Some(index),
-                        "core pool address has multiple derivation indices",
-                    ));
+                if let Some(other) = pool.address_index(&address).filter(|&other| other != index) {
+                    let other_has_key = pool
+                        .addresses()
+                        .get(&other)
+                        .is_some_and(|info| info.public_key.is_some());
+                    // Two typed platform-node rows go to `insert_platform_node_entry`
+                    // (`AccountRecordInvalid`); any keyless participant fails with
+                    // `BlobDecode` regardless of index order.
+                    if !(is_typed_platform_node && other_has_key) {
+                        let refused_index = if resolved_key.is_none() { index } else { other };
+                        return Err(refuse_pool_row(
+                            wallet_id,
+                            &account_type,
+                            contact.as_deref(),
+                            &pool_type,
+                            Some(refused_index),
+                            "core pool address has multiple derivation indices",
+                        ));
+                    }
                 }
                 let stored_reservation = !used && reserved.is_some();
                 // Chain-derived usage takes precedence over an older pool snapshot.
                 let used = used || previous.is_some_and(|info| info.is_used());
-                match (account_type, pool_type, resolved_key) {
-                    (
-                        AccountType::ProviderPlatformKeys,
-                        AddressPoolType::AbsentHardened,
-                        Some(resolved_key),
-                    ) => {
+                match generic_path {
+                    None => {
                         let public_key: [u8; 32] = match resolved_key {
-                            PublicKeyType::EdDSA(bytes) => bytes.try_into().map_err(|_| {
+                            Some(PublicKeyType::EdDSA(bytes)) => bytes.try_into().map_err(|_| {
                                 refuse_pool_row(
                                     wallet_id,
                                     &account_type,
@@ -931,7 +1023,7 @@ pub(crate) fn restore_pools(
                             }
                         }
                     }
-                    (_, _, resolved_key) => {
+                    Some(path) => {
                         let state = if used {
                             AddressState::Used
                         } else if let Some(at) = reserved {

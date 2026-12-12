@@ -21,9 +21,13 @@ use platform_wallet::changeset::{
     ProviderKeyExtendedPubKey, WalletMetadataEntry,
 };
 use platform_wallet::wallet::platform_wallet::WalletId;
+use platform_wallet::wallet::provider_key_at_index::{
+    derive_platform_node_public_keys, populate_platform_node_pool,
+};
 use platform_wallet_storage::sqlite::schema::{core_pool, core_state};
 use platform_wallet_storage::{
     LoadPolicy, LoadSite, SqlitePersister, SqlitePersisterConfig, WalletStorageError,
+    SIZE_LIMIT_BYTES,
 };
 
 /// Real external-pool `AddressInfo`s for a wallet's Standard BIP44 account 0,
@@ -1187,7 +1191,7 @@ fn malformed_typed_pool_key_widths_are_rejected_before_insert() {
 }
 
 #[test]
-fn typed_pool_loader_rejects_mismatched_key_nullability() {
+fn should_reject_mismatched_pool_key_nullability_on_load() {
     for (case, clear_column) in ["key_type", "public_key"].into_iter().enumerate() {
         let seed = 0xB5 + case as u8;
         let wallet = Wallet::from_seed_bytes(
@@ -1243,13 +1247,20 @@ fn typed_pool_loader_rejects_mismatched_key_nullability() {
             )
             .expect("corrupt paired nullable columns");
         }
-        let err = persister
-            .load()
-            .expect_err("mismatched typed-key nullability must fail hard");
-        assert_eq!(
-            wallet_storage_error(err).error_kind_str(),
-            "blob_decode",
-            "case {clear_column}"
+        let err = wallet_storage_error(
+            persister
+                .load()
+                .expect_err("mismatched typed-key nullability must fail hard"),
+        );
+        assert_eq!(err.error_kind_str(), "blob_decode", "case {clear_column}");
+        assert!(
+            matches!(
+                *err,
+                WalletStorageError::BlobDecode {
+                    reason: "core_address_pool.public_key and key_type nullability differ"
+                }
+            ),
+            "case {clear_column}: unexpected error {err:?}"
         );
     }
 }
@@ -1352,19 +1363,9 @@ fn should_restore_platform_node_entry_identical_to_registration() {
         WalletAccountCreationOptions::Default,
     )
     .expect("seed wallet");
-    let keys = platform_wallet::wallet::provider_key_at_index::derive_platform_node_public_keys(
-        &wallet,
-        Network::Testnet,
-        3,
-    )
-    .expect("derive");
+    let keys = derive_platform_node_public_keys(&wallet, Network::Testnet, 3).expect("derive");
     let mut wallet_info = ManagedWalletInfo::from_wallet(&wallet, 0);
-    platform_wallet::wallet::provider_key_at_index::populate_platform_node_pool(
-        &mut wallet_info,
-        &keys,
-        Network::Testnet,
-    )
-    .expect("populate");
+    populate_platform_node_pool(&mut wallet_info, &keys, Network::Testnet).expect("populate");
 
     let registered: Vec<AddressInfo> = wallet_info
         .all_managed_accounts()
@@ -1454,10 +1455,21 @@ fn should_reject_platform_node_row_with_ecdsa_key_type_on_load() {
         .expect("corrupt platform-node row to ECDSA key_type");
     }
 
-    let err = persister
-        .load()
-        .expect_err("platform-node row with ECDSA key_type must fail load");
-    assert_eq!(wallet_storage_error(err).error_kind_str(), "blob_decode");
+    let err = wallet_storage_error(
+        persister
+            .load()
+            .expect_err("platform-node row with ECDSA key_type must fail load"),
+    );
+    assert_eq!(err.error_kind_str(), "blob_decode");
+    assert!(
+        matches!(
+            *err,
+            WalletStorageError::BlobDecode {
+                reason: "provider platform pool row does not carry an EdDSA public key"
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
 }
 
 #[test]
@@ -1496,10 +1508,21 @@ fn should_reject_platform_node_row_with_short_eddsa_key_on_load() {
         .expect("corrupt platform-node row to 31-byte EdDSA key");
     }
 
-    let err = persister
-        .load()
-        .expect_err("platform-node row with 31-byte EdDSA key must fail load");
-    assert_eq!(wallet_storage_error(err).error_kind_str(), "blob_decode");
+    let err = wallet_storage_error(
+        persister
+            .load()
+            .expect_err("platform-node row with 31-byte EdDSA key must fail load"),
+    );
+    assert_eq!(err.error_kind_str(), "blob_decode");
+    assert!(
+        matches!(
+            *err,
+            WalletStorageError::BlobDecode {
+                reason: "core_address_pool.public_key has the wrong length for key_type"
+            }
+        ),
+        "unexpected error: {err:?}"
+    );
 }
 
 #[test]
@@ -1621,13 +1644,20 @@ fn should_reject_half_null_platform_node_row_on_load() {
             .expect("corrupt half-null key pair");
         }
 
-        let err = persister
-            .load()
-            .expect_err("half-null platform-node row must fail load");
-        assert_eq!(
-            wallet_storage_error(err).error_kind_str(),
-            "blob_decode",
-            "case {clear_column}"
+        let err = wallet_storage_error(
+            persister
+                .load()
+                .expect_err("half-null platform-node row must fail load"),
+        );
+        assert_eq!(err.error_kind_str(), "blob_decode", "case {clear_column}");
+        assert!(
+            matches!(
+                *err,
+                WalletStorageError::BlobDecode {
+                    reason: "core_address_pool.public_key and key_type nullability differ"
+                }
+            ),
+            "case {clear_column}: unexpected error {err:?}"
         );
     }
 }
@@ -1804,6 +1834,486 @@ fn should_restore_reserved_and_used_typed_platform_node_rows() {
             pool.addresses()[&2].public_key,
             available_info.public_key,
             "{policy:?}"
+        );
+    }
+}
+
+#[test]
+fn should_reject_platform_node_key_corruption_before_undecodable_script_tolerance() {
+    let cases: [(&str, &str, &str); 4] = [
+        (
+            "half_null_key_type",
+            "UPDATE core_address_pool SET script = X'6A', key_type = NULL WHERE wallet_id = ?1",
+            "core_address_pool.public_key and key_type nullability differ",
+        ),
+        (
+            "half_null_public_key",
+            "UPDATE core_address_pool SET script = X'6A', public_key = NULL WHERE wallet_id = ?1",
+            "core_address_pool.public_key and key_type nullability differ",
+        ),
+        (
+            "wrong_curve_ecdsa",
+            "UPDATE core_address_pool SET script = X'6A', key_type = 0, public_key = zeroblob(33) \
+             WHERE wallet_id = ?1",
+            "provider platform pool row does not carry an EdDSA public key",
+        ),
+        (
+            "wrong_length_eddsa",
+            "UPDATE core_address_pool SET script = X'6A', key_type = 1, public_key = zeroblob(31) \
+             WHERE wallet_id = ?1",
+            "core_address_pool.public_key has the wrong length for key_type",
+        ),
+    ];
+
+    for (case_idx, (label, sql, expected_reason)) in cases.into_iter().enumerate() {
+        let seed = 0xE0 + case_idx as u8;
+        let sick_wallet = Wallet::from_seed_bytes(
+            [seed; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("sick wallet");
+        let healthy_wallet = Wallet::from_seed_bytes(
+            [seed.wrapping_add(0x40); 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("healthy wallet");
+        let (persister, _tmp, path) = fresh_persister();
+        let sick_id = sick_wallet.wallet_id;
+        let healthy_id = healthy_wallet.wallet_id;
+        let info = typed_platform_node_info(seed, 0, 0x71);
+        persister
+            .store(
+                sick_id,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 1,
+                    }),
+                    provider_key_account_registrations: vec![provider_platform_registration(
+                        &sick_wallet,
+                    )],
+                    account_address_pools: vec![provider_platform_pool_entry(vec![info])],
+                    ..Default::default()
+                },
+            )
+            .expect("store sick wallet");
+        persister
+            .store(
+                healthy_id,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 1,
+                    }),
+                    provider_key_account_registrations: vec![provider_platform_registration(
+                        &healthy_wallet,
+                    )],
+                    ..Default::default()
+                },
+            )
+            .expect("store healthy sibling wallet");
+
+        {
+            let conn = persister.lock_conn_for_test();
+            let updated = conn
+                .execute(sql, rusqlite::params![sick_id.as_slice()])
+                .expect("corrupt script and key columns");
+            assert_eq!(updated, 1, "{label}");
+        }
+        drop(persister);
+
+        let strict = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("open strict");
+        let err = wallet_storage_error(
+            strict
+                .load()
+                .expect_err("Strict must reject combined script + key corruption"),
+        );
+        assert_eq!(err.error_kind_str(), "blob_decode", "{label}");
+        assert!(
+            matches!(*err, WalletStorageError::BlobDecode { reason } if reason == expected_reason),
+            "{label}: expected `{expected_reason}`, got {err:?}"
+        );
+        drop(strict);
+
+        let recovery = SqlitePersister::open(
+            SqlitePersisterConfig::new(&path).with_load_policy(LoadPolicy::Recovery),
+        )
+        .expect("open recovery");
+        let state = recovery.load().expect("Recovery isolates sick wallet");
+        assert!(
+            !state.wallets.contains_key(&sick_id),
+            "{label}: Recovery must isolate the corrupt wallet"
+        );
+        assert!(
+            state.wallets.contains_key(&healthy_id),
+            "{label}: Recovery must keep the healthy sibling"
+        );
+        assert_eq!(
+            recovery
+                .last_load_degradation()
+                .wallets_degraded
+                .get(&sick_id)
+                .copied(),
+            Some("blob_decode"),
+            "{label}"
+        );
+    }
+
+    // A used row with both corruptions is tolerated at the used-script pass
+    // under Recovery, then still isolated by platform-node key validation.
+    let used_wallet = Wallet::from_seed_bytes(
+        [0xE5; 64],
+        Network::Testnet,
+        WalletAccountCreationOptions::Default,
+    )
+    .expect("used wallet");
+    let (persister, _tmp, path) = fresh_persister();
+    let used_id = used_wallet.wallet_id;
+    let mut info = typed_platform_node_info(0xE5, 0, 0x72);
+    info.state = AddressState::Used;
+    persister
+        .store(
+            used_id,
+            PlatformWalletChangeSet {
+                wallet_metadata: Some(WalletMetadataEntry {
+                    network: Network::Testnet,
+                    wallet_group_id: [0; 32],
+                    birth_height: 1,
+                }),
+                provider_key_account_registrations: vec![provider_platform_registration(
+                    &used_wallet,
+                )],
+                account_address_pools: vec![provider_platform_pool_entry(vec![info])],
+                ..Default::default()
+            },
+        )
+        .expect("store used platform-node row");
+    {
+        let conn = persister.lock_conn_for_test();
+        conn.execute(
+            "UPDATE core_address_pool SET script = X'6A', key_type = NULL WHERE wallet_id = ?1",
+            rusqlite::params![used_id.as_slice()],
+        )
+        .expect("corrupt used row script and key_type");
+    }
+    drop(persister);
+
+    let recovery = SqlitePersister::open(
+        SqlitePersisterConfig::new(&path).with_load_policy(LoadPolicy::Recovery),
+    )
+    .expect("open recovery");
+    let state = recovery
+        .load()
+        .expect("Recovery isolates used corrupt wallet");
+    assert!(!state.wallets.contains_key(&used_id));
+    assert_eq!(
+        recovery
+            .last_load_degradation()
+            .wallets_degraded
+            .get(&used_id)
+            .copied(),
+        Some("blob_decode")
+    );
+}
+
+#[test]
+fn should_count_each_used_row_with_identical_undecodable_script() {
+    let wallet = Wallet::from_seed_bytes(
+        [0xE6; 64],
+        Network::Testnet,
+        WalletAccountCreationOptions::Default,
+    )
+    .expect("seed wallet");
+    let (persister, _tmp, path) = fresh_persister();
+    let w = wallet.wallet_id;
+    let healthy = typed_platform_node_info(0xE6, 0, 0x81);
+    let mut damaged_one = typed_platform_node_info(0xE6, 1, 0x82);
+    damaged_one.state = AddressState::Used;
+    let mut damaged_two = typed_platform_node_info(0xE6, 2, 0x83);
+    damaged_two.state = AddressState::Used;
+
+    persister
+        .store(
+            w,
+            PlatformWalletChangeSet {
+                wallet_metadata: Some(WalletMetadataEntry {
+                    network: Network::Testnet,
+                    wallet_group_id: [0; 32],
+                    birth_height: 1,
+                }),
+                provider_key_account_registrations: vec![provider_platform_registration(&wallet)],
+                account_address_pools: vec![provider_platform_pool_entry(vec![
+                    healthy.clone(),
+                    damaged_one,
+                    damaged_two,
+                ])],
+                ..Default::default()
+            },
+        )
+        .expect("store platform-node rows");
+
+    {
+        let conn = persister.lock_conn_for_test();
+        let updated = conn
+            .execute(
+                "UPDATE core_address_pool SET script = X'6A' \
+                 WHERE wallet_id = ?1 AND address_index IN (1, 2)",
+                rusqlite::params![w.as_slice()],
+            )
+            .expect("corrupt both used rows with identical unreadable script");
+        assert_eq!(updated, 2);
+    }
+    drop(persister);
+
+    let strict = SqlitePersister::open(SqlitePersisterConfig::new(&path)).expect("open strict");
+    let err = wallet_storage_error(
+        strict
+            .load()
+            .expect_err("Strict must fail on undecodable used scripts"),
+    );
+    assert_eq!(err.error_kind_str(), "address_decode");
+    drop(strict);
+
+    let recovery = SqlitePersister::open(
+        SqlitePersisterConfig::new(&path).with_load_policy(LoadPolicy::Recovery),
+    )
+    .expect("open recovery");
+    let restored = loaded_provider_platform_infos(&recovery, &w);
+    assert_eq!(restored.len(), 1);
+    assert_eq!(restored[0].index, 0);
+    assert_eq!(restored[0].public_key, healthy.public_key);
+    assert_eq!(
+        recovery
+            .last_load_degradation()
+            .by_site
+            .get(&LoadSite::UndecodableAddressScript),
+        Some(&2),
+        "each used row with an unreadable script must be counted"
+    );
+}
+
+#[test]
+fn should_preserve_key_validation_order_and_errors_per_account_type() {
+    // 1. Platform-node row tagged ECDSA with 32 bytes: width check runs before curve check.
+    {
+        let wallet = Wallet::from_seed_bytes(
+            [0xE7; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("seed wallet");
+        let (persister, _tmp, _path) = fresh_persister();
+        let w = wallet.wallet_id;
+        let info = typed_platform_node_info(0xE7, 0, 0x91);
+        persister
+            .store(
+                w,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 1,
+                    }),
+                    provider_key_account_registrations: vec![provider_platform_registration(
+                        &wallet,
+                    )],
+                    account_address_pools: vec![provider_platform_pool_entry(vec![info])],
+                    ..Default::default()
+                },
+            )
+            .expect("store platform-node row");
+        {
+            let conn = persister.lock_conn_for_test();
+            conn.execute(
+                "UPDATE core_address_pool SET key_type = 0, public_key = zeroblob(32) \
+                 WHERE wallet_id = ?1",
+                rusqlite::params![w.as_slice()],
+            )
+            .expect("set ECDSA tag with 32-byte key");
+        }
+        let err = wallet_storage_error(persister.load().expect_err("must reject"));
+        assert_eq!(err.error_kind_str(), "blob_decode");
+        assert!(
+            matches!(
+                *err,
+                WalletStorageError::BlobDecode {
+                    reason: "core_address_pool.public_key has the wrong length for key_type"
+                }
+            ),
+            "width must be checked before curve on platform-node rows, got {err:?}"
+        );
+    }
+
+    // 2. Platform-node row tagged ECDSA with an oversized key: BlobTooLarge is preserved.
+    {
+        let wallet = Wallet::from_seed_bytes(
+            [0xE8; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("seed wallet");
+        let (persister, _tmp, _path) = fresh_persister();
+        let w = wallet.wallet_id;
+        let info = typed_platform_node_info(0xE8, 0, 0x92);
+        persister
+            .store(
+                w,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 1,
+                    }),
+                    provider_key_account_registrations: vec![provider_platform_registration(
+                        &wallet,
+                    )],
+                    account_address_pools: vec![provider_platform_pool_entry(vec![info])],
+                    ..Default::default()
+                },
+            )
+            .expect("store platform-node row");
+        {
+            let conn = persister.lock_conn_for_test();
+            conn.execute(
+                "UPDATE core_address_pool SET key_type = 0, public_key = zeroblob(?1) \
+                 WHERE wallet_id = ?2",
+                rusqlite::params![(SIZE_LIMIT_BYTES + 1) as i64, w.as_slice()],
+            )
+            .expect("set ECDSA tag with oversized key");
+        }
+        let err = wallet_storage_error(persister.load().expect_err("must reject"));
+        assert_eq!(err.error_kind_str(), "blob_too_large");
+        assert!(
+            matches!(*err, WalletStorageError::BlobTooLarge { .. }),
+            "oversized key must remain BlobTooLarge, got {err:?}"
+        );
+    }
+
+    // 3. Platform-node row with out-of-range key_type tag reports outside 0..=2.
+    {
+        let wallet = Wallet::from_seed_bytes(
+            [0xE9; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("seed wallet");
+        let (persister, _tmp, _path) = fresh_persister();
+        let w = wallet.wallet_id;
+        let info = typed_platform_node_info(0xE9, 0, 0x93);
+        persister
+            .store(
+                w,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 1,
+                    }),
+                    provider_key_account_registrations: vec![provider_platform_registration(
+                        &wallet,
+                    )],
+                    account_address_pools: vec![provider_platform_pool_entry(vec![info])],
+                    ..Default::default()
+                },
+            )
+            .expect("store platform-node row");
+        {
+            let conn = persister.lock_conn_for_test();
+            conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+                .expect("disable check constraints for corruption fixture");
+            conn.execute(
+                "UPDATE core_address_pool SET key_type = 99 WHERE wallet_id = ?1",
+                rusqlite::params![w.as_slice()],
+            )
+            .expect("set out-of-range key_type");
+            conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+                .expect("re-enable check constraints");
+        }
+        let err = wallet_storage_error(persister.load().expect_err("must reject"));
+        assert_eq!(err.error_kind_str(), "blob_decode");
+        assert!(
+            matches!(
+                *err,
+                WalletStorageError::BlobDecode {
+                    reason: "core_address_pool.key_type is outside 0..=2"
+                }
+            ),
+            "platform-node out-of-range tag must report outside 0..=2, got {err:?}"
+        );
+    }
+
+    // 4. Non-platform account with out-of-range key_type reports account/type mismatch.
+    {
+        let wallet = Wallet::from_seed_bytes(
+            [0xEA; 64],
+            Network::Testnet,
+            WalletAccountCreationOptions::Default,
+        )
+        .expect("seed wallet");
+        let (persister, _tmp, _path) = fresh_persister();
+        let w = wallet.wallet_id;
+        let account_type = AccountType::Standard {
+            index: ChildIndex::ZERO,
+            standard_account_type: StandardAccountType::BIP44Account,
+        };
+        let account_xpub = wallet
+            .accounts
+            .account_of_type(account_type)
+            .expect("standard BIP44 account")
+            .account_xpub;
+        let mut info = external_infos(0xEA)
+            .into_iter()
+            .next()
+            .expect("derived address");
+        info.public_key = Some(PublicKeyType::ECDSA(vec![0x44; 33]));
+        persister
+            .store(
+                w,
+                PlatformWalletChangeSet {
+                    wallet_metadata: Some(WalletMetadataEntry {
+                        network: Network::Testnet,
+                        wallet_group_id: [0; 32],
+                        birth_height: 1,
+                    }),
+                    account_registrations: vec![AccountRegistrationEntry {
+                        account_type,
+                        account_xpub,
+                    }],
+                    account_address_pools: vec![pool_entry(
+                        account_type,
+                        AddressPoolType::External,
+                        vec![info],
+                    )],
+                    ..Default::default()
+                },
+            )
+            .expect("store standard pool row");
+        {
+            let conn = persister.lock_conn_for_test();
+            conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+                .expect("disable check constraints for corruption fixture");
+            conn.execute(
+                "UPDATE core_address_pool SET key_type = 99 WHERE wallet_id = ?1",
+                rusqlite::params![w.as_slice()],
+            )
+            .expect("set out-of-range key_type on standard account");
+            conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+                .expect("re-enable check constraints");
+        }
+        let err = wallet_storage_error(persister.load().expect_err("must reject"));
+        assert_eq!(err.error_kind_str(), "blob_decode");
+        assert!(
+            matches!(
+                *err,
+                WalletStorageError::BlobDecode {
+                    reason: "core pool key type does not match its account"
+                }
+            ),
+            "non-platform out-of-range tag must report account/type mismatch, got {err:?}"
         );
     }
 }

@@ -1063,9 +1063,10 @@ fn should_reject_a_platform_node_address_stored_at_two_indices() {
 }
 
 /// The pool restore must reject a keyless row whose address is already
-/// stored with a key at another hardened index.
+/// stored with a key at another hardened index, in either index order.
 #[test]
 fn should_reject_a_keyless_pool_address_stored_at_two_derivation_indices() {
+    // Typed at index 0, keyless at index 1.
     assert_pool_corruption_is_typed_and_isolated(
         |wallet, info| {
             let keys =
@@ -1092,6 +1093,106 @@ fn should_reject_a_keyless_pool_address_stored_at_two_derivation_indices() {
         },
         "core pool address has multiple derivation indices",
     );
+
+    // Keyless at index 0, typed at index 1.
+    assert_pool_corruption_is_typed_and_isolated(
+        |wallet, info| {
+            let keys =
+                platform_wallet::wallet::provider_key_at_index::derive_platform_node_public_keys(
+                    wallet,
+                    Network::Testnet,
+                    2,
+                )
+                .unwrap();
+            platform_wallet::wallet::provider_key_at_index::populate_platform_node_pool(
+                info,
+                &keys,
+                Network::Testnet,
+            )
+            .unwrap();
+            "UPDATE core_address_pool \
+             SET script = ( \
+                     SELECT script FROM core_address_pool \
+                     WHERE wallet_id = ?1 AND account_type = 'provider_platform' \
+                       AND address_index = 1), \
+                 public_key = NULL, \
+                 key_type = NULL \
+             WHERE wallet_id = ?1 AND account_type = 'provider_platform' AND address_index = 0"
+                .to_string()
+        },
+        "core pool address has multiple derivation indices",
+    );
+}
+
+/// An invalid hardened child index (`1 << 31`) on a typed platform-node row
+/// must be rejected through the shared insert and log its row coordinates.
+#[test]
+#[tracing_test::traced_test]
+fn should_report_row_coordinates_for_invalid_hardened_platform_node_index() {
+    use key_wallet::error::Error as KeyWalletError;
+    use platform_wallet_storage::WalletStorageError;
+
+    const INVALID_INDEX: u32 = 1 << 31;
+
+    let wallet =
+        Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
+    let wallet_id = hex::encode(wallet.wallet_id);
+    assert_wallet_corruption_is_isolated(
+        wallet,
+        |wallet, info| {
+            let keys =
+                platform_wallet::wallet::provider_key_at_index::derive_platform_node_public_keys(
+                    wallet,
+                    Network::Testnet,
+                    1,
+                )
+                .unwrap();
+            platform_wallet::wallet::provider_key_at_index::populate_platform_node_pool(
+                info,
+                &keys,
+                Network::Testnet,
+            )
+            .unwrap();
+            format!(
+                "UPDATE core_address_pool SET address_index = {INVALID_INDEX} \
+                 WHERE wallet_id = ?1 AND account_type = 'provider_platform' AND address_index = 0"
+            )
+        },
+        |error| {
+            matches!(
+                error,
+                WalletStorageError::AccountRecordInvalid {
+                    e: KeyWalletError::Bip32(_)
+                }
+            )
+        },
+        "account_record_invalid",
+        "invalid hardened child index on typed platform-node row",
+    );
+    logs_assert(|lines| {
+        let coordinates = [
+            format!("wallet_id={wallet_id}"),
+            "account_type=ProviderPlatformKeys".to_string(),
+            "pool_type=AbsentHardened".to_string(),
+            format!("address_index={INVALID_INDEX}"),
+        ];
+        let reported = lines
+            .iter()
+            .filter(|line| {
+                line.contains("provider platform pool row refused")
+                    && coordinates
+                        .iter()
+                        .all(|coordinate| line.contains(coordinate))
+            })
+            .count();
+        if reported == 2 {
+            Ok(())
+        } else {
+            Err(format!(
+                "expected row coordinates under Strict and Recovery; got {reported}"
+            ))
+        }
+    });
 }
 
 /// A platform-node row filed under other account coordinates belongs to no

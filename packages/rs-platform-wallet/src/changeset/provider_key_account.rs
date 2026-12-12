@@ -68,8 +68,11 @@ pub fn rebuild_provider_key_account(
 
 /// A wallet with both a BLS `ProviderOperatorKeys` account and an EdDSA
 /// `ProviderPlatformKeys` account, for exercising [`rebuild_provider_key_account`].
-#[cfg(all(test, feature = "eddsa"))]
-pub(crate) fn provider_key_test_wallet() -> key_wallet::wallet::Wallet {
+///
+/// Exported under `test-utils` so downstream test crates can reuse the same
+/// fixture without carrying a second, drifting copy.
+#[cfg(any(test, feature = "test-utils"))]
+pub fn provider_key_test_wallet() -> key_wallet::wallet::Wallet {
     key_wallet::wallet::Wallet::from_seed_bytes(
         [0x42; 64],
         Network::Testnet,

@@ -1641,6 +1641,8 @@ mod platform_node_pool_tests {
             .expect("insert platform-node entry");
         }
 
+        let expected_account_path =
+            AccountType::ProviderPlatformKeys.derivation_path(Network::Testnet);
         for key in &keys {
             let from_populate = populated_pool
                 .addresses()
@@ -1650,6 +1652,20 @@ mod platform_node_pool_tests {
                 .addresses()
                 .get(&key.index)
                 .expect("direct entry");
+            let mut expected_path = expected_account_path.clone();
+            expected_path.push(ChildNumber::Hardened(
+                ChildIndex::new(key.index).expect("valid hardened child index"),
+            ));
+            let expected_address: Address = Address::new(
+                Network::Testnet,
+                Payload::PubkeyHash(PubkeyHash::from_byte_array(key.node_id)),
+            );
+            let expected_public_key = Some(PublicKeyType::EdDSA(key.public_key.to_vec()));
+
+            assert_eq!(from_entry.address, expected_address);
+            assert_eq!(from_entry.path, expected_path);
+            assert_eq!(from_entry.public_key, expected_public_key);
+            assert_eq!(from_entry.state, AddressState::Available);
             assert_eq!(from_entry.address, from_populate.address);
             assert_eq!(from_entry.path, from_populate.path);
             assert_eq!(from_entry.public_key, from_populate.public_key);
