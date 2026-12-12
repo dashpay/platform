@@ -80,7 +80,7 @@ use crate::ProtocolError;
 use platform_value::{Identifier, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use std::convert::TryInto;
-use std::num::NonZeroU32;
+use std::num::{NonZeroU16, NonZeroU32};
 
 use crate::balances::credits::TokenAmount;
 use crate::data_contract::document_type::class_methods::consensus_or_protocol_data_contract_error;
@@ -4121,7 +4121,7 @@ pub(super) fn apply_documents_ttl(
 /// refuses the key from protocol version 12 on (meta-schemas v1 to v3 close the doctype
 /// level), and no stored contract carries it (the protocol version 12 migration stripped every
 /// doctype-level key meta-schema v1 does not declare from the contracts admitted under
-/// meta-schema v0). 0 holds a schema declaring it to the doctype-level keywords a private type
+/// meta-schema v0). Both generations hold a schema declaring it to the doctype-level keywords a private type
 /// may declare ([`PRIVATE_DOCUMENT_TYPE_KEYWORDS`]).
 ///
 /// Run on every parse before any stage reads a doctype-level keyword, so that a keyword a
@@ -4145,13 +4145,14 @@ pub(super) fn declares_private_document(
         .parse_private_document
     {
         None => Ok(false),
-        Some(0) => match definition {
+        // Generation 1 extends only the declaration inside `private`.
+        Some(0 | 1) => match definition {
             Some(definition) => typed_keywords::declares_private_document_v0(definition, name),
             None => declares_private_document_v0(schema, name),
         },
         Some(version) => Err(ProtocolError::UnknownVersionMismatch {
             method: "DocumentType::parse_private_document".to_string(),
-            known_versions: vec![0],
+            known_versions: vec![0, 1],
             received: version,
         }),
     }
@@ -4192,6 +4193,63 @@ fn declares_private_document_v0(schema: &Value, name: &str) -> Result<bool, Prot
     Ok(true)
 }
 
+/// Read the schema form after `declares_private_document` has checked the generation.
+/// Protocol version 15 always uses the original one-store parser.
+pub(super) fn parse_private_document_keyword(
+    schema: &Value,
+    name: &str,
+    platform_version: &PlatformVersion,
+) -> Result<Option<PrivateDocumentConfig>, ProtocolError> {
+    match platform_version
+        .dpp
+        .contract_versions
+        .document_type_versions
+        .schema
+        .parse_private_document
+    {
+        Some(0) => parse_private_document_keyword_v0(schema, name),
+        Some(1) => parse_private_document_keyword_v1(schema, name),
+        None => Ok(None),
+        Some(version) => Err(ProtocolError::UnknownVersionMismatch {
+            method: "DocumentType::parse_private_document".to_string(),
+            known_versions: vec![0, 1],
+            received: version,
+        }),
+    }
+}
+
+/// A system contract's source and the schema written back from a definition may declare
+/// `buckets` alongside `entrySize`. Require both distinct keys even without full validation.
+/// `apply_private_document` holds each to its limit as it does for a typed definition.
+fn parse_private_document_keyword_v1(
+    schema: &Value,
+    name: &str,
+) -> Result<Option<PrivateDocumentConfig>, ProtocolError> {
+    let Some(declaration) = schema
+        .to_map()
+        .ok()
+        .and_then(|map| Value::get_optional_from_map(map, property_names::PRIVATE))
+        .and_then(|value| value.to_map().ok())
+        .filter(|map| map.len() == 2)
+    else {
+        return parse_private_document_keyword_v0(schema, name);
+    };
+    let entry_size = Value::inner_integer_value::<u32>(declaration, property_names::ENTRY_SIZE)
+        .ok()
+        .and_then(NonZeroU32::new);
+    let buckets = Value::inner_integer_value::<u16>(declaration, property_names::BUCKETS)
+        .ok()
+        .and_then(NonZeroU16::new);
+    match (entry_size, buckets) {
+        (Some(size), Some(count)) => Ok(Some(PrivateDocumentConfig::with_buckets(size, count))),
+        _ => Err(consensus_or_protocol_data_contract_error(
+            DataContractError::InvalidContractStructure(format!(
+                "document type \"{name}\" must declare positive integers for `entrySize` and `buckets` in `private`"
+            )),
+        )),
+    }
+}
+
 /// Reads the `private` declaration (`{ "entrySize": n }`, an integer from 1 that fits a u32,
 /// and no other key) off the schema of a type [`declares_private_document`] found declaring
 /// it, once, after the core parse. Under full validation the core parse runs the native schema
@@ -4200,7 +4258,7 @@ fn declares_private_document_v0(schema: &Value, name: &str) -> Result<bool, Prot
 /// given. The shape is still enforced here, on every parse, and here alone for what that
 /// check admits and a u32 read refuses: an `entrySize` written as a float (`704.0`), or
 /// repeated inside the declaration.
-pub(super) fn parse_private_document_keyword(
+fn parse_private_document_keyword_v0(
     schema: &Value,
     name: &str,
 ) -> Result<Option<PrivateDocumentConfig>, ProtocolError> {
