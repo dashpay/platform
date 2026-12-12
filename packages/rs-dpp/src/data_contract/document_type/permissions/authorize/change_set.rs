@@ -39,16 +39,8 @@ impl ChangeSet {
         }
     }
 
-    /// What a replace of `stored` with `written` changes: every top-level property the document
-    /// would store differently, or that one of them holds and the other does not, but `$`-keys
-    /// and those a `generatedFrom` function filled in (`filled`). A property is compared as its
-    /// declaration in `declared` encodes it, so an integer a `number` stores as the same float,
-    /// or a byte array in either form, changes nothing, while a negative zero is stored apart
-    /// from zero; one `declared` does not hold is compared by value. A transient property the replace supplies
-    /// is never stored, so it always counts. Those its moderation admitted (`admitted`) are
-    /// left out only when the writer owns the document (`actor_is_owner`); for anyone else no
-    /// rule covers them. A replace by the owner changing nothing but admitted properties is
-    /// moderation's own write ([`Self::moderator_fields_only`]).
+    /// What a replace of `stored` with `written` changes ([`Self::stored_changes`]), as the
+    /// decision judges it ([`Self::of_stored_changes`]).
     pub fn of_replace(
         stored: &BTreeMap<String, Value>,
         written: &BTreeMap<String, Value>,
@@ -57,7 +49,28 @@ impl ChangeSet {
         actor_is_owner: bool,
         declared: &IndexMap<String, DocumentProperty>,
     ) -> Self {
-        let changed: BTreeSet<String> = written
+        Self::of_stored_changes(
+            &Self::stored_changes(stored, written, declared),
+            filled,
+            admitted,
+            actor_is_owner,
+        )
+    }
+
+    /// The top-level properties a replace of `stored` with `written` changes, `$`-keys left
+    /// out: every one the document would store differently, or that one of them holds and the
+    /// other does not. A property is compared as its declaration in `declared` encodes it, so an
+    /// integer a `number` stores as the same float, or a byte array in either form, changes
+    /// nothing, while a negative zero is stored apart from zero; one `declared` does not hold is
+    /// compared by value. A transient property the replace supplies is never stored, so it
+    /// always counts. Each property is encoded once here, so a caller that needs the changes
+    /// for more than one judgement computes them once.
+    pub fn stored_changes(
+        stored: &BTreeMap<String, Value>,
+        written: &BTreeMap<String, Value>,
+        declared: &IndexMap<String, DocumentProperty>,
+    ) -> BTreeSet<String> {
+        written
             .iter()
             .filter(|(field, value)| {
                 stored
@@ -66,7 +79,26 @@ impl ChangeSet {
             })
             .map(|(field, _)| field)
             .chain(stored.keys().filter(|field| !written.contains_key(*field)))
-            .filter(|field| !field.starts_with('$') && !filled.contains(*field))
+            .filter(|field| !field.starts_with('$'))
+            .cloned()
+            .collect()
+    }
+
+    /// What a replace changing `changed` ([`Self::stored_changes`]) changes as the decision
+    /// judges it: every property of `changed` but those a `generatedFrom` function filled in
+    /// (`filled`). Those its moderation admitted (`admitted`) are left out only when the writer
+    /// owns the document (`actor_is_owner`); for anyone else no rule covers them. A replace by
+    /// the owner changing nothing but admitted properties is moderation's own write
+    /// ([`Self::moderator_fields_only`]).
+    pub fn of_stored_changes(
+        changed: &BTreeSet<String>,
+        filled: &BTreeSet<String>,
+        admitted: &BTreeSet<String>,
+        actor_is_owner: bool,
+    ) -> Self {
+        let changed: BTreeSet<String> = changed
+            .iter()
+            .filter(|field| !filled.contains(*field))
             .cloned()
             .collect();
         if !actor_is_owner {
