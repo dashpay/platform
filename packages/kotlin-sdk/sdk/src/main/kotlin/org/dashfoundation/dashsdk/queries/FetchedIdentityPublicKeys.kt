@@ -15,22 +15,32 @@ import org.dashfoundation.dashsdk.identity.SecurityLevel
  *   HASH160 types, ...); copied.
  */
 class IdentityPublicKeyInfo(
+    /**
+     * The key's `u32` id as its bit pattern, as Room stores it (Swift `Int32(bitPattern:)`):
+     * an id past [Int.MAX_VALUE] reads negative and round-trips unchanged.
+     */
     val keyId: Int,
     val purpose: KeyPurpose,
     val securityLevel: SecurityLevel,
     val keyType: KeyType,
     val readOnly: Boolean,
-    /** Milliseconds since the epoch when the key was disabled, or null while it is enabled. */
+    /**
+     * Milliseconds since the epoch when the key was disabled, or null while it is enabled. Rust's
+     * `u64` as its bit pattern, as Swift's `Int64(bitPattern:)` (see [totalBudget]).
+     */
     val disabledAt: Long?,
     data: ByteArray,
     /**
      * Usage limit (protocol version 14): the credits the key may take from the identity over
-     * its lifetime, or null for a key registered without a budget.
+     * its lifetime, or null for a key registered without a budget. Rust's `u64` as its bit
+     * pattern, as `PublicKeyEntity` stores it: a value past [Long.MAX_VALUE] reads negative and
+     * is not refused; [Long.toULong] recovers it.
      */
     val totalBudget: Long?,
     /**
      * Usage limit (protocol version 14): the block time in milliseconds from which the key can
-     * no longer sign, or null for a key registered without an expiry.
+     * no longer sign, or null for a key registered without an expiry. Rust's `u64` as its bit
+     * pattern, as Swift's `Int64(bitPattern:)` (see [totalBudget]).
      */
     val expiresAt: Long?,
 ) {
@@ -123,10 +133,8 @@ internal fun decodeFetchedIdentityPublicKeys(blob: ByteArray): FetchedIdentityPu
     val found = flag(reader.u8(), what, "found")
     val blockTimeMs = reader.u64()
     val keys = List(reader.count()) { index ->
-        val keyId = reader.u32()
-        if (keyId > Int.MAX_VALUE) {
-            throw DashSdkError.SerializationError("$what: key $index: id $keyId does not fit an Int")
-        }
+        // Every u32 is a valid key id; keep its bit pattern rather than refuse one past Int.
+        val keyId = reader.u32().toInt()
         val purpose = reader.u8().let { value ->
             KeyPurpose.entries.firstOrNull { it.ffiValue == value }
                 ?: throw DashSdkError.SerializationError("$what: key $index: unknown purpose $value")
@@ -147,7 +155,7 @@ internal fun decodeFetchedIdentityPublicKeys(blob: ByteArray): FetchedIdentityPu
         val data = reader.bytes()
         FetchedIdentityPublicKey(
             IdentityPublicKeyInfo(
-                keyId = keyId.toInt(),
+                keyId = keyId,
                 purpose = purpose,
                 securityLevel = securityLevel,
                 keyType = keyType,
@@ -176,8 +184,9 @@ private fun flag(value: Int, what: String, field: String): Boolean = when (value
     else -> throw DashSdkError.SerializationError("$what: $field flag $value")
 }
 
+/** An optional `u64` limit as its bit pattern: every value Rust writes is read, none refused. */
 private fun optionalU64(reader: BlobReader, what: String, field: String): Long? {
     val isSome = flag(reader.u8(), what, field)
-    val value = reader.u64()
+    val value = reader.u64Bits()
     return if (isSome) value else null
 }

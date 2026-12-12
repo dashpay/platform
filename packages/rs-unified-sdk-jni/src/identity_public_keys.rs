@@ -4,7 +4,8 @@
 //!
 //! The export hands the SDK's inner `Sdk` to the C function, as Swift does
 //! through `dash_sdk_get_inner_sdk_ptr`, and copies what it wrote to its
-//! out-params into a BLOB, freeing the key array on every path. Whether the
+//! out-params into a BLOB, freeing the key array on every path (a Drop guard,
+//! so an unwind out of the encoder frees it too). Whether the
 //! identity exists, the block time and each key's expiry at it are Rust's;
 //! the frame decides nothing.
 //!
@@ -74,19 +75,40 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_identit
             }
             return ptr::null_mut();
         }
-        let entries: &[FetchedIdentityPublicKeyFFI] = if keys.is_null() || count == 0 {
-            &[]
-        } else {
-            // SAFETY: the C function wrote `count` entries at `keys`.
-            unsafe { std::slice::from_raw_parts(keys, count) }
-        };
-        let blob = unsafe { encode_fetched_keys(found, block_time_ms, entries) };
-        // SAFETY: the array came from the call above and is freed once, here.
-        unsafe { platform_wallet_free_fetched_identity_public_keys(keys, count) };
+        // Owns the array from here: freed when this scope ends, an unwind included.
+        let fetched = FetchedKeys { keys, count };
+        let blob = unsafe { encode_fetched_keys(found, block_time_ms, fetched.entries()) };
+        drop(fetched);
         env.byte_array_from_slice(&blob)
             .map(|array| array.into_raw())
             .unwrap_or(ptr::null_mut())
     })
+}
+
+/// The key array `platform_wallet_fetch_identity_public_keys` wrote, freed
+/// once when dropped, so an unwind out of the encoder does not leak it.
+struct FetchedKeys {
+    keys: *mut FetchedIdentityPublicKeyFFI,
+    count: usize,
+}
+
+impl FetchedKeys {
+    fn entries(&self) -> &[FetchedIdentityPublicKeyFFI] {
+        if self.keys.is_null() || self.count == 0 {
+            &[]
+        } else {
+            // SAFETY: the C function wrote `count` entries at `keys`, which
+            // stay valid until `drop` frees them.
+            unsafe { std::slice::from_raw_parts(self.keys, self.count) }
+        }
+    }
+}
+
+impl Drop for FetchedKeys {
+    fn drop(&mut self) {
+        // SAFETY: the array came from the C function and is freed once, here.
+        unsafe { platform_wallet_free_fetched_identity_public_keys(self.keys, self.count) };
+    }
 }
 
 fn put_optional_u64(out: &mut Vec<u8>, is_some: bool, value: u64) {

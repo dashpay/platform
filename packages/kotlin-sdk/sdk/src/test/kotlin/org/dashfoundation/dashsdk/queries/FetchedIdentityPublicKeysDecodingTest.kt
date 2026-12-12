@@ -74,6 +74,23 @@ class FetchedIdentityPublicKeysDecodingTest {
         assertTrue(limited.expiredAtProofTime)
     }
 
+    /** Key 7 starts at byte 56; its totalBudget value is at byte 74 and its expiresAt value at 83. */
+    @Test
+    fun shouldKeepAKeyIdPastIntAndLimitsPastLongAsTheirBitPatterns() {
+        val blob = bytes(
+            goldenHex.substring(0, 56 * 2) + "80000000" +
+                goldenHex.substring(60 * 2, 74 * 2) + "ffffffffffffffff" +
+                goldenHex.substring(82 * 2, 83 * 2) + "8000000000000000" +
+                goldenHex.substring(91 * 2),
+        )
+        val key = decodeFetchedIdentityPublicKeys(blob).keys!![1].key
+        assertEquals(Int.MIN_VALUE, key.keyId)
+        assertEquals(2_147_483_648u, key.keyId.toUInt())
+        assertEquals(ULong.MAX_VALUE, key.totalBudget!!.toULong())
+        assertEquals(9_223_372_036_854_775_808uL, key.expiresAt!!.toULong())
+        assertEquals(5L, key.disabledAt)
+    }
+
     @Test
     fun shouldDecodeAnAbsentIdentityAsNullKeysWithItsBlockTime() {
         val answer = decodeFetchedIdentityPublicKeys(bytes("00" + "0000018bcfe56800" + "00000000"))
