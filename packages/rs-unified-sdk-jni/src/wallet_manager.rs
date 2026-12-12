@@ -2386,7 +2386,10 @@ fn decode_recipients(
 /// `context`, when non-null, must be a live `GlobalRef` pointer for the
 /// duration of the funding call; `out_point_36`, when non-null, must point
 /// to 36 readable bytes for the duration of this call.
-unsafe extern "C" fn asset_lock_built_trampoline(context: *mut c_void, out_point_36: *const u8) {
+pub(crate) unsafe extern "C" fn asset_lock_built_trampoline(
+    context: *mut c_void,
+    out_point_36: *const u8,
+) {
     let _ = catch_unwind(AssertUnwindSafe(|| {
         if context.is_null() || out_point_36.is_null() {
             return;
@@ -5510,6 +5513,12 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_w
     })
 }
 
+/// Constructor of `TrackedAssetLockNativeData`: outpoint txid and vout, lock
+/// type, status, registration index, instant-lock flag, chain-lock height, the
+/// recorded identity recipient (`null` when the row has none) and whether the
+/// lock is an unassigned unbound top-up.
+const TRACKED_ASSET_LOCK_ROW_CONSTRUCTOR: &str = "([BIIBIZI[BZ)V";
+
 /// Copy the manager-owned tracked-asset-lock snapshot into Kotlin value
 /// objects. No Rust pointer escapes this call; the paired list allocation is
 /// freed by [`TrackedAssetLockListGuard`] on success and every failure path.
@@ -5577,9 +5586,16 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_t
         for (index, row) in native_rows.iter().enumerate() {
             let built = env.with_local_frame(8, |env| -> Result<(), jni::errors::Error> {
                 let txid = env.byte_array_from_slice(&row.outpoint_txid)?;
+                // The recorded recipient crosses only when the row has one;
+                // its zero-filled bytes otherwise mean nothing.
+                let identity_recipient: JObject = if row.has_identity_recipient {
+                    env.byte_array_from_slice(&row.identity_recipient)?.into()
+                } else {
+                    JObject::null()
+                };
                 let object = env.new_object(
                     &row_class,
-                    "([BIIBIZI)V",
+                    TRACKED_ASSET_LOCK_ROW_CONSTRUCTOR,
                     &[
                         JValue::Object(txid.as_ref()),
                         JValue::Int(row.outpoint_vout as jint),
@@ -5588,6 +5604,8 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_WalletManagerNative_t
                         JValue::Int(row.registration_index as jint),
                         JValue::Bool(row.instant_lock_present as u8),
                         JValue::Int(row.chain_lock_height as jint),
+                        JValue::Object(&identity_recipient),
+                        JValue::Bool(row.identity_recipient_unassigned as u8),
                     ],
                 )?;
                 env.set_object_array_element(&rows, index as i32, object)

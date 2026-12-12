@@ -2,6 +2,7 @@ package org.dashfoundation.example.ui.credits
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.imePadding
@@ -11,6 +12,7 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -27,6 +29,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.input.KeyboardType
@@ -44,6 +47,7 @@ import org.dashfoundation.example.ui.components.SubmitButton
 import org.dashfoundation.example.util.PaymentFailure
 import org.dashfoundation.example.ui.components.collectEachAsStateWithLifecycle
 import org.dashfoundation.example.util.hexToBytes
+import org.dashfoundation.example.util.toHex
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 import org.dashfoundation.example.services.assetlock.IdentityAssetLockRecovery
 
@@ -64,6 +68,18 @@ import org.dashfoundation.example.services.assetlock.IdentityAssetLockRecovery
  *
  * Amount is entered in **duffs** (Dash * 1e8), matching the create-identity
  * screen's `amountText`.
+ *
+ * A resume goes through
+ * [org.dashfoundation.dashsdk.credits.IdentityCredits.resumeTopUpToRecordedRecipient]
+ * (`platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`):
+ * the lock pays the identity it is for — a bound lock this identity, an
+ * unbound lock the identity its row recorded, possibly someone else's — and
+ * never the identity this screen shows by default. Unbound locks recording
+ * no identity (flagged `TrackedAssetLock.identityRecipientUnassigned`, or
+ * restored as `RECOVERED_FROM_CHAIN`) are listed apart with an "assign
+ * identity" action
+ * ([org.dashfoundation.dashsdk.credits.IdentityCredits.assignTopUpRecipient]);
+ * once assigned they resume like any other (dashpay/platform#5924).
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -86,27 +102,37 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
     var recoveryLocks by remember { mutableStateOf(emptyList<TrackedAssetLock>()) }
     var selectedRecoveryLock by remember { mutableStateOf<TrackedAssetLock?>(null) }
     var recoveryLoadError by remember { mutableStateOf<String?>(null) }
+    var unassignedLocks by remember { mutableStateOf(emptyList<TrackedAssetLock>()) }
+    var selectedUnassignedLock by remember { mutableStateOf<TrackedAssetLock?>(null) }
+    var assignIdentityHex by rememberSaveable(identityIdHex) { mutableStateOf(identityIdHex) }
+    var isAssigning by remember { mutableStateOf(false) }
+    var spentRiskAcknowledged by remember { mutableStateOf(false) }
+    var paidIdentityHex by remember { mutableStateOf<String?>(null) }
+    // Bumped after an assignment so the tracked-lock snapshot is re-read.
+    var reloadKey by remember { mutableStateOf(0) }
     // The last failed top-up, presented by its payment class: it decides
     // whether anything may be submitted again (a new lock only after a
     // NOT_SENT failure, a resume only of the lock it holds).
     var failure by remember { mutableStateOf<PaymentFailure?>(null) }
 
-    LaunchedEffect(manager, wallet, identity?.identityIndex, mode) {
+    LaunchedEffect(manager, wallet, identity?.identityIndex, mode, reloadKey) {
         recoveryLoadError = null
-        recoveryLocks = try {
+        val rows = try {
             val mgr = manager
             val currentWallet = wallet
-            val currentIdentityIndex = identity?.identityIndex
-            if (mgr == null || currentWallet == null || currentIdentityIndex == null) emptyList() else {
-                IdentityAssetLockRecovery.topUps(
-                    mgr.trackedIdentityRecoveryAssetLocks(currentWallet.walletId),
-                    currentIdentityIndex,
-                )
+            if (mgr == null || currentWallet == null) emptyList() else {
+                mgr.trackedIdentityRecoveryAssetLocks(currentWallet.walletId)
             }
         } catch (e: Exception) {
             recoveryLoadError = e.message ?: "Failed to load tracked identity top-up locks"
             emptyList()
         }
+        val currentIdentityIndex = identity?.identityIndex
+        recoveryLocks = if (currentIdentityIndex == null) emptyList() else {
+            IdentityAssetLockRecovery.topUps(rows, currentIdentityIndex)
+        }
+        unassignedLocks = IdentityAssetLockRecovery.unassignedTopUps(rows)
+        selectedUnassignedLock = unassignedLocks.firstOrNull()
         // A failure holding a lock preselects that lock for its resume.
         val held = failure?.heldLock
         selectedRecoveryLock = recoveryLocks.firstOrNull {
@@ -149,6 +175,9 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                 LabeledContent("Identity", identity?.mainDpnsName ?: identityIdHex.take(16) + "…")
                 LabeledContent("Current balance", "${identity?.balance ?: 0} credits")
                 newBalance?.let { LabeledContent("New balance", "$it credits") }
+                paidIdentityHex?.takeIf { it != identityIdHex }?.let {
+                    LabeledContent("Paid identity", it.take(16) + "…")
+                }
             }
 
             FormSection(title = "Funding") {
@@ -185,9 +214,51 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                             onSelected = { selectedRecoveryLock = it },
                         )
                         Text(
-                            "Resumes this exact outpoint. No replacement funding transaction is built.",
+                            "Resumes this exact outpoint to the identity the lock pays. " +
+                                "No replacement funding transaction is built.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    if (unassignedLocks.isNotEmpty()) {
+                        val selectedLock = selectedUnassignedLock ?: unassignedLocks.first()
+                        UnassignedTopUpLocks(
+                            locks = unassignedLocks,
+                            selected = selectedLock,
+                            onSelected = { selectedUnassignedLock = it },
+                            identityHex = assignIdentityHex,
+                            onIdentityHexChange = { assignIdentityHex = it },
+                            isAssigning = isAssigning,
+                            spentRiskAcknowledged = spentRiskAcknowledged,
+                            onSpentRiskAcknowledgedChange = { spentRiskAcknowledged = it },
+                            onAssign = assign@{
+                                val mgr = manager ?: return@assign
+                                val w = wallet ?: return@assign
+                                isAssigning = true
+                                scope.launch {
+                                    try {
+                                        mgr.identityCredits.assignTopUpRecipient(
+                                            walletHandle = w.handle,
+                                            lock = selectedLock,
+                                            identityId = assignIdentityHex.hexToBytes(),
+                                            // The user ticked the box under the
+                                            // warning that the lock may be spent.
+                                            acknowledgeUnknownConsumption = spentRiskAcknowledged,
+                                        )
+                                    } catch (e: Exception) {
+                                        error = e.message ?: "Assigning the identity failed"
+                                    } finally {
+                                        // Also after a failure: the recipient
+                                        // may already be stored, so re-read the
+                                        // locks rather than offer a stale one
+                                        // with the acknowledgement still ticked.
+                                        // The error stays shown.
+                                        spentRiskAcknowledged = false
+                                        reloadKey++
+                                        isAssigning = false
+                                    }
+                                }
+                            },
                         )
                     }
                 } else {
@@ -231,14 +302,15 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
                         val balance = if (mode == TopUpCoreMode.EXISTING_LOCK) {
                             val lock = selectedRecoveryLock
                                 ?: error("No resumable identity top-up lock is selected")
-                            IdentityAssetLockRecovery.submitTopUpResume(lock) {
-                                mgr.identityCredits.resumeTopUpWithExistingAssetLock(
+                            val paid = IdentityAssetLockRecovery.submitTopUpResume(lock) {
+                                mgr.identityCredits.resumeTopUpToRecordedRecipient(
                                     walletHandle = w.handle,
-                                    identityId = idBytes,
                                     lock = it,
                                     coreSignerHandle = mgr.mnemonicResolverHandle,
                                 )
                             }
+                            paidIdentityHex = paid.identityId.toHex()
+                            paid.newBalance
                         } else {
                             mgr.identityCredits.topUpFromCore(
                                 walletHandle = w.handle,
@@ -268,6 +340,77 @@ fun TopUpIdentityFromCoreScreen(identityIdHex: String, navController: NavHostCon
 
     ErrorAlertDialog(message = error, onDismiss = { error = null })
 }
+
+/**
+ * Unbound top-up locks that record no identity: Rust refuses to resume them
+ * until the user assigns the identity they pay, which is permanent. The id is
+ * entered as hex and defaults to the screen's identity. Such a lock was not
+ * built with a recipient, so Platform may already have used it: the user
+ * must acknowledge that before assigning, and the acknowledgement is what
+ * `assignTopUpRecipient` receives.
+ */
+@Composable
+private fun UnassignedTopUpLocks(
+    locks: List<TrackedAssetLock>,
+    selected: TrackedAssetLock,
+    onSelected: (TrackedAssetLock) -> Unit,
+    identityHex: String,
+    onIdentityHexChange: (String) -> Unit,
+    isAssigning: Boolean,
+    spentRiskAcknowledged: Boolean,
+    onSpentRiskAcknowledgedChange: (Boolean) -> Unit,
+    onAssign: () -> Unit,
+) {
+    Text(
+        "Unassigned top-up locks",
+        style = MaterialTheme.typography.titleSmall,
+        modifier = Modifier.testTag("topUpIdentityFromCore.unassigned.header"),
+    )
+    Text(
+        "These locks do not record which identity they top up. " +
+            "Assign one (permanently) before resuming it.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    AccessiblePicker(
+        label = "Unassigned asset lock",
+        options = locks,
+        selected = selected,
+        optionLabel = IdentityAssetLockRecovery::label,
+        testTag = "topUpIdentityFromCore.unassigned.outpoint",
+        onSelected = onSelected,
+    )
+    OutlinedTextField(
+        value = identityHex,
+        onValueChange = { onIdentityHexChange(it.trim().lowercase()) },
+        label = { Text("Identity id (hex)") },
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth().testTag("topUpIdentityFromCore.unassigned.identity"),
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        Checkbox(
+            checked = spentRiskAcknowledged,
+            onCheckedChange = onSpentRiskAcknowledgedChange,
+            modifier = Modifier.testTag("topUpIdentityFromCore.unassigned.acknowledge"),
+        )
+        Text(
+            "I understand Platform may already have used this lock and its funds may already " +
+                "be spent. If so, the resume is refused and nothing is paid twice.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+    }
+    SubmitButton(
+        text = "Assign identity",
+        isLoading = isAssigning,
+        enabled = !isAssigning && spentRiskAcknowledged && isIdentityIdHex(identityHex),
+        modifier = Modifier.fillMaxWidth().testTag("topUpIdentityFromCore.unassigned.assign"),
+        onClick = onAssign,
+    )
+}
+
+/** A 32-byte identity id as 64 hex characters. */
+internal fun isIdentityIdHex(value: String): Boolean =
+    value.length == 64 && value.all { it in '0'..'9' || it in 'a'..'f' }
 
 private enum class TopUpCoreMode(val label: String) {
     NEW_LOCK("Build new asset lock"),

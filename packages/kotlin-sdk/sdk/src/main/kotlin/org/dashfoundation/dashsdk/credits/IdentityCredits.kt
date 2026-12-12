@@ -5,14 +5,30 @@ import org.dashfoundation.dashsdk.wallet.encodeDestinationCredits
 import org.dashfoundation.dashsdk.wallet.op
 import org.dashfoundation.dashsdk.wallet.opReturningCompletedResult
 
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.dashfoundation.dashsdk.errors.DashSdkError
+import org.dashfoundation.dashsdk.errors.handbackFailure
 import org.dashfoundation.dashsdk.errors.mapNativeErrors
+import org.dashfoundation.dashsdk.errors.readingPaidOutput
+import org.dashfoundation.dashsdk.ffi.AssetLockBuiltBridge
 import org.dashfoundation.dashsdk.ffi.CreditsNative
+import org.dashfoundation.dashsdk.ffi.IdentityTopUpNativeResult
+import org.dashfoundation.dashsdk.wallet.ManagedPlatformWallet.AssetLockBuiltOutPoint
 import org.dashfoundation.dashsdk.wallet.TrackedAssetLock
 
-internal fun interface ResumeTopUpNativeCall {
-    fun call(
+/** Bytes of an outpoint as the JNI carries it: `txid[32] ‖ vout_le[4]`. */
+private const val OUTPOINT_SIZE = 36
+
+/**
+ * The JNI calls behind [IdentityCredits]' top-ups that resume or pay through
+ * an asset lock, as one seam so unit tests can stand in for the native
+ * library, which Robolectric cannot load. Production uses [Jni].
+ */
+internal interface TopUpNative {
+    fun topUpIdentityWithExistingAssetLock(
         walletHandle: Long,
         outpointTxid: ByteArray,
         outpointVout: Int,
@@ -20,6 +36,115 @@ internal fun interface ResumeTopUpNativeCall {
         coreSignerHandle: Long,
         consumeInvitationVoucher: Boolean,
     ): Long
+
+    fun topUpExternalIdentityFromCore(
+        walletHandle: Long,
+        identityId: ByteArray,
+        amountDuffs: Long,
+        maxFeeDuffs: Long,
+        accountIndex: Int,
+        coreSignerHandle: Long,
+        outOutpoint: ByteArray,
+        onAssetLockBuilt: AssetLockBuiltBridge?,
+    ): Long
+
+    fun resumeTopUpToRecordedRecipient(
+        walletHandle: Long,
+        outpointTxid: ByteArray,
+        outpointVout: Int,
+        coreSignerHandle: Long,
+    ): IdentityTopUpNativeResult
+
+    fun assignTopUpRecipient(
+        walletHandle: Long,
+        outpointTxid: ByteArray,
+        outpointVout: Int,
+        identityId: ByteArray,
+        acknowledgeUnknownConsumption: Boolean,
+    )
+
+    /** [CreditsNative]'s exports. */
+    object Jni : TopUpNative {
+        override fun topUpIdentityWithExistingAssetLock(
+            walletHandle: Long,
+            outpointTxid: ByteArray,
+            outpointVout: Int,
+            identityId: ByteArray,
+            coreSignerHandle: Long,
+            consumeInvitationVoucher: Boolean,
+        ): Long = CreditsNative.topUpIdentityWithExistingAssetLock(
+            walletHandle,
+            outpointTxid,
+            outpointVout,
+            identityId,
+            coreSignerHandle,
+            consumeInvitationVoucher,
+        )
+
+        override fun topUpExternalIdentityFromCore(
+            walletHandle: Long,
+            identityId: ByteArray,
+            amountDuffs: Long,
+            maxFeeDuffs: Long,
+            accountIndex: Int,
+            coreSignerHandle: Long,
+            outOutpoint: ByteArray,
+            onAssetLockBuilt: AssetLockBuiltBridge?,
+        ): Long = CreditsNative.topUpExternalIdentityFromCore(
+            walletHandle,
+            identityId,
+            amountDuffs,
+            maxFeeDuffs,
+            accountIndex,
+            coreSignerHandle,
+            outOutpoint,
+            onAssetLockBuilt,
+        )
+
+        override fun resumeTopUpToRecordedRecipient(
+            walletHandle: Long,
+            outpointTxid: ByteArray,
+            outpointVout: Int,
+            coreSignerHandle: Long,
+        ): IdentityTopUpNativeResult = CreditsNative.resumeTopUpToRecordedRecipient(
+            walletHandle,
+            outpointTxid,
+            outpointVout,
+            coreSignerHandle,
+        )
+
+        override fun assignTopUpRecipient(
+            walletHandle: Long,
+            outpointTxid: ByteArray,
+            outpointVout: Int,
+            identityId: ByteArray,
+            acknowledgeUnknownConsumption: Boolean,
+        ) = CreditsNative.assignTopUpRecipient(
+            walletHandle,
+            outpointTxid,
+            outpointVout,
+            identityId,
+            acknowledgeUnknownConsumption,
+        )
+    }
+}
+
+/**
+ * Outcome of [IdentityCredits.resumeTopUpToRecordedRecipient]: the identity the
+ * lock paid (32 bytes; in this wallet or not) and its proved new balance.
+ */
+class IdentityTopUpResult(
+    val identityId: ByteArray,
+    val newBalance: Long,
+) {
+    override fun equals(other: Any?): Boolean =
+        other is IdentityTopUpResult &&
+            identityId.contentEquals(other.identityId) &&
+            newBalance == other.newBalance
+
+    override fun hashCode(): Int = identityId.contentHashCode() * 31 + newBalance.hashCode()
+
+    override fun toString(): String = "IdentityTopUpResult(newBalance=$newBalance)"
 }
 
 internal fun interface AddressTopUpNativeCall {
@@ -107,8 +232,7 @@ data class FundingInput(
  */
 class IdentityCredits internal constructor(
     private val gate: org.dashfoundation.dashsdk.wallet.TeardownGate? = null,
-    private val resumeTopUpNative: ResumeTopUpNativeCall =
-        ResumeTopUpNativeCall(CreditsNative::topUpIdentityWithExistingAssetLock),
+    private val native: TopUpNative = TopUpNative.Jni,
     private val addressTopUpNative: AddressTopUpNativeCall =
         AddressTopUpNativeCall(CreditsNative::topUpIdentityFromAddresses),
     @Suppress("DEPRECATION")
@@ -116,6 +240,8 @@ class IdentityCredits internal constructor(
         AddressTopUpNativeCall(CreditsNative::topUpFromAddresses),
     private val destinationTransferNative: DestinationTransferNativeCall =
         DestinationTransferNativeCall(CreditsNative::transferCreditsToAddressesTyped),
+    /** Rust's handback failure for a paid call's output ([handbackFailure]); tests replace it. */
+    private val handback: (String, Throwable) -> DashSdkError = ::handbackFailure,
 ) {
 
     /**
@@ -141,7 +267,7 @@ class IdentityCredits internal constructor(
             "top-up recovery requires funding type 1 or 2, got ${lock.fundingType.raw}"
         }
         mapNativeErrors {
-            resumeTopUpNative.call(
+            native.topUpIdentityWithExistingAssetLock(
                 walletHandle = walletHandle,
                 outpointTxid = lock.outpointTxid,
                 outpointVout = lock.outpointVout,
@@ -189,7 +315,7 @@ class IdentityCredits internal constructor(
         }
         require(outPointVout >= 0) { "outPointVout must be non-negative, got $outPointVout" }
         mapNativeErrors {
-            resumeTopUpNative.call(
+            native.topUpIdentityWithExistingAssetLock(
                 walletHandle = walletHandle,
                 outpointTxid = outPointTxid,
                 outpointVout = outPointVout,
@@ -429,4 +555,283 @@ class IdentityCredits internal constructor(
             )
         }
     }
+
+    /**
+     * Top up someone else's identity — [identityId] (32 bytes), one this
+     * wallet does not manage — from a new Core asset lock funded by the
+     * wallet's balance. Port of
+     * `platform_wallet_top_up_external_identity_with_funding_signer`
+     * (packages/rs-platform-wallet-ffi/src/identity_top_up.rs): Rust fetches
+     * the identity from Platform, records it on the lock's row before the
+     * broadcast and adds nothing to the wallet. Returns the identity's proved
+     * post-transition balance.
+     *
+     * Refused before anything is built: an amount below Platform's top-up
+     * minimum (native `ErrorInvalidParameter`), an identity Platform does not
+     * know
+     * ([DashSdkError.NotFound][org.dashfoundation.dashsdk.errors.DashSdkError.NotFound]),
+     * a lookup Platform could not answer
+     * ([IdentityLookupFailed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityLookupFailed]),
+     * and a store that does not keep identity recipients.
+     *
+     * [onAssetLockBuilt] receives the outpoint of the lock this call built
+     * as soon as it is built, before the lock's row is stored or it is
+     * broadcast, so the host can record a top-up in flight that survives the
+     * process being killed during the call, and resume or reconcile that lock.
+     * It runs on the SDK's runtime worker thread, inside the native call:
+     * record the outpoint (durably, if it has to survive a restart) and
+     * return promptly, and do not call any wallet or SDK function from it.
+     * Only if native could not reach it at build time is it called once the
+     * native call returns, before its balance is returned or its error
+     * thrown; it is never called twice. It is a recovery aid, not proof of
+     * what was paid: whether a failure is safe to
+     * retry is the error's to say ([DashSdkError.delivery] and
+     * [DashSdkError.isRetryable][org.dashfoundation.dashsdk.errors.DashSdkError.isRetryable]),
+     * whether or not the callback ran. A lock reported at build time can
+     * still be removed before anything was sent, when its row could not be
+     * stored: the call then fails with
+     * [AssetLockAbandonedBeforeSend][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockAbandonedBeforeSend]
+     * (code 93), its inputs released, so drop the record; a new call is
+     * safe. When nothing was built, the callback is not called.
+     * A failure carrying Rust's handback class (the outpoint or the result
+     * could not be read, under heap pressure) may follow a completed payment:
+     * reconcile it, never fund another, even though no callback ran.
+     *
+     * After it is called, a failure may leave the lock tracked, recording
+     * [identityId]: never retry with a new lock; resume that outpoint's
+     * [TrackedAssetLock] with [resumeTopUpToRecordedRecipient], or the
+     * identity may be paid twice.
+     * [TransactionBroadcastUnconfirmed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastUnconfirmed]
+     * means the lock may be on the network: resume it, after the next launch
+     * if it is not tracked now. The one exception is
+     * [TransactionBroadcastRejected][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.TransactionBroadcastRejected]:
+     * Core definitively rejected the lock, it was removed and its inputs
+     * released, so a new call is safe. A resume refused with
+     * [AssetLockNotTracked][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockNotTracked]
+     * does not show that nothing was sent, so it is no reason to pay again.
+     * An exception the callback throws (a cancellation included) does not
+     * stop the top-up and never hides the payment's outcome: a native
+     * failure is thrown with the callback's exception suppressed, and a
+     * completed top-up is reported as a failure carrying Rust's handback
+     * class, so the host holds the payment rather than funding another.
+     *
+     * [maxFeeDuffs] is the highest Core miner fee the lock may pay, the fee
+     * the user approved; `null` sets no ceiling. A lock whose inputs would
+     * cost more is refused before anything is tracked or sent, with
+     * [AssetLockFeeAboveCeiling][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockFeeAboveCeiling]
+     * carrying the fee it would pay; nothing was built, so a new call with
+     * that fee approved is safe.
+     *
+     * The native call cannot observe cancellation, so a top-up can complete
+     * after the caller was cancelled; its balance is then still returned
+     * ([opReturningCompletedResult][org.dashfoundation.dashsdk.wallet.opReturningCompletedResult]),
+     * so a completed payment is never hidden. Handle it before suspending
+     * again.
+     */
+    suspend fun topUpExternalIdentityFromCore(
+        walletHandle: Long,
+        identityId: ByteArray,
+        amountDuffs: Long,
+        accountIndex: Int,
+        coreSignerHandle: Long,
+        maxFeeDuffs: Long? = null,
+        onAssetLockBuilt: (AssetLockBuiltOutPoint) -> Unit,
+    ): Long = gate.opReturningCompletedResult {
+        require(identityId.size == 32) {
+            "identityId must be exactly 32 bytes, got ${identityId.size}"
+        }
+        require(maxFeeDuffs == null || maxFeeDuffs >= 0) {
+            "maxFeeDuffs must be non-negative, got $maxFeeDuffs"
+        }
+        val outOutpoint = ByteArray(OUTPOINT_SIZE)
+        // The native call's outcome is kept apart from the callback's, in
+        // locals that allocate nothing (a primitive balance and the thrown
+        // error as is): the payment may already have happened, so neither
+        // the callback nor a failed allocation may replace it.
+        var balance = 0L
+        var nativeFailure: Throwable? = null
+        // Set on the SDK's worker thread when native reports the build: the
+        // callback was entered (`reportedAtBuild`, set only once the outpoint
+        // is decoded, so a decoding failure leaves the after-call delivery
+        // in place), and what was thrown, kept for after the call so it
+        // cannot stop the top-up.
+        val reportedAtBuild = AtomicBoolean(false)
+        val buildCallbackFailure = AtomicReference<Throwable?>(null)
+        val bridge = AssetLockBuiltBridge { raw ->
+            try {
+                val built = AssetLockBuiltOutPoint.fromRawBytes(raw)
+                reportedAtBuild.set(true)
+                onAssetLockBuilt(built)
+            } catch (e: Throwable) {
+                buildCallbackFailure.set(e)
+            }
+        }
+        try {
+            balance = mapNativeErrors {
+                native.topUpExternalIdentityFromCore(
+                    walletHandle,
+                    identityId,
+                    amountDuffs,
+                    maxFeeDuffs ?: CreditsNative.NO_FEE_CEILING,
+                    accountIndex,
+                    coreSignerHandle,
+                    outOutpoint,
+                    bridge,
+                )
+            }
+        } catch (e: Throwable) {
+            nativeFailure = e
+        }
+        if (reportedAtBuild.get()) {
+            buildCallbackFailure.get()?.let { e ->
+                throw nativeFailure?.withBestEffortSuppressed(e)
+                    ?: handback("the asset lock built callback", e)
+            }
+        } else if (outOutpoint.any { it != 0.toByte() }) {
+            // Native could not reach the callback at build time, and a lock
+            // was built, so its outpoint must reach the caller now, before
+            // the outcome: a failure to read it (an OutOfMemoryError) carries
+            // Rust's handback class, never no class.
+            val built = try {
+                readingPaidOutput("the built asset lock's outpoint", handback) {
+                    AssetLockBuiltOutPoint.fromRawBytes(outOutpoint)
+                }
+            } catch (e: Throwable) {
+                throw nativeFailure?.withBestEffortSuppressed(e) ?: e
+            }
+            try {
+                onAssetLockBuilt(built)
+            } catch (e: Throwable) {
+                throw nativeFailure?.withBestEffortSuppressed(e)
+                    ?: handback("the asset lock built callback", e)
+            }
+        } else {
+            // Decoding the build-time outpoint failed and native returned
+            // none (a lock abandoned before send, code 93, clears it): the
+            // host never saw the lock, so the failure is not dropped.
+            buildCallbackFailure.get()?.let { e ->
+                throw nativeFailure?.withBestEffortSuppressed(e)
+                    ?: handback("the built asset lock's outpoint", e)
+            }
+        }
+        nativeFailure?.let { throw it }
+        // Boxed inside the handback guard, so a failed allocation of the
+        // returned value carries Rust's class too.
+        readingPaidOutput("the top-up balance", handback) { balance }
+    }
+
+    /**
+     * Resume the interrupted identity top-up [lock] to the identity it pays —
+     * the caller names none, so a recovery cannot pay someone else's top-up
+     * into one of this wallet's identities. Port of
+     * `platform_wallet_resume_identity_top_up_to_recorded_recipient_signer`
+     * (packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs):
+     * a bound top-up lock pays the wallet's identity at its registration
+     * index, an unbound one the identity its row recorded
+     * ([TrackedAssetLock.identityRecipient]). Returns the identity paid and
+     * its proved new balance.
+     *
+     * A lock recording no identity ([TrackedAssetLock.identityRecipientUnassigned])
+     * is refused with
+     * [AssetLockRecipientUnknown][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientUnknown]:
+     * assign it one with [assignTopUpRecipient] first. Rust decides which
+     * locks it resumes; nothing is filtered here.
+     *
+     * Like [topUpExternalIdentityFromCore], a resume that completes after the
+     * caller was cancelled still returns its result.
+     */
+    suspend fun resumeTopUpToRecordedRecipient(
+        walletHandle: Long,
+        lock: TrackedAssetLock,
+        coreSignerHandle: Long,
+    ): IdentityTopUpResult = gate.opReturningCompletedResult {
+        val paid = mapNativeErrors {
+            native.resumeTopUpToRecordedRecipient(
+                walletHandle,
+                lock.outpointTxid,
+                lock.outpointVout,
+                coreSignerHandle,
+            )
+        }
+        readingPaidOutput("the identity top-up result", handback) {
+            IdentityTopUpResult(paid.identityId, paid.newBalance)
+        }
+    }
+
+    /**
+     * Assign [identityId] (32 bytes) as the identity the unassigned unbound
+     * top-up [lock] pays, as the user chose it — then resume it with
+     * [resumeTopUpToRecordedRecipient]. Port of
+     * `platform_wallet_assign_identity_top_up_recipient`
+     * (packages/rs-platform-wallet-ffi/src/identity_registration_funded_with_signer.rs).
+     *
+     * The assignment is permanent. Rust looks the identity up on Platform
+     * first: one Platform does not know is
+     * [DashSdkError.NotFound][org.dashfoundation.dashsdk.errors.DashSdkError.NotFound],
+     * a lookup Platform could not answer is
+     * [IdentityLookupFailed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.IdentityLookupFailed],
+     * and nothing is assigned. A lock already recording another identity is
+     * [AssetLockRecipientMismatch][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockRecipientMismatch];
+     * the same identity again is a no-op. The persister records the identity
+     * alone, and only once that commits can a resume pay it. A refusal
+     * before that (the lookup, the mismatch, the acknowledgement) stores
+     * nothing. Any other failure, or a cancellation while the native call
+     * runs, may come after the identity was stored: re-read the tracked lock
+     * ([TrackedAssetLock.identityRecipient]) before offering another
+     * identity. Retrying the same identity is always safe.
+     *
+     * A lock that records no recipient was not built with one (it was
+     * rebuilt from the chain or recovered from a stored record), so Platform
+     * may already have used it, whatever its status, and the wallet cannot
+     * tell. Assigning such a lock needs [acknowledgeUnknownConsumption]: a
+     * host sets it only after telling the user the lock may already be
+     * spent; without it the call is
+     * [AssetLockConsumptionUnknown][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockConsumptionUnknown]
+     * and nothing is assigned. That covers both a lock flagged
+     * [TrackedAssetLock.identityRecipientUnassigned] (a live status) and an
+     * unflagged one at status `RECOVERED_FROM_CHAIN`, which every past top-up
+     * rebuilt from the seed carries and which Platform has most likely used.
+     * Re-assigning the identity the lock already records needs no
+     * acknowledgement. Platform uses an outpoint once: if it already used
+     * this one, the resume is refused there with
+     * [AssetLockAlreadyConsumed][org.dashfoundation.dashsdk.errors.DashSdkError.PlatformWallet.AssetLockAlreadyConsumed],
+     * so the acknowledgement risks no second payment, only the user's choice
+     * of identity. It has no default, so no caller passes it without
+     * deciding.
+     */
+    suspend fun assignTopUpRecipient(
+        walletHandle: Long,
+        lock: TrackedAssetLock,
+        identityId: ByteArray,
+        acknowledgeUnknownConsumption: Boolean,
+    ): Unit = gate.op {
+        require(identityId.size == 32) {
+            "identityId must be exactly 32 bytes, got ${identityId.size}"
+        }
+        mapNativeErrors {
+            native.assignTopUpRecipient(
+                walletHandle,
+                lock.outpointTxid,
+                lock.outpointVout,
+                identityId,
+                acknowledgeUnknownConsumption,
+            )
+        }
+    }
+}
+
+/**
+ * This failure, with [secondary] attached as suppressed where that is safe:
+ * never on a shared prepared error ([DashSdkError.isPrepared], whose
+ * diagnostics would leak into later calls), and never at the cost of this
+ * failure, which is returned even if attaching it fails.
+ */
+private fun Throwable.withBestEffortSuppressed(secondary: Throwable): Throwable {
+    if (this is DashSdkError && DashSdkError.isPrepared(this)) return this
+    try {
+        addSuppressed(secondary)
+    } catch (_: Throwable) {
+        // The primary failure matters; the diagnostic does not.
+    }
+    return this
 }

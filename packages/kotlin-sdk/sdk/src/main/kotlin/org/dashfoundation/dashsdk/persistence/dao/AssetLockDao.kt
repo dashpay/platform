@@ -199,6 +199,17 @@ interface AssetLockDao {
     )
     suspend fun setShieldedRecipient(outPointHex: String, recipientRaw43: ByteArray): Int
 
+    /**
+     * Associate the 32-byte [identityId] an unbound identity top-up pays with
+     * the lock at [outPointHex] (`onPersistAssetLockIdentityRecipient`).
+     * Returns the number of rows changed.
+     */
+    @Query(
+        "UPDATE asset_locks SET identityRecipientId = :identityId " +
+            "WHERE outPointHex = :outPointHex"
+    )
+    suspend fun setIdentityRecipient(outPointHex: String, identityId: ByteArray): Int
+
     @Upsert
     suspend fun upsert(assetLock: AssetLockEntity)
 
