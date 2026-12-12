@@ -18,16 +18,19 @@ use drive::state_transition_action::StateTransitionAction;
 use std::collections::BTreeSet;
 
 /// Generation 0: for every document action on a type with permissions, one
-/// `lookup_query_credits_reserved` for each leaf of each role a rule that may decide it names
-/// and for each total a `when` of such a rule reads, twice for a replace, whose decision may
-/// read a total both before and after it, and for each other contract those leaves find their
-/// documents in, the fetch Drive prices for it in the block check tx estimates in (see
+/// `lookup_query_credits_reserved` for each leaf of each role a rule that may decide it names,
+/// for each total a `when` of the rules granting each action the decision judges reads, once
+/// for each such action, and for each other contract those leaves find their documents in, the
+/// fetch Drive prices for it in the block check tx estimates in (see
 /// [`super::permission_reservation`]). A total whose filter matches the elements of an array
 /// reads one tree for each, which registration bounds and one allowance covers. The rules
 /// that may decide an action are those granting it, and for a replace also those granting a
-/// price update, which decide whether the replace keeps the document's listing. Each is a
-/// bound: a block reads a leaf and fetches a contract once for a decision, and stops at the
-/// first rule that permits.
+/// price update, which decide whether the replace keeps the document's listing: the rules
+/// granting the replace read their totals after it, those granting a price update before it,
+/// so a total is reserved once for each of the two that reads it. Each is a bound: a block
+/// reads a leaf and fetches a contract once for a decision, and stops at the first rule that
+/// permits. The price update's rules are reserved whether or not the stored document is
+/// listed, as every reservation is made from the contract and the transition alone.
 #[inline(always)]
 pub(super) fn permission_reservation_v0(
     action: &StateTransitionAction,
@@ -47,16 +50,16 @@ pub(super) fn permission_reservation_v0(
         let BatchedTransitionAction::DocumentAction(document_action) = transition else {
             continue;
         };
-        let (actions, moments): (&[DocumentAction], usize) = match document_action {
-            DocumentTransitionAction::CreateAction(_) => (&[DocumentAction::Create], 1),
+        let actions: &[DocumentAction] = match document_action {
+            DocumentTransitionAction::CreateAction(_) => &[DocumentAction::Create],
             DocumentTransitionAction::ReplaceAction(_) => {
-                (&[DocumentAction::Replace, DocumentAction::UpdatePrice], 2)
+                &[DocumentAction::Replace, DocumentAction::UpdatePrice]
             }
-            DocumentTransitionAction::DeleteAction(_) => (&[DocumentAction::Delete], 1),
-            DocumentTransitionAction::EraseAction(_) => (&[DocumentAction::Erase], 1),
-            DocumentTransitionAction::TransferAction(_) => (&[DocumentAction::Transfer], 1),
-            DocumentTransitionAction::UpdatePriceAction(_) => (&[DocumentAction::UpdatePrice], 1),
-            DocumentTransitionAction::PurchaseAction(_) => (&[DocumentAction::Purchase], 1),
+            DocumentTransitionAction::DeleteAction(_) => &[DocumentAction::Delete],
+            DocumentTransitionAction::EraseAction(_) => &[DocumentAction::Erase],
+            DocumentTransitionAction::TransferAction(_) => &[DocumentAction::Transfer],
+            DocumentTransitionAction::UpdatePriceAction(_) => &[DocumentAction::UpdatePrice],
+            DocumentTransitionAction::PurchaseAction(_) => &[DocumentAction::Purchase],
             // Registration refuses permissions on an indexOnly type
             DocumentTransitionAction::IndexOnlyDeleteAction(_) => continue,
         };
@@ -69,17 +72,20 @@ pub(super) fn permission_reservation_v0(
         else {
             continue;
         };
+        // A role is resolved once across all passes of the decision; a total is read once by
+        // each pass whose rules name it
         let mut roles: BTreeSet<&str> = BTreeSet::new();
-        let mut totals: BTreeSet<&AggregateRead> = BTreeSet::new();
+        let mut reads = 0;
         for action in actions {
+            let mut totals: BTreeSet<&AggregateRead> = BTreeSet::new();
             for (_, rule) in permissions.rules_granting(*action) {
                 roles.extend(rule.roles());
                 if let Some(when) = &rule.when {
                     totals.extend(when.aggregate_reads());
                 }
             }
+            reads += totals.len();
         }
-        let mut reads = totals.len() * moments;
         let mut other_contracts: BTreeSet<Identifier> = BTreeSet::new();
         for role in roles {
             let Some(target) = permissions.roles.get(role) else {

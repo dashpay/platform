@@ -13,6 +13,8 @@
 //!
 //! A `tag`'s `normalizedName` and `normalizedNickname` are generated from its `name` and its
 //! optional `nickname`, so a grant of the sources covers them.
+//! A `memo` is edited while the contract holds few of them, a total its replace rule reads; a
+//! `ticket` is reseated and repriced while few are issued, a total both its rules read.
 
 use super::*;
 
@@ -313,6 +315,52 @@ mod document_permissions_tests {
                             "roles": "$authenticated",
                             "actions": ["create", "replace"],
                             "fields": ["name", "nickname"]
+                        }
+                    }
+                },
+                "memo": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "documentsCountable": true,
+                    "properties": {
+                        "text": { "type": "string", "maxLength": 64, "position": 0 }
+                    },
+                    "required": ["text"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "anyoneEditsWhileFew": {
+                            "roles": "$authenticated",
+                            "actions": ["replace"],
+                            "fields": ["text"],
+                            "when": { "lessThan": [{ "countOf": ["memo"] }, 100] }
+                        }
+                    }
+                },
+                "ticket": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "documentsCountable": true,
+                    "tradeMode": 1,
+                    "properties": {
+                        "seat": { "type": "string", "maxLength": 16, "position": 0 }
+                    },
+                    "required": ["seat"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneIssues": { "roles": "$authenticated", "actions": ["create"], "fields": ["*"] },
+                        "anyoneReseatsWhileFew": {
+                            "roles": "$authenticated",
+                            "actions": ["replace"],
+                            "fields": ["seat"],
+                            "when": { "lessThan": [{ "countOf": ["ticket"] }, 100] }
+                        },
+                        "ownerPricesWhileFew": {
+                            "roles": "$owner",
+                            "actions": ["update_price"],
+                            "when": { "lessThan": [{ "countOf": ["ticket"] }, 100] }
                         }
                     }
                 }
@@ -1751,6 +1799,51 @@ mod document_permissions_tests {
             fees.expect("expected an estimated fee").1,
             allowance,
             "the lookup of @editors' one leaf is reserved"
+        );
+    }
+
+    /// A replace whose rule reads a total is reserved one read of it for each pass of the
+    /// decision whose rules read it: the rules granting the replace read their totals after it
+    /// and those granting a price update before it. A memo's total is read by the replace's
+    /// pass alone, a ticket's by both.
+    #[tokio::test]
+    async fn should_reserve_a_total_once_for_each_pass_of_the_decision_that_reads_it() {
+        let mut setup = Setup::new().await;
+        let (memo, result) = setup
+            .create(Who::Author, "memo", &[("text", "hello".into())])
+            .await;
+        assert_successful(&result, "anyoneWrites");
+        let allowance = PlatformVersion::latest()
+            .fee_version
+            .document_reference
+            .lookup_query_credits_reserved;
+
+        let editing = setup
+            .replace_transition(Who::Stranger, "memo", &memo, &[("text", "hi".into())])
+            .await;
+        let (errors, fees) = setup.check_tx(&editing);
+        assert_eq!(errors, Vec::<u32>::new(), "only the total decides it");
+        assert_eq!(
+            fees.expect("expected an estimated fee").1,
+            allowance,
+            "one read of the total, by the replace's pass"
+        );
+        let result = process(&setup.platform, &setup.platform_state, &editing);
+        assert_successful(&result, "anyoneEditsWhileFew");
+
+        let (ticket, result) = setup
+            .create(Who::Author, "ticket", &[("seat", "A1".into())])
+            .await;
+        assert_successful(&result, "anyoneIssues");
+        let reseating = setup
+            .replace_transition(Who::Stranger, "ticket", &ticket, &[("seat", "B2".into())])
+            .await;
+        let (errors, fees) = setup.check_tx(&reseating);
+        assert_eq!(errors, Vec::<u32>::new(), "only the totals decide it");
+        assert_eq!(
+            fees.expect("expected an estimated fee").1,
+            2 * allowance,
+            "the same total, read by the replace's pass and by the listing's"
         );
     }
 
