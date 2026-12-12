@@ -26,6 +26,7 @@ use key_wallet::{Mnemonic, Network};
 use super::{top_up_fee_for_inputs, top_up_size_for_inputs};
 use crate::error::PlatformWalletError;
 use crate::events::{EventHandler, PlatformEventHandler};
+use crate::test_support::P2pqkhStoringTestPersister;
 use crate::wallet::persister::NoPlatformPersistence;
 use crate::wallet::platform_addresses::{
     P2pqkhAddressBook, P2pqkhAddressBranch, P2pqkhSeedSigner, DEFAULT_P2PQKH_KEY_TYPE,
@@ -48,8 +49,11 @@ fn target() -> Identity {
     })
 }
 
-/// The paying input keeps the fee the version's own rule requires of a top-up with that many
-/// inputs, raised by the fee increase in percent, and more for every further input.
+/// The paying input keeps twice the fee the version's own rule requires of a top-up with that
+/// many inputs, raised by the fee increase in percent, and more for every further input. That
+/// covers the witness checks Drive meters for the costliest address key type on every input,
+/// which the rule's share for an input does not. A selection of more inputs than a transition
+/// takes has no fee an input could keep.
 #[test]
 fn should_keep_the_fee_the_version_requires_raised_by_the_fee_increase() {
     let platform_version = PlatformVersion::latest();
@@ -80,14 +84,29 @@ fn should_keep_the_fee_the_version_requires_raised_by_the_fee_increase() {
         PlatformAddress::P2pkh([2; 20]),
     ]);
 
-    assert_eq!(top_up_fee_for_inputs(1, 0, platform_version), one);
-    assert_eq!(top_up_fee_for_inputs(2, 0, platform_version), two);
+    let kept = top_up_fee_for_inputs(0, platform_version);
+    assert_eq!(kept(1), 2 * one);
+    assert_eq!(kept(2), 2 * two);
     assert!(two > one);
-    assert_eq!(top_up_fee_for_inputs(1, 100, platform_version), 2 * one);
-    assert_eq!(
-        top_up_fee_for_inputs(1, 50, platform_version),
-        one + one / 2
-    );
+    assert_eq!(top_up_fee_for_inputs(100, platform_version)(1), 4 * one);
+    assert_eq!(top_up_fee_for_inputs(50, platform_version)(1), 3 * one);
+
+    // What is kept above the rule's fee pays, on every input, for the signature check of
+    // the costliest key type an address may have.
+    let costliest_check = KeyType::ML_DSA_65_ECDSA_P384
+        .signature_verify_cost(platform_version)
+        .expect("a cost");
+    for inputs in 1..=4u64 {
+        let rule = one + (inputs - 1) * (two - one);
+        assert!(
+            kept(inputs as usize) - rule >= inputs * costliest_check,
+            "{inputs} inputs"
+        );
+    }
+
+    let max_inputs = usize::from(platform_version.dpp.state_transitions.max_address_inputs);
+    assert!(kept(max_inputs) < Credits::MAX);
+    assert_eq!(kept(max_inputs + 1), Credits::MAX);
 }
 
 /// The size worked out before signing is never below the size of the top-up the seed signer
@@ -116,8 +135,8 @@ async fn should_work_out_a_size_no_smaller_than_the_signed_top_up() {
         key_types.keys().map(|address| (*address, AMOUNT)).collect();
     let platform_version = PlatformVersion::latest();
 
-    let estimated =
-        top_up_size_for_inputs(Identifier::from(TARGET), 0)(&inputs, &key_types).expect("a size");
+    let size_of = top_up_size_for_inputs(Identifier::from(TARGET), 0, || platform_version);
+    let estimated = size_of(&inputs, &key_types).expect("a size");
     let signed = IdentityTopUpFromAddressesTransition::try_from_inputs_with_signer(
         &target(),
         inputs
@@ -142,8 +161,7 @@ async fn should_work_out_a_size_no_smaller_than_the_signed_top_up() {
         "{estimated} > {signed} + 12"
     );
 
-    let error = top_up_size_for_inputs(Identifier::from(TARGET), 0)(&inputs, &BTreeMap::new())
-        .expect_err("no key type, no size");
+    let error = size_of(&inputs, &BTreeMap::new()).expect_err("no key type, no size");
     assert!(
         error.to_string().contains("no witness of a known size"),
         "{error}"
@@ -319,4 +337,145 @@ async fn should_refuse_an_automatic_top_up_whose_signer_stores_a_public_key() {
                 .contains("asked Platform to store an input's public key"),
         "{error}"
     );
+}
+
+/// An amount below the least an identity may be funded with is refused by the version's own
+/// structure rules before the signer is asked: the selection would give it from one input,
+/// which the per-input minimum allows.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_refuse_an_amount_the_rules_refuse_before_asking_the_signer() {
+    let address_funds = &PlatformVersion::latest()
+        .dpp
+        .state_transitions
+        .address_funds;
+    let amount = address_funds.min_input_amount;
+    assert!(amount < address_funds.min_identity_funding_amount);
+    let (wallet, _, _sdk) = wallet_with(10 * AMOUNT).await;
+    let signer = SignsP2pkh::default();
+
+    let error = wallet
+        .top_up_identity_from_account_addresses(&Identifier::from(TARGET), 0, amount, &signer, None)
+        .await
+        .expect_err("too little to fund an identity with");
+
+    assert_eq!(
+        error.payment_delivery(),
+        PaymentDelivery::NotSent,
+        "{error}"
+    );
+    assert!(signer.signed_for.lock().unwrap().is_empty(), "{error}");
+}
+
+/// A signer for `P2pqkh` addresses alone, with a witness of the full size that stores no
+/// key, recording the addresses it signed for.
+#[derive(Debug, Default)]
+struct SignsP2pqkh(Mutex<Vec<PlatformAddress>>);
+
+#[async_trait::async_trait]
+impl Signer<PlatformAddress> for SignsP2pqkh {
+    async fn sign(&self, _: &PlatformAddress, _: &[u8]) -> Result<BinaryData, ProtocolError> {
+        Ok(vec![7; 65].into())
+    }
+
+    async fn sign_create_witness(
+        &self,
+        key: &PlatformAddress,
+        _: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        self.0.lock().unwrap().push(*key);
+        AddressWitness::unsigned_placeholder(key, Some(DEFAULT_P2PQKH_KEY_TYPE))
+            .ok_or_else(|| ProtocolError::Generic("not a P2pqkh address".into()))
+    }
+
+    fn can_sign_with(&self, key: &PlatformAddress) -> bool {
+        key.is_p2pqkh()
+    }
+}
+
+/// With its credits at a `P2pqkh` address and a signer that signs for it, on a network that
+/// has the type, the wallet selects that address and asks the signer for it: the candidates
+/// of the top-up include the wallet's post-quantum addresses.
+#[tokio::test(flavor = "multi_thread")]
+async fn should_sign_a_top_up_from_a_p2pqkh_address_the_signer_can_sign_for() {
+    let mut sdk = SdkBuilder::new_mock()
+        .with_version(PlatformVersion::latest())
+        .with_time_tolerance(None)
+        .with_settings(RequestSettings {
+            retries: Some(0),
+            ..Default::default()
+        })
+        .build()
+        .unwrap();
+    let seed = Mnemonic::from_phrase(MNEMONIC)
+        .expect("valid mnemonic")
+        .to_seed("");
+    let manager = Arc::new(PlatformWalletManager::new(
+        Arc::new(sdk.clone()),
+        Arc::new(P2pqkhStoringTestPersister),
+        Arc::new(NoopEvents),
+    ));
+    let wallet = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &seed,
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .unwrap();
+    let mut post_quantum: BTreeSet<PlatformAddress> = wallet
+        .platform()
+        .p2pqkh_addresses()
+        .into_iter()
+        .filter(|record| record.slot.branch.account_index == 0)
+        .map(|record| record.address())
+        .collect();
+    if post_quantum.is_empty() {
+        post_quantum = wallet
+            .platform()
+            .derive_p2pqkh_addresses(&seed, DEFAULT_P2PQKH_KEY_TYPE)
+            .await
+            .expect("derives")
+            .into_iter()
+            .filter(|record| record.slot.branch.account_index == 0)
+            .map(|record| record.address())
+            .collect();
+    }
+    let funded = *post_quantum
+        .first()
+        .expect("the account has P2pqkh addresses");
+    // The signer signs for no `P2pkh` address, so the candidates looked up are the
+    // post-quantum ones alone.
+    let candidates = post_quantum;
+    let info = |address: PlatformAddress| {
+        (address == funded).then_some(AddressInfo {
+            address,
+            nonce: 0,
+            balance: 10 * AMOUNT,
+        })
+    };
+    for lookup in [candidates, BTreeSet::from([funded])] {
+        sdk.mock()
+            .expect_fetch_many::<PlatformAddress, AddressInfo, _, AddressInfos>(
+                lookup.clone(),
+                Some(AddressInfos::from_iter(
+                    lookup.into_iter().map(|address| (address, info(address))),
+                )),
+            )
+            .await
+            .unwrap();
+    }
+    sdk.mock()
+        .expect_fetch(target().id(), Some(target()))
+        .await
+        .unwrap();
+    let signer = SignsP2pqkh::default();
+
+    let error = wallet
+        .top_up_identity_from_account_addresses(&Identifier::from(TARGET), 0, AMOUNT, &signer, None)
+        .await
+        .expect_err("the mock answers no broadcast");
+
+    assert!(funded.is_p2pqkh());
+    assert_eq!(*signer.0.lock().unwrap(), vec![funded], "{error}");
 }

@@ -3,7 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::ops::{Deref, DerefMut};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use dashcore::{OutPoint, Txid};
 use dpp::prelude::CoreBlockHeight;
@@ -829,9 +829,10 @@ impl PlatformWallet {
             .top_up_identity_with(
                 identity_id,
                 async {
-                    // The fee is read at the SDK's version when the selection asks for it:
-                    // after the candidates were looked up, which brings an SDK that tracks
-                    // the network up to the network's version.
+                    // The fees are worked out at the SDK's version when the selection first
+                    // asks for one: after the candidates were looked up, which brings an SDK
+                    // that tracks the network up to the network's version.
+                    let fees = OnceLock::new();
                     let inputs = self
                         .platform
                         .auto_select_identity_funding_inputs(
@@ -839,13 +840,13 @@ impl PlatformWallet {
                             amount,
                             &BTreeMap::new(),
                             |input_count| {
-                                top_up_fee_for_inputs(
-                                    input_count,
-                                    user_fee_increase,
-                                    self.sdk.version(),
-                                )
+                                fees.get_or_init(|| {
+                                    top_up_fee_for_inputs(user_fee_increase, self.sdk.version())
+                                })(input_count)
                             },
-                            top_up_size_for_inputs(*identity_id, user_fee_increase),
+                            top_up_size_for_inputs(*identity_id, user_fee_increase, || {
+                                self.sdk.version()
+                            }),
                             &address_signer,
                         )
                         .await?;

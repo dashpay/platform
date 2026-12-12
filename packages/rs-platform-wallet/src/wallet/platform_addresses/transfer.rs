@@ -1574,10 +1574,11 @@ pub(crate) fn select_identity_funding_inputs_within_limits(
     };
     let post_quantum = preferred.keys().filter(|a| a.is_p2pqkh()).count();
     let refusal = PlatformWalletError::AddressOperation(format!(
-        "The addresses needed to fund this identity make a registration of {} bytes, above \
-         the limit of {}: {post_quantum} of its {} inputs are post-quantum addresses, whose \
-         witnesses are several kilobytes each, beside the identity's keys and their proofs of \
-         possession, and no other choice of addresses covers the amount and fits. The size is \
+        "The addresses needed to fund this identity make a state transition of {} bytes, \
+         above the limit of {}: {post_quantum} of its {} inputs are post-quantum addresses, \
+         whose witnesses are several kilobytes each, beside what else it carries (for a new \
+         identity, its keys and their proofs of possession), and no other choice of addresses \
+         covers the amount and fits. The size is \
          an estimate with each input's full witness: naming the inputs yourself (explicit \
          inputs) takes addresses whose witnesses are smaller, for example ones whose public key \
          Platform already stores. Consolidate funds onto fewer addresses, or fund the identity \
@@ -3143,7 +3144,7 @@ mod identity_funding_selection_tests {
         .expect_err("ten ML-DSA-65 inputs are needed, and they do not fit");
         assert!(
             matches!(&error, PlatformWalletError::AddressOperation(message)
-                if message.contains("registration of") && message.contains("65535")),
+                if message.contains("state transition of") && message.contains("65535")),
             "{error:?}"
         );
     }
