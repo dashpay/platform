@@ -168,6 +168,21 @@
   no repair of them: its first pass scans. A result's `new_sync_timestamp` can
   be zero while its `unresolved` is empty: the address the scan could not
   resolve was a `P2pqkh` one.
+- **platform-wallet:** a wallet uses its `P2pqkh` platform addresses only from
+  the protocol version that has them (16). It still derives and stores them on
+  any network, with no question to it. `sync_balances` leaves them out, and is
+  forced into no scan for them, while a verified answer shows the network below
+  that version; the first pass after it scans the address tree for them, with
+  no seed. `PlatformAddressWallet::p2pqkh_receive_address` is now `async`:
+  await it, and expect `PlatformWalletError::AddressOperation` while the
+  network is below the version or the SDK is pinned below it, or the SDK's
+  error when the network's version could not be asked. `refresh_p2pqkh_addresses`
+  and a transfer that names a `P2pqkh` address, as an input the caller chose or
+  as an output, are refused the same way, before anything is sent.
+  `p2pqkh_addresses_active` tells a host whether a receive address, a refresh
+  and a transfer are available. It is not the check for `sync_balances`, which
+  goes by the network's version alone and covers the addresses also with an
+  SDK pinned below it.
 
 - **dpp, dash-sdk, drive-abci (breaking for Rust callers):** rust-dashcore is
   updated to `546138ac`, where the Core RPC client gives a masternode payout as

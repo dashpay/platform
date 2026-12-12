@@ -7,17 +7,24 @@ use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
 use dpp::address_funds::PlatformAddress;
 use dpp::identity::KeyType;
+use dpp::version::ProtocolVersion;
 use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::Network;
 
 use super::book::{P2pqkhAddressBook, P2pqkhAddressEntry, P2pqkhAddressRecord, P2pqkhBalance};
 use super::derivation::{
-    seed_derives_platform_payment_account, P2pqkhAddressBranch, P2PQKH_KEY_CLASS,
+    seed_derives_platform_payment_account, P2pqkhAddressBranch, P2pqkhAddressHash, P2PQKH_KEY_CLASS,
 };
 use super::signer::P2pqkhSeedSigner;
 use crate::changeset::{Merge, PersistenceCapabilities, PlatformAddressChangeSet};
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_addresses::{address_lookup_batches, PlatformAddressWallet};
+
+/// The protocol version `P2pqkh` addresses exist from
+/// ([`PlatformAddress::initial_protocol_version`]).
+pub(crate) fn p2pqkh_addresses_since() -> ProtocolVersion {
+    PlatformAddress::P2pqkh(P2pqkhAddressHash::default()).initial_protocol_version()
+}
 
 impl PlatformAddressWallet {
     /// Every `P2pqkh` address the wallet holds, by account, key type and index, with what
@@ -98,7 +105,9 @@ impl PlatformAddressWallet {
     ///
     /// # Errors
     /// - [`PlatformWalletError::AddressOperation`] when one of `addresses` is not a `P2pqkh`
-    ///   address this wallet holds. Nothing is asked of the network then.
+    ///   address this wallet holds, or while the wallet's `P2pqkh` addresses are dormant
+    ///   ([`Self::p2pqkh_addresses_active`]): a node of a network without the address type
+    ///   refuses a lookup that names one. No address is looked up then.
     /// - The SDK's error when a lookup fails. What earlier lookups of the call returned
     ///   stays recorded.
     /// - [`PlatformWalletError::WalletNotFound`] when the wallet was removed, or is being
@@ -120,6 +129,12 @@ impl PlatformAddressWallet {
                 "{foreign} is not a P2PQKH address this wallet holds; no address was looked up"
             )));
         }
+        // Nothing to look up asks nothing, of the network's version either.
+        if addresses.is_empty() {
+            return Ok(PlatformAddressChangeSet::default());
+        }
+        self.require_p2pqkh_addresses_active("no P2PQKH address was looked up")
+            .await?;
 
         let lookup_limit = self.sdk.version().drive_abci.query.max_returned_elements as usize;
         let mut recorded = PlatformAddressChangeSet::default();
@@ -162,20 +177,93 @@ impl PlatformAddressWallet {
         Ok(recorded)
     }
 
+    /// Whether the wallet uses its `P2pqkh` addresses on the network it is on: the network has
+    /// the address type, which exists from a protocol version
+    /// ([`PlatformAddress::initial_protocol_version`]), and the wallet's SDK can build what
+    /// names one (`Sdk::can_use_protocol_version`).
+    ///
+    /// The wallet may hold such addresses on any network: it derives them from its seed, with
+    /// no question to the network, when it is registered and whenever it is handed the seed
+    /// ([`derive_p2pqkh_addresses`](Self::derive_p2pqkh_addresses)). While this is `false`
+    /// no receive address is offered, no lookup names one and no transfer spends from or pays to
+    /// one. The balance sync goes by the network alone: it leaves them out while the network
+    /// is below the version, and covers them from then on, also with an SDK pinned below it. A node of a network
+    /// without the type refuses a request that names such an address, and credits sent to one
+    /// could not arrive. Once the network has the type they are used with no seed and no call
+    /// of the host's: the next sync pass scans for them.
+    ///
+    /// `false` when the SDK is pinned below the version, or a verified answer shows the
+    /// network below it. One proved query is asked when nothing shows the network's version
+    /// yet, and an answer below the version stands until the epoch it proved can have ended.
+    /// `true` is no proof that the network has the type: an SDK that can verify no answer (one
+    /// without a context provider) is shown nothing and gets `true`.
+    ///
+    /// # Errors
+    /// The SDK's error when the network had to be asked and the query failed. It is not taken
+    /// as a network without the type.
+    pub async fn p2pqkh_addresses_active(&self) -> Result<bool, PlatformWalletError> {
+        Ok(self
+            .sdk
+            .can_use_protocol_version(p2pqkh_addresses_since())
+            .await?)
+    }
+
+    /// Whether the network the wallet is on has `P2pqkh` addresses, whatever this SDK can
+    /// build: `false` only when a verified answer shows the network below the version they
+    /// exist from (`Sdk::network_proven_below`, which asks an SDK pinned below the version
+    /// too). It is what the balance sync goes by, as reading what the network holds at an
+    /// address needs nothing built.
+    ///
+    /// # Errors
+    /// The SDK's error when the network had to be asked and the query failed.
+    pub(crate) async fn p2pqkh_addresses_on_network(&self) -> Result<bool, PlatformWalletError> {
+        Ok(!self
+            .sdk
+            .network_proven_below(p2pqkh_addresses_since())
+            .await?)
+    }
+
+    /// Refuses `operation` unless the wallet uses its `P2pqkh` addresses on the network it is
+    /// on ([`Self::p2pqkh_addresses_active`]).
+    ///
+    /// # Errors
+    /// [`PlatformWalletError::AddressOperation`] while they are dormant, and the SDK's error
+    /// when the network's version could not be asked.
+    pub(crate) async fn require_p2pqkh_addresses_active(
+        &self,
+        operation: &str,
+    ) -> Result<(), PlatformWalletError> {
+        if self.p2pqkh_addresses_active().await? {
+            return Ok(());
+        }
+        Err(PlatformWalletError::AddressOperation(format!(
+            "{operation}: P2PQKH addresses exist from protocol version {}, which the network \
+             does not run yet or this SDK is pinned below",
+            p2pqkh_addresses_since()
+        )))
+    }
+
     /// The `P2pqkh` address of `key_type` to receive at next in `account_index`: the lowest
     /// derived one that is not known to have held credits.
     ///
     /// Nothing is derived here, so the wallet does not need its seed.
     ///
     /// # Errors
-    /// [`PlatformWalletError::AddressNotFound`] when the wallet holds no unused address of the
-    /// key type in the account: none is derived yet, or every derived one is used. Hand the
-    /// wallet its seed ([`Self::derive_p2pqkh_addresses`]) and ask again.
-    pub fn p2pqkh_receive_address(
+    /// - [`PlatformWalletError::AddressOperation`] while the wallet's `P2pqkh` addresses are
+    ///   dormant ([`Self::p2pqkh_addresses_active`]): the network does not have the address
+    ///   type yet, and credits sent to such an address could not arrive. Handing the wallet
+    ///   its seed does not lift it.
+    /// - [`PlatformWalletError::AddressNotFound`] when the wallet holds no unused address of
+    ///   the key type in the account: none is derived yet, or every derived one is used. Hand
+    ///   the wallet its seed ([`Self::derive_p2pqkh_addresses`]) and ask again.
+    /// - The SDK's error when the network's version could not be asked.
+    pub async fn p2pqkh_receive_address(
         &self,
         account_index: u32,
         key_type: KeyType,
     ) -> Result<PlatformAddress, PlatformWalletError> {
+        self.require_p2pqkh_addresses_active("no P2PQKH receive address is offered")
+            .await?;
         self.p2pqkh_book()
             .first_unused(P2pqkhAddressBranch::new(account_index, key_type))
             .map(|record| record.address())
@@ -190,6 +278,10 @@ impl PlatformAddressWallet {
     /// How many `P2pqkh` addresses of `key_type` the wallet should hold and does not: the
     /// addresses [`Self::derive_p2pqkh_addresses`] would derive. Above zero, the wallet needs
     /// its seed to offer a receive address or to find what its further addresses hold.
+    ///
+    /// The count does not depend on the network's protocol version: a wallet on a network
+    /// that does not have the address type yet lacks the same addresses, and may be handed
+    /// its seed for them ahead of time ([`Self::p2pqkh_addresses_active`]).
     ///
     /// # Errors
     /// - [`PlatformWalletError::Persistence`] when the wallet's backend does not store
@@ -222,6 +314,10 @@ impl PlatformAddressWallet {
     /// seed alone, so this is how it comes by more of them: its host calls it whenever it has
     /// the seed at hand, at unlock or before a spend. An address derived here has no proven
     /// state yet.
+    ///
+    /// Nothing is asked of the network, whatever protocol version it runs: on one that does
+    /// not have the address type yet the addresses derived here are held and stored, and stay
+    /// dormant until it does ([`Self::p2pqkh_addresses_active`]).
     ///
     /// Derivation runs outside the wallet's locks. The new addresses are stored, and
     /// committed to disk on a backend that buffers its writes, before the wallet holds them:

@@ -385,6 +385,11 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // below. A failure is not fatal: the wallet then holds none until it
         // is handed its seed again (`derive_p2pqkh_addresses`).
         //
+        // Nothing is asked of the network here, whatever protocol version it
+        // runs: on one that does not have the address type yet the wallet
+        // holds them dormant and uses them once it does, with no seed
+        // (`PlatformAddressWallet::p2pqkh_addresses_active`).
+        //
         // Only on a backend that stores and restores them
         // (`PLATFORM_P2PQKH_ADDRESSES`). On any other the wallet holds none:
         // an address it showed would be one it no longer watches after a
