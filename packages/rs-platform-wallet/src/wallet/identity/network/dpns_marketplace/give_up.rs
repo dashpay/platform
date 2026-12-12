@@ -81,7 +81,10 @@ pub enum DpnsNameGiveUpOutcome {
     /// The name's `domain` document was deleted.
     Deleted,
     /// A tombstone took the name's place.
-    Tombstoned { tombstone_id: Identifier },
+    Tombstoned {
+        /// The id of the tombstone document the network stored.
+        tombstone_id: Identifier,
+    },
 }
 
 impl DpnsNameGiveUpOutcome {

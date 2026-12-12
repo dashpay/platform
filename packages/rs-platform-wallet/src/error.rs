@@ -180,10 +180,15 @@ pub enum PlatformWalletError {
     /// seed owns no identity. Collapsing both outcomes into `Ok(vec![])` would let a transient DAPI
     /// failure right after restore-from-seed become a whole session without an identity.
     IdentityDiscoveryIncomplete {
+        /// First index the scan probed.
         start_index: u32,
+        /// How many indices were probed before the gap limit stopped the scan.
         probed: u32,
+        /// How many of those probes failed to reach Platform.
         failed_probes: u32,
         #[source]
+        /// The last probe failure. Boxed to keep this variant from widening
+        /// the enum past the existing `Sdk` variant.
         source: Box<dash_sdk::Error>,
     },
 
@@ -822,8 +827,11 @@ pub enum PlatformWalletError {
          {proved_height}); retry later"
     )]
     BalanceHistoryInconsistentHeights {
+        /// How many times the page was asked for.
         attempts: usize,
+        /// The floor every reply had to reach.
         required_height: u64,
+        /// The height the last reply was proved at.
         proved_height: u64,
     },
 
@@ -852,9 +860,16 @@ pub enum PlatformWalletError {
          InputSelection::Explicit"
     )]
     OnlyOutputAddressesFunded {
+        /// Funded addresses dropped by the input-equals-output filter.
         funded_outputs: Vec<PlatformAddress>,
+        /// Number of additional addresses with a positive balance below
+        /// `min_input_amount`. Preserved even though the output-collision
+        /// signal is the typically-actionable fix, so a UI rotating to a
+        /// fresh receive address has the dust breadcrumb on the next try.
         sub_min_count: usize,
+        /// Aggregate of the sub-minimum balances counted in `sub_min_count`.
         sub_min_aggregate: Credits,
+        /// Per-input minimum from the active platform version.
         min_input_amount: Credits,
     },
 
@@ -865,8 +880,11 @@ pub enum PlatformWalletError {
          its own. Consolidate funds onto fewer addresses, then try again."
     )]
     OnlyDustInputs {
+        /// Number of addresses with a positive balance below `min_input_amount`.
         sub_min_count: usize,
+        /// Aggregate of those sub-minimum balances.
         sub_min_aggregate: Credits,
+        /// Per-input minimum from the active platform version.
         min_input_amount: Credits,
     },
 
@@ -876,7 +894,10 @@ pub enum PlatformWalletError {
          address so the residual would exceed the minimum"
     )]
     ChangeBelowMinimumOutput {
+        /// `Σ inputs − Σ user_outputs` — the residual that would have been
+        /// routed to the change output.
         change_amount: Credits,
+        /// Per-output minimum from the active platform version.
         min_output_amount: Credits,
     },
 
@@ -888,8 +909,13 @@ pub enum PlatformWalletError {
          and {max} credits for this account at the chosen Core fee rate."
     )]
     WithdrawalAmountOutOfRange {
+        /// The amount the caller asked to withdraw.
         requested: Credits,
+        /// The smallest withdrawal the protocol version accepts at the
+        /// chosen Core fee rate.
         min: Credits,
+        /// The largest amount the account's addresses can withdraw in one
+        /// transition, after the transition fee.
         max: Credits,
     },
 
@@ -910,7 +936,10 @@ pub enum PlatformWalletError {
     /// wallet's persisted account xpub — the signer resolves a different seed than the one that
     /// owns the wallet (e.g. a mis-mapped Keychain slot). The operation is refused so a wrong seed
     /// can never sign for this wallet. Surfaced by [`crate::PlatformWallet::verify_seed_binds`].
-    SeedMismatch { wallet_id: String },
+    SeedMismatch {
+        /// Hex of the wallet id whose binding check failed.
+        wallet_id: String,
+    },
 
     #[error(
         "Seed-binding check for wallet {wallet_id} did not answer within the \
@@ -923,7 +952,10 @@ pub enum PlatformWalletError {
     /// seed: this one proves nothing either way, which is why it is refused just as firmly. The
     /// check derives nothing and commits nothing, so the queue survives for the next signer-present
     /// pass.
-    SeedBindingUnanswered { wallet_id: String },
+    SeedBindingUnanswered {
+        /// Hex of the wallet id whose binding could not be established.
+        wallet_id: String,
+    },
 
     #[error(
         "Contact-request sync reached none of the wallet's {identities} identities \
@@ -932,7 +964,10 @@ pub enum PlatformWalletError {
     /// A contact-request pass had identities to fetch for and could not read a single one of them.
     /// Distinct from an empty success, which means "Platform answered, and there is nothing new":
     /// this one means we do not know, so the caller must not record the pass as completed.
-    ContactSyncUnreachable { identities: usize },
+    ContactSyncUnreachable {
+        /// Identities the pass tried, and failed, to fetch for.
+        identities: usize,
+    },
 
     #[error("SPV is already running — stop it before starting again")]
     SpvAlreadyRunning,
@@ -952,7 +987,9 @@ pub enum PlatformWalletError {
         hex::encode(quorum_hash)
     )]
     QuorumNotVerified {
+        /// The LLMQ type the lookup asked for.
         quorum_type: u32,
+        /// The quorum hash as Platform names it.
         quorum_hash: [u8; 32],
         /// dash-spv's verification status for the quorum. Never `Verified`
         /// or `Invalid`.
@@ -973,6 +1010,7 @@ pub enum PlatformWalletError {
     /// A token state transition failed inside the SDK.
     #[error("Token operation failed: Token {operation} failed: {source}")]
     TokenOperationFailed {
+        /// The operation as it reads in the message: `claim`, `mint`, …
         operation: &'static str,
         #[source]
         source: dash_sdk::Error,
@@ -1194,7 +1232,9 @@ pub enum PlatformWalletError {
          {expected}; this tip was not sent"
     )]
     ShieldedTipRecipientMismatch {
+        /// The identity the caller expected the name to belong to.
         expected: Identifier,
+        /// The identity the name resolves to.
         resolved: Identifier,
     },
 

@@ -45,7 +45,12 @@ pub enum IdentityFundingInputs {
     /// the new identity `amount` credits (and the output, when there is one, its credits), and
     /// the first of them keeps enough to pay the fee Drive takes from it, by the estimate for
     /// the identity's keys at the network's protocol version.
-    Auto { account_index: u32, amount: Credits },
+    Auto {
+        /// The platform-payment account whose addresses fund the identity.
+        account_index: u32,
+        /// The credits the new identity is created holding.
+        amount: Credits,
+    },
 }
 
 /// The fee, by the estimate (`IdentityCreateFromAddressesTransition::estimated_fee_for_keys`),

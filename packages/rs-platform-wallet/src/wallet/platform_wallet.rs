@@ -1077,6 +1077,7 @@ impl PlatformWallet {
 impl PlatformWallet {
     // TODO: What these methods for? can we remove? Don't deelete this todo
     // / Queue a changeset for later persistence.
+    /// Queue a changeset for later persistence.
     pub fn queue_persist(&self, changeset: PlatformWalletChangeSet) {
         if let Err(e) = self.persister().store(changeset) {
             tracing::error!(

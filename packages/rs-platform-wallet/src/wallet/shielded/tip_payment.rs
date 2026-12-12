@@ -63,7 +63,10 @@ pub enum ShieldedTipRecipientChange {
     Unchanged,
     /// The name now resolves to another identity, or its profile publishes
     /// another address.
-    Changed { previous: ShieldedTipRecipient },
+    Changed {
+        /// The recipient last confirmed for the name.
+        previous: ShieldedTipRecipient,
+    },
 }
 
 /// What the user confirms before tipping a name
@@ -101,10 +104,18 @@ pub enum ShieldedIdentityBalance {
     Unverified,
     /// The account is proved, but its ledger is not established: it is not
     /// restored or scanned yet, as after a shielded Clear.
-    Unavailable { account: u32 },
+    Unavailable {
+        /// The identity's shielded account.
+        account: u32,
+    },
     /// Spendable credits of the identity's account, without the notes that
     /// pending spends reserve.
-    Available { account: u32, credits: u64 },
+    Available {
+        /// The identity's shielded account.
+        account: u32,
+        /// Its spendable credits.
+        credits: u64,
+    },
 }
 
 /// How long [`PlatformWallet::shielded_identity_balance_now`] waits for the

@@ -70,11 +70,20 @@ pub enum ShieldedActivityKind {
     /// Type 19: shielded pool → Core L1 address.
     Withdrawal,
     /// Type 20: shielded pool → a brand-new Platform identity.
-    IdentityCreate { identity_id: [u8; 32] },
+    IdentityCreate {
+        /// The created identity's id (32 bytes).
+        identity_id: [u8; 32],
+    },
     /// Type 21: a Platform identity's balance → shielded pool.
-    ShieldFromIdentity { identity_id: [u8; 32] },
+    ShieldFromIdentity {
+        /// The funding identity's id (32 bytes).
+        identity_id: [u8; 32],
+    },
     /// Type 22: shielded pool → an existing Platform identity's balance.
-    IdentityTopUp { identity_id: [u8; 32] },
+    IdentityTopUp {
+        /// The credited identity's id (32 bytes).
+        identity_id: [u8; 32],
+    },
     /// Own spend whose outputs are all self-change and which no
     /// correlation arm could refine.
     ShieldedSpend,
@@ -86,7 +95,12 @@ pub enum ShieldedActivityKind {
     TokenShieldedTransfer,
     /// Type 27: tokens moved from the wallet's notes in a token's shielded pool into an identity's
     /// token balance, the fee paid from the credit pool.
-    TokenUnshield { identity_id: Option<[u8; 32]> },
+    TokenUnshield {
+        /// The credited identity's id (32 bytes); `None` for a row restored
+        /// without it, which is still a token unshield, settled from its
+        /// token notes, with its recipient unknown.
+        identity_id: Option<[u8; 32]>,
+    },
     /// Type 29: an entry appended to a private document type's store, paid
     /// for from the shielded pool.
     PrivateDocumentCreate,

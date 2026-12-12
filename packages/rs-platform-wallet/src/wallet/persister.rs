@@ -771,6 +771,8 @@ impl WalletPersister {
 pub struct NoPlatformPersistence;
 
 impl PlatformWalletPersistence for NoPlatformPersistence {
+    /// Nothing is ever written, so nothing survives a restart. (Redundant
+    /// with the trait's fail-closed default — kept explicit as documentation.)
     fn persists_durably(&self) -> bool {
         false
     }

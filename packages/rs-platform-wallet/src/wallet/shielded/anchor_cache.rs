@@ -7,6 +7,11 @@ use std::time::{Duration, Instant, SystemTime};
 use dash_sdk::platform::fetch_current_no_parameters::FetchCurrent;
 use dash_sdk::platform::ContextProvider;
 
+/// How long a fetched recorded-anchor set may be reused by the spend path.
+///
+/// At most a few percent of the 1000-block retention window even at one block
+/// per second, and the same order as a spend's own proving time, so it does
+/// not change which anchors can expire mid-send.
 pub const RECORDED_ANCHOR_CACHE_TTL: Duration = Duration::from_secs(30);
 
 /// Recorded-anchor set shared by the spend path. See the module docs.

@@ -118,12 +118,16 @@ pub enum TokenBalanceReadError {
 pub enum TokenBalanceBatchOutcome {
     /// Platform answered with proved balances.
     Ok {
+        /// Balance per requested token; `None` means Platform proved there is none.
         balances: BTreeMap<Identifier, Option<TokenAmount>>,
+        /// Platform block at which `balances` were proved.
         proved_at: BlockTime,
     },
     /// The read failed; the cached balances of `token_ids` were left unchanged.
     Err {
+        /// Tokens this batch requested.
         token_ids: Vec<Identifier>,
+        /// Why the read failed.
         error: TokenBalanceReadError,
     },
 }

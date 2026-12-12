@@ -689,6 +689,11 @@ pub fn should_store_a_changeset_twice_as_once<B: ConformanceBackend>(backend: &B
 }
 
 #[macro_export]
+/// Make one test of every obligation of the persistence conformance kit for
+/// a backend. `$backend` builds a fresh
+/// [`ConformanceBackend`](crate::test_support::persistence_conformance::ConformanceBackend)
+/// and is evaluated once per test. Put each use in a module of its own: the
+/// tests have fixed names.
 macro_rules! persistence_conformance_tests {
     ($backend:expr) => {
         $crate::persistence_conformance_tests!(@each $backend;

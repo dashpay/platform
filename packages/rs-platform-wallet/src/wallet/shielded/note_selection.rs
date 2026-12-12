@@ -291,14 +291,22 @@ pub enum ShieldedFeeKind {
     /// `compute_shielded_withdrawal_fee` — ShieldedWithdrawal (adds the flat withdrawal-document cost).
     Withdrawal,
     /// `compute_shielded_identity_create_fee` — IdentityCreateFromShieldedPool.
-    IdentityCreate { num_keys: usize },
+    IdentityCreate {
+        /// Number of public keys in the new identity (the fee scales per key).
+        num_keys: usize,
+    },
     /// `compute_shielded_identity_top_up_fee`: IdentityTopUpFromShieldedPool (base plus the flat
     /// identity-balance write cost, the Unshield model with an identity as the output).
     IdentityTopUp,
     /// `compute_private_document_create_from_shielded_pool_fee`:
     /// PrivateDocumentCreateFromShieldedPool (base plus, per entry, its storage and the flat
     /// processing fee).
-    PrivateDocumentCreate { entry_count: usize, entry_size: u32 },
+    PrivateDocumentCreate {
+        /// How many entries the transition appends.
+        entry_count: usize,
+        /// The bytes of each, the private type's `entrySize`.
+        entry_size: u32,
+    },
     /// [`compute_token_purchase_from_pool_fee`]: TokenPurchaseFromShieldedPool.
     ///
     /// [`compute_token_purchase_from_pool_fee`]: TokenPurchaseFromShieldedPool. The action count
@@ -306,7 +314,9 @@ pub enum ShieldedFeeKind {
     /// A token pool spend paid from the credit pool (types 26 and 27,
     /// [`TokenPoolSpendKind::fee`]).
     TokenPoolSpend {
+        /// Which spend it is.
         kind: TokenPoolSpendKind,
+        /// The token bundle's action count ([`token_pool_spend_token_actions`]).
         token_actions: usize,
     },
 }
@@ -541,7 +551,10 @@ pub enum ShieldedSpendKind {
     Unshield,
     /// ShieldedWithdrawal to a Core address at a Core fee rate: the rate fixes what the Core
     /// fee takes from the amount reserved for Core, so it is part of the plan.
-    Withdrawal { core_fee_per_byte: u32 },
+    Withdrawal {
+        /// The Core asset-unlock fee rate, in duffs per byte.
+        core_fee_per_byte: u32,
+    },
     /// IdentityTopUpFromShieldedPool.
     IdentityTopUp,
 }

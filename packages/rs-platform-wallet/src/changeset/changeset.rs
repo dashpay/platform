@@ -172,7 +172,10 @@ pub enum UtxoCreditVerdict {
     /// Not in the owning account's `utxos`: the wallet observed a block at
     /// `height` spending this outpoint before the output was recognised,
     /// so `update_utxos` never inserted it (the #649 skip).
-    ObservedSpent { height: u32 },
+    ObservedSpent {
+        /// Height of the block the wallet observed spending the outpoint.
+        height: u32,
+    },
     /// Not in `utxos`: the record is an unconfirmed transaction one of
     /// whose inputs a block already spent, so it can never confirm and
     /// nothing it created was credited (`doomed_by_a_settled_spend`).
@@ -1550,8 +1553,11 @@ pub enum PendingContactCryptoOp {
     /// Decrypt the contact's encrypted xpub via ECDH and register the external
     /// (sending) account.
     RegisterExternal {
+        /// The contact's DIP-15 `encryptedPublicKey` blob (ciphertext).
         encrypted_public_key: Vec<u8>,
+        /// Our decryption key index (validated upstream).
         our_decryption_key_index: u32,
+        /// The contact's encryption key index (validated upstream).
         contact_encryption_key_index: u32,
     },
     /// Re-fetch + decrypt this identity's contactInfo documents. Idempotent;

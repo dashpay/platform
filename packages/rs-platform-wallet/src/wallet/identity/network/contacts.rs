@@ -123,6 +123,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     // / Get all established contacts across every identity managed by this wallet.
     // /
     // / Returns a flat list; each element includes the contact's identity ID.
+    /// Get all established contacts across every identity managed by this wallet.
+    ///
+    /// Returns a flat list; each element includes the contact's identity ID.
     pub async fn established_contacts(&self) -> Vec<EstablishedContact> {
         let wm = self.core.wallet_manager.read().await;
         let Some(info) = self.core.registered_info(&wm) else {

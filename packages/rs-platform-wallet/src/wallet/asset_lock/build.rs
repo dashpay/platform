@@ -89,13 +89,24 @@ pub enum AssetLockBuildAmount {
     /// fee, rejects this variant with [`PlatformWalletError::InvalidParameter`] before it selects
     /// or reserves anything; no transaction is built.
     ExactWithFeeCeiling {
+        /// Amount to lock, in duffs.
         amount_duffs: u64,
+        /// Highest Core miner fee the build may pay, in duffs.
         max_fee_duffs: u64,
     },
     /// Drain the funding account: every final UTXO is consumed and the lock value is `Σ inputs −
     /// fee`, computed by the key-wallet builder (see `build_asset_lock_with_signer`'s drain mode).
     /// Required for CoinJoin funding, whose accounts have no change semantics.
-    DrainAll { minimum_lock_duffs: Option<u64> },
+    DrainAll {
+        /// Authoritative floor on the drained lock value, checked against
+        /// the BUILT payload before anything is tracked or broadcast — the
+        /// only sound place to enforce it, since the drained value is
+        /// unknowable beforehand (a pre-build balance estimate races
+        /// concurrent reservations and coin-selection filters). An
+        /// undersized build is abandoned with an owner-guarded reservation
+        /// release and nothing reaches the wire. `None` skips the check.
+        minimum_lock_duffs: Option<u64>,
+    },
 }
 
 impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {

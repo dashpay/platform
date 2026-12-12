@@ -82,6 +82,7 @@ impl P2pqkhSeedSigner {
 
 #[async_trait]
 impl Signer<PlatformAddress> for P2pqkhSeedSigner {
+    /// The signature of the witness [`Self::sign_create_witness`] makes, by itself.
     async fn sign(&self, key: &PlatformAddress, data: &[u8]) -> Result<BinaryData, ProtocolError> {
         let (slot, derived) = self.key_of(key)?;
         AddressPublicKey::sign_witness(
@@ -93,6 +94,7 @@ impl Signer<PlatformAddress> for P2pqkhSeedSigner {
         .map(BinaryData::from)
     }
 
+    /// The witness that carries the public key of `key` and does not ask to have it stored.
     async fn sign_create_witness(
         &self,
         key: &PlatformAddress,
@@ -128,6 +130,8 @@ pub struct WithP2pqkhSigner<'a, S> {
 }
 
 impl<S> fmt::Debug for WithP2pqkhSigner<'_, S> {
+    /// The seed signer as it prints itself, without its seed. The other signer is not
+    /// printed: it is the caller's, and what it holds is not this type's to show.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("WithP2pqkhSigner")
             .field("p2pqkh", &self.p2pqkh)

@@ -63,8 +63,17 @@ pub enum AssetLockFunding {
     /// whole-balance [`AssetLockFunding::DrainAccountBalance`] form (those accounts also have no
     /// change semantics).
     FromWalletBalance {
+        /// Amount to lock (in duffs).
         amount_duffs: u64,
+        /// Index addressing the standard (BIP44/BIP32) families of the
+        /// pooled source set. DashPay contact-receiving accounts span
+        /// their own indices and are pooled in regardless.
         account_index: u32,
+        /// Highest Core miner fee the lock may pay, in duffs: the fee the
+        /// user approved. A selection that would pay more is refused before
+        /// anything is tracked or broadcast
+        /// ([`PlatformWalletError::AssetLockFeeAboveCeiling`]). `None` builds
+        /// at whatever fee the selection pays.
         max_fee_duffs: Option<u64>,
     },
 
@@ -85,8 +94,15 @@ pub enum AssetLockFunding {
     /// a transparent BIP44 address. A `Bip44` account is also accepted for a whole-balance BIP44
     /// lock.
     DrainAccountBalance {
+        /// The account family + index to drain.
         account:
             key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount,
+        /// Floor on the drained lock value, enforced against the BUILT
+        /// payload before tracking/broadcast (see
+        /// [`AssetLockBuildAmount::DrainAll`]); an undersized build is
+        /// abandoned with nothing on the wire. `None` skips the check.
+        ///
+        /// [`AssetLockBuildAmount::DrainAll`]: super::build::AssetLockBuildAmount::DrainAll
         minimum_lock_duffs: Option<u64>,
     },
 
@@ -98,6 +114,7 @@ pub enum AssetLockFunding {
     /// the credit-output derivation path; the signer-driven submission path then passes that path
     /// back to the same signer when constructing the consuming state transition.
     FromExistingAssetLock {
+        /// The outpoint identifying the tracked asset lock (txid + output index).
         out_point: OutPoint,
         /// Explicit authorization to consume an [`AssetLockFundingType::IdentityInvitation`]-typed
         /// lock — a DashPay invitation **bearer voucher** whose key was exported into a shared

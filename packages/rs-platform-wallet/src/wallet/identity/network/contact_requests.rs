@@ -311,7 +311,9 @@ pub enum AutoAcceptProofSource {
     /// Sign the proof in-send with the auto-accept key decoded from a scanned
     /// QR (`dapk`), binding it to the accountReference this send computes.
     SignWithKey {
+        /// The auto-accept private key handed out in the QR.
         secret_key: EcdsaSecretKey,
+        /// The proof's expiry (the key blob's timestamp / derivation index).
         expiry: u32,
     },
 }

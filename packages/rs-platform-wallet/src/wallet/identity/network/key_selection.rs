@@ -92,8 +92,11 @@ pub enum SigningBoundsCheck {
     Denied,
     /// The key is bound to group `contract_group_id`.
     RequiresContractGroupMemberships {
+        /// The group the key's bounds name.
         contract_group_id: Identifier,
+        /// The contract whose memberships decide.
         contract_id: Identifier,
+        /// The memberships needed when the contract is not a whole-contract member.
         members: Vec<ContractGroupMember>,
     },
 }

@@ -1337,6 +1337,9 @@ impl ShieldedStore for FileBackedShieldedStore {
         Ok(())
     }
 
+    /// Fails with [`FileShieldedStoreError::RecoveryCorrupted`] when a
+    /// journal record of the wallet, or one whose wallet does not read, does
+    /// not read back: the pair it holds could not be restored.
     fn private_payment_journal(
         &self,
         wallet_id: WalletId,
@@ -1462,6 +1465,11 @@ impl ShieldedStore for FileBackedShieldedStore {
             .is_some())
     }
 
+    /// Fails with [`FileShieldedStoreError::RecoveryCorrupted`] when a live
+    /// record of the wallet carries an association that does not read back,
+    /// or a damaged record of it retained without being loaded carries one:
+    /// the pair that payment holds could not be restored, so the restoration
+    /// fails and the wallet's holds stay.
     fn private_contact_redrives_for_wallet(
         &self,
         wallet_id: WalletId,
