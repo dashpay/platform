@@ -11,7 +11,6 @@ use super::*;
 use crate::broadcaster::TransactionBroadcaster;
 use crate::changeset::{AccountRegistrationEntry, PlatformWalletChangeSet};
 use crate::error::PlatformWalletError;
-use crate::manager::retired_account_for_rebuild;
 use crate::wallet::identity::types::dashpay::established_contact::EstablishedContact;
 use crate::wallet::identity::types::dashpay::payment::DashpayAddressMatch;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
@@ -745,44 +744,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
             None => None,
         };
 
-        // A rebuild from the xpub a torn-down account was built from takes that account
-        // back, address pool and records included: a fresh pool would hand out an address
-        // already paid or handed out again. Read here and forgotten once the round is stored.
-        //
-        // A pool holds only the rows `contact_xpub` derives, checked row by row (the tag
-        // the retired account carries is the xpub of the account it was torn down from, and
-        // a store without the pool reset keeps an earlier xpub's rows beside the current
-        // one's). The rows it derives keep their used and reserved state; the others are
-        // dropped before the restore cutoff is set, so a foreign tail does not advance
-        // issuance, while a missing index below the highest kept row is treated as used, as
-        // on every restore (`retired_account_for_rebuild`). A pool with no row of this xpub
-        // is dropped and a fresh one built.
-        let derives =
-            key_wallet::Account::from_xpub(None, account_type, contact_xpub, wallet.network).ok();
-        let managed = match info
-            .identity_manager
-            .managed_identity(our_identity_id)
-            .and_then(|identity| {
-                identity.retired_external_account(&contact_identity_id, &contact_xpub)
-            }) {
-            Some(retired) => match derives
-                .as_ref()
-                .and_then(|account| retired_account_for_rebuild(retired, account))
-            {
-                Some(kept) => kept,
-                None => {
-                    tracing::warn!(
-                        our_identity = %our_identity_id,
-                        contact = %contact_identity_id,
-                        "the retired outbound pool holds no address the contact's xpub \
-                         derives; building a fresh pool"
-                    );
-                    managed
-                }
-            },
-            None => managed,
-        };
-
         // Persist the registration BEFORE the in-memory inserts (same
         // rationale as `register_contact_account`): without this round
         // the account vanishes on relaunch and `send_payment` loses its
@@ -828,9 +789,6 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
                 )))
             })?;
 
-        if let Some(identity) = info.identity_manager.managed_identity_mut(our_identity_id) {
-            identity.forget_retired_external_account(&contact_identity_id);
-        }
         if let Some(bound) = bound_contact {
             if let Some(contact) = info
                 .identity_manager

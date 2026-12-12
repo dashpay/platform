@@ -43,7 +43,7 @@ pub(crate) enum RequestSide {
 }
 
 /// Number of columns one request takes: one per `ContactRequest` field.
-const REQUEST_COLUMN_COUNT: usize = 12;
+const REQUEST_COLUMN_COUNT: usize = 11;
 
 impl RequestSide {
     /// The side's columns, in `ContactRequest` field order. [`request_values`]
@@ -64,7 +64,6 @@ impl RequestSide {
                 "outgoing_core_height_created_at",
                 "outgoing_created_at",
                 "outgoing_encrypted_shielded_address",
-                "outgoing_key_exchange_id",
             ],
             Self::Incoming => &[
                 "incoming_sender_id",
@@ -78,7 +77,6 @@ impl RequestSide {
                 "incoming_core_height_created_at",
                 "incoming_created_at",
                 "incoming_encrypted_shielded_address",
-                "incoming_key_exchange_id",
             ],
         }
     }
@@ -155,7 +153,6 @@ fn request_values(
         core_height_created_at,
         created_at,
         encrypted_shielded_address,
-        key_exchange_id,
     } = request;
     Ok([
         Value::Blob(sender_id.to_vec()),
@@ -169,9 +166,6 @@ fn request_values(
         Value::Integer(i64::from(*core_height_created_at)),
         Value::Integer(u64_to_i64(side.columns()[9], *created_at)?),
         optional_blob(encrypted_shielded_address)?,
-        key_exchange_id
-            .map(|id| Value::Blob(id.to_vec()))
-            .unwrap_or(Value::Null),
     ])
 }
 
@@ -189,7 +183,7 @@ fn decode_request(
         return Err(side.missing());
     }
     let columns = side.columns();
-    let [sender_id, recipient_id, sender_key_index, recipient_key_index, account_reference, encrypted_account_label, encrypted_public_key, auto_accept_proof, core_height_created_at, created_at, encrypted_shielded_address, key_exchange_id] =
+    let [sender_id, recipient_id, sender_key_index, recipient_key_index, account_reference, encrypted_account_label, encrypted_public_key, auto_accept_proof, core_height_created_at, created_at, encrypted_shielded_address] =
         values;
     let blob = |value: Value| match value {
         Value::Blob(bytes) => Ok(bytes),
@@ -219,10 +213,6 @@ fn decode_request(
         core_height_created_at: i64_to_u32(columns[8], integer(core_height_created_at)?)?,
         created_at: i64_to_u64(columns[9], integer(created_at)?)?,
         encrypted_shielded_address: optional_blob(encrypted_shielded_address)?,
-        key_exchange_id: match key_exchange_id {
-            Value::Null => None,
-            value => Some(identifier(columns[11], value)?),
-        },
     })
 }
 

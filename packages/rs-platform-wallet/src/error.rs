@@ -1153,13 +1153,6 @@ pub enum PlatformWalletError {
     #[error("Key derivation failed: {0}")]
     KeyDerivation(String),
 
-    /// A key exchange can never give this wallet its secret: its ciphertext is not one the
-    /// key it names decapsulates. The exchange is an immutable document, so nothing read
-    /// again or retried later opens it. A key this wallet does not hold, or a signer it
-    /// could not reach, is [`Self::KeyDerivation`] or the signer's own error instead.
-    #[error("Key exchange cannot be opened: {0}")]
-    KeyExchangeUnopenable(String),
-
     #[error("Wallet is locked — unlock it before performing this operation")]
     WalletLocked,
 
@@ -1791,6 +1784,26 @@ pub enum PlatformWalletError {
         hex::encode(voting_key_hash)
     )]
     MasternodeVotingKeyNotInWallet { voting_key_hash: [u8; 20] },
+
+    /// A key exchange was not written: the shielded account that would pay
+    /// for it (`account`) has no unspent notes. Raised before anything is
+    /// sealed, signed or sent, so nothing left the wallet. Not retryable as
+    /// it is: shield funds into the account first.
+    #[error(
+        "Shielded account {account} has no notes to pay for a key exchange; nothing was signed \
+         or sent"
+    )]
+    KeyExchangeNoShieldedFunds { account: u32 },
+
+    /// A key exchange was not written: its initiator signs it with an
+    /// `ML_DSA_65_ECDSA_P384` key, and the wallet does not sign with one yet.
+    /// Raised before anything is sealed, signed or sent, so nothing left the
+    /// wallet. Not retryable with this build.
+    #[error(
+        "The wallet cannot write key exchanges yet: it does not sign with an \
+         ML_DSA_65_ECDSA_P384 key; nothing was signed or sent"
+    )]
+    KeyExchangeSendUnsupported,
 }
 
 /// The SDK's invitation errors map onto the variants the wallet used before
@@ -2091,9 +2104,7 @@ impl PlatformWalletError {
             | Self::ShieldedMerkleWitnessUnavailable(_)
             | Self::ShieldedNoRecordedAnchor(_)
             | Self::ShieldedKeyDerivation(_)
-            | Self::ShieldedNotBound
-            // Raised while reading what a key exchange opens to, before any write
-            | Self::KeyExchangeUnopenable(_) => NotSent,
+            | Self::ShieldedNotBound => NotSent,
             // Sync, which moves no money.
             Self::ShieldedSyncFailed(_) | Self::ShieldedTreeUpdateFailed(_) => NotSent,
             // The contact-request gates refuse before anything is sealed,
@@ -2102,6 +2113,9 @@ impl PlatformWalletError {
             | Self::PrivateContactStoreNotRead(_)
             | Self::PrivateContactPaymentsNotRestored
             | Self::PrivateContactRecoveryUnsupported => NotSent,
+            // The key exchange send refuses before anything is sealed, signed
+            // or paid.
+            Self::KeyExchangeNoShieldedFunds { .. } | Self::KeyExchangeSendUnsupported => NotSent,
             // Reads that move no money: an object Platform does not have, a
             // balance history page proved below a height already read, a
             // shielded balance the wallet was too busy to read.
@@ -2494,13 +2508,13 @@ impl PlatformWalletError {
                 | Self::PlatformShieldCapacityExceeded { .. }
                 | Self::ShieldedKeyDerivation(_)
                 | Self::ShieldedNotBound
-                // Immutable: running again meets the same exchange
-                | Self::KeyExchangeUnopenable(_)
                 | Self::ShieldedSyncFailed(_)
                 | Self::ShieldedTreeUpdateFailed(_)
                 | Self::PrivateContactRequestNeedsPrivateReply(_)
                 | Self::PrivateContactPaymentsNotRestored
                 | Self::PrivateContactRecoveryUnsupported
+                | Self::KeyExchangeNoShieldedFunds { .. }
+                | Self::KeyExchangeSendUnsupported
                 | Self::TransactionBroadcast(_)
                 | Self::Sdk(_)
                 | Self::TokenOperationFailed { .. } => false,
@@ -3613,7 +3627,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 142;
+    const VARIANT_COUNT: usize = 143;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3763,7 +3777,8 @@ mod payment_delivery_tests {
             E::IdentityFundingBelowMinimum { .. } => 138,
             E::WalletRemovedBeforeKeysStored(_) => 139,
             E::CoreFundsAwaitingFinality { .. } => 140,
-            E::KeyExchangeUnopenable(_) => 141,
+            E::KeyExchangeNoShieldedFunds { .. } => 141,
+            E::KeyExchangeSendUnsupported => 142,
         }
     }
 
@@ -3794,7 +3809,6 @@ mod payment_delivery_tests {
             ),
             (E::WalletRemovedBeforeSend(s()), NotSent),
             (E::WalletRemovedBeforeKeysStored(s()), NotSent),
-            (E::KeyExchangeUnopenable(s()), NotSent),
             (
                 E::IdentityKeysNeedNewerSdkVersion {
                     sdk_version: 15,
@@ -4384,6 +4398,9 @@ mod payment_delivery_tests {
                 },
                 NotSent,
             ),
+            // The key exchange send refuses before anything is signed.
+            (E::KeyExchangeNoShieldedFunds { account: 0 }, NotSent),
+            (E::KeyExchangeSendUnsupported, NotSent),
         ]
     }
 

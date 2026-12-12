@@ -2546,6 +2546,11 @@ pub struct PlatformWalletChangeSet {
     /// failed). Append-only delta; apply removes matching `(owner, contact,
     /// kind)` from the persisted queue.
     pub pending_contact_crypto_cleared: Vec<PendingContactCryptoKey>,
+    /// Private key exchange deltas: the identities' cursors over the key exchange buckets and
+    /// the exchanges they opened. Persistence-only on replay; see
+    /// [`KeyExchangeChangeSet`](crate::changeset::key_exchange::KeyExchangeChangeSet).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub key_exchanges: Option<crate::changeset::key_exchange::KeyExchangeChangeSet>,
     /// Shielded sub-wallet deltas: per-subwallet decrypted notes,
     /// spent marks, sync watermarks, nullifier checkpoints. The
     /// commitment tree itself is **not** in here — it lives on
@@ -2708,6 +2713,7 @@ impl Merge for PlatformWalletChangeSet {
             .extend(other.pending_contact_crypto_added);
         self.pending_contact_crypto_cleared
             .extend(other.pending_contact_crypto_cleared);
+        self.key_exchanges.merge(other.key_exchanges);
         self.shielded.merge(other.shielded);
     }
 
@@ -2734,7 +2740,8 @@ impl Merge for PlatformWalletChangeSet {
             && self.account_address_pools.is_empty()
             && self.account_pool_resets.is_empty()
             && self.pending_contact_crypto_added.is_empty()
-            && self.pending_contact_crypto_cleared.is_empty();
+            && self.pending_contact_crypto_cleared.is_empty()
+            && self.key_exchanges.is_empty();
         core_empty && self.shielded.as_ref().is_none_or(|s| s.is_empty())
     }
 }

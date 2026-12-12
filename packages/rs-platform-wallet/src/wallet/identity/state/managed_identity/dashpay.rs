@@ -13,7 +13,6 @@ use crate::wallet::identity::{
 use dpp::prelude::Identifier;
 use dpp::state_transition::StateTransition;
 use key_wallet::bip32::ExtendedPubKey;
-use key_wallet::managed_account::ManagedCoreFundsAccount;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How an identity and a contact exchanged private contact requests (protocol
@@ -65,16 +64,6 @@ pub(crate) struct UnconfirmedPublicRequest {
 pub struct DashPayState {
     /// Map of established contacts (bidirectional relationships) keyed by contact identity ID
     pub(super) established_contacts: BTreeMap<Identifier, EstablishedContact>,
-
-    /// External (sending) accounts torn down for a rebuild in this session, with the xpub
-    /// each was built from, keyed by contact identity ID. A rebuild from the same xpub takes
-    /// the account back, its address pool and its records included, so an address already
-    /// paid or handed out is not handed out again: a contact's first `contactRequestV2`
-    /// masks its reference anew but carries the xpub its classical request carried. In memory
-    /// only; across a restart the account comes back from its stored rows until a rebuild
-    /// replaces them, and the next teardown keeps it here again.
-    pub(super) retired_external_accounts:
-        BTreeMap<Identifier, (ExtendedPubKey, ManagedCoreFundsAccount)>,
 
     /// Map of sent contact requests (outgoing, not yet reciprocated) keyed by recipient ID
     pub(super) sent_contact_requests: BTreeMap<Identifier, ContactRequest>,

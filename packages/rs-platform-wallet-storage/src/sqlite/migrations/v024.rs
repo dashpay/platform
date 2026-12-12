@@ -189,7 +189,6 @@ mod tests {
             core_height_created_at: 200,
             created_at: 1_700_000_000_000,
             encrypted_shielded_address: None,
-            key_exchange_id: None,
         }
     }
 

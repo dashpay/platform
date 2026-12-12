@@ -12,7 +12,7 @@ mod private_contact_request;
 mod profile;
 
 pub use contact_request::{
-    check_auto_accept_proof, dashpay_contact_requests_carry_shielded_address,
+    dashpay_contact_requests_carry_shielded_address,
     recipient_key_purpose_is_acceptable_on_receive, recipient_key_purpose_is_valid,
     sender_key_purpose_is_acceptable_on_receive, ContactRequestInput, ContactRequestResult,
     EcdhProvider, PreparedContactRequest, RecipientIdentity, SendContactRequestInput,

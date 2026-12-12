@@ -1128,6 +1128,67 @@ pub(crate) unsafe fn resolver_contact_crypto_provider(
     }
 }
 
+/// The key exchange half of the resolver-backed provider: the sender recovery
+/// secret and the `ML_KEM_768_ECDH_P384` private keys are derived inside the
+/// signer and never leave it; only a row and one exchange's secret do.
+#[async_trait::async_trait]
+impl platform_wallet::KeyExchangeCryptoProvider for ResolverContactCryptoProvider {
+    async fn key_exchange_row(
+        &self,
+        identity_index: u32,
+        identity_id: &dpp::prelude::Identifier,
+    ) -> Result<u8, platform_wallet::PlatformWalletError> {
+        self.signer
+            .key_exchange_row(identity_index, identity_id.as_bytes())
+            .map_err(private_document_signer_error)
+    }
+
+    async fn open_key_exchange_recovery(
+        &self,
+        identity_index: u32,
+        entry: &[u8],
+    ) -> Result<Option<zeroize::Zeroizing<[u8; 32]>>, platform_wallet::PlatformWalletError> {
+        match self
+            .signer
+            .open_key_exchange_recovery(identity_index, entry)
+        {
+            Ok(secret) => Ok(secret),
+            // An entry the sync could not even split is not one this
+            // identity wrote.
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_)) => Ok(None),
+            Err(error) => Err(private_document_signer_error(error)),
+        }
+    }
+
+    async fn key_exchange_decapsulate(
+        &self,
+        identity_index: u32,
+        key: &dpp::identity::IdentityPublicKey,
+        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
+    ) -> Result<platform_wallet::KeyExchangeDecapsulation, platform_wallet::PlatformWalletError>
+    {
+        use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
+        use platform_wallet::KeyExchangeDecapsulation;
+        // The wallet's identity keys are derived at their key id in the
+        // hardened tree.
+        match self.signer.key_exchange_shared_secret(
+            identity_index,
+            key.id(),
+            key.data().as_slice(),
+            kem_ciphertext,
+        ) {
+            Ok(secret) => Ok(KeyExchangeDecapsulation::Secret(secret)),
+            Err(MnemonicResolverSignerError::KeyNotHeld(_)) => {
+                Ok(KeyExchangeDecapsulation::KeyNotHeld)
+            }
+            Err(MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_)) => {
+                Ok(KeyExchangeDecapsulation::InvalidCiphertext)
+            }
+            Err(error) => Err(private_document_signer_error(error)),
+        }
+    }
+}
+
 #[async_trait::async_trait]
 impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
     async fn receiving_xpub(
@@ -1190,46 +1251,6 @@ impl platform_wallet::ContactCryptoProvider for ResolverContactCryptoProvider {
                 platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string())
             })?;
         EcdsaSecretKey::from_bytes(&scalar)
-            .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
-    }
-
-    async fn key_exchange_shared_secret(
-        &self,
-        identity_index: u32,
-        key_index: u32,
-        expected_public_key: &[u8],
-        kem_ciphertext: &[u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN],
-    ) -> Result<zeroize::Zeroizing<[u8; 32]>, platform_wallet::PlatformWalletError> {
-        self.signer
-            .key_exchange_shared_secret(
-                identity_index,
-                key_index,
-                expected_public_key,
-                kem_ciphertext,
-            )
-            .map_err(|e| match e {
-                // A key the seed does not derive at the slot is a key this wallet does not
-                // hold, not a fault of the exchange
-                MnemonicResolverSignerError::KeyNotHeld(_) => {
-                    platform_wallet::PlatformWalletError::KeyDerivation(e.to_string())
-                }
-                // A ciphertext that never decapsulates: the exchange never opens
-                MnemonicResolverSignerError::InvalidKeyExchangeCiphertext(_) => {
-                    platform_wallet::PlatformWalletError::KeyExchangeUnopenable(e.to_string())
-                }
-                // A resolver or keystore that could not answer: local and passing
-                e => platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()),
-            })
-    }
-
-    async fn key_exchange_sender_recovery_key(
-        &self,
-        path: &key_wallet::bip32::DerivationPath,
-        owner_id: &dpp::prelude::Identifier,
-        to_user_id: &dpp::prelude::Identifier,
-    ) -> Result<zeroize::Zeroizing<[u8; 32]>, platform_wallet::PlatformWalletError> {
-        self.signer
-            .key_exchange_sender_recovery_key(path, owner_id.as_bytes(), to_user_id.as_bytes())
             .map_err(|e| platform_wallet::PlatformWalletError::InvalidIdentityData(e.to_string()))
     }
 
@@ -1978,94 +1999,6 @@ mod tests {
                 .collect(),
             total_count,
         }
-    }
-
-    /// The resolver-backed provider gives a key exchange what the host's seed alone can:
-    /// the recovery key of a pair, at the path the wallet builds for the sender recovery
-    /// secret (which the signer's path gate accepts), and the shared secret of a ciphertext
-    /// made for the identity's `ML_KEM_768_ECDH_P384` key, which is the secret the
-    /// exchange's writer encapsulated. No host callback is involved beyond the mnemonic
-    /// read.
-    #[test]
-    fn should_open_a_key_exchange_from_the_resolved_mnemonic() {
-        use dpp::identity::identity_public_key::hardened_derivation::derive_seed_tree_identity_private_key;
-        use dpp::identity::KeyType;
-        use dpp::util::ml_kem_768_ecdh_p384;
-        use platform_wallet::wallet::identity::network::sender_recovery_derivation_path;
-        use platform_wallet::ContactCryptoProvider;
-
-        let resolves = std::sync::atomic::AtomicUsize::new(0);
-        let resolver = unsafe {
-            rs_sdk_ffi::dash_sdk_mnemonic_resolver_create(
-                &resolves as *const std::sync::atomic::AtomicUsize as *mut std::ffi::c_void,
-                counting_resolve,
-                noop_destroy,
-            )
-        };
-        let provider = unsafe {
-            resolver_contact_crypto_provider(resolver, [0u8; 32], key_wallet::Network::Testnet)
-        };
-        let (owner, contact) = (Identifier::from([0xA0; 32]), Identifier::from([0xB0; 32]));
-
-        // The recovery key, at the wallet's own path for identity index 1.
-        let recovery_path = sender_recovery_derivation_path(key_wallet::Network::Testnet, 1)
-            .expect("the recovery path");
-        assert_eq!(recovery_path.to_string(), "m/9'/1'/5'/65538'/1'");
-        let key = crate::runtime::runtime()
-            .block_on(provider.key_exchange_sender_recovery_key(&recovery_path, &owner, &contact))
-            .expect("the wallet's recovery path is one the signer answers");
-        let other_pair = crate::runtime::runtime()
-            .block_on(provider.key_exchange_sender_recovery_key(&recovery_path, &owner, &owner))
-            .expect("another pair");
-        assert_ne!(*key, *other_pair);
-
-        // The shared secret of a ciphertext to the identity's ML-KEM key 4.
-        let seed = key_wallet::mnemonic::Mnemonic::from_phrase(
-            "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon \
-             abandon about",
-        )
-        .expect("the test mnemonic")
-        .to_seed("");
-        let private_key = derive_seed_tree_identity_private_key(
-            &seed,
-            key_wallet::Network::Testnet,
-            KeyType::ML_KEM_768_ECDH_P384,
-            1,
-            4,
-        )
-        .expect("the ML-KEM key derives");
-        let private_key: &[u8; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE] =
-            private_key.as_slice().try_into().expect("112 bytes");
-        let registered = ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(private_key)
-            .expect("the encapsulation key");
-        let (kem_ciphertext, shared_secret) = ml_kem_768_ecdh_p384::encapsulate_deterministic(
-            &registered,
-            &[0x33; ml_kem_768_ecdh_p384::ENCAPSULATION_RANDOMNESS_SIZE],
-        )
-        .expect("the writer encapsulates");
-        let kem_ciphertext: [u8; platform_encryption::KEY_EXCHANGE_KEM_CIPHERTEXT_LEN] =
-            kem_ciphertext
-                .as_slice()
-                .try_into()
-                .expect("a ciphertext of 1137 bytes");
-        let opened = crate::runtime::runtime()
-            .block_on(provider.key_exchange_shared_secret(1, 4, &registered, &kem_ciphertext))
-            .expect("the provider decapsulates");
-        assert_eq!(*opened, *shared_secret);
-        // A registered key the seed does not derive at the slot is a key this wallet does
-        // not hold, not a fault of the exchange: nothing is decapsulated.
-        let not_held = crate::runtime::runtime()
-            .block_on(provider.key_exchange_shared_secret(1, 5, &registered, &kem_ciphertext))
-            .expect_err("the seed derives another key at slot 5");
-        assert!(
-            matches!(
-                not_held,
-                platform_wallet::PlatformWalletError::KeyDerivation(_)
-            ),
-            "{not_held}"
-        );
-
-        unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
     }
 
     /// The resolver-backed provider scans DashPay's private store, which a

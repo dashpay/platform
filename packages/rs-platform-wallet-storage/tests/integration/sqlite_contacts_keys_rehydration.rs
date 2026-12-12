@@ -110,7 +110,6 @@ fn contact_request(sender: Identifier, recipient: Identifier) -> ContactRequest 
         core_height_created_at: 42,
         created_at: 7,
         encrypted_shielded_address: None,
-        key_exchange_id: None,
     }
 }
 

@@ -480,6 +480,21 @@ pub fn load_prekeyed(
     {
         state.scan_states.insert(*wallet_id, scan_state);
     }
+    // Each identity's key exchange book: its cursors and the exchanges it
+    // opened. An identity without rows reads every bucket from 0.
+    let mut books = crate::sqlite::schema::key_exchanges::load_for_wallet(conn, wallet_id)?;
+    for managed in state
+        .wallet_identities
+        .values_mut()
+        .flat_map(|by_index| by_index.values_mut())
+        .chain(state.out_of_wallet_identities.values_mut())
+    {
+        if let Some(book) = books.remove(&managed.identity.id()) {
+            managed
+                .key_exchanges_mut()
+                .restore(book.cursors, book.exchanges);
+        }
+    }
     Ok(state)
 }
 
