@@ -1,4 +1,10 @@
 pub mod accessors;
+
+/// The longest document type name a contract admits, in bytes: the bound the document type
+/// parser enforces on a schema's type names, and so the longest key a document type takes in
+/// storage.
+pub const MAX_DOCUMENT_TYPE_NAME_LENGTH: usize = 64;
+
 pub mod action_fees;
 mod property;
 pub use property::*;

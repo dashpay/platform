@@ -64,6 +64,7 @@ use crate::data_contract::document_type::token_costs::TokenCosts;
 use crate::data_contract::document_type::v1::DocumentTypeV1;
 use crate::data_contract::document_type::v2::DocumentTypeV2;
 use crate::data_contract::document_type::DocumentTypeRef;
+use crate::data_contract::document_type::MAX_DOCUMENT_TYPE_NAME_LENGTH;
 use crate::data_contract::document_type::{property_names, ContestedPatterns, DocumentType};
 use crate::data_contract::document_type::{PrivateDocumentConfig, PRIVATE_DOCUMENT_TYPE_KEYWORDS};
 use crate::data_contract::errors::DataContractError;
@@ -328,7 +329,7 @@ pub(super) fn validate_document_type_name(name: &str) -> Result<(), ProtocolErro
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
         || name.is_empty()
-        || name.len() > 64
+        || name.len() > MAX_DOCUMENT_TYPE_NAME_LENGTH
     {
         return Err(ProtocolError::ConsensusError(Box::new(
             InvalidDocumentTypeNameError::new(name.to_string()).into(),
