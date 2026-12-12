@@ -19,7 +19,7 @@ Rules name subjects. Besides the contract owner, the document's owner and creato
 |---|---|---|
 | `roles` | one subject, or a non-empty list without repeats | Who the rule is for. Any one listed qualifies. |
 | `actions` | a non-empty list of `create`, `replace`, `delete`, `erase`, `transfer`, `update_price`, `purchase`, without repeats | What the rule grants, spelled as the [`tokenCost`](token-cost.md) and [`actionFees`](action-fees.md) keys spell them, and `erase`. |
-| `fields` | top-level property names, or exactly `["*"]` | What a create the rule grants may set, or a replace may change. Required when the rule grants `create` or `replace`, refused otherwise. `["*"]` is every top-level property but those the type's moderators change (`moderatorAbilities.changeFields`). |
+| `fields` | top-level property names, or exactly `["*"]` | What a create the rule grants may set, or a replace may change. Required when the rule grants `create` or `replace`, refused otherwise. `["*"]` is every top-level property but those the type's moderators change (`moderatorAbilities.changeFields`). A [`generatedFrom`](generated-from.md) property needs no grant of its own: at the top level it follows its params, and inside an object it is covered by the grant on that object, which changing its params needs anyway. |
 | `when` | one condition in the grammar of [`propertyConstraints`](property-constraints.md#conditions) | The rule grants only while it holds. It may also read `$actorId`, the identity signing the transition. |
 
 | Subject | Who it is |
