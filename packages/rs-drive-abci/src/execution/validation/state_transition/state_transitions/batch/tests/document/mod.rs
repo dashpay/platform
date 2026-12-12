@@ -93,6 +93,76 @@ pub(super) struct IdentityKeyRequirementTargets {
     pub(super) unbound_decryption_key_id: KeyID,
 }
 
+/// Stores a `keyExchange` document of the key exchange system contract, which `owner` wrote
+/// to `to_user_id`, in state, as a block that created it left it, and returns its id. Its
+/// ciphertext and recovery field are `seed` bytes of the sizes the type requires: consensus
+/// reads neither. What a DashPay `contactRequestV2` refers to from protocol version 16.
+pub(super) fn store_key_exchange(
+    platform: &TempPlatform<MockCoreRPCLike>,
+    owner: Identifier,
+    to_user_id: Identifier,
+    seed: u8,
+    platform_version: &PlatformVersion,
+) -> Identifier {
+    use dpp::document::{Document, DocumentV0, DocumentV0Getters};
+    use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+    use drive::util::object_size_info::{DocumentAndContractInfo, DocumentInfo, OwnedDocumentInfo};
+    use std::collections::BTreeMap;
+
+    let contract = platform
+        .drive
+        .cache
+        .system_data_contracts
+        .load_key_exchange(platform_version)
+        .expect("expected the key exchange system contract");
+    let document_type = contract
+        .document_type_for_name(key_exchange::NAME)
+        .expect("expected the keyExchange document type");
+    let document = Document::V0(DocumentV0 {
+        id: Identifier::from([seed; 32]),
+        owner_id: owner,
+        properties: BTreeMap::from([
+            (
+                key_exchange::properties::TO_USER_ID.to_string(),
+                Value::Identifier(to_user_id.to_buffer()),
+            ),
+            (
+                key_exchange::properties::RECIPIENT_KEY_INDEX.to_string(),
+                Value::U32(1),
+            ),
+            (
+                key_exchange::properties::KEM_CIPHERTEXT.to_string(),
+                Value::Bytes(vec![seed; key_exchange::KEM_CIPHERTEXT_LENGTH]),
+            ),
+            (
+                key_exchange::properties::SENDER_RECOVERY.to_string(),
+                Value::Bytes(vec![seed; key_exchange::SENDER_RECOVERY_LENGTH]),
+            ),
+        ]),
+        created_at: Some(1_700_000_000_000),
+        ..Default::default()
+    });
+    platform
+        .drive
+        .add_document_for_contract(
+            DocumentAndContractInfo {
+                owned_document_info: OwnedDocumentInfo {
+                    document_info: DocumentInfo::DocumentRefInfo((&document, None)),
+                    owner_id: None,
+                },
+                contract: &contract,
+                document_type,
+            },
+            false,
+            BlockInfo::default(),
+            true,
+            None,
+            platform_version,
+        )
+        .expect("expected to store the key exchange");
+    document.id()
+}
+
 /// Adds the four keys of [`IdentityKeyRequirementTargets`] to `identity` in state, bound
 /// to `contract_id` where bound, and returns the targets.
 pub(super) fn add_identity_key_requirement_targets(

@@ -27,7 +27,10 @@ mod deletion_tests {
             // From protocol version 16 the profile holds the post-quantum Platform address
             // of DashPay v4, 33 bytes where v3's address is 21, after the presence byte of
             // the 21-byte property it leaves out: 13 bytes more to remove (+5_980).
-            1779000,
+            // DashPay v4's contactRequestV2 type is one more node in the tree of the
+            // contract's document types, which the removal of a profile is billed through
+            // (+320).
+            1779320,
         )
         .await;
     }
@@ -938,9 +941,12 @@ mod deletion_tests {
             .expect("expected the dashpay system contract");
         let dashpay_contract = dashpay.clone();
 
+        // DashPay v4's contact request: `contactRequest`, as immutable and as undeletable,
+        // takes no new document from protocol version 16. A `contactRequestV2` names a key
+        // exchange between its two identities, stored below.
         let contact_request_document_type = dashpay_contract
-            .document_type_for_name("contactRequest")
-            .expect("expected a profile document type");
+            .document_type_for_name("contactRequestV2")
+            .expect("expected the contact request document type");
 
         assert!(!contact_request_document_type.documents_mutable());
 
@@ -971,18 +977,28 @@ mod deletion_tests {
             "toUserId",
             Value::Identifier(other_identity.id().to_buffer()),
         );
-        document.set("recipientKeyIndex", Value::U32(1));
-        document.set("senderKeyIndex", Value::U32(1));
+        document.set(
+            "keyExchangeId",
+            Value::Identifier(
+                store_key_exchange(
+                    &platform,
+                    identity.id(),
+                    other_identity.id(),
+                    0x4b,
+                    platform_version,
+                )
+                .to_buffer(),
+            ),
+        );
         document.set("accountReference", Value::U32(0));
-        // an IV plus whole AES blocks, as the label's `encryptedFor` requires from protocol
-        // version 15, and so for the shielded address DashPay v3 adds
+        // an IV plus whole AES blocks, the shape of the label and of the shielded address
         document.set("encryptedAccountLabel", Value::Bytes(vec![0u8; 48]));
         document.set("encryptedShieldedAddress", Value::Bytes(vec![0u8; 64]));
 
         let mut altered_document = document.clone();
 
         altered_document.set_revision(Some(1));
-        altered_document.set("senderKeyIndex", Value::U32(2));
+        altered_document.set("accountReference", Value::U32(2));
 
         let documents_batch_create_transition =
             BatchTransition::new_document_creation_transition_from_document(

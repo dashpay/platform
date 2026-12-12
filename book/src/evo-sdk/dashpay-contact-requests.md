@@ -4,6 +4,11 @@ DashPay contact requests are `contactRequest` documents in the DashPay data
 contract. The document links the sender identity to `toUserId` and carries the
 sender's DIP-15 contact payment public key encrypted for the recipient.
 
+From protocol version 16 a new contact request is a `contactRequestV2` document
+instead, and `contactRequest` takes no new document: see
+[Contact requests from protocol version 16](#contact-requests-from-protocol-version-16).
+The requests already stored stay as this page describes them.
+
 The Evo SDK exposes the DIP-15 derivation primitive through
 `wallet.deriveDashpayContactKey`. Applications still need to encrypt the
 derived contact xpub before submitting the document.
@@ -77,6 +82,93 @@ reported both as a `DataTriggerConditionError` (40500). Neither version checks
 that the two key indexes name keys the identities hold, the purpose of those
 keys, or that the bytes decrypt. Wallets and SDKs can read the encryption
 recipe from the contract (`encrypted_properties()` in Rust).
+
+## Contact requests from protocol version 16
+
+The key exchange above rests on secp256k1 alone: whoever can recover a secp256k1
+private key from its public key can read every contact request ever stored. From
+protocol version 16 the key of a contact request comes from a key exchange that
+combines ML-KEM-768 with ECDH on P-384, and the exchange is a document of its
+own, in its own system contract:
+
+- A **key exchange** is a `keyExchange` document of the key exchange contract
+  (`8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu`). One identity writes it to
+  another. It carries `kemCiphertext` (1137 bytes, a ciphertext to the other
+  identity's `ML_KEM_768_ECDH_P384` key, which `recipientKeyIndex` names) and
+  `senderRecovery` (60 bytes, the secret sealed to its writer). It establishes one
+  secret between the two and says nothing about its use.
+- A **contact request** is a `contactRequestV2` document of DashPay (v4). It
+  names the exchange and is encrypted under a key derived from the exchange's
+  secret. `contactRequest` takes no new document.
+
+A first contact is therefore two documents and two state transitions, the
+exchange and then the request: a batch holds one document transition. The answer
+needs no second exchange. The other identity opens the ciphertext with its key,
+which gives it the same secret, and names the same exchange in its own request.
+
+`contactRequestV2` has these properties:
+
+| Property | Required | Holds |
+| --- | --- | --- |
+| `toUserId` | yes | The recipient, as in `contactRequest` |
+| `encryptedPublicKey` | yes | 96 bytes, as in `contactRequest`, under the request key |
+| `accountReference` | yes | As in `contactRequest` |
+| `encryptedAccountLabel` | no | 48 to 80 bytes, under the request key |
+| `autoAcceptProof` | no | As in `contactRequest` |
+| `encryptedShieldedAddress` | no | 64 to 80 bytes, under the request key |
+| `keyExchangeId` | yes | The id of the key exchange between the two identities |
+
+It has no `senderKeyIndex` and no `recipientKeyIndex`: the exchange names the
+key, and whoever writes an exchange needs no key of its own. The type has the
+four indices of `contactRequest` and its documents are never changed or deleted.
+
+`contactRequest` stays in the contract, closed to new documents: its
+`creationRestrictionMode` is 2 in DashPay v4, so from protocol version 16 a
+create of one is refused (`DocumentCreationNotAllowedError`, 10416). The node
+refuses it when it is submitted, so nothing is charged and the nonce is not
+used; only a block that holds one anyway refuses it there, for a fee. Nothing
+else of the type changes. Every request stored before protocol
+version 16 reads back as it was written and is found by the same queries, and it
+was already never changed or deleted. A wallet lists its contacts from both
+document types, and sends `contactRequestV2`. Below protocol version 16 only
+`contactRequest` exists, and it is created as before.
+
+What consensus checks for a `contactRequestV2`:
+
+| Rule | Declared as | Error |
+| --- | --- | --- |
+| `toUserId` is not the sender | `distinctFrom: "$ownerId"` on `toUserId` | `DocumentPropertyNotDistinctError` (10419) |
+| The recipient identity exists | `refersTo` of type `identity` on `toUserId` | `ReferencedEntityNotFoundError` (40120) |
+| `keyExchangeId` is present, and the type takes no key index | `required`, `additionalProperties` | `JsonSchemaError` (10101) |
+| The exchange exists | `refersTo` of type `permanentDocument` on `keyExchangeId` | `ReferencedEntityNotFoundError` (40120) |
+| The exchange is between the request's writer and its recipient, written by either | `where` on each of the reference's two operands | `ReferencedDocumentPropertyMismatchError` (40127) |
+| The three encrypted properties are within their sizes | `minItems` and `maxItems` | `JsonSchemaError` (10101) |
+
+The reference is what keeps a request from borrowing an exchange: a request to
+Bob cannot name an exchange Alice made with Carol, nor one two other identities
+made.
+
+The rules a node checks from the request alone (10101 and 10419) refuse it when
+it is submitted: nothing is charged and the nonce is not used. The references
+(40120 and 40127) are checked against stored state in a block, and that refusal
+is paid for and uses the nonce.
+
+The three encrypted properties declare no `encryptedFor` in this type. The
+keyword knows one scheme, `ecdh-secp256k1-aes256-cbc`, which is not how these
+bytes are made, so nothing in the contract claims it is. One check goes with the
+declaration: consensus does not hold these properties to an IV plus whole
+blocks, only to their sizes. A value of another length within the sizes is
+stored, and a reader fails on it as on any bytes that are no ciphertext.
+
+Like every ciphertext, consensus does not check that an exchange's
+`kemCiphertext` is a ciphertext for the key it names. It does check that the key
+exists, is a DECRYPTION key and is bound to the `keyExchange` document type; it
+does not check the key's type.
+
+The unique index over the sender, the recipient and the account reference is
+each type's own. A `contactRequestV2` to a contact does not collide with a
+`contactRequest` stored to the same contact, which is how an existing contact is
+requested again under the new encryption.
 
 ## Derive the contact payment xpub
 

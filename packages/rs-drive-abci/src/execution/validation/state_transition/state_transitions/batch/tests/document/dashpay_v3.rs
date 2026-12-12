@@ -16,10 +16,11 @@
 //! - A profile without either payment address or both, on create and on replace:
 //!   accepted by the trigger and by the rules alike.
 //!
-//! The contact request checks are judged at the latest protocol version, whose
-//! DashPay keeps them. The profile checks are judged at protocol version 15, the
-//! last whose DashPay is v3: from 16, DashPay v4 gives a profile a post-quantum
-//! Platform address and takes no new one of the two earlier types (`dashpay_v4`).
+//! All of them are judged at protocol version 15, the last whose DashPay is v3. From
+//! 16, DashPay v4 takes no new `contactRequest` and holds its hybrid contact
+//! request, `contactRequestV2`, to the same checks but the IV plus whole blocks,
+//! and it gives a profile a post-quantum Platform address and takes no new one of
+//! the two earlier types (`dashpay_v4`).
 
 use super::*;
 
@@ -29,11 +30,13 @@ pub(super) mod dashpay_v3_tests {
     use crate::test::helpers::setup::TempPlatform;
     use dpp::consensus::basic::BasicError;
     use dpp::consensus::state::data_trigger::DataTriggerError;
-    use dpp::data_contract::document_type::DocumentPropertyReferenceTarget;
-    use dpp::document::Document;
+    use dpp::data_contract::document_type::{DocumentPropertyReferenceTarget, DocumentTypeRef};
+    use dpp::document::{Document, DocumentV0Getters};
     use dpp::identity::{Identity, IdentityPublicKey};
     use dpp::prelude::{DataContract, IdentityNonce};
     use dpp::state_transition::StateTransition;
+    use dpp::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
+    use dpp::util::ml_kem_768_ecdh_p384;
     use simple_signer::signer::SimpleSigner;
     use std::sync::Arc;
 
@@ -91,7 +94,7 @@ pub(super) mod dashpay_v3_tests {
             Self::new(PROTOCOL_VERSION_WITH_TRIGGERS)
         }
 
-        fn with_dashpay_v3() -> Self {
+        pub(in super::super) fn with_dashpay_v3() -> Self {
             Self::new(PROTOCOL_VERSION_WITH_DASHPAY_V3)
         }
 
@@ -124,17 +127,44 @@ pub(super) mod dashpay_v3_tests {
             (document, entropy)
         }
 
+        /// The identity the sender writes its contact requests to.
+        pub(in super::super) fn recipient_id(&self) -> Identifier {
+            self.recipient.id()
+        }
+
+        /// The identity that writes the contact requests.
+        pub(in super::super) fn sender_id(&self) -> Identifier {
+            self.sender.id()
+        }
+
         /// A contact request from the sender to `to_user_id` whose account label
         /// is `label_length` bytes.
-        fn contact_request(
+        pub(in super::super) fn contact_request(
             &self,
             to_user_id: Identifier,
             label_length: usize,
         ) -> (Document, Bytes32) {
-            let (mut document, entropy) = self.random_document("contactRequest", 437, 2);
+            self.contact_request_of("contactRequest", to_user_id, label_length, 2)
+        }
+
+        /// A request of the document type `document_type_name`, `contactRequest` or
+        /// `contactRequestV2`, from the sender to `to_user_id`, to be created under `nonce`.
+        /// Its account label is `label_length` bytes. The random fill gives every property
+        /// the type declares: a `contactRequestV2` gets a random `keyExchangeId`, which a
+        /// test replaces with the id of an exchange in state, and has no key indexes.
+        pub(in super::super) fn contact_request_of(
+            &self,
+            document_type_name: &str,
+            to_user_id: Identifier,
+            label_length: usize,
+            nonce: IdentityNonce,
+        ) -> (Document, Bytes32) {
+            let (mut document, entropy) = self.random_document(document_type_name, 437, nonce);
             document.set("toUserId", Value::Identifier(to_user_id.to_buffer()));
-            document.set("senderKeyIndex", Value::U32(1));
-            document.set("recipientKeyIndex", Value::U32(1));
+            if document.get("senderKeyIndex").is_some() {
+                document.set("senderKeyIndex", Value::U32(1));
+                document.set("recipientKeyIndex", Value::U32(1));
+            }
             document.set("accountReference", Value::U32(0));
             document.set("encryptedPublicKey", Value::Bytes(vec![7u8; 96]));
             document.set(
@@ -145,6 +175,113 @@ pub(super) mod dashpay_v3_tests {
             // length from 64 to 80: left out unless a test sets it.
             document.remove("encryptedShieldedAddress");
             (document, entropy)
+        }
+
+        /// Stores a `keyExchange` document `owner` wrote to `to_user_id` in state
+        /// ([`store_key_exchange`]) and returns its id.
+        pub(in super::super) fn store_key_exchange(
+            &self,
+            owner: Identifier,
+            to_user_id: Identifier,
+            seed: u8,
+        ) -> Identifier {
+            store_key_exchange(
+                &self.platform,
+                owner,
+                to_user_id,
+                seed,
+                self.platform_version,
+            )
+        }
+
+        /// Gives the recipient the key a key exchange is written to under `key_id`: an
+        /// `ML_KEM_768_ECDH_P384` DECRYPTION key bound to the key exchange contract's
+        /// `keyExchange` type.
+        pub(in super::super) fn add_recipient_key_exchange_key(&self, key_id: KeyID) {
+            let key_exchange_contract = self
+                .platform
+                .drive
+                .cache
+                .system_data_contracts
+                .load_key_exchange(self.platform_version)
+                .expect("expected the key exchange system contract");
+            let encapsulation_key = ml_kem_768_ecdh_p384::encapsulation_key_from_private_key(
+                &[0x21; ml_kem_768_ecdh_p384::PRIVATE_KEY_SIZE],
+            )
+            .expect("expected an encapsulation key");
+            let key = IdentityPublicKey::V0(IdentityPublicKeyV0 {
+                id: key_id,
+                purpose: Purpose::DECRYPTION,
+                security_level: SecurityLevel::MEDIUM,
+                contract_bounds: Some(ContractBounds::SingleContractDocumentType {
+                    id: key_exchange_contract.id(),
+                    document_type_name: key_exchange::NAME.to_string(),
+                }),
+                key_type: KeyType::ML_KEM_768_ECDH_P384,
+                data: BinaryData::new(encapsulation_key),
+                read_only: false,
+                disabled_at: None,
+            });
+            self.platform
+                .drive
+                .add_new_non_unique_keys_to_identity(
+                    self.recipient.id().to_buffer(),
+                    vec![key],
+                    &BlockInfo::default(),
+                    true,
+                    None,
+                    self.platform_version,
+                )
+                .expect("expected to add the key to the recipient");
+        }
+
+        /// Signs and processes, as the sender, a `keyExchange` document to the recipient's
+        /// key `key_id` under `nonce`. Returns the result and the exchange's id. Its
+        /// ciphertext and recovery field are random bytes of the sizes the type requires:
+        /// consensus reads neither.
+        pub(in super::super) async fn send_key_exchange(
+            &self,
+            key_id: KeyID,
+            nonce: IdentityNonce,
+        ) -> (StateTransitionExecutionResult, Identifier) {
+            let key_exchange_contract = self
+                .platform
+                .drive
+                .cache
+                .system_data_contracts
+                .load_key_exchange(self.platform_version)
+                .expect("expected the key exchange system contract");
+            let document_type = key_exchange_contract
+                .document_type_for_name(key_exchange::NAME)
+                .expect("expected the keyExchange document type");
+            let mut rng = StdRng::seed_from_u64(439);
+            let entropy = Bytes32::random_with_rng(&mut rng);
+            let mut document = document_type
+                .random_document_with_identifier_and_entropy(
+                    &mut rng,
+                    self.sender.id(),
+                    entropy,
+                    DocumentFieldFillType::FillIfNotRequired,
+                    DocumentFieldFillSize::AnyDocumentFillSize,
+                    self.platform_version,
+                )
+                .expect("expected a random document");
+            document
+                .set_id_for_creation(document_type, &entropy.0, nonce, self.platform_version)
+                .expect("expected to set the document id");
+            document.set(
+                key_exchange::properties::TO_USER_ID,
+                Value::Identifier(self.recipient.id().to_buffer()),
+            );
+            document.set(
+                key_exchange::properties::RECIPIENT_KEY_INDEX,
+                Value::U32(key_id),
+            );
+            let exchange_id = document.id();
+            let result = self
+                .create_of_type(document_type, document, entropy, nonce)
+                .await;
+            (result, exchange_id)
         }
 
         /// A profile of the sender whose two payment addresses are valid, to be
@@ -168,11 +305,29 @@ pub(super) mod dashpay_v3_tests {
             entropy: Bytes32,
             nonce: IdentityNonce,
         ) -> StateTransitionExecutionResult {
-            let transition = BatchTransition::new_document_creation_transition_from_document(
-                document,
+            self.create_of_type(
                 self.dashpay
                     .document_type_for_name(document_type_name)
                     .expect("expected the document type"),
+                document,
+                entropy,
+                nonce,
+            )
+            .await
+        }
+
+        /// Creates `document` as a document of `document_type`, which need not be a type of
+        /// the DashPay this fixture's protocol version has.
+        pub(in super::super) async fn create_of_type(
+            &self,
+            document_type: DocumentTypeRef<'_>,
+            document: Document,
+            entropy: Bytes32,
+            nonce: IdentityNonce,
+        ) -> StateTransitionExecutionResult {
+            let transition = BatchTransition::new_document_creation_transition_from_document(
+                document,
+                document_type,
                 entropy.0,
                 &self.key,
                 nonce,
@@ -264,7 +419,7 @@ pub(super) mod dashpay_v3_tests {
 
     #[tokio::test]
     async fn should_create_a_contact_request_to_another_identity() {
-        for fixture in [Fixture::with_triggers(), Fixture::latest()] {
+        for fixture in [Fixture::with_triggers(), Fixture::with_dashpay_v3()] {
             let (document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
 
             assert_matches!(
@@ -284,7 +439,7 @@ pub(super) mod dashpay_v3_tests {
         let error = paid_error(fixture.create("contactRequest", document, entropy, 2).await);
         assert!(is_data_trigger_condition_error(&error), "{error:?}");
 
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (document, entropy) = fixture.contact_request(fixture.sender.id(), 48);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -306,7 +461,7 @@ pub(super) mod dashpay_v3_tests {
         let error = paid_error(fixture.create("contactRequest", document, entropy, 2).await);
         assert!(is_data_trigger_condition_error(&error), "{error:?}");
 
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (document, entropy) = fixture.contact_request(missing, 48);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -328,7 +483,7 @@ pub(super) mod dashpay_v3_tests {
             StateTransitionExecutionResult::SuccessfulExecution { .. }
         );
 
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (document, entropy) = fixture.contact_request(fixture.recipient.id(), 50);
         assert_matches!(
             paid_error(fixture.create("contactRequest", document, entropy, 2).await),
@@ -342,7 +497,7 @@ pub(super) mod dashpay_v3_tests {
     #[tokio::test]
     async fn should_create_a_contact_request_carrying_an_encrypted_shielded_address() {
         for length in [64, 80] {
-            let fixture = Fixture::latest();
+            let fixture = Fixture::with_dashpay_v3();
             let (mut document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
             document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; length]));
 
@@ -358,7 +513,7 @@ pub(super) mod dashpay_v3_tests {
     /// bytes only an IV plus whole AES blocks is accepted.
     #[tokio::test]
     async fn should_refuse_a_shielded_address_that_is_not_an_iv_plus_whole_blocks() {
-        let fixture = Fixture::latest();
+        let fixture = Fixture::with_dashpay_v3();
         let (mut document, entropy) = fixture.contact_request(fixture.recipient.id(), 48);
         document.set("encryptedShieldedAddress", Value::Bytes(vec![9u8; 70]));
 

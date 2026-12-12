@@ -189,6 +189,7 @@
   "contactRequest": {
     "documentsMutable": false,
     "canBeDeleted": false,
+    "creationRestrictionMode": 2,
     "requiresIdentityEncryptionBoundedKey": 2,
     "requiresIdentityDecryptionBoundedKey": 2,
     "type": "object",
@@ -328,6 +329,149 @@
       "senderKeyIndex",
       "recipientKeyIndex",
       "accountReference"
+    ],
+    "additionalProperties": false
+  },
+  "contactRequestV2": {
+    "documentsMutable": false,
+    "canBeDeleted": false,
+    "type": "object",
+    "indices": [
+      {
+        "name": "ownerIdUserIdAndAccountRef",
+        "properties": [
+          {
+            "$ownerId": "asc"
+          },
+          {
+            "toUserId": "asc"
+          },
+          {
+            "accountReference": "asc"
+          }
+        ],
+        "unique": true
+      },
+      {
+        "name": "ownerIdUserId",
+        "properties": [
+          {
+            "$ownerId": "asc"
+          },
+          {
+            "toUserId": "asc"
+          }
+        ]
+      },
+      {
+        "name": "userIdCreatedAt",
+        "properties": [
+          {
+            "toUserId": "asc"
+          },
+          {
+            "$createdAt": "asc"
+          }
+        ]
+      },
+      {
+        "name": "ownerIdCreatedAt",
+        "properties": [
+          {
+            "$ownerId": "asc"
+          },
+          {
+            "$createdAt": "asc"
+          }
+        ]
+      }
+    ],
+    "properties": {
+      "toUserId": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 32,
+        "maxItems": 32,
+        "position": 0,
+        "contentMediaType": "application/x.dash.dpp.identifier",
+        "refersTo": {
+          "type": "identity"
+        },
+        "distinctFrom": "$ownerId"
+      },
+      "encryptedPublicKey": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 96,
+        "maxItems": 96,
+        "position": 1
+      },
+      "accountReference": {
+        "type": "integer",
+        "minimum": 0,
+        "position": 2
+      },
+      "encryptedAccountLabel": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 48,
+        "maxItems": 80,
+        "position": 3
+      },
+      "autoAcceptProof": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 38,
+        "maxItems": 102,
+        "position": 4
+      },
+      "encryptedShieldedAddress": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 64,
+        "maxItems": 80,
+        "position": 5,
+        "description": "Sender's per-contact shielded payment address (43 bytes), encrypted to the contact with the request key"
+      },
+      "keyExchangeId": {
+        "type": "array",
+        "byteArray": true,
+        "minItems": 32,
+        "maxItems": 32,
+        "position": 6,
+        "contentMediaType": "application/x.dash.dpp.identifier",
+        "refersTo": {
+          "anyOf": [
+            {
+              "type": "permanentDocument",
+              "contractId": "8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu",
+              "documentType": "keyExchange",
+              "where": {
+                "$ownerId": "$ownerId",
+                "toUserId": "toUserId"
+              }
+            },
+            {
+              "type": "permanentDocument",
+              "contractId": "8hhcyo8oyfQmKH3qQUn3WojfC3VPBUBeHz7jw4GELHiu",
+              "documentType": "keyExchange",
+              "where": {
+                "$ownerId": "toUserId",
+                "toUserId": "$ownerId"
+              }
+            }
+          ]
+        },
+        "description": "The key exchange between the two identities, written by either of them, whose secret the request key comes from"
+      }
+    },
+    "required": [
+      "$createdAt",
+      "$createdAtCoreBlockHeight",
+      "toUserId",
+      "encryptedPublicKey",
+      "accountReference",
+      "keyExchangeId"
     ],
     "additionalProperties": false
   },
