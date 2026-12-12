@@ -14,7 +14,7 @@ use dpp::platform_value::{Identifier, Value};
 use dpp::state_transition::batch_transition::document_base_transition::v0::v0_methods::DocumentBaseTransitionV0Methods;
 use dpp::state_transition::batch_transition::document_base_transition::DocumentBaseTransition;
 use dpp::version::PlatformVersion;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The read-free part of the permission decision on `action` by `actor_id`: the refusal no
 /// rule of `permissions` could lift, whatever every role and `when` said. `owner_known` when
@@ -32,10 +32,12 @@ pub(crate) fn refusal_before_reads(
     owner_known: bool,
     platform_version: &PlatformVersion,
 ) -> Result<Option<DocumentActionRefusal>, Error> {
+    let no_moderator_fields = BTreeSet::new();
     let moderator_fields = contract
-        .document_type_optional_for_name(document_type_name)
-        .map(|document_type| document_type.moderator_changeable_fields().clone())
-        .unwrap_or_default();
+        .document_types()
+        .get(document_type_name)
+        .map(|document_type| document_type.moderator_changeable_fields())
+        .unwrap_or(&no_moderator_fields);
     let acted_on = BTreeMap::new();
     let data = Value::Null;
     let system = DocumentSystemValues::default();
@@ -46,7 +48,7 @@ pub(crate) fn refusal_before_reads(
         creator_id,
         contract_owner_id: contract.owner_id(),
         change_set,
-        moderator_fields: &moderator_fields,
+        moderator_fields,
         acted_on: &acted_on,
         data: &data,
         system: &system,
