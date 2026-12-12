@@ -286,10 +286,6 @@ async fn run_fetch(wallet: &IdentityWallet, fetch: Fetch) {
     }
 }
 
-/// A load or refresh answered by a node one block behind an update (the
-/// identity at revision 1, after the update landed at 2) keeps the cache at
-/// the update: its revision, the disable, the added key and the balance the
-/// update left, so the next update carries the revision Drive takes.
 #[tokio::test]
 async fn should_keep_a_landed_update_when_a_lagging_fetch_answers_older() {
     for fetch in [Fetch::Load, Fetch::Refresh] {
@@ -319,11 +315,6 @@ async fn should_keep_a_landed_update_when_a_lagging_fetch_answers_older() {
     }
 }
 
-/// The identity is at revision 2 (key 1 disabled), and an update at 3
-/// disables key 1 again, which only moves its `disabled_at`. Two loads or
-/// refreshes in a row answered by a node still at revision 2 keep the cache
-/// at the update: an older answer never rewrites a disable the cache holds,
-/// so the second one finds nothing the first one changed.
 #[tokio::test]
 async fn should_keep_a_second_disable_when_two_lagging_fetches_answer_older() {
     for fetch in [Fetch::Load, Fetch::Refresh] {
@@ -358,10 +349,6 @@ async fn should_keep_a_second_disable_when_two_lagging_fetches_answer_older() {
     }
 }
 
-/// A key-limits update raises key 3's budget 1_000 -> 5_000 and expiry
-/// T1 -> T2 (no revision is claimed); a load or refresh answered by a node
-/// one block behind, with the old limits at the same revision, keeps the
-/// raised ones, so the next top-up is computed from what the chain holds.
 #[tokio::test]
 async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
     const T1: u64 = 1_800_000_000_000;
@@ -408,12 +395,6 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
     }
 }
 
-/// The update read revision 1 from the cache (transition at 2); while it
-/// waits for its result, a load or refresh is answered by an up-to-date
-/// node, which already holds the update (revision 2); then the
-/// post-broadcast apply runs. The cache stays at the chain's revision, so
-/// the next update is not refused, and keeps the on-chain `disabled_at`
-/// rather than the local clock's.
 #[tokio::test]
 async fn should_not_put_the_cache_past_the_chain_when_a_fetch_lands_before_the_apply() {
     for fetch in [Fetch::Load, Fetch::Refresh] {
@@ -466,12 +447,7 @@ impl RecordingSigner {
     /// The key the transition was authorized with and the bytes it signed:
     /// the last signature asked for (an added key signs first).
     fn authorization(&self) -> (u32, Vec<u8>) {
-        self.signed
-            .lock()
-            .unwrap()
-            .last()
-            .cloned()
-            .expect("the update was signed")
+        self.signed.lock().unwrap().last().cloned().unwrap()
     }
 }
 
@@ -549,17 +525,10 @@ async fn update_until_broadcast(
         .update_identity_with_external_signer(&Identifier::default(), add, disable, signer, None)
         .await
         .unwrap_err();
-    assert!(
-        matches!(&error, PlatformWalletError::InvalidIdentityData(text)
-            if text.starts_with("Failed to broadcast identity update")),
-        "{error:?}"
-    );
+    std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+            if text.starts_with("Failed to broadcast identity update"));
 }
 
-/// Another device updated the identity to revision 2 (key 1 disabled, key 3
-/// added) and this wallet's cache is still at revision 1. The update is built
-/// at the chain's revision + 1 and not the cache's, which Drive would refuse
-/// and charge for, and the other device's keys reach the store on the way.
 #[tokio::test]
 async fn should_build_an_update_at_the_chains_revision_when_the_cache_is_behind() {
     let chain = identity_at_revision_2();
@@ -579,11 +548,7 @@ async fn should_build_an_update_at_the_chains_revision_when_the_cache_is_behind(
 
     let (signing_key, signed) = signer.authorization();
     assert_eq!(signing_key, 0);
-    assert_eq!(
-        signed,
-        signable_update(3, &added, &[2]),
-        "chain revision + 1"
-    );
+    assert_eq!(signed, signable_update(3, &added, &[2]));
 
     // The broadcast did not land, so the cache is at the chain, not past it.
     let held = cached(wallet).await;
@@ -603,9 +568,6 @@ async fn should_build_an_update_at_the_chains_revision_when_the_cache_is_behind(
     );
 }
 
-/// Another device replaced the MASTER key (key 0 disabled, MASTER key 4
-/// added) and this wallet's signer holds only the new one, which the cache
-/// has not heard of: the update is authorized with it.
 #[tokio::test]
 async fn should_authorize_an_update_with_a_master_key_added_elsewhere() {
     let mut chain = identity_at_revision_1();
@@ -648,7 +610,7 @@ impl Signer<IdentityPublicKey> for PrivateKeySigner {
             .private_keys
             .iter()
             .find(|(id, _)| *id == key.id())
-            .expect("asked only for a key it holds");
+            .unwrap();
         let signature = key.sign_with_private_key(private_key, data, Network::Testnet)?;
         self.signed
             .lock()
@@ -670,11 +632,6 @@ impl Signer<IdentityPublicKey> for PrivateKeySigner {
     }
 }
 
-/// The identity replaced its ECDSA MASTER key 0 with an ML_DSA_65 MASTER key
-/// 4 and disabled key 0; the signer still holds both. The next update is
-/// authorized with the ML_DSA_65 key, not the disabled one, and its
-/// signature is an ML-DSA-65 signature over the update's signable bytes
-/// that verifies against key 4.
 #[tokio::test]
 async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced_ecdsa() {
     use dpp::util::ml_dsa_65;
@@ -713,14 +670,11 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
         )
         .await
         .unwrap_err();
-    assert!(
-        matches!(&error, PlatformWalletError::InvalidIdentityData(text)
-            if text.starts_with("Failed to broadcast identity update")),
-        "{error:?}"
-    );
+    std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+            if text.starts_with("Failed to broadcast identity update"));
 
     let signed = signer.signed.lock().unwrap().clone();
-    let (signing_key, signed_bytes, signature) = signed.last().expect("the update was signed");
+    let (signing_key, signed_bytes, signature) = signed.last().unwrap();
     assert_eq!(*signing_key, 4);
     assert_eq!(*signed_bytes, signable_update(3, &[], &[1]));
     assert_eq!(signature.len(), ml_dsa_65::SIGNATURE_SIZE);
@@ -728,9 +682,6 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
         .expect("expected the update's signature to verify against the ML_DSA_65 master key");
 }
 
-/// The cache already holds an update at revision 2 and the node answering
-/// the refresh lags at revision 1: the fetch takes nothing back, and the next
-/// update is built at the cache's revision + 1, which is the chain's.
 #[tokio::test]
 async fn should_build_at_the_caches_revision_when_a_lagging_fetch_answers_older() {
     let wallet = wallet_on(sdk_for_update(Some(identity_at_revision_1()), true).await).await;
@@ -748,10 +699,6 @@ async fn should_build_at_the_caches_revision_when_a_lagging_fetch_answers_older(
     assert_eq!(held.public_keys(), before.public_keys());
 }
 
-/// A refresh that fails (no node reachable, or Platform does not hold the
-/// identity) leaves a cache that may be behind, so the update stops there:
-/// nothing was selected or signed, so nothing can reach Platform or be
-/// charged, the identity nonce was not reserved and the cache is as it was.
 #[tokio::test]
 async fn should_refuse_an_update_before_signing_when_the_refresh_fails() {
     for (reach, expected) in [
@@ -774,12 +721,9 @@ async fn should_refuse_an_update_before_signing_when_the_refresh_fails() {
             .await
             .unwrap_err();
 
-        assert!(
-            matches!(&error, PlatformWalletError::InvalidIdentityData(text) if text.contains(expected)),
-            "{error:?}"
-        );
-        assert_eq!(signer.asked.load(Ordering::SeqCst), 0, "no key selected");
-        assert!(signer.signed.lock().unwrap().is_empty(), "nothing signed");
+        std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text) if text.contains(expected));
+        assert_eq!(signer.asked.load(Ordering::SeqCst), 0);
+        assert!(signer.signed.lock().unwrap().is_empty());
         assert_eq!(cached(wallet).await, before);
         assert_eq!(
             wallet
@@ -788,8 +732,7 @@ async fn should_refuse_an_update_before_signing_when_the_refresh_fails() {
                 .get_identity_nonce(Identifier::default(), false, None)
                 .await
                 .unwrap(),
-            CHAIN_NONCE,
-            "no identity nonce reserved"
+            CHAIN_NONCE
         );
     }
 }
@@ -847,17 +790,11 @@ async fn should_abort_an_update_before_selecting_keys_when_refresh_persistence_f
         .await
         .unwrap_err();
 
-    assert!(
-        matches!(&error, PlatformWalletError::PersisterStore(source)
+    std::assert_matches!(&error, PlatformWalletError::PersisterStore(source)
         if source.kind() == Some(PersistenceErrorKind::Fatal)
-            && source.to_string().contains("refresh store refused")),
-        "{error:?}"
-    );
-    assert_eq!(signer.asked.load(Ordering::SeqCst), 0, "no key selected");
-    assert!(
-        signer.signed.lock().unwrap().is_empty(),
-        "nothing to broadcast"
-    );
+            && source.to_string().contains("refresh store refused"));
+    assert_eq!(signer.asked.load(Ordering::SeqCst), 0);
+    assert!(signer.signed.lock().unwrap().is_empty());
     assert_eq!(
         wallet
             .core
@@ -865,15 +802,10 @@ async fn should_abort_an_update_before_selecting_keys_when_refresh_persistence_f
             .get_identity_nonce(Identifier::default(), false, None)
             .await
             .unwrap(),
-        CHAIN_NONCE,
-        "no nonce reserved"
+        CHAIN_NONCE
     );
     assert!(store.stored.take().is_empty());
-    assert_eq!(
-        cached(wallet).await,
-        before,
-        "a retry must still store the fetched keys"
-    );
+    assert_eq!(cached(wallet).await, before);
 
     store.fail.store(false, Ordering::SeqCst);
     update_until_broadcast(wallet, vec![], vec![2], &signer).await;
@@ -883,13 +815,10 @@ async fn should_abort_an_update_before_selecting_keys_when_refresh_persistence_f
             .stored_key(Identifier::default(), 3)
             .unwrap()
             .public_key,
-        identity_at_revision_2().public_keys()[&3],
-        "the retry stores the key that the failed refresh fetched"
+        identity_at_revision_2().public_keys()[&3]
     );
 }
 
-/// The mock cannot confirm broadcasts; exercise the same landed-apply call
-/// as the production confirmation path after checking the signed transition.
 #[tokio::test]
 async fn should_keep_persisted_refresh_keys_when_an_update_lands() {
     assert_persisted_refresh_after_update(true).await;
@@ -947,9 +876,6 @@ async fn assert_persisted_refresh_after_update(landed: bool) {
     }
 }
 
-/// The stored private key of the first MASTER key is not that key's: the update passes
-/// over it and is signed with the next MASTER key, then sent once. The broadcast is the
-/// only thing the update sends, and it is reached after the second key signed.
 #[tokio::test]
 async fn should_send_an_update_once_signed_with_the_next_master_key() {
     let mut chain = identity_at_revision_1();
@@ -970,16 +896,10 @@ async fn should_send_an_update_once_signed_with_the_next_master_key() {
         .unwrap_err();
 
     assert_eq!(signer.asked(), vec![0, 4]);
-    assert!(
-        matches!(&error, PlatformWalletError::InvalidIdentityData(text)
-            if text.starts_with("Failed to broadcast identity update")),
-        "{error:?}"
-    );
+    std::assert_matches!(&error, PlatformWalletError::InvalidIdentityData(text)
+            if text.starts_with("Failed to broadcast identity update"));
 }
 
-/// An update also signs with each key it adds. When the signer reports an added key
-/// unavailable, the update ends there: no MASTER key is passed over for it, none is asked
-/// to sign, and nothing is sent.
 #[tokio::test]
 async fn should_end_an_update_when_a_key_it_adds_is_unavailable() {
     let mut chain = identity_at_revision_1();
@@ -1003,9 +923,6 @@ async fn should_end_an_update_when_a_key_it_adds_is_unavailable() {
     assert_key_unavailable(&error, 3);
 }
 
-/// When the signer reports every MASTER key unavailable, the update ends in its report
-/// about the last one, typed so that the host reads it as key unavailable (FFI code 31),
-/// and nothing is sent.
 #[tokio::test]
 async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
     let mut chain = identity_at_revision_1();
@@ -1032,13 +949,9 @@ async fn should_end_an_update_key_unavailable_when_no_master_key_signs() {
 /// Asserts `error` is the signer's own key-unavailable report about `key_id`, in the typed
 /// form the FFI boundary maps to code 31.
 fn assert_key_unavailable(error: &PlatformWalletError, key_id: u32) {
-    assert!(
-        matches!(
+    std::assert_matches!(
             error,
             PlatformWalletError::Sdk(dash_sdk::Error::Protocol(ProtocolError::Generic(text)))
                 if text.starts_with(crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX)
-                    && text.contains(&format!("is not key {key_id}'s"))
-        ),
-        "{error:?}"
-    );
+                    && text.contains(&format!("is not key {key_id}'s")));
 }

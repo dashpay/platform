@@ -483,9 +483,6 @@ mod tests {
         }
     }
 
-    /// For inputs the wallet selected, a witness that asks Platform to store its input's public
-    /// key is refused, and the refusal is recorded, so the registration reports it as made
-    /// before anything was sent; a witness that stores none passes unchanged.
     #[tokio::test]
     async fn should_refuse_a_witness_that_stores_its_inputs_public_key() {
         let address = PlatformAddress::P2pqkh([7; 32]);
@@ -508,7 +505,7 @@ mod tests {
         let witness = guarded
             .sign_create_witness(&address, b"signable")
             .await
-            .expect("a witness that stores nothing");
+            .unwrap();
         assert_eq!(witness.public_key_to_store(), None);
         assert!(!guarded.refused_a_stored_key());
         assert!(guarded.can_sign_with(&address));
@@ -518,9 +515,6 @@ mod tests {
         assert!(!refusal.is_retryable());
     }
 
-    /// A key's proof of possession is as large as the signature the identity signer makes with
-    /// it, for every key type a private key signs for alone, and empty for a key type the create
-    /// carries no proof for (one not unique).
     #[test]
     fn should_size_each_proof_of_possession_as_the_signer_makes_it() {
         for key_type in KeyType::all_key_types() {
@@ -529,7 +523,7 @@ mod tests {
             if key_type.is_unique_key_type() && key_type.signs_with_private_key() {
                 let signature = key_type
                     .sign_with_private_key(&[5; 32], b"signable bytes")
-                    .expect("a signature");
+                    .unwrap();
                 assert_eq!(size, signature.len(), "{key_type}");
             }
         }

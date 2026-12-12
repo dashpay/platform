@@ -21,7 +21,7 @@ const FOREIGN_VALUE: u64 = 999;
 
 fn views(seed: &[u8; 64]) -> super::AccountViewingKeys {
     OrchardKeySet::from_seed(seed, dashcore::Network::Testnet, 0)
-        .expect("test viewing keys")
+        .unwrap()
         .viewing_keys()
 }
 
@@ -36,7 +36,7 @@ fn pool_to_fresh_addresses() -> (
     let mut notes = Vec::new();
     let mut addresses = Vec::new();
     for value in FRESH_VALUES {
-        let address = drawer.fresh_address().expect("fresh address");
+        let address = drawer.fresh_address().unwrap();
         addresses.push(address.to_raw_address_bytes());
         notes.push(note_to(address, value));
     }
@@ -65,7 +65,7 @@ async fn scan_with_fresh_keys(
         .read()
         .await
         .local_account_balance(sub)
-        .expect("balance")
+        .unwrap()
         .spendable_credits;
     (host_note_values(&host, sub), balance)
 }
@@ -74,11 +74,7 @@ async fn scan_with_fresh_keys(
 async fn notes_to_fresh_addresses_are_found_by_the_scan() {
     let (notes, _) = pool_to_fresh_addresses();
     let (values, balance) = scan_with_fresh_keys(&notes).await;
-    assert_eq!(
-        values,
-        FRESH_VALUES.to_vec(),
-        "every fresh note, no foreign one"
-    );
+    assert_eq!(values, FRESH_VALUES.to_vec());
     assert_eq!(balance, FRESH_VALUES.iter().sum::<u64>());
 }
 
@@ -96,9 +92,6 @@ async fn a_restore_from_the_same_seed_finds_notes_to_fresh_addresses() {
 
     let restored = views(&SEED);
     for address in &addresses {
-        assert!(
-            restored.is_own_recipient(address),
-            "a restored wallet recognises every fresh address as its own"
-        );
+        assert!(restored.is_own_recipient(address));
     }
 }

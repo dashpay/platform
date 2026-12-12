@@ -327,7 +327,7 @@ mod masternode_withdrawal_tests {
         ];
 
         let selected = select_owner_withdrawal_key(keys.iter(), &owner_hash);
-        assert!(selected.is_some(), "must find the matching OWNER key");
+        assert!(selected.is_some());
         assert_eq!(selected.unwrap().id(), 3);
     }
 
@@ -348,10 +348,7 @@ mod masternode_withdrawal_tests {
                 [0x22u8; 20].to_vec(),
             ),
         ];
-        assert!(
-            select_owner_withdrawal_key(keys.iter(), &owner_hash).is_none(),
-            "no OWNER key with this hash ⇒ None (caller must not broadcast)"
-        );
+        assert!(select_owner_withdrawal_key(keys.iter(), &owner_hash).is_none());
     }
 
     #[test]

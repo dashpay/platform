@@ -584,7 +584,6 @@ pub(super) fn watermark(
     .transpose()
 }
 
-/// Every note `id` holds in `token_id`'s pool, spent or not, by position.
 #[cfg(test)]
 pub(crate) fn notes(
     conn: &Connection,
@@ -1316,8 +1315,6 @@ fn tree_build_error(token_id: Identifier, error: CommitmentTreeError) -> Platfor
     ))
 }
 
-/// Insert `note` as the scan would have, for tests that start from owned
-/// token notes.
 #[cfg(test)]
 pub(crate) fn insert_note_for_test(
     conn: &Connection,

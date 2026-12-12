@@ -324,9 +324,6 @@ mod normalize_tests {
         assert_eq!(profile.shielded_address, None);
     }
 
-    /// A persisted Platform address is kept in each of its four types, at the
-    /// size of its type and no other: 21 bytes for P2PKH and P2SH, 33 for the
-    /// post-quantum ones.
     #[test]
     fn should_keep_a_persisted_platform_address_of_each_type_at_its_own_size() {
         for address in PlatformAddress::one_of_each_type() {
@@ -355,9 +352,6 @@ mod normalize_tests {
         assert!(!valid_platform_payment_address(&[9; 21]));
     }
 
-    /// A profile that publishes both addresses is shown by the post-quantum
-    /// one, the one protocol version 16 can pay. Bytes that are not a
-    /// post-quantum address do not hide the older one.
     #[test]
     fn should_publish_the_post_quantum_platform_address_over_the_older_one() {
         let post_quantum = PlatformAddress::P2pqkh([7; 32]).to_bytes();
@@ -383,10 +377,6 @@ mod normalize_tests {
         assert_eq!(published_platform_address(None, None), None);
     }
 
-    /// One change to the published Platform address is a change to each of
-    /// the profile's two properties: a post-quantum address replaces the
-    /// older one, an older address is set beside whatever is there, and
-    /// keeping or removing does the same to both.
     #[test]
     fn should_turn_a_platform_address_change_into_a_change_to_each_property() {
         use PaymentAddressUpdate::{Keep, Remove, Set};

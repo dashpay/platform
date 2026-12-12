@@ -89,9 +89,6 @@ pub fn signs_with_derived_identity_key(key_type: KeyType) -> bool {
 mod tests {
     use super::*;
 
-    /// The types the wallet signs for with a derived key are exactly the ECDSA forms and the
-    /// post-quantum signature types; the ML-KEM, `ECDSA_P384` and `ML_DSA_65_ECDSA_P384` keys it
-    /// derives are not among them.
     #[test]
     fn should_sign_with_a_derived_key_for_the_ecdsa_and_post_quantum_signature_types() {
         for key_type in KeyType::all_key_types() {
@@ -111,9 +108,6 @@ mod tests {
         }
     }
 
-    /// Only the ECDSA-path types are stamped with a breadcrumb by type alone; the types the
-    /// wallet derives in the hardened tree or the P-384 tree take one only once derived and
-    /// compared, and BLS and script hash keys take none.
     #[test]
     fn should_stamp_a_breadcrumb_by_type_only_on_the_ecdsa_identity_path() {
         for key_type in KeyType::all_key_types() {
@@ -130,10 +124,6 @@ mod tests {
         }
     }
 
-    /// The wallet places every key type dpp's rule places, in the same tree, and the
-    /// secp256k1 family on the BIP32 path; it derives no BLS and no script hash key. So the
-    /// wallet and the JavaScript wallets, which ask dpp, never derive a key of one type in two
-    /// places.
     #[test]
     fn should_place_each_key_type_where_dpps_rule_places_it() {
         for key_type in KeyType::all_key_types() {

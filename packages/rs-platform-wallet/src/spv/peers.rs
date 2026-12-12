@@ -214,9 +214,6 @@ mod tests {
         assert_eq!(infos[2].node_type, SpvPeerNodeType::Normal);
     }
 
-    /// A shared host (localhost regtest/devnet stacks) can run a
-    /// masternode and an unrelated peer on different ports; only the
-    /// exact `ip:port` may classify as the masternode.
     #[test]
     fn same_ip_different_port_classifies_normal() {
         let listed = socket([127, 0, 0, 1], 19999);
@@ -247,8 +244,6 @@ mod tests {
         assert!(tracker.snapshot().is_empty());
     }
 
-    /// The tracker runs inside dash-spv's event dispatch, so a poisoned
-    /// mutex must not turn every later peer event into a panic there.
     #[test]
     fn should_keep_tracking_peers_after_the_mutex_is_poisoned() {
         let tracker = std::sync::Arc::new(PeerTracker::default());

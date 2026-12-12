@@ -589,8 +589,6 @@ mod tests {
     use super::*;
     use crate::error::PaymentDelivery;
 
-    /// An accepted purchase and an unconfirmed one may be on the network, so
-    /// each requests a sync; a refusal before anything was sent requests none.
     #[test]
     fn should_request_a_sync_only_for_a_purchase_that_may_be_on_the_network() {
         assert!(purchase_needs_shielded_sync(&Ok(
@@ -613,16 +611,10 @@ mod tests {
             },
             PlatformWalletError::WalletRemovedBeforeSend("00".to_string()),
         ] {
-            assert!(
-                !purchase_needs_shielded_sync(&Err(refused)),
-                "a refusal before sending needs no sync"
-            );
+            assert!(!purchase_needs_shielded_sync(&Err(refused)));
         }
     }
 
-    /// A wallet the manager does not hold is the answer before anything was
-    /// built, so the entry a shield takes reports it as not sent and keeps
-    /// what it said.
     #[test]
     fn should_report_a_missing_wallet_as_not_sent_before_dispatch() {
         let bare = PlatformWalletError::WalletNotFound("ab12".to_string());
@@ -632,9 +624,6 @@ mod tests {
         assert!(stamped.to_string().contains("ab12"));
     }
 
-    /// A shield that may be in the pool, and one refused for an earlier
-    /// shield only a scan settles, each request a sync; a refusal before
-    /// anything was sent requests none.
     #[test]
     fn should_request_a_sync_for_a_shield_a_scan_can_settle() {
         assert!(deposit_needs_shielded_sync(&Ok(7)));
@@ -658,10 +647,7 @@ mod tests {
             },
             PlatformWalletError::IdentityNotFound(Identifier::from([2; 32])),
         ] {
-            assert!(
-                !deposit_needs_shielded_sync::<()>(&Err(refused)),
-                "a refusal before sending needs no sync"
-            );
+            assert!(!deposit_needs_shielded_sync::<()>(&Err(refused)));
         }
     }
 }

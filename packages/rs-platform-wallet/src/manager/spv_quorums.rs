@@ -110,7 +110,7 @@ mod tests {
     }
 
     fn manager() -> PlatformWalletManager<NoPlatformPersistence> {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
         PlatformWalletManager::new(
             sdk,
             Arc::new(NoPlatformPersistence),
@@ -118,75 +118,49 @@ mod tests {
         )
     }
 
-    /// A manager holds the SDK's slot from the moment it serves until it shuts
-    /// down. Meanwhile no other manager can claim it, and a lookup fails
-    /// closed while the manager's SPV client is not running, without blaming
-    /// the node.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn should_hold_the_slot_from_serving_until_shutdown() {
         let manager = manager();
         let network = manager.sdk.network;
         let provider = SpvContextProvider::new(Arc::new(NoContracts), network);
-        let slot = provider.spv_source_slot().expect("an SPV slot");
+        let slot = provider.spv_source_slot().unwrap();
 
-        manager.serve_spv_quorums(slot.claim().expect("empty slot"));
-        assert!(
-            slot.claim().is_err(),
-            "a second manager must not serve the same SDK"
-        );
+        manager.serve_spv_quorums(slot.claim().unwrap());
+        assert!(slot.claim().is_err());
 
         let platform_type = u32::from(u8::from(network.platform_type()));
         let lookup = provider.get_quorum_public_key(platform_type, [7; 32], 1);
         // "not ready" rather than "not active": the manager published its own
         // source, which reports its stopped client as unsynced.
-        assert!(
-            matches!(
+        std::assert_matches!(
                 lookup,
                 Err(ContextProviderError::QuorumSourceUnavailable(ref message))
-                    if message.contains("not ready")
-            ),
-            "{lookup:?}"
-        );
+                    if message.contains("not ready"));
 
         let _report = manager.shutdown().await;
-        assert!(
-            slot.claim().is_ok(),
-            "shutdown must free the slot for the next manager"
-        );
+        assert!(slot.claim().is_ok());
     }
 
-    /// A manager serves the SPV slot of its SDK's current provider. Native
-    /// code may replace the provider an SDK was built with; a manager that
-    /// claimed the replaced provider's slot would serve keys nobody reads,
-    /// and the current provider's lookups would fail closed for good.
     #[test]
     fn should_claim_the_slot_of_the_sdks_current_provider() {
-        let sdk = dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk");
-        assert!(
-            claim_spv_quorum_lease(&sdk)
-                .expect("no slot to take")
-                .is_none(),
-            "a provider without an SPV slot has nothing to serve"
-        );
+        let sdk = dash_sdk::SdkBuilder::new_mock().build().unwrap();
+        assert!(claim_spv_quorum_lease(&sdk)
+            .expect("no slot to take")
+            .is_none());
 
         let replacement = SpvContextProvider::new(Arc::new(NoContracts), sdk.network);
-        let slot = replacement.spv_source_slot().expect("an SPV slot");
+        let slot = replacement.spv_source_slot().unwrap();
         sdk.set_context_provider(replacement)
             .expect("a provider for the mock SDK's network");
 
-        let lease = claim_spv_quorum_lease(&sdk)
-            .expect("an empty slot")
-            .expect("the current provider's slot");
-        assert!(slot.claim().is_err(), "the lease must hold that slot");
-        assert!(
-            matches!(
-                claim_spv_quorum_lease(&sdk),
-                Err(PlatformWalletError::InvalidParameter(_))
-            ),
-            "a second manager must not serve the same SDK"
-        );
+        let lease = claim_spv_quorum_lease(&sdk).unwrap().unwrap();
+        assert!(slot.claim().is_err());
+        assert!(matches!(
+            claim_spv_quorum_lease(&sdk),
+            Err(PlatformWalletError::InvalidParameter(_))
+        ));
 
         drop(lease);
-        assert!(slot.claim().is_ok(), "dropping the lease frees the slot");
+        assert!(slot.claim().is_ok());
     }
 }

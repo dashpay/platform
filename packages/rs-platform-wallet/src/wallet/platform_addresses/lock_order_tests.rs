@@ -51,7 +51,7 @@ impl CountingStore {
 
     /// The platform address state of the last write that carried any.
     pub(super) fn last_address_write(&self) -> Option<PlatformAddressChangeSet> {
-        self.last_address_write.lock().expect("lock").clone()
+        self.last_address_write.lock().unwrap().clone()
     }
 
     /// Hands the store a platform address state of `wallet_id` for its next load to return.
@@ -60,7 +60,7 @@ impl CountingStore {
         wallet_id: WalletId,
         stored: PlatformAddressSyncStartState,
     ) {
-        *self.stored_state.lock().expect("lock") = Some((wallet_id, stored));
+        *self.stored_state.lock().unwrap() = Some((wallet_id, stored));
     }
 
     /// Has the store refuse the next write of platform address state, and take the ones
@@ -72,7 +72,7 @@ impl CountingStore {
     /// Has the next write of platform address state say on `entered` that it has begun, and
     /// then stay in the store until `release` is sent to or dropped.
     pub(super) fn hold_next_address_write(&self, entered: Sender<()>, release: Receiver<()>) {
-        *self.hold_next_address_write.lock().expect("lock") = Some((entered, release));
+        *self.hold_next_address_write.lock().unwrap() = Some((entered, release));
     }
 }
 
@@ -89,8 +89,8 @@ impl PlatformWalletPersistence for CountingStore {
                 )));
             }
             self.address_writes.fetch_add(1, Ordering::SeqCst);
-            *self.last_address_write.lock().expect("lock") = Some(addresses);
-            let hold = self.hold_next_address_write.lock().expect("lock").take();
+            *self.last_address_write.lock().unwrap() = Some(addresses);
+            let hold = self.hold_next_address_write.lock().unwrap().take();
             if let Some((entered, release)) = hold {
                 let _ = entered.send(());
                 let _ = release.recv_timeout(std::time::Duration::from_secs(30));
@@ -105,7 +105,7 @@ impl PlatformWalletPersistence for CountingStore {
 
     fn load(&self) -> Result<ClientStartState, PersistenceError> {
         let mut state = ClientStartState::default();
-        if let Some((wallet_id, stored)) = self.stored_state.lock().expect("lock").take() {
+        if let Some((wallet_id, stored)) = self.stored_state.lock().unwrap().take() {
             state.platform_addresses.insert(wallet_id, stored);
         }
         Ok(state)
@@ -132,7 +132,7 @@ pub(super) fn manager() -> (
     Arc<PlatformWalletManager<CountingStore>>,
     Arc<CountingStore>,
 ) {
-    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap());
     let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
     let store = Arc::new(CountingStore::default());
     let manager = Arc::new(PlatformWalletManager::new(
@@ -147,9 +147,7 @@ pub(super) fn manager() -> (
 pub(super) async fn register(
     manager: &PlatformWalletManager<CountingStore>,
 ) -> Arc<PlatformWallet> {
-    let seed = Mnemonic::from_phrase(MNEMONIC)
-        .expect("valid mnemonic")
-        .to_seed("");
+    let seed = Mnemonic::from_phrase(MNEMONIC).unwrap().to_seed("");
     let wallet = manager
         .create_wallet_from_seed_bytes(
             Network::Testnet,
@@ -158,18 +156,15 @@ pub(super) async fn register(
             Some(0),
         )
         .await
-        .expect("the wallet registers");
-    assert!(
-        wallet
-            .platform()
-            .provider
-            .read()
-            .await
-            .as_ref()
-            .and_then(|provider| provider.per_wallet_state(&wallet.wallet_id()))
-            .is_some_and(|state| state.contains_key(&ACCOUNT)),
-        "the fixture's provider tracks the account"
-    );
+        .unwrap();
+    assert!(wallet
+        .platform()
+        .provider
+        .read()
+        .await
+        .as_ref()
+        .and_then(|provider| provider.per_wallet_state(&wallet.wallet_id()))
+        .is_some_and(|state| state.contains_key(&ACCOUNT)));
     wallet
 }
 
@@ -178,12 +173,11 @@ pub(super) async fn address_at(wallet: &PlatformWallet, index: u32) -> PlatformP
     let wm = wallet.platform().wallet_manager.read().await;
     let account = wm
         .get_wallet_info(&wallet.wallet_id())
-        .expect("wallet info")
+        .unwrap()
         .core_wallet
         .platform_payment_managed_account_at_index(ChildIndex::new_const(ACCOUNT))
-        .expect("platform payment account");
-    PlatformP2PKHAddress::from_address(&account.addresses.addresses()[&index].address)
-        .expect("a P2PKH address")
+        .unwrap();
+    PlatformP2PKHAddress::from_address(&account.addresses.addresses()[&index].address).unwrap()
 }
 
 /// What the managed account holds for `address`: what `total_credits` and input selection
@@ -194,10 +188,10 @@ pub(super) async fn account_balance(
 ) -> u64 {
     let wm = wallet.platform().wallet_manager.read().await;
     wm.get_wallet_info(&wallet.wallet_id())
-        .expect("wallet info")
+        .unwrap()
         .core_wallet
         .platform_payment_managed_account_at_index(ChildIndex::new_const(ACCOUNT))
-        .expect("platform payment account")
+        .unwrap()
         .address_credit_balance(address)
 }
 
@@ -209,7 +203,7 @@ pub(super) async fn seed_of(
     let guard = wallet.platform().provider.read().await;
     let held = guard
         .as_ref()
-        .expect("provider")
+        .unwrap()
         .current_balances()
         .find(|(_, held, _)| held == address)
         .map(|(_, _, funds)| funds);
@@ -220,7 +214,7 @@ pub(super) async fn seed_of(
 /// scan if it has one, and the recent block it knows.
 pub(super) async fn cursor(wallet: &PlatformWallet) -> (u64, Option<u64>, u64) {
     let guard = wallet.platform().provider.read().await;
-    let provider = guard.as_ref().expect("provider");
+    let provider = guard.as_ref().unwrap();
     (
         provider.last_sync_height(),
         provider.last_sync_timestamp(),
@@ -307,9 +301,9 @@ pub(super) async fn stored_state(
         let guard = wallet.platform().provider.read().await;
         *guard
             .as_ref()
-            .expect("provider")
+            .unwrap()
             .per_wallet_state(&wallet.wallet_id())
-            .expect("wallet state")[&ACCOUNT]
+            .unwrap()[&ACCOUNT]
             .extended_public_key()
     };
     let mut account = PerAccountPlatformAddressState::from_persisted(
@@ -334,10 +328,6 @@ pub(super) async fn let_others_run() {
     }
 }
 
-/// A proof's reconciliation that is dropped while it waits for the wallet-manager lock has
-/// written nothing. Before, it wrote the seed first and waited for the lock afterwards, so a
-/// caller that gave up left the seed holding a balance the managed account never got; a later
-/// pass that only confirmed that balance did not repair the account.
 #[tokio::test]
 async fn should_write_nothing_when_a_proof_is_dropped_while_it_waits_for_the_wallet_manager() {
     let (wallet, store) = running_wallet().await;
@@ -351,10 +341,7 @@ async fn should_write_nothing_when_a_proof_is_dropped_while_it_waits_for_the_wal
         tokio::spawn(async move { prove(&wallet, address, funds_at(100, 0, 50)).await })
     };
     let_others_run().await;
-    assert!(
-        !proof.is_finished(),
-        "the proof waits for the wallet manager"
-    );
+    assert!(!proof.is_finished());
     proof.abort();
     assert!(proof.await.expect_err("aborted").is_cancelled());
     drop(reader);
@@ -370,12 +357,6 @@ async fn should_write_nothing_when_a_proof_is_dropped_while_it_waits_for_the_wal
     assert_eq!(store.address_writes(), stored_before + 1);
 }
 
-/// The host's reload (`load_and_apply_persisted`, the call behind the FFI) does not wait for
-/// a pass: a pass can take as long as its network requests, and the host's thread is blocked
-/// in the call. While the wallet's platform address state is in use it loads nothing, has not
-/// read the store, and says so with an error that is worth a retry. Loaded again once the pass
-/// is over, the stored state is taken: it was read under the lock it is loaded under, so no
-/// pass can have stored a later one in between.
 #[tokio::test]
 async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards() {
     let (wallet, store) = running_wallet().await;
@@ -383,7 +364,7 @@ async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards
     let credited = address_at(&wallet, 0).await;
     let credit = funds_at(70, 0, 80);
     let stored = stored_state(&wallet, &[(0, credited, credit)], 81).await;
-    *store.stored_state.lock().expect("lock") = Some((wallet.wallet_id(), stored));
+    *store.stored_state.lock().unwrap() = Some((wallet.wallet_id(), stored));
 
     let pass = platform.provider.write().await;
     // Bounded: a reload that waited for the lock this test holds would never return.
@@ -393,35 +374,21 @@ async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards
     )
     .await
     .expect("the reload does not wait for the pass")
-    .expect_err("the state is in use");
-    assert!(
-        store.stored_state.lock().expect("lock").is_some(),
-        "a refused reload has not read the store"
-    );
-    let refused = refused
-        .downcast::<PlatformWalletError>()
-        .expect("the wallet's own error");
-    assert!(
-        matches!(*refused, PlatformWalletError::PlatformAddressStateBusy),
-        "{refused:?}"
-    );
+    .unwrap_err();
+    assert!(store.stored_state.lock().expect("lock").is_some());
+    let refused = refused.downcast::<PlatformWalletError>().unwrap();
+    std::assert_matches!(*refused, PlatformWalletError::PlatformAddressStateBusy);
     assert!(refused.is_retryable());
     drop(pass);
     assert_eq!(account_balance(&wallet, &credited).await, 0);
     assert_eq!(seed_of(&wallet, &credited).await, None);
 
-    wallet
-        .load_and_apply_persisted()
-        .await
-        .expect("nothing holds the state now");
+    wallet.load_and_apply_persisted().await.unwrap();
     assert_eq!(account_balance(&wallet, &credited).await, 70);
     assert_eq!(seed_of(&wallet, &credited).await, Some(credit));
     assert_eq!(cursor(&wallet).await, (81, None, 0));
 }
 
-/// The load that takes a state its caller read earlier (`initialize_from_persisted`, for
-/// startup and registration) is as it was: it writes the stored balances to the managed
-/// accounts at once, and waits for a running pass only to replace the provider.
 #[tokio::test]
 async fn should_leave_the_load_that_waits_as_it_was() {
     let (wallet, _) = running_wallet().await;
@@ -434,26 +401,20 @@ async fn should_leave_the_load_that_waits_as_it_was() {
         tokio::spawn(async move { wallet.platform().initialize_from_persisted(stored).await })
     };
     let_others_run().await;
-    assert!(!load.is_finished(), "it waits to replace the provider");
+    assert!(!load.is_finished());
     assert_eq!(account_balance(&wallet, &address).await, 60);
 
     drop(pass);
-    load.await.expect("the load task").expect("the load");
+    load.await.unwrap().unwrap();
     assert_eq!(seed_of(&wallet, &address).await, Some(funds_at(60, 0, 40)));
     assert_eq!(cursor(&wallet).await, (81, None, 0));
 }
 
-/// The rule "provider lock first, then the wallet-manager lock" was checked by reading every
-/// place that takes the provider lock, and what it holds when it does. Nothing at run time
-/// can check it: the wallet-manager lock is a plain tokio lock taken in hundreds of places,
-/// and it does not know which task holds it. So this pins the list of files that take the
-/// provider lock at all. A new file on it has to be read for the order before it is added
-/// here: it must hold no wallet-manager lock when it takes the provider lock.
 #[test]
 fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
     fn visit(dir: &std::path::Path, files: &mut Vec<std::path::PathBuf>) {
-        for entry in std::fs::read_dir(dir).expect("a source directory") {
-            let path = entry.expect("a directory entry").path();
+        for entry in std::fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
             if path.is_dir() {
                 visit(&path, files);
             } else if path.extension().is_some_and(|extension| extension == "rs") {
@@ -479,7 +440,7 @@ fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
         .into_iter()
         .filter(|path| {
             let text: String = std::fs::read_to_string(path)
-                .expect("a source file")
+                .unwrap()
                 .chars()
                 .filter(|c| !c.is_whitespace())
                 .collect();
@@ -487,7 +448,7 @@ fn should_take_the_provider_lock_only_in_the_files_read_for_the_lock_order() {
         })
         .map(|path| {
             path.strip_prefix(&source)
-                .expect("under src")
+                .unwrap()
                 .to_string_lossy()
                 .replace('\\', "/")
         })

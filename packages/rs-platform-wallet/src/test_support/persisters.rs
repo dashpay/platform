@@ -544,7 +544,7 @@ mod tests {
         assert!(persister.inner().stored().is_empty());
 
         gate.open();
-        writer.join().expect("the writer finishes");
+        writer.join().unwrap();
         assert_eq!(persister.inner().stored().len(), 1);
     }
 
@@ -555,7 +555,7 @@ mod tests {
 
         let refusal = persister
             .store([2; 32], PlatformWalletChangeSet::default())
-            .expect_err("the store is refused");
+            .unwrap_err();
 
         assert_eq!(refusal.kind(), Some(PersistenceErrorKind::Constraint));
         assert_eq!(persister.stored().len(), 1);
@@ -571,11 +571,11 @@ mod tests {
 
         let failure = persister
             .store_and_commit([3; 32], PlatformWalletChangeSet::default())
-            .expect_err("the commit fails");
+            .unwrap_err();
 
-        assert!(matches!(failure, StoreAndCommitError::NotCommitted(_)));
+        std::assert_matches!(failure, StoreAndCommitError::NotCommitted(_));
         assert_eq!(persister.buffered(&[3; 32]).len(), 1);
-        persister.flush([3; 32]).expect("the flush writes it");
+        persister.flush([3; 32]).unwrap();
         assert_eq!(persister.committed(&[3; 32]).len(), 1);
     }
 }

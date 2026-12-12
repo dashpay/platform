@@ -31,7 +31,7 @@ fn pass(cursor: Cursor) -> AddressSyncResult<PlatformAddressTag, PlatformP2PKHAd
 /// Ends a pass that returned `returned`, as `sync_balances` does once the SDK is back.
 async fn end_a_pass(wallet: &PlatformWallet, returned: Cursor) {
     let mut guard = wallet.platform().provider.write().await;
-    let provider = guard.as_mut().expect("provider");
+    let provider = guard.as_mut().unwrap();
     wallet
         .platform()
         .finish_pass(
@@ -41,7 +41,7 @@ async fn end_a_pass(wallet: &PlatformWallet, returned: Cursor) {
             &Default::default(),
         )
         .await
-        .expect("the pass ends");
+        .unwrap();
 }
 
 /// The cursor the wallet holds.
@@ -60,15 +60,6 @@ fn in_the_store(stored: &PlatformAddressChangeSet) -> Cursor {
     )
 }
 
-/// After every pass whose write the store took, the store holds the cursor the wallet holds:
-/// when the height went back (a scan at a checkpoint behind the cursor whose catch-up failed,
-/// which is not fatal), when the timestamp is zero (the scan left an address unresolved, so
-/// the next pass has to scan), and when the pass saw no recent block.
-///
-/// Before, a zero part was left out of the write and the store kept the larger of each part.
-/// The wallet took the pass's cursor as it was, so the two parted: the store kept a height
-/// ahead of the rows the pass had written with a lower one, and never learned that a scan
-/// was owed. A wallet opened from it resumed past changes it had not fetched.
 #[tokio::test]
 async fn should_hand_the_store_the_cursor_the_wallet_takes() {
     let (manager, store) = manager();
@@ -90,14 +81,11 @@ async fn should_hand_the_store_the_cursor_the_wallet_takes() {
 
         assert_eq!(held(&wallet).await, returned);
         assert_eq!(store.address_writes(), writes + 1);
-        stored.merge(store.last_address_write().expect("the pass's write"));
+        stored.merge(store.last_address_write().unwrap());
         assert_eq!(in_the_store(&stored), returned);
     }
 }
 
-/// A pass that did no work has no cursor: the SDK returns it with a zero height. It leaves
-/// the wallet's cursor and writes nothing. Before, the wallet took the zeros and the store
-/// kept what it had.
 #[tokio::test]
 async fn should_leave_the_cursor_after_a_pass_that_did_no_work() {
     let (manager, store) = manager();
@@ -108,29 +96,26 @@ async fn should_leave_the_cursor_after_a_pass_that_did_no_work() {
     end_a_pass(&wallet, (0, 0, 0)).await;
 
     assert_eq!(held(&wallet).await, (1101, 1_700_000_100, 1100));
-    assert_eq!(store.address_writes(), writes, "nothing to write");
+    assert_eq!(store.address_writes(), writes);
 }
 
-/// A store that refuses a pass's write is behind the wallet until the next write, which
-/// carries the whole cursor again: the two then agree. Opened in between, the store's cursor
-/// is an earlier one of the wallet's, which only has more fetched.
 #[tokio::test]
 async fn should_agree_with_the_store_again_after_a_write_the_store_refused() {
     let (manager, store) = manager();
     let wallet = register(&manager).await;
     let mut stored = PlatformAddressChangeSet::default();
     end_a_pass(&wallet, (1101, 1_700_000_100, 1100)).await;
-    stored.merge(store.last_address_write().expect("the pass's write"));
+    stored.merge(store.last_address_write().unwrap());
 
     store.refuse_next_address_write();
     let writes = store.address_writes();
     end_a_pass(&wallet, (1201, 0, 1200)).await;
     assert_eq!(held(&wallet).await, (1201, 0, 1200));
-    assert_eq!(store.address_writes(), writes, "the write was refused");
+    assert_eq!(store.address_writes(), writes);
     assert_eq!(in_the_store(&stored), (1101, 1_700_000_100, 1100));
 
     end_a_pass(&wallet, (1150, 1_700_000_200, 0)).await;
-    stored.merge(store.last_address_write().expect("the pass's write"));
+    stored.merge(store.last_address_write().unwrap());
     assert_eq!(held(&wallet).await, (1150, 1_700_000_200, 0));
     assert_eq!(in_the_store(&stored), (1150, 1_700_000_200, 0));
 }

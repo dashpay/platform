@@ -24,11 +24,7 @@ impl PlatformWalletPersistence for CheckedPersistence {
         changeset: PlatformWalletChangeSet,
     ) -> Result<(), PersistenceError> {
         if !changeset.pending_contact_crypto_added.is_empty() {
-            self.check
-                .lock()
-                .unwrap()
-                .as_ref()
-                .expect("installed check")();
+            self.check.lock().unwrap().as_ref().unwrap()();
             self.writes.fetch_add(
                 changeset.pending_contact_crypto_added.len(),
                 Ordering::SeqCst,
@@ -82,10 +78,7 @@ pub(super) async fn fixture() -> (
     let wm = Arc::downgrade(&iw.core.wallet_manager);
     *backend.check.lock().unwrap() = Some(Box::new(move || {
         // Removal needs this same write guard before it can persist the delete.
-        assert!(
-            wm.upgrade().unwrap().try_write().is_err(),
-            "identity removal must not overtake pending-crypto persistence"
-        );
+        assert!(wm.upgrade().unwrap().try_write().is_err());
     }));
     (iw, owner, backend)
 }

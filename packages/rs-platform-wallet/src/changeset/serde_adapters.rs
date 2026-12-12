@@ -210,9 +210,6 @@ mod optional_asset_lock_proof_tests {
         }))
     }
 
-    /// Exact-length payloads round-trip; a payload with appended bytes
-    /// is corruption and must fail decode instead of silently dropping
-    /// the tail.
     #[test]
     fn rejects_trailing_bytes() {
         let encoded = dpp::bincode::serde::encode_to_vec(
@@ -221,10 +218,10 @@ mod optional_asset_lock_proof_tests {
             },
             dpp::bincode::config::standard(),
         )
-        .expect("encode");
+        .unwrap();
         let (decoded, _): (Carrier, _) =
             dpp::bincode::serde::decode_from_slice(&encoded, dpp::bincode::config::standard())
-                .expect("exact payload decodes");
+                .unwrap();
         assert_eq!(decoded.proof, chain_proof());
 
         // Corrupt the blob by appending a byte INSIDE the proof bytes:
@@ -232,18 +229,15 @@ mod optional_asset_lock_proof_tests {
         // the proof as Option<Vec<u8>>, so build that shape directly.
         let proof_bytes =
             dpp::bincode::encode_to_vec(chain_proof().unwrap(), dpp::bincode::config::standard())
-                .expect("proof bytes");
+                .unwrap();
         let mut padded = proof_bytes;
         padded.push(0xAA);
         let tampered =
             dpp::bincode::serde::encode_to_vec(&(Some(padded),), dpp::bincode::config::standard())
-                .expect("encode tampered carrier");
+                .unwrap();
         let result: Result<(Carrier, _), _> =
             dpp::bincode::serde::decode_from_slice(&tampered, dpp::bincode::config::standard());
-        assert!(
-            result.is_err(),
-            "a proof blob with trailing bytes must be rejected"
-        );
+        assert!(result.is_err());
     }
 }
 

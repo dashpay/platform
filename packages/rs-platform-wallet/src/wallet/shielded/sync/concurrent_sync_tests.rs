@@ -91,7 +91,7 @@ async fn assert_concurrent_sync_matches_sequential(initial_size: u8) {
     )
     .await
     .unwrap();
-    assert!(matches!(baseline, NoteSyncOutcome::Completed(_)));
+    std::assert_matches!(baseline, NoteSyncOutcome::Completed(_));
 
     let first_sdk = pool_sdk(4).await;
     let second_sdk = pool_sdk(4).await;
@@ -126,23 +126,18 @@ async fn assert_concurrent_sync_matches_sequential(initial_size: u8) {
     assert!(futures::poll!(second.as_mut()).is_pending());
     drop(guard);
     let (first, second) = tokio::join!(first, second);
-    let first = first.expect("first concurrent sync");
-    let second = second.expect("second concurrent sync");
+    let first = first.unwrap();
+    let second = second.unwrap();
     assert!(
         matches!(first, NoteSyncOutcome::Completed(_))
-            || matches!(second, NoteSyncOutcome::Completed(_)),
-        "one of the overlapping passes must commit"
+            || matches!(second, NoteSyncOutcome::Completed(_))
     );
 
     {
         let expected = sequential.read().await;
         let actual = concurrent.read().await;
         assert_eq!(expected.tree_size().unwrap(), 4);
-        assert_eq!(
-            actual.tree_size().unwrap(),
-            expected.tree_size().unwrap(),
-            "concurrent syncs must append each commitment position only once"
-        );
+        assert_eq!(actual.tree_size().unwrap(), expected.tree_size().unwrap());
         for (id, _) in &subwallets {
             assert_eq!(expected.last_synced_note_index(*id).unwrap(), 4);
             assert_eq!(
@@ -165,7 +160,7 @@ async fn assert_concurrent_sync_matches_sequential(initial_size: u8) {
     )
     .await
     .unwrap();
-    assert!(matches!(next, NoteSyncOutcome::Completed(_)));
+    std::assert_matches!(next, NoteSyncOutcome::Completed(_));
     let actual = concurrent.read().await;
     assert_eq!(actual.tree_size().unwrap(), 5);
     for (id, _) in &subwallets {

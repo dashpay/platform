@@ -310,18 +310,11 @@ mod tests {
             _timeout: Option<Duration>,
         ) -> Result<BroadcastResult, BroadcastError> {
             self.calls.fetch_add(1, Ordering::SeqCst);
-            self.verdict
-                .lock()
-                .expect("verdict mutex")
-                .take()
-                .expect("one acceptance check")
+            self.verdict.lock().unwrap().take().unwrap()
         }
 
         async fn wait_until_ready(&self, timeout: Duration) -> bool {
-            self.readiness_budgets
-                .lock()
-                .expect("readiness budget mutex")
-                .push(timeout);
+            self.readiness_budgets.lock().unwrap().push(timeout);
             true
         }
     }
@@ -336,9 +329,6 @@ mod tests {
         }
     }
 
-    /// The SPV broadcaster maps dash-spv's verdict directly: peer-echo
-    /// acceptance succeeds, silence stays ambiguous (reservation kept), and
-    /// a provably-never-sent failure is definitive (reservation released).
     #[tokio::test]
     async fn spv_broadcast_maps_dash_spv_verdicts() {
         let cases: Vec<(Result<BroadcastResult, BroadcastError>, &str)> = vec![
@@ -367,25 +357,20 @@ mod tests {
             assert_eq!(spv.calls.load(Ordering::SeqCst), 1, "{label}");
             match label {
                 "accepted" => assert!(result.is_ok(), "{label}: got {result:?}"),
-                "never-sent" => assert!(
-                    matches!(result, Err(BroadcastError::Rejected { .. })),
+                "never-sent" => std::assert_matches!(
+                    result,
+                    Err(BroadcastError::Rejected { .. }),
                     "{label}: never-sent must release the reservation, got {result:?}"
                 ),
-                _ => assert!(
-                    matches!(result, Err(BroadcastError::MaybeSent { .. })),
+                _ => std::assert_matches!(
+                    result,
+                    Err(BroadcastError::MaybeSent { .. }),
                     "{label}: got {result:?}"
                 ),
             }
         }
     }
 
-    /// The readiness gate the resume paths depend on has to reach the SPV
-    /// channel, budget intact. Callers can only observe readiness through
-    /// `TransactionBroadcaster`, so a `SpvBroadcaster` that silently kept
-    /// the trait's "always ready" default would report a transport that has
-    /// not started as ready and hand the resume straight back into the
-    /// never-sent rejection this gate exists to avoid — with every
-    /// recovery-level test still green.
     #[tokio::test]
     async fn spv_broadcaster_delegates_readiness_to_the_spv_channel() {
         let spv = Arc::new(AcceptanceSpy::with(Ok(BroadcastResult::Accepted {
@@ -399,8 +384,7 @@ mod tests {
             *spv.readiness_budgets
                 .lock()
                 .expect("readiness budget mutex"),
-            vec![Duration::from_secs(7)],
-            "readiness must reach the SPV channel with the caller's budget"
+            vec![Duration::from_secs(7)]
         );
     }
 }

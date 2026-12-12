@@ -43,7 +43,7 @@ fn tree_path() -> PathBuf {
     let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let nonce = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .expect("clock")
+        .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!(
         "shielded_balance_emitter_{}_{nonce}_{sequence}.sqlite",
@@ -56,7 +56,7 @@ fn coordinator_with(sdk: dash_sdk::Sdk, path: &std::path::Path) -> Arc<NetworkSh
         Arc::new(sdk),
         dashcore::Network::Testnet,
         path.to_path_buf(),
-        FileBackedShieldedStore::open_path(path, 100).expect("open test store"),
+        FileBackedShieldedStore::open_path(path, 100).unwrap(),
     ))
 }
 
@@ -71,7 +71,7 @@ async fn register(coordinator: &NetworkShieldedCoordinator, wallet_id: WalletId,
             (
                 *account,
                 OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, *account)
-                    .expect("test viewing key")
+                    .unwrap()
                     .viewing_keys(),
             )
         })
@@ -83,7 +83,7 @@ async fn register(coordinator: &NetworkShieldedCoordinator, wallet_id: WalletId,
             WalletPersister::new(wallet_id, Arc::new(NoPlatformPersistence)),
         )
         .await
-        .expect("register test wallet");
+        .unwrap();
 }
 
 fn note(n: u8, value: u64) -> ShieldedNote {
@@ -136,8 +136,8 @@ impl Emitter {
     async fn next(&mut self) -> ShieldedBalanceUpdate {
         tokio::time::timeout(DELIVERY, self.updates.recv())
             .await
-            .expect("an update in time")
-            .expect("emitter alive")
+            .unwrap()
+            .unwrap()
     }
 
     async fn assert_quiet(&mut self) {
@@ -150,8 +150,8 @@ impl Emitter {
         self.cancel.cancel();
         tokio::time::timeout(DELIVERY, self.join)
             .await
-            .expect("emitter joins")
-            .expect("emitter did not panic");
+            .unwrap()
+            .unwrap();
     }
 }
 
@@ -174,17 +174,17 @@ struct PauseState {
 impl Pause {
     fn armed() -> Arc<Self> {
         let pause = Arc::new(Self::default());
-        pause.state.lock().expect("pause").armed = true;
+        pause.state.lock().unwrap().armed = true;
         pause
     }
 
     fn arm(&self) {
-        self.state.lock().expect("pause").armed = true;
+        self.state.lock().unwrap().armed = true;
     }
 
     /// Block here until released when armed; a later call passes.
     fn hold_if_armed(&self) {
-        let mut state = self.state.lock().expect("pause");
+        let mut state = self.state.lock().unwrap();
         if !state.armed {
             return;
         }
@@ -192,14 +192,14 @@ impl Pause {
         state.entered = true;
         self.wake.notify_all();
         while !state.released {
-            state = self.wake.wait(state).expect("pause");
+            state = self.wake.wait(state).unwrap();
         }
     }
 
     async fn wait_entered(&self) {
         let deadline = tokio::time::Instant::now() + DELIVERY;
-        while !self.state.lock().expect("pause").entered {
-            assert!(tokio::time::Instant::now() < deadline, "pause reached");
+        while !self.state.lock().unwrap().entered {
+            assert!(tokio::time::Instant::now() < deadline);
             tokio::time::sleep(Duration::from_millis(5)).await;
         }
     }
@@ -235,10 +235,7 @@ impl Drop for PauseRelease {
 fn ordinary_credits(update: &ShieldedBalanceUpdate) -> u64 {
     match &update.state {
         ShieldedLocalBalanceState::Ready(snapshot) => {
-            snapshot
-                .ordinary_balance()
-                .expect("ordinary balance")
-                .spendable_credits
+            snapshot.ordinary_balance().unwrap().spendable_credits
         }
         other => panic!("expected a ready ledger, got {other:?}"),
     }
@@ -267,7 +264,7 @@ async fn should_emit_an_update_when_a_wallet_is_first_registered_and_hydrated() 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_emit_the_balance_a_completed_scan_found() {
     let keys = OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, 0)
-        .expect("test viewing key")
+        .unwrap()
         .viewing_keys();
     let (sdk, _) = chunked_pool(&[vec![note_to(keys.default_address, 500)]]).await;
     let (coordinator, _host) = coordinator_over(sdk, &keys).await;
@@ -318,15 +315,10 @@ async fn pool_failing_after_one_chunk() -> dash_sdk::Sdk {
             }),
         )
         .await
-        .expect("mock first chunk");
+        .unwrap();
     sdk
 }
 
-/// A scan does not hold the store across its download, and the emitter
-/// waits for a store a writer holds instead of giving up: the update comes
-/// out once the writer releases it. A scan that fails afterwards leaves the
-/// emitter watching. The scan is paused inside its download, after it
-/// committed its first chunk.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn should_emit_once_a_held_store_is_released_while_a_scan_is_paused() {
     let coordinator = coordinator_with(pool_failing_after_one_chunk().await, &tree_path());
@@ -363,10 +355,7 @@ async fn should_emit_once_a_held_store_is_released_while_a_scan_is_paused() {
     assert_eq!(update.revision, 2);
     assert_eq!(ordinary_credits(&update), 0);
     pause.release();
-    let outcome = tokio::time::timeout(DELIVERY, scan)
-        .await
-        .expect("scan ends")
-        .expect("scan task");
+    let outcome = tokio::time::timeout(DELIVERY, scan).await.unwrap().unwrap();
     assert_eq!(outcome.success_count(), 0, "the scan fails: {outcome:?}");
     assert_eq!(outcome.error_count(), 1, "the scan fails: {outcome:?}");
     emitter.assert_quiet().await;
@@ -377,16 +366,13 @@ async fn should_emit_once_a_held_store_is_released_while_a_scan_is_paused() {
         .write()
         .await
         .save_note(SubwalletId::new(wallet, 0), &note(1, 50))
-        .expect("save");
+        .unwrap();
     let after = emitter.next().await;
     assert_eq!(after.revision, 3);
     assert_eq!(ordinary_credits(&after), 50);
     emitter.stop().await;
 }
 
-/// A wallet that was unregistered is read first in a pass: its `Unbound`
-/// needs no store, so it is not held up behind a bound wallet's read while
-/// a writer holds the store.
 #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
 async fn should_emit_an_unregistered_wallet_before_bound_ones_wait_for_the_store() {
     let coordinator = coordinator(&tree_path());
@@ -421,7 +407,7 @@ async fn should_emit_an_unregistered_wallet_before_bound_ones_wait_for_the_store
         .write()
         .await
         .save_note(SubwalletId::new(last, 0), &note(1, 10))
-        .expect("save");
+        .unwrap();
     pause.wait_entered().await;
     coordinator.unregister_wallet(unregistered).await;
     let held = coordinator.store().write().await;
@@ -460,8 +446,6 @@ impl PlatformEventHandler for PanickingHandler {
     }
 }
 
-/// A handler that panics neither stops the emitter nor keeps the update
-/// from the other handlers, now or later.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_keep_emitting_to_other_handlers_after_one_panics() {
     let coordinator = coordinator(&tree_path());
@@ -503,7 +487,7 @@ async fn should_emit_when_notes_are_reserved_and_when_each_kind_of_release_lands
         .write()
         .await
         .save_note(id, &note(1, 100))
-        .expect("save");
+        .unwrap();
     let mut emitter = Emitter::start(&coordinator);
     assert_eq!(ordinary_credits(&emitter.next().await), 100);
 
@@ -511,7 +495,7 @@ async fn should_emit_when_notes_are_reserved_and_when_each_kind_of_release_lands
     // Reserved, then released by `cancel`.
     let reservation = {
         let mut locked = store.write().await;
-        mark_notes_pending(&mut *locked, store, id, &[note(1, 100)]).expect("reserve")
+        mark_notes_pending(&mut *locked, store, id, &[note(1, 100)]).unwrap()
     };
     assert_eq!(ordinary_credits(&emitter.next().await), 0);
     reservation.cancel().await;
@@ -520,7 +504,7 @@ async fn should_emit_when_notes_are_reserved_and_when_each_kind_of_release_lands
     // Reserved, then released by a drop that finds the store free.
     let reservation = {
         let mut locked = store.write().await;
-        mark_notes_pending(&mut *locked, store, id, &[note(1, 100)]).expect("reserve")
+        mark_notes_pending(&mut *locked, store, id, &[note(1, 100)]).unwrap()
     };
     assert_eq!(ordinary_credits(&emitter.next().await), 0);
     drop(reservation);
@@ -530,7 +514,7 @@ async fn should_emit_when_notes_are_reserved_and_when_each_kind_of_release_lands
     // spawned task with only the store in hand, once the store frees.
     let reservation = {
         let mut locked = store.write().await;
-        mark_notes_pending(&mut *locked, store, id, &[note(1, 100)]).expect("reserve")
+        mark_notes_pending(&mut *locked, store, id, &[note(1, 100)]).unwrap()
     };
     let reserved = emitter.next().await;
     assert_eq!(ordinary_credits(&reserved), 0);
@@ -576,15 +560,13 @@ async fn should_emit_unbound_after_a_successful_clear() {
     let mut emitter = Emitter::start(&coordinator);
     assert_eq!(ordinary_credits(&emitter.next().await), 0);
 
-    coordinator.clear().await.expect("clear");
+    coordinator.clear().await.unwrap();
     let update = emitter.next().await;
     assert_eq!(update.state, ShieldedLocalBalanceState::Unbound);
     emitter.assert_quiet().await;
     emitter.stop().await;
 }
 
-/// A failed Clear keeps the registration but invalidates hydration, so the
-/// wallet the host showed as ready is no longer known to be.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_emit_restore_incomplete_after_a_clear_that_fails() {
     let path = tree_path();
@@ -597,7 +579,7 @@ async fn should_emit_restore_incomplete_after_a_clear_that_fails() {
         .write()
         .await
         .save_note(SubwalletId::new(wallet, 0), &note(1, 900))
-        .expect("save");
+        .unwrap();
     let mut emitter = Emitter::start(&coordinator);
     assert_eq!(ordinary_credits(&emitter.next().await), 900);
 
@@ -610,10 +592,6 @@ async fn should_emit_restore_incomplete_after_a_clear_that_fails() {
     emitter.stop().await;
 }
 
-/// The same failed Clear for a wallet whose ledger rests on a scan completed
-/// in this session, with no hydration behind it. Its state used to stay
-/// `Ready` with the pre-Clear amount, so nothing was emitted and the host
-/// kept showing that amount as known.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_emit_restore_incomplete_after_a_failed_clear_of_a_scanned_wallet() {
     let path = tree_path();
@@ -623,8 +601,8 @@ async fn should_emit_restore_incomplete_after_a_failed_clear_of_a_scanned_wallet
     register(&coordinator, wallet, &[0]).await;
     {
         let mut store = coordinator.store().write().await;
-        store.save_note(id, &note(1, 900)).expect("save");
-        store.set_last_synced_note_index(id, 1).expect("scanned");
+        store.save_note(id, &note(1, 900)).unwrap();
+        store.set_last_synced_note_index(id, 1).unwrap();
     }
     let mut emitter = Emitter::start(&coordinator);
     assert_eq!(ordinary_credits(&emitter.next().await), 900);
@@ -649,7 +627,7 @@ async fn should_not_emit_again_when_the_state_did_not_change() {
         .write()
         .await
         .save_note(id, &note(1, 100))
-        .expect("save");
+        .unwrap();
     let mut emitter = Emitter::start(&coordinator);
     assert_eq!(ordinary_credits(&emitter.next().await), 100);
 
@@ -659,7 +637,7 @@ async fn should_not_emit_again_when_the_state_did_not_change() {
         .write()
         .await
         .save_note(id, &note(1, 100))
-        .expect("save the same note");
+        .unwrap();
     coordinator.mark_hydrated(wallet, true).await;
     register(&coordinator, wallet, &[0]).await;
     emitter.assert_quiet().await;
@@ -682,7 +660,7 @@ async fn should_number_each_wallet_s_updates_on_its_own_strictly_increasing_revi
             .write()
             .await
             .save_note(SubwalletId::new(first, 0), &note(value as u8, value))
-            .expect("save");
+            .unwrap();
     }
     coordinator.mark_hydrated(second, true).await;
     coordinator
@@ -690,7 +668,7 @@ async fn should_number_each_wallet_s_updates_on_its_own_strictly_increasing_revi
         .write()
         .await
         .save_note(SubwalletId::new(second, 0), &note(99, 7))
-        .expect("save");
+        .unwrap();
 
     let mut last: std::collections::BTreeMap<WalletId, (u64, u64)> = Default::default();
     // Wait until both wallets show their final balances; updates may
@@ -705,10 +683,7 @@ async fn should_number_each_wallet_s_updates_on_its_own_strictly_increasing_revi
         assert_eq!(update.revision, expected, "{update:?}");
         let credits = match &update.state {
             ShieldedLocalBalanceState::Ready(snapshot) => {
-                snapshot
-                    .ordinary_balance()
-                    .expect("ordinary balance")
-                    .spendable_credits
+                snapshot.ordinary_balance().unwrap().spendable_credits
             }
             _ => 0,
         };
@@ -718,9 +693,6 @@ async fn should_number_each_wallet_s_updates_on_its_own_strictly_increasing_revi
     emitter.stop().await;
 }
 
-/// A ledger the read cannot sum is delivered as not established, so a host
-/// stops showing its earlier balance, and the next successful read brings
-/// `Ready` back.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn should_report_an_unreadable_ledger_as_restore_incomplete_until_it_reads_again() {
     let coordinator = coordinator(&tree_path());
@@ -733,7 +705,7 @@ async fn should_report_an_unreadable_ledger_as_restore_incomplete_until_it_reads
         .write()
         .await
         .save_note(id, &note(1, 50))
-        .expect("save");
+        .unwrap();
     let mut emitter = Emitter::start(&coordinator);
     assert_eq!(ordinary_credits(&emitter.next().await), 50);
 
@@ -743,7 +715,7 @@ async fn should_report_an_unreadable_ledger_as_restore_incomplete_until_it_reads
         .write()
         .await
         .save_note(id, &note(2, u64::MAX))
-        .expect("save");
+        .unwrap();
     assert!(coordinator.local_balance_snapshot(wallet).await.is_err());
     let unreadable = emitter.next().await;
     assert_eq!(unreadable.revision, 2);
@@ -759,7 +731,7 @@ async fn should_report_an_unreadable_ledger_as_restore_incomplete_until_it_reads
         .write()
         .await
         .mark_pending(id, &[2; 32])
-        .expect("reserve");
+        .unwrap();
     let readable = emitter.next().await;
     assert_eq!(readable.revision, 3);
     assert_eq!(ordinary_credits(&readable), 50);
@@ -776,13 +748,13 @@ impl EventHandler for BalanceRecorder {}
 
 impl PlatformEventHandler for BalanceRecorder {
     fn on_shielded_balance_changed(&self, update: &ShieldedBalanceUpdate) {
-        self.updates.lock().expect("recorder").push(update.clone());
+        self.updates.lock().unwrap().push(update.clone());
     }
 }
 
 impl BalanceRecorder {
     fn count(&self) -> usize {
-        self.updates.lock().expect("recorder").len()
+        self.updates.lock().unwrap().len()
     }
 }
 
@@ -790,23 +762,17 @@ impl BalanceRecorder {
 async fn should_deliver_nothing_after_shutdown_returns() {
     let recorder = Arc::new(BalanceRecorder::default());
     let manager = PlatformWalletManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk")),
+        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
         Arc::new(NoPlatformPersistence),
         Arc::clone(&recorder) as Arc<dyn PlatformEventHandler>,
     );
-    manager
-        .configure_shielded(tree_path())
-        .await
-        .expect("configure shielded");
-    let coordinator = manager.shielded_coordinator().await.expect("coordinator");
+    manager.configure_shielded(tree_path()).await.unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
     let wallet = [10; 32];
     register(&coordinator, wallet, &[0]).await;
     let deadline = tokio::time::Instant::now() + DELIVERY;
     while recorder.count() == 0 {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "the manager's emitter delivers the bind"
-        );
+        assert!(tokio::time::Instant::now() < deadline);
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(
@@ -829,10 +795,10 @@ async fn should_deliver_nothing_after_shutdown_returns() {
         .write()
         .await
         .save_note(SubwalletId::new(wallet, 0), &note(1, 100))
-        .expect("save");
+        .unwrap();
     coordinator.unregister_wallet(wallet).await;
     tokio::time::sleep(QUIET).await;
-    assert_eq!(recorder.count(), delivered, "nothing after shutdown");
+    assert_eq!(recorder.count(), delivered);
 
     // A second shutdown finds the emitter gone.
     let again = manager.shutdown().await;
@@ -856,25 +822,19 @@ impl PlatformEventHandler for BlockingHandler {
     }
 }
 
-/// A `shutdown` dropped while it waits for the emitter, whose host callback
-/// is still running, leaves the emitter owned: the next `shutdown` joins it
-/// and reports it, instead of finding nothing to join.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn should_join_the_emitter_on_a_later_shutdown_after_one_was_dropped_mid_join() {
     let pause = Pause::armed();
     let _release = pause.release_on_drop();
     let manager = PlatformWalletManager::new(
-        Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk")),
+        Arc::new(dash_sdk::SdkBuilder::new_mock().build().unwrap()),
         Arc::new(NoPlatformPersistence),
         Arc::new(BlockingHandler {
             pause: Arc::clone(&pause),
         }) as Arc<dyn PlatformEventHandler>,
     );
-    manager
-        .configure_shielded(tree_path())
-        .await
-        .expect("configure shielded");
-    let coordinator = manager.shielded_coordinator().await.expect("coordinator");
+    manager.configure_shielded(tree_path()).await.unwrap();
+    let coordinator = manager.shielded_coordinator().await.unwrap();
     register(&coordinator, [0x31; 32], &[0]).await;
     pause.wait_entered().await;
 

@@ -41,7 +41,7 @@ async fn sdk_at_the_latest_protocol_version() -> Arc<dash_sdk::Sdk> {
     let mut sdk = SdkBuilder::new_mock()
         .with_version(PlatformVersion::latest())
         .build()
-        .expect("a mock SDK");
+        .unwrap();
     let epoch = ExtendedEpochInfo::from(ExtendedEpochInfoV0 {
         index: 0,
         first_block_time: 0,
@@ -60,7 +60,7 @@ async fn sdk_at_the_latest_protocol_version() -> Arc<dash_sdk::Sdk> {
             Some(epoch.clone()),
         )
         .await
-        .expect("epoch probe expectation");
+        .unwrap();
     sdk.mock()
         .expect_fetch_many::<_, ExtendedEpochInfo, _, ExtendedEpochInfos>(
             LimitQuery {
@@ -71,9 +71,8 @@ async fn sdk_at_the_latest_protocol_version() -> Arc<dash_sdk::Sdk> {
             Some(ExtendedEpochInfos::from_iter([(0, Some(epoch))])),
         )
         .await
-        .expect("epoch confirmation expectation");
-    sdk.mock_verified_protocol_version(LATEST_VERSION)
-        .expect("a mock SDK");
+        .unwrap();
+    sdk.mock_verified_protocol_version(LATEST_VERSION).unwrap();
     Arc::new(sdk)
 }
 
@@ -86,14 +85,14 @@ fn denomination() -> u64 {
         .shielded_identity_create_denominations
         .iter()
         .min()
-        .expect("a denomination")
+        .unwrap()
 }
 
 /// A store holding one note worth `denomination()` for [`ID`].
 fn store_with_a_note() -> Store {
     let mut store = InMemoryShieldedStore::new();
     let note = super::select_recorded_spends_tests::real_note_worth(0, denomination());
-    store.save_note(ID, &note).expect("a note");
+    store.save_note(ID, &note).unwrap();
     Arc::new(RwLock::new(store))
 }
 
@@ -125,7 +124,7 @@ async fn create_with_pairs(
     store: &Store,
     public_keys: Vec<(IdentityPublicKey, IdentityPublicKeyInCreation)>,
 ) -> Result<(Identifier, Identity), PlatformWalletError> {
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], dashcore::Network::Testnet, 0).expect("keys");
+    let keys = OrchardKeySet::from_seed(&[0x42; 32], dashcore::Network::Testnet, 0).unwrap();
     identity_create_from_shielded_pool(
         sdk,
         store,
@@ -143,9 +142,6 @@ async fn create_with_pairs(
     .await
 }
 
-/// A create whose master key the network refuses at its version (a classical master key at
-/// the latest one) is refused by the key check before anything is proved or sent, as made
-/// before anything was dispatched, and its note is free to spend again.
 #[tokio::test]
 async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_is_spent() {
     let sdk = sdk_at_the_latest_protocol_version().await;
@@ -159,11 +155,8 @@ async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_i
     .await
     .expect_err("the network refuses a classical master key");
 
-    assert!(
-        matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
-            if message.contains("protocol version")),
-        "{refused:?}"
-    );
+    std::assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+            if message.contains("protocol version"));
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(
         store
@@ -172,13 +165,10 @@ async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_i
             .get_unspent_notes(ID)
             .expect("notes")
             .len(),
-        1,
-        "the note is released"
+        1
     );
 }
 
-/// A create whose keys the network takes passes the key check and goes on to the spend: here
-/// to the recorded anchors, which the mock SDK does not answer.
 #[tokio::test]
 async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
     let sdk = sdk_at_the_latest_protocol_version().await;
@@ -193,7 +183,7 @@ async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
         ),
     )
     .await
-    .expect_err("the mock SDK answers no anchors");
+    .unwrap_err();
 
     assert!(
         !matches!(
@@ -209,20 +199,17 @@ async fn should_take_a_create_whose_keys_the_network_takes_on_to_the_spend() {
             .get_unspent_notes(ID)
             .expect("notes")
             .len(),
-        1,
-        "the note is released"
+        1
     );
 }
 
-/// A network whose protocol version cannot be proved takes no create: the keys cannot be
-/// checked, and nothing is spent.
 #[tokio::test]
 async fn should_refuse_a_create_when_the_networks_version_cannot_be_proved() {
     let sdk = Arc::new(
         SdkBuilder::new_mock()
             .with_version(PlatformVersion::latest())
             .build()
-            .expect("a mock SDK"),
+            .unwrap(),
     );
     let store = store_with_a_note();
 
@@ -235,7 +222,7 @@ async fn should_refuse_a_create_when_the_networks_version_cannot_be_proved() {
         ),
     )
     .await
-    .expect_err("no version was proved");
+    .unwrap_err();
 
     assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(
@@ -245,15 +232,10 @@ async fn should_refuse_a_create_when_the_networks_version_cannot_be_proved() {
             .get_unspent_notes(ID)
             .expect("notes")
             .len(),
-        1,
-        "the note is released"
+        1
     );
 }
 
-/// The keys of a create are checked as one set at the boundary, before anything is reserved or
-/// the network asked: a key id used twice, which the map the admission check reads would hide,
-/// and a pair whose in-creation half (what the transition carries) is not the key the check
-/// judges, are refused, as made before anything was dispatched.
 #[tokio::test]
 async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is_reserved() {
     let sdk = sdk_at_the_latest_protocol_version().await;
@@ -276,21 +258,18 @@ async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is
         ],
     )
     .await
-    .expect_err("key id 0 is used twice");
+    .unwrap_err();
     let mismatched = create_with_pairs(
         &sdk,
         &store,
         vec![(master.clone(), IdentityPublicKeyInCreation::from(&other))],
     )
     .await
-    .expect_err("the pair's halves differ");
+    .unwrap_err();
 
     for (refused, what) in [(duplicate, "used twice"), (mismatched, "differ")] {
-        assert!(
-            matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
-                if message.contains(what)),
-            "{refused:?}"
-        );
+        std::assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
+                if message.contains(what));
         assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
     }
     assert_eq!(
@@ -300,7 +279,6 @@ async fn should_refuse_duplicate_key_ids_and_mismatched_pairs_before_anything_is
             .get_unspent_notes(ID)
             .expect("notes")
             .len(),
-        1,
-        "nothing was reserved"
+        1
     );
 }

@@ -69,9 +69,6 @@ pub(crate) fn funding_account_type(
 mod tests {
     use super::*;
 
-    /// Every funding family's account classifies back as that family, so a
-    /// family the builder funds cannot be missed by restore or
-    /// reconstruction.
     #[test]
     fn should_classify_every_funding_familys_account_as_that_family() {
         let families = [
