@@ -1259,8 +1259,14 @@ impl FromUnproved<platform::GetPrivateDocumentEntriesRequest> for PrivateDocumen
         let response: Self::Response = response.into();
 
         // The request bounds the page the response may hold
-        let platform::get_private_document_entries_request::Version::V0(request_v0) =
-            request.version.ok_or(Error::EmptyVersion)?;
+        let start_position = match request.version.ok_or(Error::EmptyVersion)? {
+            platform::get_private_document_entries_request::Version::V0(request_v0) => {
+                request_v0.start_position
+            }
+            platform::get_private_document_entries_request::Version::V1(request_v1) => {
+                request_v1.start_position
+            }
+        };
 
         let platform::get_private_document_entries_response::Version::V0(v0) =
             response.version.ok_or(Error::EmptyVersion)?;
@@ -1268,7 +1274,7 @@ impl FromUnproved<platform::GetPrivateDocumentEntriesRequest> for PrivateDocumen
 
         let page = match v0.result {
             Some(V0Result::Entries(page)) => {
-                private_document_entries_from_response(page, request_v0.start_position)?
+                private_document_entries_from_response(page, start_position)?
             }
             Some(V0Result::Proof(_)) => {
                 return Err(Error::ResponseDecodeError {

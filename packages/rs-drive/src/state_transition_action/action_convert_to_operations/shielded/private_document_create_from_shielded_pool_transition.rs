@@ -50,6 +50,7 @@ impl DriveHighLevelOperationConverter for PrivateDocumentCreateFromShieldedPoolT
                         PrivateDocumentOperationType::AppendEntries {
                             contract: v0.data_contract,
                             document_type_name: v0.document_type_name,
+                            bucket: v0.bucket,
                             entries: v0.entries,
                             chunk_power: v0.store_chunk_power,
                         },
@@ -82,10 +83,13 @@ mod tests {
     use dpp::block::block_info::BlockInfo;
     use dpp::data_contract::accessors::v0::DataContractV0Getters;
     use dpp::data_contract::conversion::value::v0::DataContractValueConversionMethodsV0;
+    use dpp::data_contract::document_type::definition::DocumentTypeDefinition;
+    use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
     use dpp::data_contract::DataContract;
     use dpp::platform_value::string_encoding::Encoding;
     use dpp::platform_value::Identifier;
     use dpp::shielded::compute_private_document_create_from_shielded_pool_fee;
+    use dpp::version::TryFromPlatformVersioned;
     use grovedb::TransactionArg;
     use grovedb_costs::OperationCost;
     use serde_json::json;
@@ -152,6 +156,7 @@ mod tests {
             PrivateDocumentCreateFromShieldedPoolTransitionActionV0 {
                 data_contract: contract,
                 document_type_name: "secret".to_string(),
+                bucket: 0,
                 entries,
                 store_chunk_power,
                 notes,
@@ -198,12 +203,14 @@ mod tests {
                 PrivateDocumentOperationType::AppendEntries {
                     contract,
                     document_type_name,
+                    bucket,
                     entries: appended,
                     chunk_power,
                 },
             ) => {
                 assert_eq!(contract.contract.id().to_buffer(), CONTRACT_ID);
                 assert_eq!(document_type_name, "secret");
+                assert_eq!(*bucket, 0);
                 assert_eq!(appended, &entries);
                 assert_eq!(*chunk_power, 11);
             }
@@ -245,6 +252,7 @@ mod tests {
                 &CONTRACT_ID,
                 "secret",
                 entry_size,
+                0,
                 None,
                 platform_version,
             )
@@ -287,6 +295,7 @@ mod tests {
                         &CONTRACT_ID,
                         type_name,
                         entry_size,
+                        0,
                         None,
                         platform_version,
                     )
@@ -391,6 +400,7 @@ mod tests {
                         PrivateDocumentOperationType::AppendEntries {
                             contract: contract.clone(),
                             document_type_name: "secret".to_string(),
+                            bucket: 0,
                             entries: entries.clone(),
                             chunk_power,
                         },
@@ -419,6 +429,172 @@ mod tests {
         }
     }
 
+    /// The contract holding the private `secret` type of `entry_size`-byte entries spread over
+    /// `buckets`, as typed definitions, the form that declares buckets (protocol version 16).
+    fn contract_in_buckets(entry_size: u32, buckets: u16) -> Arc<DataContractFetchInfo> {
+        let platform_version = PlatformVersion::latest();
+        let contract = DataContract::from_value(
+            dpp::platform_value::to_value(json!({
+                "$formatVersion": "1",
+                "id": Identifier::from(CONTRACT_ID).to_string(Encoding::Base58),
+                "ownerId": Identifier::from([8; 32]).to_string(Encoding::Base58),
+                "version": 1,
+                "documentSchemas": {
+                    "secret": {
+                        "type": "object",
+                        "private": { "entrySize": entry_size },
+                        "documentsMutable": false,
+                        "canBeDeleted": false,
+                        "properties": {
+                            "accountReference": { "type": "u32", "position": 0 }
+                        },
+                        "additionalProperties": false
+                    }
+                }
+            }))
+            .expect("the contract converts"),
+            true,
+            platform_version,
+        )
+        .expect("the contract registers");
+        let mut definitions = DataContractInSerializationFormat::try_from_platform_versioned(
+            contract,
+            platform_version,
+        )
+        .expect("the contract serializes")
+        .try_as_definitions(platform_version)
+        .expect("the schemas read as definitions");
+        match definitions.document_definitions.get_mut("secret") {
+            Some(DocumentTypeDefinition::V0(secret)) => {
+                secret.private.as_mut().expect("private").buckets = Some(buckets)
+            }
+            other => panic!("expected the secret type's definition, got {other:?}"),
+        }
+        let contract = DataContract::try_from_platform_versioned(
+            DataContractInSerializationFormat::V3(definitions),
+            true,
+            &mut vec![],
+            platform_version,
+        )
+        .expect("the contract registers");
+        Arc::new(DataContractFetchInfo {
+            contract,
+            storage_flags: None,
+            cost: OperationCost::default(),
+            fee: None,
+            parsed_under_protocol_version: platform_version.protocol_version,
+        })
+    }
+
+    /// The fixed fee of a private document create covers what its operations meter when it
+    /// appends to the last of the most buckets a type may declare, whose store is the deepest
+    /// under the type's tree, as it does for a type without buckets; every batch is estimated
+    /// first, and the entries' estimate covers what they meter.
+    #[test]
+    fn should_charge_a_fixed_fee_covering_the_metered_cost_in_the_last_of_256_buckets() {
+        let platform_version = PlatformVersion::latest();
+        let buckets = platform_version
+            .system_limits
+            .max_private_document_buckets
+            .expect("protocol version 16 admits buckets");
+        let last = buckets - 1;
+        let entry_size = 585u32;
+        let max_entries = platform_version
+            .system_limits
+            .max_private_document_entries_per_transition
+            .expect("protocol version 15 admits private document creates")
+            as usize;
+        let drive = setup_drive_with_initial_state_structure(None);
+        let contract = contract_in_buckets(entry_size, buckets);
+        drive
+            .apply_contract(
+                &contract.contract,
+                BlockInfo::default(),
+                true,
+                None,
+                None,
+                platform_version,
+            )
+            .expect("expected to register the contract");
+        let chunk_power = drive
+            .private_document_store_chunk_power_taking_entries(
+                &CONTRACT_ID,
+                "secret",
+                entry_size,
+                last,
+                None,
+                platform_version,
+            )
+            .expect("expected to read the store")
+            .expect("the last bucket's store takes the type's entries");
+        let transaction = drive.grove.start_transaction();
+        let mut note_index = 0u32;
+        for (round, entry_count) in [1, max_entries, 1].into_iter().enumerate() {
+            let entries: Vec<Vec<u8>> = (0..entry_count)
+                .map(|i| {
+                    let mut entry = vec![round as u8; entry_size as usize];
+                    entry[0] = i as u8;
+                    entry
+                })
+                .collect();
+            let fee = compute_private_document_create_from_shielded_pool_fee(
+                2,
+                entry_count,
+                entry_size,
+                platform_version,
+            )
+            .expect("fee");
+            note_index += 2;
+            let transition_operations = || {
+                let mut action = action(
+                    contract.clone(),
+                    chunk_power,
+                    vec![
+                        fee_floor_support::note(note_index),
+                        fee_floor_support::note(note_index + 1),
+                    ],
+                    entries.clone(),
+                    fee,
+                    u64::MAX / 2,
+                );
+                let PrivateDocumentCreateFromShieldedPoolTransitionAction::V0(v0) = &mut action;
+                v0.bucket = last;
+                ops(action).expect("operations")
+            };
+            let apply = |operations, apply| {
+                drive.apply_drive_operations(
+                    operations,
+                    apply,
+                    &BlockInfo::default(),
+                    Some(&transaction),
+                    platform_version,
+                )
+            };
+            apply(transition_operations(), false)
+                .unwrap_or_else(|e| panic!("round {round}: the transition must estimate: {e}"));
+            let metered = apply(transition_operations(), true).expect("apply");
+            assert!(
+                fee >= metered.total_base_fee(),
+                "round {round}, {entry_count} entries: fixed fee {fee} must cover the metered {}",
+                metered.total_base_fee()
+            );
+        }
+        let page = drive
+            .fetch_private_document_entries(
+                CONTRACT_ID,
+                contract
+                    .contract
+                    .document_type_for_name("secret")
+                    .expect("secret"),
+                last,
+                0,
+                Some(&transaction),
+                platform_version,
+            )
+            .expect("expected to read the last bucket");
+        assert_eq!(page.total_count, (max_entries + 2) as u64);
+    }
+
     /// Basic structure refuses two identical entries in one transition, but the store takes
     /// them: from protocol version 15, GroveDB V5 applies repeated appends of the same value to
     /// one store in one batch, which earlier GroveDB versions refuse as the same operation twice.
@@ -432,6 +608,7 @@ mod tests {
                     PrivateDocumentOperationType::AppendEntries {
                         contract,
                         document_type_name: "secret".to_string(),
+                        bucket: 0,
                         entries: vec![vec![5u8; 24], vec![5u8; 24]],
                         chunk_power,
                     },
