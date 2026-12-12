@@ -3,7 +3,7 @@ use crate::version::drive_versions::drive_token_method_versions::{
 };
 use crate::version::drive_versions::v11::DRIVE_VERSION_V11;
 
-/// Drive token methods with the token marketplace, which starts with protocol version 17
+/// Drive token methods with the token marketplace, which starts with protocol version 18
 /// (`TOKEN_MARKETPLACE_INITIAL_PROTOCOL_VERSION`). No protocol version selects them yet: the
 /// mock version `TEST_PLATFORM_V6` does.
 ///

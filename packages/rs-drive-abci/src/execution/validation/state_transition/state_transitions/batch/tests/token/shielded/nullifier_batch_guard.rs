@@ -2320,7 +2320,7 @@ async fn should_preserve_single_entry_actions_errors_operations_and_settled_stat
         // fetch loads (3,667 for 3,675). With those two put back in the text it is the hash
         // pinned before; the properties are stored as the type they were.
         // The token marketplace's escrow trees and the token market contract, which a chain
-        // born at protocol version 16 held until the marketplace moved to 17, left every root
+        // born at protocol version 16 held until the marketplace moved to 18, left every root
         // again, and so every settled hash, and no validation hash.
         // DashPay v4, the contract a chain born at protocol version 16 stores at genesis,
         // moved every root again, and so every settled hash, and no validation hash.
