@@ -1422,6 +1422,45 @@ async fn should_look_up_no_p2pqkh_address_until_the_network_has_the_address_type
     assert!(nothing.p2pqkh_addresses.is_empty());
 }
 
+/// A handle kept past the wallet's removal is told that the wallet is gone, also on a
+/// network without the address type: not that the type is missing there.
+#[tokio::test]
+async fn should_tell_a_removed_wallet_it_is_gone_before_asking_whether_the_network_has_the_type() {
+    let (before, _) = before_and_since();
+    let sdk = Arc::new(cold_mock_sdk_on_network_at(before));
+    let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+    let manager = Arc::new(PlatformWalletManager::new(
+        sdk,
+        Arc::new(RecordingPersister::default()),
+        event_handler,
+    ));
+    let wallet = manager
+        .create_wallet_from_seed_bytes(
+            Network::Testnet,
+            &seed(),
+            WalletAccountCreationOptions::Default,
+            Some(0),
+        )
+        .await
+        .expect("the wallet registers");
+    let kept = wallet.platform().clone();
+    assert!(matches!(
+        kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::AddressOperation(_))
+    ));
+
+    manager
+        .remove_wallet(&wallet.wallet_id())
+        .await
+        .expect("the wallet is removed");
+    assert!(matches!(
+        kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    ));
+}
+
 /// Holding the addresses does not wait for the network: a wallet on a network without the
 /// address type derives them at registration and from its seed, and stores them, so that it
 /// needs no seed on the day the network has the type.

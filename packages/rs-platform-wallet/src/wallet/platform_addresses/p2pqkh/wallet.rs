@@ -269,7 +269,14 @@ impl PlatformAddressWallet {
         account_index: u32,
         key_type: KeyType,
     ) -> Result<PlatformAddress, PlatformWalletError> {
-        // Asked before the wallet manager is read: the question may go to the network.
+        // A handle of a wallet that is no longer registered is told so first, with no
+        // question to the network. The guard is not held across that question, so the
+        // check is made again below, under the guard the book is read under.
+        if !self.is_registered(&*self.wallet_manager.read().await) {
+            return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                self.wallet_id,
+            )));
+        }
         self.require_p2pqkh_addresses_active("no P2PQKH receive address is offered")
             .await?;
         // Held across the read of the book: a removal needs the write side.
