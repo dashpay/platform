@@ -2699,21 +2699,18 @@ mod token_market_tests {
 mod key_exchange_tests {
     use super::*;
     use crate::data_contract::accessors::v0::DataContractV0Getters;
-    use crate::data_contract::document_type::accessors::DocumentTypeV0Getters;
-    use crate::data_contract::document_type::random_document::CreateRandomDocument;
+    use crate::data_contract::document_type::accessors::{
+        DocumentTypeV0Getters, DocumentTypeV2Getters,
+    };
     use crate::data_contract::document_type::{
-        ByteArrayPropertySizes, DistinctFrom, DocumentPropertyReferenceTarget,
-        DocumentPropertyType, DocumentTypeRef,
+        decode_private_document_payload, encode_private_document_payload, DocumentTypeRef,
     };
     use crate::data_contract::storage_requirements::keys_for_document_type::StorageKeyRequirements;
-    use crate::data_contract::validate_document::DataContractDocumentValidationMethodsV0;
-    use crate::document::serialization_traits::DocumentPlatformConversionMethodsV0;
     use crate::document::transfer::Transferable;
-    use crate::document::{Document, DocumentV0Getters, DocumentV0Setters};
-    use crate::identity::Purpose;
     use crate::nft::TradeMode;
     use crate::system_data_contracts::key_exchange_contract::v1::document_types::key_exchange;
-    use platform_value::{Identifier, Value};
+    use crate::util::{ml_dsa_65_ecdsa_p384, ml_kem_768_ecdh_p384};
+    use platform_value::Value;
     use std::collections::BTreeMap;
 
     /// The key exchange contract, registered as the chain registers it, under full validation.
@@ -2728,55 +2725,20 @@ mod key_exchange_tests {
             .expect("the keyExchange type")
     }
 
-    /// An exchange from the identity `[1; 32]` to the identity `[2; 32]`, with the properties
-    /// given.
-    fn exchange(contract: &DataContract, properties: BTreeMap<String, Value>) -> Document {
-        let mut document = document_type(contract)
-            .random_document(Some(7), PlatformVersion::latest())
-            .expect("a random document");
-        document.set_owner_id(Identifier::from([1; 32]));
-        document.set_properties(properties);
-        document
-    }
-
-    fn properties() -> BTreeMap<String, Value> {
-        BTreeMap::from([
-            (
-                key_exchange::properties::TO_USER_ID.to_string(),
-                Value::Identifier([2; 32]),
-            ),
-            (
-                key_exchange::properties::RECIPIENT_KEY_INDEX.to_string(),
-                Value::U32(5),
-            ),
-            (
-                key_exchange::properties::KEM_CIPHERTEXT.to_string(),
-                Value::Bytes(vec![0xC1; key_exchange::KEM_CIPHERTEXT_LENGTH]),
-            ),
-            (
-                key_exchange::properties::SENDER_RECOVERY.to_string(),
-                Value::Bytes(vec![0x5E; key_exchange::SENDER_RECOVERY_LENGTH]),
-            ),
-        ])
-    }
-
-    fn is_valid(contract: &DataContract, document: &Document) -> bool {
-        contract
-            .validate_document(key_exchange::NAME, document, PlatformVersion::latest())
-            .expect("validation executes")
-            .is_valid()
-    }
-
-    /// The one document type is what other contracts rely on: a document is never replaced,
-    /// deleted, transferred or sold, so a reference to one holds for good.
     #[test]
-    fn should_hold_one_document_type_whose_documents_never_change() {
+    fn should_register_only_a_private_key_exchange_type() {
         let contract = contract();
         assert_eq!(contract.id(), key_exchange_contract::ID);
         assert_eq!(contract.owner_id(), key_exchange_contract::OWNER_ID);
         assert_eq!(contract.document_types().len(), 1);
 
         let document_type = document_type(&contract);
+        let private = document_type
+            .private_document()
+            .expect("keyExchange is private");
+        assert_eq!(private.entry_size(), key_exchange::ENTRY_SIZE);
+        assert_eq!(private.buckets(), key_exchange::BUCKETS);
+        assert!(document_type.indexes().is_empty());
         assert!(!document_type.documents_mutable());
         assert!(!document_type.documents_can_be_deleted());
         assert_eq!(document_type.documents_transferable(), Transferable::Never);
@@ -2793,204 +2755,34 @@ mod key_exchange_tests {
         );
     }
 
-    /// The recipient and its key are one reference to an identity key: a DECRYPTION key bound
-    /// to this document type. The recipient is not the writer.
     #[test]
-    fn should_address_an_exchange_to_a_bound_decryption_key_of_another_identity() {
+    fn should_leave_room_for_the_envelope_after_both_hybrid_primitives() {
         let contract = contract();
-        let document_type = document_type(&contract);
-        let to_user_id = document_type
-            .flattened_properties()
-            .get(key_exchange::properties::TO_USER_ID)
-            .expect("toUserId");
-
-        match &to_user_id.property_type {
-            DocumentPropertyType::IdentifierWithReference(
-                DocumentPropertyReferenceTarget::IdentityPublicKey {
-                    key_id_property,
-                    key_requirements,
-                },
-            ) => {
-                assert_eq!(
-                    key_id_property,
-                    key_exchange::properties::RECIPIENT_KEY_INDEX
-                );
-                assert_eq!(key_requirements.purpose, Some(Purpose::DECRYPTION));
-                assert_eq!(
-                    key_requirements.bound_to.as_deref(),
-                    Some(key_exchange::NAME)
-                );
-            }
-            other => panic!("toUserId: {other:?}"),
-        }
-        assert_eq!(to_user_id.distinct_from, Some(DistinctFrom::OwnerId));
+        let entry_size = document_type(&contract)
+            .private_document()
+            .expect("private exchange")
+            .entry_size() as usize;
+        // The SDK also needs the exchange id, version, identities, key ids,
+        // recovery data, authentication tags and padding inside the fixed slot.
+        let primitives =
+            ml_kem_768_ecdh_p384::CIPHERTEXT_SIZE + ml_dsa_65_ecdsa_p384::SIGNATURE_SIZE;
+        assert_eq!(entry_size, primitives + 578);
     }
 
-    /// Every property is stored at one fixed size, in position order: the identifier, the four
-    /// bytes of a key id, the ciphertext and the sender's recovery.
     #[test]
-    fn should_store_every_property_at_a_fixed_size_in_position_order() {
+    fn should_round_trip_the_private_exchange_id_in_the_client_payload() {
         let contract = contract();
         let document_type = document_type(&contract);
-        let stored: Vec<(&str, DocumentPropertyType)> = document_type
-            .properties()
-            .iter()
-            .map(|(name, property)| (name.as_str(), property.property_type.clone()))
-            .collect();
-
-        assert_eq!(stored.len(), 4);
-        assert_eq!(stored[0].0, key_exchange::properties::TO_USER_ID);
-        assert!(matches!(
-            stored[0].1,
-            DocumentPropertyType::IdentifierWithReference(_)
-        ));
-        assert_eq!(
-            stored[1],
-            (
-                key_exchange::properties::RECIPIENT_KEY_INDEX,
-                DocumentPropertyType::U32
-            )
-        );
-        for (position, name, length) in [
-            (
-                2,
-                key_exchange::properties::KEM_CIPHERTEXT,
-                key_exchange::KEM_CIPHERTEXT_LENGTH,
-            ),
-            (
-                3,
-                key_exchange::properties::SENDER_RECOVERY,
-                key_exchange::SENDER_RECOVERY_LENGTH,
-            ),
-        ] {
-            assert_eq!(
-                stored[position],
-                (
-                    name,
-                    DocumentPropertyType::ByteArray(ByteArrayPropertySizes {
-                        min_size: Some(length as u16),
-                        max_size: Some(length as u16),
-                    })
-                )
-            );
-        }
-        let required: Vec<&str> = document_type
-            .required_fields()
-            .iter()
-            .map(String::as_str)
-            .collect();
-        for name in [
-            "$createdAt",
-            key_exchange::properties::TO_USER_ID,
-            key_exchange::properties::RECIPIENT_KEY_INDEX,
-            key_exchange::properties::KEM_CIPHERTEXT,
-            key_exchange::properties::SENDER_RECOVERY,
-        ] {
-            assert!(required.contains(&name), "{name} is required");
-        }
-    }
-
-    /// The three ways a wallet reads exchanges, none unique: a pair may exchange again.
-    #[test]
-    fn should_index_exchanges_by_sender_by_recipient_and_by_pair_without_uniqueness() {
-        let contract = contract();
-        let document_type = document_type(&contract);
-        let indexes: BTreeMap<&str, (Vec<&str>, bool)> = document_type
-            .indexes()
-            .values()
-            .map(|index| {
-                (
-                    index.name.as_str(),
-                    (
-                        index
-                            .properties
-                            .iter()
-                            .map(|property| property.name.as_str())
-                            .collect(),
-                        index.unique,
-                    ),
-                )
-            })
-            .collect();
-
-        assert_eq!(
-            indexes,
-            BTreeMap::from([
-                (
-                    key_exchange::indexes::BY_OWNER,
-                    (vec!["$ownerId", "$createdAt"], false)
-                ),
-                (
-                    key_exchange::indexes::BY_RECIPIENT,
-                    (vec!["toUserId", "$createdAt"], false)
-                ),
-                (
-                    key_exchange::indexes::BY_PAIR,
-                    (vec!["$ownerId", "toUserId", "$createdAt"], false)
-                ),
-            ])
-        );
-    }
-
-    /// The schema holds the two byte arrays to their one size and every property to being
-    /// there. What the bytes are is the two identities' business.
-    #[test]
-    fn should_refuse_through_the_schema_a_wrong_size_or_a_missing_property() {
-        let contract = contract();
-        assert!(is_valid(&contract, &exchange(&contract, properties())));
-
-        for (name, length) in [
-            (
-                key_exchange::properties::KEM_CIPHERTEXT,
-                key_exchange::KEM_CIPHERTEXT_LENGTH,
-            ),
-            (
-                key_exchange::properties::SENDER_RECOVERY,
-                key_exchange::SENDER_RECOVERY_LENGTH,
-            ),
-        ] {
-            for wrong in [length - 1, length + 1] {
-                let mut properties = properties();
-                properties.insert(name.to_string(), Value::Bytes(vec![0; wrong]));
-                assert!(
-                    !is_valid(&contract, &exchange(&contract, properties)),
-                    "{name} of {wrong} bytes"
-                );
-            }
-        }
-        for name in [
-            key_exchange::properties::TO_USER_ID,
-            key_exchange::properties::RECIPIENT_KEY_INDEX,
-            key_exchange::properties::KEM_CIPHERTEXT,
-            key_exchange::properties::SENDER_RECOVERY,
-        ] {
-            let mut properties = properties();
-            properties.remove(name);
-            assert!(
-                !is_valid(&contract, &exchange(&contract, properties)),
-                "without {name}"
-            );
-        }
-        let mut with_sender_key = properties();
-        with_sender_key.insert("senderKeyIndex".to_string(), Value::U32(1));
-        assert!(!is_valid(&contract, &exchange(&contract, with_sender_key)));
-    }
-
-    /// A stored exchange reads back as written.
-    #[test]
-    fn should_read_a_stored_exchange_back_as_written() {
-        let platform_version = PlatformVersion::latest();
-        let contract = contract();
-        let document_type = document_type(&contract);
-        let document = exchange(&contract, properties());
-
-        let stored = document
-            .serialize(document_type, &contract, platform_version)
-            .expect("an exchange serializes");
-        let read = Document::from_bytes(&stored, document_type, platform_version)
-            .expect("a stored exchange reads back");
-        assert_eq!(read.properties(), document.properties());
-        assert_eq!(read.owner_id(), document.owner_id());
+        let properties = BTreeMap::from([(
+            key_exchange::properties::EXCHANGE_ID.to_string(),
+            Value::Bytes32([0x42; 32]),
+        )]);
+        let encoded = encode_private_document_payload(document_type, properties.clone())
+            .expect("encode exchange payload");
+        let decoded =
+            decode_private_document_payload(document_type, &encoded, PlatformVersion::latest())
+                .expect("decode exchange payload");
+        assert_eq!(decoded, properties);
     }
 
     #[test]

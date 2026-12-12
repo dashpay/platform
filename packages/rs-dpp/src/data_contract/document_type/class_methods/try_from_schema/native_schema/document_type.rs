@@ -283,13 +283,16 @@ impl Checker<'_> {
         Ok(())
     }
 
-    /// The `private` object of a private document type, a rule of protocol version 15 alone:
-    /// `entrySize`, an integer from 1, and nothing else. The parse holds `entrySize` to
-    /// `max_private_document_entry_size` and the type to what a private type may declare.
+    /// Protocol version 15 takes `entrySize` alone. The new generation of the private
+    /// keyword also takes a bucket count. The parse checks both against the system limits.
     fn private_document(&self, value: &JsonValue) -> Checked {
         let map = self.object(value)?;
         self.required(map, &["entrySize"])?;
-        self.closed(map, &["entrySize"])?;
+        if self.private_buckets {
+            self.closed(map, &["entrySize", "buckets"])?;
+        } else {
+            self.closed(map, &["entrySize"])?;
+        }
         for (name, entry_size) in map {
             self.at(name, |c| {
                 c.integer(entry_size, Some(1), Some(i64::from(u32::MAX)))

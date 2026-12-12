@@ -787,26 +787,17 @@ pub const PROTOCOL_VERSION_16: ProtocolVersion = 16;
 ///     registered at genesis from this version (`create_genesis_state` v1, behind a `>= 16`
 ///     branch) and written to state by the upgrade to it (`transition_to_version_16`), without
 ///     storage flags, as every system contract is. Below this version it does not exist.
-///     - Its one document type, `keyExchange`, is written by the identity that starts: a key
-///       encapsulation to a key of the other identity (note 23). Both derive what they need
-///       from the secret it carries, so the other identity writes nothing back. A document is
-///       never replaced or deleted, so a document of another contract can refer to it for
-///       good.
-///     - `toUserId` is the other identity and `recipientKeyIndex` the id of its key. They are
-///       a reference to an identity key (`refersTo` `identityPublicKey`): the key must exist,
-///       not be disabled, have the purpose DECRYPTION and be bound to this document type
-///       (`requiresIdentityDecryptionBoundedKey` 2, any number of keys with a pointer to the
-///       newest). `toUserId` may not be the writer (`distinctFrom`). The check is one billed
-///       read of the key when the document is created.
-///     - The contract language has no requirement on a key's type, so consensus does not hold
-///       the key to ML_KEM_768_ECDH_P384: a key of another type that a decryption key may have
-///       can be bound to the type and named. It never reads `kemCiphertext` (1,137 bytes) or
-///       `senderRecovery` (60 bytes) either, only their sizes. A document whose ciphertext
-///       its recipient cannot open is the writer's loss alone.
-///     - Three indexes, none unique: the exchanges an identity started, those addressed to
-///       it, and those one identity started with one other, each in order of `$createdAt`. A
-///       pair may exchange again.
-///     - No fee number and no limit changes.
+///     - Its only type, `keyExchange`, is private. The shielded pool pays for an append of
+///       5,120-byte entries to one of 256 buckets (note 27). The schema describes one field
+///       inside the encrypted payload, a 32-byte `exchangeId`. A Batch cannot create a public
+///       exchange. There are no indexes, owners, references, replacements or deletions.
+///     - `requiresIdentityDecryptionBoundedKey` 2 lets a recipient bind decryption keys to the
+///       type and keeps a pointer to the newest. Clients check the recipient key (note 23),
+///       the sender's authentication and the contents. Consensus sees only the opaque entry,
+///       so there is no identity-key lookup on append and the ordinary private entry fee applies.
+///     - `parse_private_document` 1 reads the optional `buckets` in the contract's JSON source
+///       and in a schema written back from a typed definition. Protocol version 15 keeps
+///       generation 0, which accepts only `entrySize`.
 ///
 /// 26. **A DashPay contact request refers to a key exchange, `contactRequestV2`**: DashPay
 ///     contract v4 (note 22) also adds a document type, a contact request encrypted under a
@@ -894,7 +885,7 @@ pub const PLATFORM_V16: PlatformVersion = PlatformVersion {
         ..PLATFORM_V15.drive_abci
     },
     dpp: DPPVersion {
-        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18)
+        contract_versions: CONTRACT_VERSIONS_V8, // changed: try_from_definition Some(0) builds a document type from its typed definition, and contract transitions carry format version 3 (note 3); validate_document 3 lets a type an elected team moderates hold larger values and measures a declared byte array as one value in either form (note 11); integer_type_names Some(0) reads the name of the type an integer property is stored as (note 18); parse_private_document 1 reads buckets from a schema (note 25)
         methods: DPP_METHOD_VERSIONS_V5, // changed: max_withdrawal_amount_with_core_fee Some(0) applies the largest withdrawal after the Core fee, and daily_withdrawal_limit 3 floors the daily limit at the most one withdrawal may reserve (note 19)
         voting_versions: VOTING_VERSION_V4, // changed: the emergency switches exist and their status advances (note 2)
         validation: DPP_VALIDATION_VERSIONS_V7, // changed: document type update 3 reads two types held as typed definitions from those definitions (note 3)
