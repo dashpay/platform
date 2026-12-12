@@ -6,7 +6,7 @@
 
 use key_wallet::account::account_collection::AccountCollection;
 use key_wallet::account::{Account, AccountType};
-use key_wallet::managed_account::address_pool::{AddressPoolType, PublicKeyType};
+use key_wallet::managed_account::address_pool::AddressPoolType;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
 use key_wallet::wallet::managed_wallet_info::ManagedWalletInfo;
 use key_wallet::wallet::Wallet;
@@ -20,13 +20,9 @@ use platform_wallet::changeset::{AccountRegistrationEntry, CoreChangeSet};
 use platform_wallet::registered_collaterals;
 use platform_wallet::wallet::address_pool_restore::derive_through;
 
-use platform_wallet::wallet::provider_key_at_index::{
-    insert_platform_node_key, PlatformNodePoolError,
-};
-
 use crate::sqlite::load_ctx::{contact_log_id, LoadCtx, LoadSite, SiteCoords};
 use crate::sqlite::schema::accounts::{self, AccountManifest};
-use crate::sqlite::schema::core_pool::{self, OwningAccount, StaleContactAddresses};
+use crate::sqlite::schema::core_pool::{OwningAccount, StaleContactAddresses};
 use crate::WalletStorageError;
 
 /// Build a [`Wallet`] that will be provided to the platform-wallet during rehydration.
@@ -88,98 +84,6 @@ fn ecdsa_accounts(
             .map_err(|_| WalletStorageError::AccountRegistrationEntryMismatch)?;
     }
     Ok(accounts)
-}
-
-/// Restore pre-derived platform-node public keys from typed address-pool rows.
-///
-/// The account's `AbsentHardened` EdDSA entries cannot be regenerated from a
-/// watch-only xpub, so they round-trip verbatim through
-/// [`core_pool::load_typed_pool_entries`].
-pub(crate) fn restore_provider_platform_node_pool(
-    wallet_info: &mut ManagedWalletInfo,
-    conn: &rusqlite::Connection,
-    wallet_id: &platform_wallet::wallet::platform_wallet::WalletId,
-    network: Network,
-    ctx: &LoadCtx,
-) -> Result<(), WalletStorageError> {
-    if wallet_info.accounts.provider_platform_keys.is_none() {
-        return Ok(());
-    }
-
-    let entries = core_pool::load_typed_pool_entries(
-        conn,
-        wallet_id,
-        &AccountType::ProviderPlatformKeys,
-        AddressPoolType::AbsentHardened,
-    )?;
-    if entries.is_empty() {
-        return Ok(());
-    }
-
-    // `reserved_at` is not consumed here: `core_pool::restore_pools` runs next
-    // and overlays each row's reservation state on the entries inserted below.
-    for (index, script_bytes, public_key, used) in entries {
-        let PublicKeyType::EdDSA(public_key) = public_key else {
-            return Err(WalletStorageError::blob_decode(
-                "provider platform pool row does not carry an EdDSA public key",
-            ));
-        };
-        let public_key = public_key.try_into().map_err(|_| {
-            WalletStorageError::blob_decode(
-                "provider platform pool row has the wrong EdDSA public-key length",
-            )
-        })?;
-        let script_pubkey = dashcore::ScriptBuf::from_bytes(script_bytes);
-        // Same condition `core_pool`/`core_state` tolerate as
-        // `LoadSite::UndecodableAddressScript`, so it must be tolerable here
-        // too — otherwise the crate tolerates an undecodable script in two
-        // readers and aborts on it in a third. Doubly worth it here: this
-        // error `?`-propagates out of `load()`'s per-wallet loop, so one
-        // damaged wallet would abort the load of EVERY wallet in the file, and
-        // the data at stake is a re-derivable cache of pre-derived
-        // platform-node public keys — no funds, no identity, no address-reuse
-        // guard. If anything in this crate should degrade rather than fail,
-        // it is this.
-        let address = match dashcore::Address::from_script(&script_pubkey, network) {
-            Ok(address) => address,
-            Err(e) => {
-                ctx.tolerate_at(
-                    LoadSite::UndecodableAddressScript,
-                    SiteCoords {
-                        wallet_id: Some(*wallet_id),
-                        account_type: &AccountType::ProviderPlatformKeys,
-                        contact: None,
-                        affected: 1,
-                        detail: Some(&AddressPoolType::AbsentHardened),
-                    },
-                    WalletStorageError::from(e),
-                )?;
-                continue;
-            }
-        };
-        insert_platform_node_key(wallet_info, network, index, address, public_key, used).map_err(
-            |error| match error {
-                PlatformNodePoolError::NoManagedAccount => {
-                    WalletStorageError::blob_decode("provider platform account is not managed")
-                }
-                PlatformNodePoolError::MissingHardenedPool => WalletStorageError::blob_decode(
-                    "provider platform account has no AbsentHardened pool",
-                ),
-                PlatformNodePoolError::InvalidChildIndex { index, source }
-                | PlatformNodePoolError::PoolRefused { index, source } => {
-                    tracing::error!(
-                        wallet_id = %hex::encode(wallet_id),
-                        account_type = %AccountType::ProviderPlatformKeys,
-                        pool_type = ?AddressPoolType::AbsentHardened,
-                        address_index = index,
-                        "provider platform pool row refused; its wallet does not load"
-                    );
-                    WalletStorageError::AccountRecordInvalid { e: source }
-                }
-            },
-        )?;
-    }
-    Ok(())
 }
 
 /// Apply the keyless persisted core-state projection onto a

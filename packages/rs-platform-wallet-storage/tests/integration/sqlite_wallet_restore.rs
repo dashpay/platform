@@ -1062,8 +1062,8 @@ fn should_reject_a_platform_node_address_stored_at_two_indices() {
     });
 }
 
-/// Keyless rows bypass typed-pool loading, so the pool restore must reject
-/// an address already stored with a key at another hardened index.
+/// The pool restore must reject a keyless row whose address is already
+/// stored with a key at another hardened index.
 #[test]
 fn should_reject_a_keyless_pool_address_stored_at_two_derivation_indices() {
     assert_pool_corruption_is_typed_and_isolated(
