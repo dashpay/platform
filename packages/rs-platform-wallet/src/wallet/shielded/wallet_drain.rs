@@ -52,7 +52,8 @@ impl PlatformWallet {
         &self,
         operation: Arc<AssetLockOperationContext>,
     ) -> AssetLockOperationRegistration {
-        self.asset_locks.register_wallet_drain_operation(operation)
+        self.asset_locks()
+            .register_wallet_drain_operation(operation)
     }
 
     /// Durable row, live row and active context only. Never touches the
@@ -61,7 +62,7 @@ impl PlatformWallet {
         &self,
         operation_id: [u8; 16],
     ) -> Result<AssetLockOperationSnapshot, PlatformWalletError> {
-        self.asset_locks
+        self.asset_locks()
             .wallet_drain_operation_status(operation_id)
             .await
     }
@@ -74,7 +75,7 @@ impl PlatformWallet {
         let pool_fee_credits = self
             .shield_from_asset_lock_pool_fee(shield_from_asset_lock_num_actions(dummy_outputs))?;
         let (candidates, height) = {
-            let manager = self.wallet_manager.read().await;
+            let manager = self.wallet_manager().read().await;
             let (wallet, info) =
                 manager
                     .get_wallet_and_info(&self.wallet_id())
@@ -122,7 +123,7 @@ impl PlatformWallet {
         // asset-lock inputs and Platform consensus holds an instant proof to
         // the same bound — tighter than the builder's standard-transaction
         // limit — so report it before sizing the payload.
-        if candidates.len() > max_asset_lock_inputs(self.sdk.version()) {
+        if candidates.len() > max_asset_lock_inputs(self.sdk().version()) {
             preview.status = WalletDrainPreviewStatus::InputLimitMayBeExceeded;
             return Ok(preview);
         }
@@ -213,7 +214,7 @@ mod tests {
     async fn should_wallet_drain_preview_report_fees_and_leave_wallet_unchanged() {
         let wallet = wallet_with_outputs(&[100_000, 200_000]).await;
         let before = {
-            let manager = wallet.wallet_manager.read().await;
+            let manager = wallet.wallet_manager().read().await;
             format!(
                 "{:?}",
                 manager
@@ -238,7 +239,7 @@ mod tests {
             quote
         );
         let after = {
-            let manager = wallet.wallet_manager.read().await;
+            let manager = wallet.wallet_manager().read().await;
             format!(
                 "{:?}",
                 manager
@@ -278,7 +279,7 @@ mod tests {
     async fn should_wallet_drain_preview_exclude_nonfinal_and_locked_inputs() {
         let wallet = wallet_with_outputs(&[100_000, 200_000, 300_000]).await;
         {
-            let mut manager = wallet.wallet_manager.write().await;
+            let mut manager = wallet.wallet_manager().write().await;
             let info = manager.get_wallet_info_mut(&wallet.wallet_id()).unwrap();
             let account = info
                 .core_wallet

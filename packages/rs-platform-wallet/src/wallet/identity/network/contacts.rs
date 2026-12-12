@@ -163,8 +163,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// Returns a flat list; each element includes the contact's identity ID.
     pub async fn established_contacts(&self) -> Vec<EstablishedContact> {
-        let wm = self.wallet_manager.read().await;
-        let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+        let wm = self.core.wallet_manager.read().await;
+        let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
             return Vec::new();
         };
         // Flatten contacts across both buckets — observed identities
@@ -215,7 +215,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         // Derive the account xpub and add to both Wallet and ManagedWalletInfo
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
 
         // Early-exit if the account already exists — keeps the recurring
         // sweep's re-registration a true no-op (no duplicate persistence
@@ -244,13 +244,13 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
 
         let wallet = wm
-            .get_wallet(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            .get_wallet(&self.core.wallet_id)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
 
         let account = key_wallet::Account {
             parent_wallet_id: Some(wallet.wallet_id),
             account_type,
-            network: self.sdk.network,
+            network: self.core.sdk.network,
             account_xpub,
             is_watch_only: false,
         };
@@ -337,8 +337,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         address: &dashcore::Address,
     ) -> Option<DashpayAddressMatch> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id)?;
+        let wm = self.core.wallet_manager.read().await;
+        let info = wm.get_wallet_info(&self.core.wallet_id)?;
         Self::match_in_collection(info, address)
     }
 
@@ -350,8 +350,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         address: &dashcore::Address,
     ) -> Option<DashpayAddressMatch> {
-        let wm = self.wallet_manager.blocking_read();
-        let info = wm.get_wallet_info(&self.wallet_id)?;
+        let wm = self.core.wallet_manager.blocking_read();
+        let info = wm.get_wallet_info(&self.core.wallet_id)?;
         Self::match_in_collection(info, address)
     }
 
@@ -366,8 +366,8 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         address: &dashcore::Address,
     ) -> Result<Option<DashpayAddressMatch>, ()> {
-        let wm = self.wallet_manager.try_read().map_err(|_| ())?;
-        let Some(info) = wm.get_wallet_info(&self.wallet_id) else {
+        let wm = self.core.wallet_manager.try_read().map_err(|_| ())?;
+        let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
             return Ok(None);
         };
         Ok(Self::match_in_collection(info, address))
@@ -488,7 +488,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         // this id since may hold an account of its own, which would answer
         // for this registration and clear a caller's queued one.
         {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm).map_err(Transient)?;
             use key_wallet::account::account_collection::DashpayAccountKey;
             let key = DashpayAccountKey {
@@ -546,7 +546,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         let contact_xpub = match platform_encryption::parse_compact_xpub(&decrypted_xpub_bytes) {
             Ok(compact) => crate::wallet::identity::crypto::dip14::reconstruct_contact_xpub(
                 compact,
-                self.sdk.network,
+                self.core.sdk.network,
             )
             .map_err(Permanent)?,
             Err(_) => {
@@ -586,9 +586,9 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         };
 
         let account = key_wallet::Account {
-            parent_wallet_id: Some(self.wallet_id),
+            parent_wallet_id: Some(self.core.wallet_id),
             account_type,
-            network: self.sdk.network,
+            network: self.core.sdk.network,
             account_xpub: contact_xpub,
             is_watch_only: true,
         };
@@ -599,7 +599,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
         #[cfg(test)]
         registration_rendezvous::wait(&contact_identity_id).await;
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         // Only on this handle's wallet generation, under the guard held to
         // the end: the decrypt above ran with no lock, and a wallet
         // re-created under this id since is given no account.

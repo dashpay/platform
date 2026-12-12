@@ -212,7 +212,7 @@ impl PlatformAddressWallet {
         // (`min_input_amount`, `max_address_inputs`, and `estimate_min_fee`)
         // against the SAME version. Defaulting to LATEST here would let the
         // gate and the spend path diverge on a non-latest-pinned SDK.
-        let version = platform_version.unwrap_or_else(|| self.sdk.version());
+        let version = platform_version.unwrap_or_else(|| self.core().sdk.version());
 
         // `proof_height` is the broadcast proof's committed block — the
         // height pin for the reconciled absolutes below. Transfer outputs
@@ -227,7 +227,8 @@ impl PlatformAddressWallet {
                         "Transfer requires at least one input address".to_string(),
                     ));
                 }
-                self.sdk
+                self.core()
+                    .sdk
                     .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
                     .await
                     .map_err(promote_address_nonce_error_or_sdk)?
@@ -238,7 +239,8 @@ impl PlatformAddressWallet {
                         "Transfer requires at least one input address".to_string(),
                     ));
                 }
-                self.sdk
+                self.core()
+                    .sdk
                     .transfer_address_funds_with_nonce(
                         inputs,
                         outputs,
@@ -266,7 +268,8 @@ impl PlatformAddressWallet {
                 let inputs = self
                     .auto_select_inputs(account_index, &outputs, &fee_strategy, version)
                     .await?;
-                self.sdk
+                self.core()
+                    .sdk
                     .transfer_address_funds(inputs, outputs, fee_strategy, address_signer, None)
                     .await
                     .map_err(promote_address_nonce_error_or_sdk)?
@@ -382,7 +385,7 @@ impl PlatformAddressWallet {
         // in depth keeps both `transfer` entry points sizing every
         // version-keyed value against the SAME version. An explicit `Some(v)`
         // is honored as given.
-        let version = platform_version.unwrap_or_else(|| self.sdk.version());
+        let version = platform_version.unwrap_or_else(|| self.core().sdk.version());
 
         let final_outputs = match output_change_address {
             Some(change_addr) => {
@@ -498,7 +501,7 @@ impl PlatformAddressWallet {
             Vec::new()
         } else {
             let on_chain: dash_sdk::query_types::AddressInfos =
-                AddressInfo::fetch_many(self.sdk.as_ref(), candidate_addresses).await?;
+                AddressInfo::fetch_many(self.core().sdk.as_ref(), candidate_addresses).await?;
             on_chain
                 .into_iter()
                 .map(|(address, info)| (address, info.map(|i| i.balance).unwrap_or(0)))
@@ -1173,6 +1176,7 @@ fn augment_outputs_with_change(
 #[cfg(test)]
 mod auto_select_tests {
     use super::*;
+    use crate::test_support::empty_address_wallet as build_short_circuit_wallet;
     use dpp::address_funds::AddressWitness;
     use dpp::state_transition::address_funds_transfer_transition::v0::AddressFundsTransferTransitionV0;
     use dpp::state_transition::StateTransitionStructureValidation;
@@ -1909,39 +1913,6 @@ mod auto_select_tests {
             }
             other => panic!("expected AddressOperation, got {other:?}"),
         }
-    }
-
-    /// Build a `PlatformAddressWallet` wired with a stub asset-lock manager
-    /// for tests that short-circuit before any I/O. The asset-lock manager
-    /// is constructed but never exercised — the rejection arms under test
-    /// fire before any of its methods are called.
-    fn build_short_circuit_wallet() -> crate::wallet::platform_addresses::PlatformAddressWallet {
-        use crate::broadcaster::SpvBroadcaster;
-        use crate::events::PlatformEventManager;
-        use crate::spv::SpvRuntime;
-        use crate::wallet::asset_lock::manager::AssetLockManager;
-        use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-        use crate::wallet::platform_addresses::PlatformAddressWallet;
-        use std::sync::Arc;
-        use tokio::sync::{Notify, RwLock};
-
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let wallet_manager = Arc::new(RwLock::new(key_wallet_manager::WalletManager::new(
-            sdk.network,
-        )));
-        let persister = WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence));
-        let event_manager = Arc::new(PlatformEventManager::new(Vec::new()));
-        let spv = Arc::new(SpvRuntime::new(Arc::clone(&wallet_manager), event_manager));
-        let broadcaster = Arc::new(SpvBroadcaster::new(spv));
-        let asset_locks = Arc::new(AssetLockManager::new(
-            Arc::clone(&sdk),
-            Arc::clone(&wallet_manager),
-            [0u8; 32],
-            Arc::new(Notify::new()),
-            broadcaster,
-            persister.clone(),
-        ));
-        PlatformAddressWallet::new(sdk, wallet_manager, [0u8; 32], asset_locks, persister)
     }
 
     /// CMT-007: `transfer_with_change_address` must reject

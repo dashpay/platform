@@ -51,10 +51,9 @@
 //! identities are registered and the SDK is connected.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
-};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use dpp::balances::credits::TokenAmount;
@@ -68,11 +67,9 @@ use dash_sdk::platform::FetchMany;
 
 use dash_async::ThreadRegistry;
 
+use super::sync_control::{sync_api, AdmissionError, SyncControl};
 use crate::changeset::{PlatformWalletPersistence, TokenBalanceChangeSet};
-use crate::manager::{
-    coordinator_worker_config, drain_pass, QuiesceGate, QuiesceGuard, SyncSlotGuard, WalletWorker,
-    COORDINATOR_DRAIN_BUDGET, LATCHED_RETRY_INTERVAL,
-};
+use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::platform_wallet::WalletId;
 
 /// Default cadence for the identity-token sync loop.
@@ -167,25 +164,7 @@ where
     /// over `P` so every `persister.store(...)` call on the hot sync
     /// loop dispatches statically.
     persister: Arc<P>,
-    /// Shared registry that owns this loop's lifecycle: it spawns the
-    /// OS thread, owns its cancellation token, and joins it at shutdown.
-    /// A generation-guarded slot handles a `stop()` + quick `start()`
-    /// without a stale loop clobbering the new one.
-    registry: Arc<ThreadRegistry<WalletWorker>>,
-    interval_secs: AtomicU64,
-    is_syncing: AtomicBool,
-    /// Gates new passes while a [`quiesce`](Self::quiesce) drains an
-    /// in-flight one, while a [`QuiesceGuard`] holder mutates state, and
-    /// terminally once shutdown seals it. `sync_now` bails (after taking the
-    /// `is_syncing` slot) when it is closed, so once a drain observes
-    /// `is_syncing == false` no further pass can start — giving shutdown
-    /// a real "no more host-visible persister stores" barrier that
-    /// cancel-only [`stop`](Self::stop) does not provide.
-    quiescing: QuiesceGate,
-    /// Unix seconds of the last completed pass across all identities.
-    /// `0` = never. Identity-level timestamps live on the per-identity
-    /// rows in [`IdentitySyncManager::state`].
-    last_sync_unix: AtomicU64,
+    control: SyncControl,
     /// Per-identity registry / cache. Keyed by identity id; each row
     /// carries the per-(identity, token) token rows plus the
     /// per-identity last-sync timestamp.
@@ -216,11 +195,11 @@ where
         Self {
             sdk,
             persister,
-            registry,
-            interval_secs: AtomicU64::new(DEFAULT_SYNC_INTERVAL_SECS),
-            is_syncing: AtomicBool::new(false),
-            quiescing: QuiesceGate::default(),
-            last_sync_unix: AtomicU64::new(0),
+            control: SyncControl::new(
+                registry,
+                WalletWorker::IdentitySync,
+                DEFAULT_SYNC_INTERVAL_SECS,
+            ),
             state: RwLock::new(BTreeMap::new()),
         }
     }
@@ -327,37 +306,7 @@ where
         row.tokens = merged;
     }
 
-    /// Set the polling interval. Clamped to a minimum of 1s.
-    ///
-    /// The running loop picks this up on its next sleep.
-    pub fn set_interval(&self, interval: Duration) {
-        let secs = interval.as_secs().max(1);
-        self.interval_secs.store(secs, Ordering::Release);
-    }
-
-    /// Current polling interval.
-    pub fn interval(&self) -> Duration {
-        Duration::from_secs(self.interval_secs.load(Ordering::Acquire))
-    }
-
-    /// Whether the background loop is currently running.
-    pub fn is_running(&self) -> bool {
-        self.registry.is_running(WalletWorker::IdentitySync)
-    }
-
-    /// Whether a sync pass is in flight right now.
-    pub fn is_syncing(&self) -> bool {
-        self.is_syncing.load(Ordering::Acquire)
-    }
-
-    /// Unix seconds of the last completed pass (across all identities),
-    /// or `None` if no pass has ever completed.
-    pub fn last_sync_unix_seconds(&self) -> Option<u64> {
-        match self.last_sync_unix.load(Ordering::Acquire) {
-            0 => None,
-            n => Some(n),
-        }
-    }
+    sync_api!();
 
     /// Per-identity last-sync timestamp.
     ///
@@ -399,76 +348,6 @@ where
         self.state.try_read().ok().map(|s| s.len())
     }
 
-    /// Start the background sync loop. Idempotent — calling while
-    /// already running is a no-op.
-    ///
-    /// The loop runs on a dedicated OS thread, not on a tokio worker.
-    /// This is forced on us by the fact that the SDK token-fetch
-    /// futures are `!Send` (the GRPC client state inside the SDK
-    /// isn't `Send + Sync`), so they can't ride on `tokio::spawn`,
-    /// which demands `Future: Send + 'static`. We use
-    /// [`tokio::runtime::Handle::block_on`] so the future still has
-    /// access to the main runtime's reactor for network I/O — only
-    /// the polling thread is dedicated.
-    ///
-    /// The first pass runs immediately; subsequent passes fire every
-    /// [`interval`](Self::interval).
-    ///
-    /// **Blocks briefly on restart**: the shared registry synchronously
-    /// reaps a still-draining prior-generation thread, spinning up to the
-    /// registry reap backstop (default 1 s) before returning. Call it from
-    /// the FFI host thread, not an async task.
-    pub fn start(self: Arc<Self>) {
-        let handle = tokio::runtime::Handle::current();
-        let registry = Arc::clone(&self.registry);
-        let this = self;
-        // The registry owns the whole lifecycle: it takes the `closing` /
-        // `clearing` latches, installs the cancellation token, spawns the
-        // thread, and parks any still-draining prior generation — all under
-        // one slot lock, so there is no check-then-spawn gap to race. A
-        // no-op if a worker is already live, or if teardown has begun.
-        //
-        // A timed-out `quiesce` latched the gate; reopen it once the wedged
-        // pass has drained (now, or before each pass below).
-        if !this.quiescing.reopen_if_drained(&this.is_syncing) {
-            tracing::debug!(
-                "identity sync loop started behind a wedged pass; passes resume once it drains"
-            );
-        }
-        registry.start_thread(
-            WalletWorker::IdentitySync,
-            coordinator_worker_config(),
-            move |cancel| {
-                handle.block_on(async move {
-                    loop {
-                        if cancel.is_cancelled() {
-                            break;
-                        }
-
-                        this.sync_now().await;
-
-                        // `sync_now` clears a drained latch itself before its slot CAS.
-                        // Sample the latch AFTER the pass, so a latch raised or cleared
-                        // while it ran is what picks the cadence: behind a still-wedged
-                        // pass the call above bailed, so poll the slot briskly instead of
-                        // sleeping a full interval and passes resume promptly once that
-                        // pass drains.
-                        let gate_open = this.quiescing.reopen_if_drained(&this.is_syncing);
-                        let interval = if gate_open {
-                            this.interval()
-                        } else {
-                            this.interval().min(LATCHED_RETRY_INTERVAL)
-                        };
-                        tokio::select! {
-                            _ = tokio::time::sleep(interval) => {}
-                            _ = cancel.cancelled() => break,
-                        }
-                    }
-                });
-            },
-        );
-    }
-
     /// Stop the background sync loop. No-op if not running.
     ///
     /// **Cancel-only**: requests cancellation and returns immediately. A
@@ -478,50 +357,7 @@ where
     /// by manager shutdown so the host can free the persister context —
     /// use [`quiesce`](Self::quiesce).
     pub fn stop(&self) {
-        self.registry.cancel(WalletWorker::IdentitySync);
-    }
-
-    /// Cancel the background loop **and wait for any in-flight sync pass
-    /// to fully drain** before returning — a real quiescence barrier,
-    /// unlike cancel-only [`stop`](Self::stop).
-    ///
-    /// After this returns, no sync pass is running and none can start
-    /// until the next [`start`](Self::start) / `sync_now`, so a caller
-    /// that immediately tears the manager down (and frees the host-owned
-    /// persister context the FFI handed to us) cannot be raced by a pass
-    /// that calls `persister.store(...)` through a now-dangling pointer.
-    ///
-    /// Mechanism: close the `quiescing` gate so any pass that hasn't yet
-    /// taken the `is_syncing` slot bails, cancel the loop, then wait for
-    /// `is_syncing` to clear. `is_syncing` is held for the whole pass
-    /// including the persister fan-out (`sync_now` clears it only after
-    /// every `sync_identity` / `apply_fresh_balances` store completes),
-    /// so its falling edge (with the gate up) is a sound "fully drained"
-    /// signal. The gate is reopened before returning so a later
-    /// start/sync works normally.
-    ///
-    /// **Bounded** by `COORDINATOR_DRAIN_BUDGET`: returns `false` if
-    /// the in-flight pass did not drain in time — see
-    /// `quiesce_within` for the timeout contract.
-    #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
-    pub async fn quiesce(&self) -> bool {
-        self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await
-    }
-
-    /// [`quiesce`](Self::quiesce) with an explicit drain budget.
-    ///
-    /// Returns `true` when the drain completed. Returns `false` when
-    /// `is_syncing` was still held at the deadline — a wedged pass. On
-    /// that path the `quiescing` gate is deliberately **left closed** so the
-    /// wedged pass cannot be followed by a fresh one; the caller must
-    /// treat the coordinator as non-clean. A later successful `quiesce`
-    /// reopens the gate, as does [`start`](Self::start), the running
-    /// loop, or a one-shot `sync_now`, once the wedged pass has released
-    /// `is_syncing`.
-    pub(crate) async fn quiesce_within(&self, budget: Duration) -> bool {
-        // The guard drops here, reopening the gate — this is the
-        // "drain only" flavor.
-        self.quiesce_held_within(budget).await.is_some()
+        self.control.stop();
     }
 
     /// [`quiesce_within`](Self::quiesce_within) that **keeps sync admission
@@ -536,34 +372,16 @@ where
         // holds the slot and the registry lock, and must not use the budget
         // twice.
         let deadline = tokio::time::Instant::now() + budget;
-        let guard = drain_pass(&self.quiescing, &self.is_syncing, || self.stop(), budget).await;
+        let guard = self.control.drain(|| self.stop(), budget).await;
         let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
         if !self.persistence_barrier(remaining).await {
             // A store admitted before the gate closed is still running (a
             // stalled persister): report the drain as incomplete and keep
             // admission shut until that pass releases `is_syncing`.
-            self.quiescing.latch_closed();
+            self.control.quiescing.latch_closed();
             return None;
         }
         guard
-    }
-
-    /// [`quiesce_within`](Self::quiesce_within) that **seals** the gate:
-    /// admission never reopens on this coordinator instance.
-    ///
-    /// Used by manager shutdown. Reopening there would let a direct
-    /// `sync_now` that was already dispatched on a host thread — the FFI
-    /// resolves the manager under a shared read guard, so it can be
-    /// mid-flight while `destroy` runs — start a fresh pass *after* the
-    /// drain concluded and fire persister / completion callbacks through
-    /// a context the host has since freed.
-    pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
-        let guard = self.quiesce_held_within(budget).await;
-        let drained = guard.is_some();
-        // Seal before the guard drops so its Drop cannot reopen.
-        self.quiescing.seal();
-        drop(guard);
-        drained
     }
 
     /// Wait, at most `budget` (the quiesce's remaining time), for a result application already past its
@@ -583,7 +401,7 @@ where
     /// flight, a latched timeout, or the terminal seal `shutdown` applies.
     #[cfg(test)]
     pub(crate) fn sync_admission_closed(&self) -> bool {
-        self.quiescing.is_closed()
+        self.control.quiescing.is_closed()
     }
 
     /// Run one sync pass across every registered identity.
@@ -604,31 +422,11 @@ where
     /// the slot, [`SyncAttempt::Closed`] when the quiesce gate is shut,
     /// [`SyncAttempt::Ran`] after this call ran the pass itself.
     async fn try_sync_pass(&self) -> SyncAttempt {
-        // A drained timeout latch is cleared here as well as in `start()`:
-        // with no loop running, a one-shot pass after a timed-out drain
-        // would otherwise bail on the stale latch until something
-        // restarted the loop. Safe before the CAS — a false `is_syncing`
-        // means no pass is in flight — and the gate check after the CAS
-        // still honors a live hold or the seal.
-        self.quiescing.reopen_if_drained(&self.is_syncing);
-        if self
-            .is_syncing
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
-            return SyncAttempt::Busy;
-        }
-        // Clears `is_syncing` on every exit path — including panic unwind —
-        // so a failed pass can never wedge `quiesce()`'s drain.
-        let _slot = SyncSlotGuard(&self.is_syncing);
-
-        // A `quiesce()` may have raised the gate between our CAS and
-        // here; if so, release the slot and bail without running a pass
-        // so the drain can complete and shutdown gets a true barrier
-        // (no further `persister.store(...)` after quiesce returns).
-        if self.quiescing.is_closed() {
-            return SyncAttempt::Closed;
-        }
+        let _slot = match self.control.enter() {
+            Ok(slot) => slot,
+            Err(AdmissionError::Busy) => return SyncAttempt::Busy,
+            Err(AdmissionError::Closed) => return SyncAttempt::Closed,
+        };
 
         // Snapshot the per-identity watch list under a short read
         // lock and release it before any network call. We keep
@@ -647,11 +445,7 @@ where
             self.sync_identity(identity_id, &token_ids).await;
         }
 
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        self.last_sync_unix.store(now, Ordering::Release);
+        self.control.complete(0);
         SyncAttempt::Ran
     }
 
@@ -673,8 +467,10 @@ where
                 SyncAttempt::Ran => return true,
                 SyncAttempt::Closed => return false,
                 SyncAttempt::Busy => {
-                    while self.is_syncing.load(Ordering::Acquire) {
-                        if self.quiescing.is_closed() || tokio::time::Instant::now() >= deadline {
+                    while self.is_syncing() {
+                        if self.control.quiescing.is_closed()
+                            || tokio::time::Instant::now() >= deadline
+                        {
                             return false;
                         }
                         tokio::time::sleep(Duration::from_millis(20)).await;
@@ -764,7 +560,7 @@ where
         // `quiesce` returns no `persister.store(...)` may follow, or a
         // retired manager could overwrite balances its replacement wrote.
         // Checked under the write lock the quiesce barrier takes.
-        if self.quiescing.is_closed() {
+        if self.control.quiescing.is_closed() {
             return;
         }
         let Some(existing_row) = state.get(&identity_id).cloned() else {
@@ -875,7 +671,7 @@ where
         f.debug_struct("IdentitySyncManager")
             .field("is_running", &self.is_running())
             .field("is_syncing", &self.is_syncing())
-            .field("interval_secs", &self.interval_secs.load(Ordering::Acquire))
+            .field("interval_secs", &self.interval().as_secs())
             .field("last_sync_unix", &self.last_sync_unix_seconds())
             .finish()
     }
@@ -884,34 +680,11 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::noop_persistence;
+    use crate::test_support::NoopTestPersister as NoopPersister;
 
-    use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletChangeSet};
+    use crate::changeset::{PersistenceError, PlatformWalletChangeSet};
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
-
-    /// Test-only persister that swallows every `store` call and
-    /// records nothing. Lifecycle / registry tests don't need the
-    /// real persistence pipeline; they just need a handle that
-    /// satisfies the `Arc<dyn PlatformWalletPersistence>` constructor
-    /// parameter.
-    struct NoopPersister;
-
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
 
     struct RecordingPersister {
         stores: AtomicUsize,
@@ -935,13 +708,7 @@ mod tests {
             Ok(())
         }
 
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     /// Build a manager wired to a no-op persister. The SDK is
@@ -1110,13 +877,14 @@ mod tests {
         let pass = tokio::spawn(async move {
             assert!(
                 holder
+                    .control
                     .is_syncing
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok(),
                 "test should own the is_syncing slot"
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
-            holder.is_syncing.store(false, Ordering::Release);
+            holder.control.is_syncing.store(false, Ordering::Release);
         });
 
         // Give the holder task a chance to take the slot before we
@@ -1142,7 +910,7 @@ mod tests {
             .expect("quiesce did not return after the pass drained");
 
         // The gate is reopened before quiesce returns.
-        assert!(!mgr.quiescing.is_closed());
+        assert!(!mgr.control.quiescing.is_closed());
         assert!(!mgr.is_syncing());
         pass.await.unwrap();
     }
@@ -1157,6 +925,7 @@ mod tests {
         let mgr = make_manager();
 
         assert!(mgr
+            .control
             .is_syncing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok());
@@ -1169,13 +938,13 @@ mod tests {
         .expect("bounded quiesce must return at its deadline");
         assert!(!drained, "a wedged pass must be reported as non-drained");
         assert!(
-            mgr.quiescing.is_closed(),
+            mgr.control.quiescing.is_closed(),
             "gate must stay up after a timed-out drain"
         );
 
-        mgr.is_syncing.store(false, Ordering::Release);
+        mgr.control.is_syncing.store(false, Ordering::Release);
         assert!(mgr.quiesce().await);
-        assert!(!mgr.quiescing.is_closed());
+        assert!(!mgr.control.quiescing.is_closed());
     }
 
     /// A `sync_now()` invoked while `quiescing` is set must bail without
@@ -1191,7 +960,7 @@ mod tests {
 
         // Raise the gate as an in-flight `quiesce()` would (a drain holds
         // the gate from its first instruction).
-        let gate_hold = mgr.quiescing.hold();
+        let gate_hold = mgr.control.quiescing.hold();
 
         mgr.sync_now().await;
 
@@ -1313,7 +1082,7 @@ mod tests {
         let token_x = Identifier::from([10u8; 32]);
         mgr.register_identity(id_a, [token_x]).await;
         // A pass is still reading when shutdown gives up on the drain.
-        mgr.is_syncing.store(true, Ordering::Release);
+        mgr.control.is_syncing.store(true, Ordering::Release);
         assert!(!mgr.quiesce_sealed_within(Duration::from_millis(50)).await);
 
         let mut fresh = BTreeMap::new();
@@ -1321,7 +1090,7 @@ mod tests {
         mgr.apply_fresh_balances(id_a, fresh).await;
 
         assert_eq!(persister.stores.load(AtomicOrdering::SeqCst), 0);
-        mgr.is_syncing.store(false, Ordering::Release);
+        mgr.control.is_syncing.store(false, Ordering::Release);
     }
 
     /// A quiesce whose barrier cannot take the registry lock in time (a
@@ -1344,12 +1113,12 @@ mod tests {
     #[tokio::test]
     async fn should_run_a_manual_pass_after_the_pass_in_flight() {
         let mgr = make_manager();
-        mgr.is_syncing.store(true, Ordering::Release);
+        mgr.control.is_syncing.store(true, Ordering::Release);
         let releaser = {
             let mgr = Arc::clone(&mgr);
             tokio::spawn(async move {
                 tokio::time::sleep(Duration::from_millis(60)).await;
-                mgr.is_syncing.store(false, Ordering::Release);
+                mgr.control.is_syncing.store(false, Ordering::Release);
             })
         };
 
@@ -1365,14 +1134,14 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn should_report_no_pass_when_the_gate_closes_while_waiting() {
         let mgr = make_manager();
-        mgr.is_syncing.store(true, Ordering::Release);
+        mgr.control.is_syncing.store(true, Ordering::Release);
         let started = tokio::time::Instant::now();
         let closer = {
             let mgr = Arc::clone(&mgr);
             tokio::spawn(async move {
                 // Close the gate while the manual sync is already waiting.
                 tokio::time::sleep(Duration::from_millis(100)).await;
-                mgr.quiescing.seal();
+                mgr.control.quiescing.seal();
             })
         };
 
@@ -1383,7 +1152,7 @@ mod tests {
             started.elapsed() < COORDINATOR_DRAIN_BUDGET / 2,
             "returned on the gate, not the deadline"
         );
-        mgr.is_syncing.store(false, Ordering::Release);
+        mgr.control.is_syncing.store(false, Ordering::Release);
     }
 
     /// A slot the waiter first sees free only once the wait budget has run
@@ -1391,7 +1160,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn should_not_start_a_pass_after_the_wait_budget() {
         let mgr = make_manager();
-        mgr.is_syncing.store(true, Ordering::Release);
+        mgr.control.is_syncing.store(true, Ordering::Release);
         let releaser = {
             let mgr = Arc::clone(&mgr);
             tokio::spawn(async move {
@@ -1399,7 +1168,7 @@ mod tests {
                 // deadline and its first poll at it, so the waiter first sees
                 // the slot free once the budget has run out.
                 tokio::time::sleep(COORDINATOR_DRAIN_BUDGET - Duration::from_millis(10)).await;
-                mgr.is_syncing.store(false, Ordering::Release);
+                mgr.control.is_syncing.store(false, Ordering::Release);
             })
         };
 
@@ -1415,17 +1184,17 @@ mod tests {
     #[tokio::test]
     async fn should_retry_when_another_caller_takes_the_slot_first() {
         let mgr = make_manager();
-        mgr.is_syncing.store(true, Ordering::Release);
+        mgr.control.is_syncing.store(true, Ordering::Release);
         let other = {
             let mgr = Arc::clone(&mgr);
             tokio::spawn(async move {
                 // Release, then immediately hold the slot again as a second
                 // caller would, for another stretch.
                 tokio::time::sleep(Duration::from_millis(40)).await;
-                mgr.is_syncing.store(false, Ordering::Release);
-                mgr.is_syncing.store(true, Ordering::Release);
+                mgr.control.is_syncing.store(false, Ordering::Release);
+                mgr.control.is_syncing.store(true, Ordering::Release);
                 tokio::time::sleep(Duration::from_millis(60)).await;
-                mgr.is_syncing.store(false, Ordering::Release);
+                mgr.control.is_syncing.store(false, Ordering::Release);
             })
         };
 
@@ -1442,7 +1211,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn should_report_within_one_budget_while_a_store_holds_slot_and_lock() {
         let mgr = make_manager();
-        mgr.is_syncing.store(true, Ordering::Release);
+        mgr.control.is_syncing.store(true, Ordering::Release);
         let stalled_store = mgr.state.write().await;
 
         let started = tokio::time::Instant::now();
@@ -1451,7 +1220,7 @@ mod tests {
         assert!(!drained);
         assert!(started.elapsed() < Duration::from_millis(180));
         drop(stalled_store);
-        mgr.is_syncing.store(false, Ordering::Release);
+        mgr.control.is_syncing.store(false, Ordering::Release);
     }
 
     /// A token proved absent (the identity holds none yet) has its stored

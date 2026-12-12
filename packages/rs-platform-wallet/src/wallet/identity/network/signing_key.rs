@@ -1,11 +1,45 @@
 //! Signer-aware identity key selection shared by wallet operations.
 
 use crate::error::SIGNER_KEY_UNAVAILABLE_PREFIX;
+use async_trait::async_trait;
+use dpp::address_funds::AddressWitness;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType, Purpose, SecurityLevel};
+use dpp::platform_value::BinaryData;
 use dpp::ProtocolError;
+
+pub(super) struct SignerRef<'a, S: ?Sized>(pub(super) &'a S);
+
+impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("SignerRef")
+    }
+}
+
+#[async_trait]
+impl<'a, K, S> Signer<K> for SignerRef<'a, S>
+where
+    K: Send + Sync,
+    S: Signer<K> + ?Sized + Send + Sync,
+{
+    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
+        self.0.sign(key, data).await
+    }
+
+    async fn sign_create_witness(
+        &self,
+        key: &K,
+        data: &[u8],
+    ) -> Result<AddressWitness, ProtocolError> {
+        self.0.sign_create_witness(key, data).await
+    }
+
+    fn can_sign_with(&self, key: &K) -> bool {
+        self.0.can_sign_with(key)
+    }
+}
 
 /// Preserve the signer's unavailable-key discriminator through SDK and FFI errors.
 fn signing_key_unavailable(key: &IdentityPublicKey) -> dash_sdk::Error {
@@ -117,6 +151,7 @@ pub(super) fn credit_signing_key<'a>(
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::test_support::noop_persistence;
     use async_trait::async_trait;
     use dpp::address_funds::AddressWitness;
     use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeySettersV0;
@@ -164,7 +199,7 @@ pub(super) mod tests {
     ) -> KeyFilter<impl Fn(&IdentityPublicKey) -> bool + Send + Sync + '_> {
         KeyFilter(move |_| {
             assert!(
-                wallet.wallet_manager.try_write().is_ok(),
+                wallet.core.wallet_manager.try_write().is_ok(),
                 "signer callback holds wallet manager lock"
             );
             false
@@ -379,18 +414,7 @@ pub(super) mod tests {
             self.0.lock().unwrap().push(changeset);
             Ok(())
         }
-        fn flush(
-            &self,
-            _: crate::wallet::platform_wallet::WalletId,
-        ) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-        fn load(
-            &self,
-        ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError>
-        {
-            Ok(Default::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     impl CapturingStore {

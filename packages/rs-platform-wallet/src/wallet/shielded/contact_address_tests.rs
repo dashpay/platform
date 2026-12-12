@@ -90,7 +90,7 @@ async fn fixture(
     );
     let id = Identifier::from([0x66; 32]);
     {
-        let mut wm = wallet.wallet_manager.write().await;
+        let mut wm = wallet.wallet_manager().write().await;
         wm.get_wallet_info_mut(&wallet.wallet_id())
             .unwrap()
             .identity_manager
@@ -405,7 +405,7 @@ async fn should_send_no_address_when_the_identity_account_is_not_bound() {
     let (wallet, seed, id) = fixture("contact_address_unbound_account", 15, true).await;
     let moved = IDENTITY_INDEX + 1;
     add_back(
-        &wallet.wallet_manager,
+        wallet.wallet_manager(),
         &wallet.wallet_id(),
         wallet.persister(),
         id,
@@ -463,7 +463,7 @@ async fn should_send_no_address_for_an_identity_added_back_without_the_proved_ke
 
     for (key_slot, expected) in [(IDENTITY_INDEX + 3, None), (IDENTITY_INDEX, address)] {
         add_back(
-            &wallet.wallet_manager,
+            wallet.wallet_manager(),
             &wallet.wallet_id(),
             wallet.persister(),
             id,
@@ -500,7 +500,7 @@ async fn should_send_no_address_for_an_identity_replaced_while_the_address_is_de
         let replacing = SlotProvider::new(
             &seed,
             OnDerive::Replace {
-                wallet_manager: Arc::clone(&wallet.wallet_manager),
+                wallet_manager: Arc::clone(wallet.wallet_manager()),
                 wallet_id: wallet.wallet_id(),
                 persister: wallet.persister().clone(),
                 id,
@@ -516,7 +516,7 @@ async fn should_send_no_address_for_an_identity_replaced_while_the_address_is_de
         );
         // Back as the fixture holds it, for the next case.
         add_back(
-            &wallet.wallet_manager,
+            wallet.wallet_manager(),
             &wallet.wallet_id(),
             wallet.persister(),
             id,
@@ -598,7 +598,7 @@ async fn should_derive_the_address_from_the_keys_bound_when_it_is_derived() {
         let replacing = SlotProvider::new(
             &seed,
             OnDerive::ReplaceKeys {
-                keys: Arc::clone(&wallet.shielded_keys),
+                keys: Arc::clone(&wallet.shielded().keys),
                 account,
                 with,
             },

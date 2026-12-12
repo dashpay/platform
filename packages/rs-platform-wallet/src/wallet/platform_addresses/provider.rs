@@ -1142,6 +1142,7 @@ impl PlatformPaymentAddressProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::noop_persistence;
     use key_wallet::bip32::ExtendedPrivKey;
     use key_wallet::Network;
     use key_wallet_manager::WalletManager;
@@ -1639,16 +1640,7 @@ mod tests {
             Ok(())
         }
 
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), crate::changeset::PersistenceError> {
-            Ok(())
-        }
-
-        fn load(
-            &self,
-        ) -> Result<crate::changeset::ClientStartState, crate::changeset::PersistenceError>
-        {
-            Ok(crate::changeset::ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     /// Wallet wired to a capturing persister — the shared fixture for the
@@ -1683,13 +1675,7 @@ mod tests {
             broadcaster,
             persister.clone(),
         ));
-        let wallet = PlatformAddressWallet::new(
-            sdk,
-            Arc::clone(&wallet_manager),
-            WALLET,
-            asset_locks,
-            persister,
-        );
+        let wallet = PlatformAddressWallet::new(asset_locks);
         (wallet, wallet_manager)
     }
 

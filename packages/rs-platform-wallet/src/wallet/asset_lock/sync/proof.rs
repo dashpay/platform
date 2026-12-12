@@ -443,10 +443,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
 
         let in_memory = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info_by_id().await?;
             funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
             // wm dropped at end of block — release before persister + DAPI calls.
         };
@@ -559,10 +556,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let txid = out_point.txid;
 
         let account_index = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info_by_id().await?;
             info.tracked_asset_locks
                 .get(out_point)
                 .map(|lock| lock.account_index)
@@ -577,10 +571,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // Check if already chain-locked. Falls back to the persister if
         // the in-memory map already evicted the record (default config).
         let in_memory = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info_by_id().await?;
             funding_tx_record(&info.core_wallet.accounts, account_index, &txid)
         };
 
@@ -692,8 +683,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // polls (and was evicted from the in-memory map) is still
             // observed.
             let in_memory = {
-                let wm = self.wallet_manager.read().await;
-                wm.get_wallet_info(&self.wallet_id).and_then(|info| {
+                let wm = self.core.wallet_manager.read().await;
+                wm.get_wallet_info(&self.core.wallet_id).and_then(|info| {
                     funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
                 })
             };
@@ -814,7 +805,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if !log.logged_network_mismatch {
                 log.logged_network_mismatch = true;
                 tracing::error!(
-                    sdk_network = ?self.sdk.network,
+                    sdk_network = ?self.core.sdk.network,
                     height,
                     "REFUSING to build a ChainLock proof from the record's height — the \
                      wallet's declared network does not match the SDK's. Persisted state \
@@ -916,12 +907,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     async fn wallet_chain_lock_state(&self) -> (Option<u32>, bool) {
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id);
+        let wm = self.core.wallet_manager.read().await;
+        let info = wm.get_wallet_info(&self.core.wallet_id);
         let wallet_cl_height = info
             .and_then(|i| i.core_wallet.metadata.last_applied_chain_lock.as_ref())
             .map(|cl| cl.block_height);
-        let networks_match = info.is_some_and(|i| i.network() == self.sdk.network);
+        let networks_match = info.is_some_and(|i| i.network() == self.core.sdk.network);
         (wallet_cl_height, networks_match)
     }
 
@@ -1034,7 +1025,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             if !networks_match && !state.logged_network_mismatch {
                 state.logged_network_mismatch = true;
                 tracing::error!(
-                    sdk_network = ?self.sdk.network,
+                    sdk_network = ?self.core.sdk.network,
                     outpoint = %out_point,
                     "ChainLock wait: REFUSING to build a proof from the looked-up height — the \
                      wallet's declared network does not match the SDK's"
@@ -1117,10 +1108,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
         // Read account_index and transaction from the tracked lock.
         let (account_index, tracked_tx) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info_by_id().await?;
             let lock = info.tracked_asset_locks.get(out_point).ok_or_else(|| {
                 PlatformWalletError::AssetLockProofWait(format!(
                     "Asset lock {} is not tracked",
@@ -1148,8 +1136,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 
             // Snapshot the wallet's global CL state for diagnostics.
             let (wallet_cl_height, in_memory_tx_ctx, in_memory_tx_height) = {
-                let wm = self.wallet_manager.read().await;
-                let info = wm.get_wallet_info(&self.wallet_id);
+                let wm = self.core.wallet_manager.read().await;
+                let info = wm.get_wallet_info(&self.core.wallet_id);
                 let cl_h = info
                     .as_ref()
                     .and_then(|i| i.core_wallet.metadata.last_applied_chain_lock.as_ref())
@@ -1173,8 +1161,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             // back to the persister so a chainlocked record evicted
             // from the in-memory map is still observed.
             let in_memory = {
-                let wm = self.wallet_manager.read().await;
-                wm.get_wallet_info(&self.wallet_id).and_then(|info| {
+                let wm = self.core.wallet_manager.read().await;
+                wm.get_wallet_info(&self.core.wallet_id).and_then(|info| {
                     funding_tx_record(&info.core_wallet.accounts, account_index, &out_point.txid)
                 })
             };
@@ -1310,6 +1298,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::noop_persistence;
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex};
 
@@ -1320,9 +1309,7 @@ mod tests {
     use key_wallet::managed_account::transaction_record::TransactionDirection;
     use key_wallet::transaction_checking::{TransactionContext, TransactionType};
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
+    use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
     use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
     use crate::wallet::platform_wallet::WalletId;
 
@@ -1615,12 +1602,8 @@ mod tests {
             self.stored.lock().unwrap().push(changeset);
             Ok(())
         }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
+
         fn get_core_tx_record(
             &self,
             _wallet_id: WalletId,
@@ -1634,19 +1617,8 @@ mod tests {
     struct ErroringStore;
 
     impl PlatformWalletPersistence for ErroringStore {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(store, flush, load);
+
         fn get_core_tx_record(
             &self,
             _wallet_id: WalletId,
@@ -1659,19 +1631,8 @@ mod tests {
     struct TransientErroringStore;
 
     impl PlatformWalletPersistence for TransientErroringStore {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(store, flush, load);
+
         fn get_core_tx_record(
             &self,
             _wallet_id: WalletId,

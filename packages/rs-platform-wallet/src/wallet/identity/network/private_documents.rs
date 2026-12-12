@@ -374,10 +374,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// ([`PrivateDocumentKeyPaths::add_identity`]). With them, the identities
     /// they are of.
     async fn private_document_key_paths(&self) -> Result<KeyPathsOfWallet, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm
-            .get_wallet_info(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+        let info = self.core.read_info_by_id().await?;
         let mut identities = Vec::new();
         let mut paths = PrivateDocumentKeyPaths::default();
         let mut registered = RegisteredKeys::new();
@@ -386,7 +383,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // manager holds or the contacts it observes.
         for managed in info
             .identity_manager
-            .wallet_managed_identities(&self.wallet_id)
+            .wallet_managed_identities(&self.core.wallet_id)
         {
             let Some(identity_index) = managed.identity_index else {
                 continue;
@@ -398,7 +395,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
                     registered.insert((identity_id, *key_id), key.data().to_vec());
                 }
             }
-            let added = paths.add_identity(self.sdk.network, identity_index, identity)?;
+            let added = paths.add_identity(self.core.sdk.network, identity_index, identity)?;
             keys_without_slot.extend(
                 added
                     .keys_without_slot
@@ -498,7 +495,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         data_contract_id: Identifier,
         document_type_name: &str,
     ) -> Result<Option<Arc<DataContract>>, PlatformWalletError> {
-        let Some(fetched) = DataContract::fetch(&self.sdk, data_contract_id).await? else {
+        let Some(fetched) = DataContract::fetch(&self.core.sdk, data_contract_id).await? else {
             return Ok(None);
         };
         let declares_type = fetched
@@ -508,10 +505,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             return Ok(None);
         }
         let fetched = Arc::new(fetched);
-        if let Some(provider) = self.sdk.context_provider() {
+        if let Some(provider) = self.core.sdk.context_provider() {
             provider.register_data_contract(Arc::clone(&fetched));
             let retained = provider
-                .get_data_contract(&data_contract_id, self.sdk.version())
+                .get_data_contract(&data_contract_id, self.core.sdk.version())
                 .ok()
                 .flatten()
                 .filter(|retained| {
@@ -588,7 +585,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         C: ContactCryptoProvider + Sync,
     {
         let store = private_document_store_fingerprint(
-            self.sdk.network,
+            self.core.sdk.network,
             &data_contract_id,
             document_type_name,
         );
@@ -649,6 +646,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // The contract the pages are verified against, with the type, which
         // each payload is read against.
         let mut contract = self
+            .core
             .sdk
             .fetch_private_document_contract(data_contract_id, document_type_name)
             .await?;
@@ -664,12 +662,13 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         {
             contract = newer;
         }
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
 
         // The pages are fetched many at once while earlier ones are scanned,
         // in batches of those ready, one key derivation a batch; no more at
         // once than the read takes, so few are fetched only to be dropped.
         let mut batches = std::pin::pin!(self
+            .core
             .sdk
             .private_document_pages(
                 data_contract_id,
@@ -760,12 +759,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
-    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::changeset::PlatformWalletPersistence;
+    use crate::test_support::noop_persistence;
+
+    use crate::test_support::NoopTestEventHandler as NoopEventHandler;
     use crate::wallet::identity::network::SeedCryptoProvider;
-    use crate::wallet::platform_wallet::{PlatformWallet, WalletId};
+    use crate::wallet::platform_wallet::PlatformWallet;
     use crate::PlatformWalletManager;
     use dash_sdk::error::ContextProviderError;
     use dash_sdk::platform::private_document_entries::{
@@ -813,26 +812,8 @@ pub(super) mod tests {
     pub(crate) struct NoPersistence;
 
     impl PlatformWalletPersistence for NoPersistence {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(store, flush, load);
     }
-
-    struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
 
     /// A context provider holding the test contract, or nothing. A contract
     /// it is given takes its place, or, when `promoted` is set, `promoted`
@@ -1120,7 +1101,7 @@ pub(super) mod tests {
             .expect("wallet");
         {
             let iw = wallet.identity();
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm
                 .get_wallet_info_mut(&wallet.wallet_id())
                 .expect("wallet info");
@@ -1139,7 +1120,7 @@ pub(super) mod tests {
         entries: Vec<Vec<u8>>,
         total: u64,
     ) {
-        let mut sdk = (*wallet.identity().sdk).clone();
+        let mut sdk = (*wallet.identity().core.sdk).clone();
         let page = PrivateDocumentEntries {
             chunk_power: Some(1),
             entries: entries
@@ -1810,7 +1791,7 @@ pub(super) mod tests {
         let bob = identity(BOB_PHRASE, DAVE, true);
         {
             let iw = wallet.identity();
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             let info = wm
                 .get_wallet_info_mut(&wallet.wallet_id())
                 .expect("wallet info");
@@ -1917,7 +1898,7 @@ pub(super) mod tests {
         // The identity registers its encryption key, which the wallet derives.
         {
             let iw = wallet.identity();
-            let mut wm = iw.wallet_manager.write().await;
+            let mut wm = iw.core.wallet_manager.write().await;
             wm.get_wallet_info_mut(&wallet.wallet_id())
                 .expect("wallet info")
                 .identity_manager

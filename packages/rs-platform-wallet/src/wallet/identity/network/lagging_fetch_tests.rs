@@ -137,8 +137,8 @@ async fn wallet_on(sdk: dash_sdk::Sdk) -> Arc<PlatformWallet> {
 }
 
 async fn cached(wallet: &IdentityWallet) -> Identity {
-    let wm = wallet.wallet_manager.read().await;
-    wm.get_wallet_info(&wallet.wallet_id)
+    let wm = wallet.core.wallet_manager.read().await;
+    wm.get_wallet_info(&wallet.core.wallet_id)
         .unwrap()
         .identity_manager
         .identity(&Identifier::default())
@@ -175,9 +175,9 @@ async fn land_update(
 
 /// A client read the balance after the update from an up-to-date node.
 async fn balance_read_after_update(wallet: &IdentityWallet) {
-    let mut wm = wallet.wallet_manager.write().await;
+    let mut wm = wallet.core.wallet_manager.write().await;
     let managed = wm
-        .get_wallet_info_mut(&wallet.wallet_id)
+        .get_wallet_info_mut(&wallet.core.wallet_id)
         .unwrap()
         .identity_manager
         .managed_identity_mut(&Identifier::default())
@@ -300,8 +300,8 @@ async fn should_keep_a_second_disable_when_two_lagging_fetches_answer_older() {
         let wallet = wallet.identity();
         {
             // The cache as a fetch at revision 2 left it.
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.wallet_id)
+            let mut wm = wallet.core.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&wallet.core.wallet_id)
                 .unwrap()
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
@@ -345,8 +345,8 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         let wallet = wallet.identity();
         {
             // The key as registered: the cache took it with the update that added it.
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.wallet_id)
+            let mut wm = wallet.core.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&wallet.core.wallet_id)
                 .unwrap()
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())
@@ -355,8 +355,8 @@ async fn should_keep_raised_key_limits_when_a_lagging_fetch_answers_older() {
         }
         {
             // Post-broadcast apply of `update_identity_key_limits_with_external_signer`.
-            let mut wm = wallet.wallet_manager.write().await;
-            wm.get_wallet_info_mut(&wallet.wallet_id)
+            let mut wm = wallet.core.wallet_manager.write().await;
+            wm.get_wallet_info_mut(&wallet.core.wallet_id)
                 .unwrap()
                 .identity_manager
                 .managed_identity_mut(&Identifier::default())

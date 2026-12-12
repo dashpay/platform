@@ -12,8 +12,8 @@ use std::sync::Arc;
 
 use arc_swap::ArcSwap;
 use dash_spv::EventHandler;
-use dashcore::OutPoint;
 
+use super::EventTargets;
 use crate::changeset::core_bridge::spent_outpoints;
 use crate::events::{PlatformEventHandler, WalletEvent};
 use crate::wallet::platform_wallet::WalletId;
@@ -68,8 +68,8 @@ use crate::wallet::PlatformWallet;
 /// reason: `on_wallet_event` is synchronous and runs inside SPV's block
 /// processing, which holds the wallet-manager WRITE lock for the whole batch.
 /// Resolving the generation through *that* lock would deadlock or silently drop
-/// every event during initial sync, so this handler holds an `Arc` clone of the
-/// manager's `wallets` map instead. That map is an [`ArcSwap`], so the lookup
+/// every event during initial sync, so this handler uses the manager's
+/// published `wallets` map instead. That map is an [`ArcSwap`], so the lookup
 /// is wait-free and INFALLIBLE: a manager lifecycle write (wallet insert /
 /// remove / load) publishes a new map without ever making a reader fail or
 /// block. Releasing the fence then takes only the generation's `in_broadcast`
@@ -91,24 +91,13 @@ use crate::wallet::PlatformWallet;
 /// nothing to retry against.
 ///
 pub struct SpendObservationHandler {
-    wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
+    pub(crate) targets: Arc<EventTargets>,
 }
 
 impl SpendObservationHandler {
     pub fn new(wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>) -> Self {
-        Self { wallets }
-    }
-
-    /// Apply `observation` to its wallet's generation.
-    ///
-    /// The wallets-map read is a wait-free `ArcSwap` load — it cannot fail or
-    /// block, so the observation is never deferred and never dropped. A wallet
-    /// absent from the loaded map is unregistered: resolved, not contended.
-    fn observe(&self, wallet_id: WalletId, outpoints: Vec<OutPoint>) {
-        // The wallets map, NOT the SPV-contended wallet_manager lock — see
-        // the type docs.
-        if let Some(wallet) = self.wallets.load().get(&wallet_id) {
-            wallet.generation().observe_spent(outpoints);
+        Self {
+            targets: EventTargets::new(wallets),
         }
     }
 }
@@ -122,7 +111,9 @@ impl EventHandler for SpendObservationHandler {
         if outpoints.is_empty() {
             return;
         }
-        self.observe(*wallet_id, outpoints);
+        if let Some(generation) = self.targets.generation(wallet_id) {
+            generation.observe_spent(outpoints);
+        }
     }
 }
 

@@ -1,6 +1,6 @@
 //! DPNS name registration, resolution, search, and contest queries.
 
-use super::signing_key::AvailableSigningKey;
+use super::signing_key::{AvailableSigningKey, SignerRef};
 
 use dpp::fee::Credits;
 
@@ -12,11 +12,6 @@ use dpp::identity::SecurityLevel;
 use dpp::prelude::Identifier;
 
 use dpp::identity::signer::Signer;
-use dpp::ProtocolError;
-
-use async_trait::async_trait;
-use dpp::address_funds::AddressWitness;
-use dpp::platform_value::BinaryData;
 
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::types::key_storage::{DpnsFetch, DpnsNameInfo};
@@ -24,52 +19,6 @@ use crate::wallet::identity::types::key_storage::{DpnsFetch, DpnsNameInfo};
 use super::{DPNS_USERNAMES_MAX_PAGES, DPNS_USERNAMES_PAGE_LIMIT};
 
 use super::*;
-
-// ---------------------------------------------------------------------------
-// Signer reference adapter
-// ---------------------------------------------------------------------------
-
-/// Thin wrapper that lets us pass a borrowed `&S` (where `S: Signer<K>`)
-/// into APIs whose generic bound requires an owned `S2: Signer<K>`.
-///
-/// `dpp::identity::signer::Signer` is not implemented for `&T`, so a
-/// caller who only has `&KeychainSigner` can't directly satisfy
-/// `RegisterDpnsNameInput<S: Signer<IdentityPublicKey>>`. This wrapper
-/// owns a `&'a S`, copies the trait's `Send + Sync + Debug` bounds, and
-/// delegates each method back to the inner reference. Used internally
-/// by [`IdentityWallet::register_name_with_external_signer`] so the
-/// public FFI surface can pass the iOS `KeychainSigner` by reference
-/// without forcing a clone or `Arc` round-trip per call.
-struct SignerRef<'a, S: ?Sized>(&'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Contest vote-state public types
@@ -159,7 +108,7 @@ impl IdentityWallet {
             contest_fund,
         };
 
-        let result = self.sdk.register_dpns_name(input).await?;
+        let result = self.core.sdk.register_dpns_name(input).await?;
         Ok(result.full_domain_name)
     }
 
@@ -211,18 +160,7 @@ impl IdentityWallet {
         self.dpns_contract().await?;
 
         let (identity, auth_key) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            let identity = manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?;
-            drop(wm);
+            let identity = self.identity_snapshot(identity_id).await?;
             // DPNS name registration writes a document state transition,
             // which DPP requires to be signed by a HIGH-or-stricter
             // authentication key. MASTER is intentionally excluded —
@@ -263,6 +201,7 @@ impl IdentityWallet {
         };
 
         let (result, owner_balance, metadata) = self
+            .core
             .sdk
             .register_dpns_name_with_owner_balance_and_metadata(input)
             .await
@@ -292,8 +231,8 @@ impl IdentityWallet {
             .ok();
         let label_to_store = name.to_string();
         {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
                 if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                     if !managed
                         .dpns_names
@@ -322,7 +261,7 @@ impl IdentityWallet {
         &self,
         name: &str,
     ) -> Result<Option<Identifier>, PlatformWalletError> {
-        self.sdk.resolve_dpns_name(name).await.map_err(|e| {
+        self.core.sdk.resolve_dpns_name(name).await.map_err(|e| {
             PlatformWalletError::InvalidIdentityData(format!(
                 "Failed to resolve DPNS name '{}': {}",
                 name, e
@@ -342,6 +281,7 @@ impl IdentityWallet {
         acquired_at: Option<u64>,
     ) -> Result<(Vec<DpnsNameInfo>, DpnsFetch), dash_sdk::Error> {
         let (usernames, complete) = self
+            .core
             .sdk
             .get_all_dpns_usernames_by_identity(
                 identity_id,
@@ -407,8 +347,8 @@ impl IdentityWallet {
 
         let added;
         {
-            let mut wm = self.wallet_manager.write().await;
-            let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) else {
+            let mut wm = self.core.wallet_manager.write().await;
+            let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) else {
                 return Ok(0);
             };
             let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) else {
@@ -440,6 +380,7 @@ impl IdentityWallet {
         identity_id: &Identifier,
     ) -> Result<Vec<String>, PlatformWalletError> {
         let contests = self
+            .core
             .sdk
             .get_non_resolved_dpns_contests_for_identity(*identity_id, None)
             .await
@@ -456,8 +397,8 @@ impl IdentityWallet {
         // changeset emits a fresh list — resolved contests that the
         // local cache still carried get dropped on merge/apply.
         {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            if let Some(info) = wm.get_wallet_info_mut(&self.core.wallet_id) {
                 if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                     managed.set_contested_dpns_names(labels.clone(), &self.persister);
                 }
@@ -489,6 +430,7 @@ impl IdentityWallet {
         use dpp::voting::vote_info_storage::contested_document_vote_poll_winner_info::ContestedDocumentVotePollWinnerInfo;
 
         let contests = self
+            .core
             .sdk
             .get_non_resolved_dpns_contests_for_identity(*identity_id, None)
             .await
@@ -537,7 +479,8 @@ impl IdentityWallet {
         prefix: &str,
         limit: Option<u32>,
     ) -> Result<Vec<dash_sdk::platform::dpns_usernames::DpnsUsername>, PlatformWalletError> {
-        self.sdk
+        self.core
+            .sdk
             .search_dpns_names(prefix, limit)
             .await
             .map_err(|e| {

@@ -300,7 +300,7 @@ impl IdentityWallet {
         // legitimately left the device, so a lingering copy is the worst kind.
         // The link carries the funding txid + islock (legacy query form), not
         // the embedded proof; the invitee refetches the tx at claim.
-        let network = self.sdk.network;
+        let network = self.core.sdk.network;
         let uri_result = encode_invitation_uri(&voucher_key, network, &proof, inviter.as_ref());
         voucher_key.non_secure_erase();
         let uri = uri_result?;
@@ -322,6 +322,7 @@ impl IdentityWallet {
         invitation: &ParsedInvitation,
     ) -> Result<Identifier, PlatformWalletError> {
         Ok(self
+            .core
             .sdk
             .invitation_prospective_identity_id(invitation)
             .await?)
@@ -333,7 +334,7 @@ impl IdentityWallet {
         &self,
         invitation: &ParsedInvitation,
     ) -> Result<InvitationClaimStatus, PlatformWalletError> {
-        Ok(self.sdk.invitation_claim_status(invitation).await?)
+        Ok(self.core.sdk.invitation_claim_status(invitation).await?)
     }
 
     /// Claim a DashPay invitation: register a NEW identity for the invitee,
@@ -362,6 +363,7 @@ impl IdentityWallet {
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
         let identity = self
+            .core
             .sdk
             .claim_invitation(invitation, keys_map, identity_signer, settings)
             .await?;
@@ -372,17 +374,17 @@ impl IdentityWallet {
         // the IdentityManager on the next re-sync if this is skipped.
         {
             let identity_id = identity.id();
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => {
                     match info.identity_manager.add_identity(
                         identity.clone(),
                         identity_index,
-                        self.wallet_id,
+                        self.core.wallet_id,
                         &self.persister,
                     ) {
                         Ok(()) => {
-                            let wallet_id = self.wallet_id;
+                            let wallet_id = self.core.wallet_id;
                             let public_keys: Vec<(KeyID, IdentityPublicKey)> = identity
                                 .public_keys()
                                 .iter()
@@ -481,9 +483,10 @@ mod tests {
     // --- create_invitation: the durable-persistence precondition ---
 
     mod durability_gate {
+        use crate::test_support::NoopTestEventHandler as NoopEventHandler;
         use std::sync::Arc;
 
-        use crate::events::{EventHandler, PlatformEventHandler};
+        use crate::events::PlatformEventHandler;
         use crate::wallet::identity::network::contact_requests::SeedCryptoProvider;
         use crate::wallet::persister::NoPlatformPersistence;
         use crate::PlatformWalletError;
@@ -494,10 +497,6 @@ mod tests {
 
         const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
              abandon abandon abandon abandon abandon about";
-
-        struct NoopEventHandler;
-        impl EventHandler for NoopEventHandler {}
-        impl PlatformEventHandler for NoopEventHandler {}
 
         /// Signer that must never be reached — the durability gate fires
         /// before any key material is touched or funds move.
@@ -599,6 +598,8 @@ mod tests {
     // --- create_invitation: the funded voucher's record ---
 
     mod funded_record {
+        use crate::test_support::noop_persistence;
+        use crate::test_support::NoopTestEventHandler as NoopEventHandler;
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{mpsc, Arc, Mutex};
         use std::time::Duration;
@@ -609,20 +610,16 @@ mod tests {
         use key_wallet::Network;
 
         use crate::changeset::{
-            ClientStartState, InvitationEntry, InvitationStatus, PersistenceError,
-            PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+            InvitationEntry, InvitationStatus, PersistenceError, PersistenceErrorKind,
+            PlatformWalletChangeSet, PlatformWalletPersistence,
         };
-        use crate::events::{EventHandler, PlatformEventHandler};
+        use crate::events::PlatformEventHandler;
         use crate::wallet::persister::WalletPersister;
         use crate::wallet::platform_wallet::WalletId;
         use crate::{PlatformWallet, PlatformWalletError};
 
         const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
              abandon abandon abandon abandon abandon about";
-
-        struct NoopEventHandler;
-        impl EventHandler for NoopEventHandler {}
-        impl PlatformEventHandler for NoopEventHandler {}
 
         /// A backend that buffers what is stored until a flush writes it to
         /// `durable`; a flush that fails for good drops the buffer, and one
@@ -704,9 +701,7 @@ mod tests {
                 Ok(())
             }
 
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(load);
         }
 
         /// A backend that buffers what is stored until a flush writes it to
@@ -823,9 +818,7 @@ mod tests {
                 Ok(())
             }
 
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(load);
         }
 
         async fn wallet_on<P>(persistence: Arc<P>) -> Arc<PlatformWallet>

@@ -16,7 +16,6 @@ use dash_sdk::query_types::AddressInfos;
 use crate::error::{
     preserve_signer_key_unavailable_or, promote_address_nonce_error, PlatformWalletError,
 };
-use crate::BlockTime;
 
 use super::*;
 
@@ -60,22 +59,10 @@ impl IdentityWallet {
         address_signer: &S,
         settings: Option<PutSettings>,
     ) -> Result<(AddressInfos, Credits, u64), PlatformWalletError> {
-        let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
-        };
+        let identity = self.identity_snapshot(identity_id).await?;
 
-        let (address_infos, mut new_balance, metadata) = identity
-            .top_up_from_addresses_with_metadata(&self.sdk, inputs, address_signer, settings)
+        let (address_infos, new_balance, metadata) = identity
+            .top_up_from_addresses_with_metadata(&self.core.sdk, inputs, address_signer, settings)
             .await
             .map_err(|e| {
                 preserve_signer_key_unavailable_or(e, |e| {
@@ -91,21 +78,9 @@ impl IdentityWallet {
         let proof_height = metadata.height;
 
         // Reconcile the verified identity snapshot; failed cache writes remain pending.
-        {
-            let mut wm = self.wallet_manager.write().await;
-            let info = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
-                new_balance = managed.persist_confirmed_balance(
-                    new_balance,
-                    BlockTime::from(metadata),
-                    &self.persister,
-                );
-            }
-        }
+        let new_balance = self
+            .record_credit_balance(identity_id, new_balance, metadata)
+            .await?;
 
         // The spent platform-address balances are reconciled by the
         // composite `PlatformWallet::top_up_from_addresses`, which routes

@@ -838,11 +838,13 @@ impl IdentityWallet {
             offset: None,
             start: start_after.map(|id| Start::StartAfter(id.to_vec())),
         };
-        let documents = Document::fetch_many(&self.sdk, query).await.map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to fetch DPNS domain documents: {e}"
-            ))
-        })?;
+        let documents = Document::fetch_many(&self.core.sdk, query)
+            .await
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "Failed to fetch DPNS domain documents: {e}"
+                ))
+            })?;
         let page_len = documents.len();
         let next_cursor = documents.keys().last().copied();
         let states = documents
@@ -877,7 +879,7 @@ impl IdentityWallet {
         &self,
         identity_id: Option<&Identifier>,
     ) -> Result<Vec<DpnsNameStateEntry>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         Ok(info
             .dpns_name_states
@@ -893,11 +895,13 @@ impl IdentityWallet {
         &self,
         query: DocumentQuery,
     ) -> Result<Vec<DpnsDomainState>, PlatformWalletError> {
-        let documents = Document::fetch_many(&self.sdk, query).await.map_err(|e| {
-            PlatformWalletError::InvalidIdentityData(format!(
-                "Failed to fetch DPNS domain documents: {e}"
-            ))
-        })?;
+        let documents = Document::fetch_many(&self.core.sdk, query)
+            .await
+            .map_err(|e| {
+                PlatformWalletError::InvalidIdentityData(format!(
+                    "Failed to fetch DPNS domain documents: {e}"
+                ))
+            })?;
         documents
             .into_iter()
             .filter_map(|(_, doc)| doc)
@@ -923,6 +927,7 @@ impl IdentityWallet {
         if is_contested_username(label) {
             let normalized = convert_to_homograph_safe_chars(label);
             let contests = self
+                .core
                 .sdk
                 .get_current_dpns_contests(None, None, None)
                 .await
@@ -962,7 +967,7 @@ impl IdentityWallet {
             cs.names.insert(entry.document_id, entry);
         }
         cs.removed.extend(removed);
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
             return;
         };
@@ -986,13 +991,13 @@ impl IdentityWallet {
         label: &str,
         acquired_at: Option<u64>,
     ) {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
             return;
         };
         let Some(managed) = info
             .identity_manager
-            .wallet_identity_mut(&self.wallet_id, identity_id)
+            .wallet_identity_mut(&self.core.wallet_id, identity_id)
         else {
             return;
         };
@@ -1012,13 +1017,13 @@ impl IdentityWallet {
     /// the identity snapshot). No-op when absent or the identity isn't
     /// in this wallet.
     async fn remove_dpns_label(&self, identity_id: &Identifier, label: &str) {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core.wallet_manager.write().await;
         let Ok(info) = self.current_wallet_info_mut(&mut wm) else {
             return;
         };
         let Some(managed) = info
             .identity_manager
-            .wallet_identity_mut(&self.wallet_id, identity_id)
+            .wallet_identity_mut(&self.core.wallet_id, identity_id)
         else {
             return;
         };
@@ -1034,7 +1039,7 @@ impl IdentityWallet {
         error: PlatformWalletError,
     ) -> PlatformWalletError {
         if gated.removed() {
-            PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id))
+            PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
         } else {
             error
         }
@@ -1042,11 +1047,11 @@ impl IdentityWallet {
 
     /// Whether `identity_id` is one of this wallet's identities.
     async fn is_wallet_identity(&self, identity_id: &Identifier) -> bool {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         self.current_wallet_info(&wm)
             .map(|info| {
                 info.identity_manager
-                    .wallet_identity(&self.wallet_id, identity_id)
+                    .wallet_identity(&self.core.wallet_id, identity_id)
                     .is_some()
             })
             .unwrap_or(false)
@@ -1107,7 +1112,7 @@ impl IdentityWallet {
                  hand it over deliberately, or list at a non-zero price."
             )));
         }
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         let state = self.fetch_dpns_domain_state_required(name).await?;
         if state.owner_id != *owner_identity_id {
             return Err(PlatformWalletError::InvalidParameter(format!(
@@ -1156,7 +1161,7 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         let state = self.fetch_dpns_domain_state_required(name).await?;
         if state.owner_id != *owner_identity_id {
             return Err(PlatformWalletError::InvalidParameter(format!(
@@ -1217,7 +1222,7 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         if recipient_id == owner_identity_id {
             return Err(PlatformWalletError::InvalidParameter(
                 "transfer recipient is the current owner — use delist_dpns_name for a \
@@ -1318,7 +1323,7 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         let state = self.fetch_dpns_domain_state_required(name).await?;
         if state.owner_id == *purchaser_identity_id {
             return Err(PlatformWalletError::InvalidParameter(format!(
@@ -1333,10 +1338,10 @@ impl IdentityWallet {
         // `promote_document_trade_error`) is the backstop for a stale
         // local balance.
         let available = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
             info.identity_manager
-                .wallet_identity(&self.wallet_id, purchaser_identity_id)
+                .wallet_identity(&self.core.wallet_id, purchaser_identity_id)
                 .map(|m| m.balance())
                 .ok_or(PlatformWalletError::IdentityNotFound(
                     *purchaser_identity_id,
@@ -1498,11 +1503,13 @@ impl IdentityWallet {
                 source_document_id,
                 cursor.map(|id| Start::StartAfter(id.to_vec())),
             );
-            let documents = Document::fetch_many(&self.sdk, query).await.map_err(|e| {
-                PlatformWalletError::InvalidIdentityData(format!(
-                    "Failed to fetch {history_doc_type} history documents: {e}"
-                ))
-            })?;
+            let documents = Document::fetch_many(&self.core.sdk, query)
+                .await
+                .map_err(|e| {
+                    PlatformWalletError::InvalidIdentityData(format!(
+                        "Failed to fetch {history_doc_type} history documents: {e}"
+                    ))
+                })?;
             let page_len = documents.len();
             let last_id = documents.keys().last().copied();
             all_documents.extend(documents.into_iter().filter_map(|(_, document)| document));
@@ -1541,15 +1548,17 @@ impl IdentityWallet {
     pub async fn sync_dpns_marketplace(
         &self,
     ) -> Result<DpnsMarketplaceSyncSummary, PlatformWalletError> {
-        let _operation = self.dpns_operation_gate.lock().await;
+        let _operation = self.operations.dpns_operation_gate.lock().await;
         // Snapshot identity ids, their label lists, and the current rows.
         let (identity_ids, labels_by_identity, previous_rows) = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;
-            let ids = info.identity_manager.wallet_identity_ids(&self.wallet_id);
+            let ids = info
+                .identity_manager
+                .wallet_identity_ids(&self.core.wallet_id);
             let labels: BTreeMap<Identifier, Vec<DpnsNameInfo>> = info
                 .identity_manager
-                .wallet_managed_identities(&self.wallet_id)
+                .wallet_managed_identities(&self.core.wallet_id)
                 .map(|managed| (managed.identity.id(), managed.dpns_names.clone()))
                 .collect();
             (ids, labels, info.dpns_name_states.clone())
@@ -1569,6 +1578,7 @@ impl IdentityWallet {
                 .unwrap_or_default();
 
             let mut progress = self
+                .operations
                 .dpns_sync_progress
                 .lock()
                 .map_err(|_| {
@@ -1716,7 +1726,7 @@ impl IdentityWallet {
                 summary.names_departed.push(resolved.summary);
             }
 
-            let mut sync_progress = self.dpns_sync_progress.lock().map_err(|_| {
+            let mut sync_progress = self.operations.dpns_sync_progress.lock().map_err(|_| {
                 PlatformWalletError::InvalidIdentityData(
                     "DPNS marketplace sync progress lock was poisoned".to_string(),
                 )
@@ -1749,7 +1759,7 @@ impl IdentityWallet {
         // applied nothing (every write above is fenced to this handle's generation), so it
         // is reported as discarded, not as a refresh the host could record
         {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core.wallet_manager.read().await;
             self.current_wallet_info(&wm)?;
         }
         summary.sync_unix_ms = now_ms();
@@ -2237,6 +2247,10 @@ fn required_purchase_credits(expected_price: Credits) -> Result<Credits, Platfor
 #[cfg(test)]
 mod tests {
     mod give_up;
+    use crate::test_support::noop_persistence;
+    use crate::wallet::asset_lock::manager::AssetLockManager;
+    use crate::CoreWallet;
+    use tokio::sync::Notify;
 
     use super::super::signing_key::tests::{identity, lock_checking_signer, KeyFilter};
     use super::*;
@@ -2366,7 +2380,7 @@ mod tests {
     // -----------------------------------------------------------------
 
     use crate::changeset::{
-        ClientStartState, PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
+        PersistenceErrorKind, PlatformWalletChangeSet, PlatformWalletPersistence,
     };
     use crate::wallet::persister::WalletPersister;
     use crate::wallet::platform_wallet::WalletId;
@@ -2557,9 +2571,7 @@ mod tests {
             Ok(())
         }
 
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
 
         fn get_dpns_name_state(
             &self,
@@ -2894,7 +2906,7 @@ mod tests {
         assert_eq!(
             mirror.lookups(),
             vec![(
-                wallet.wallet_id,
+                wallet.core.wallet_id,
                 identity_id,
                 convert_to_homograph_safe_chars(DEPARTED_LABEL)
             )]
@@ -3483,10 +3495,12 @@ mod tests {
     /// The labels `identity_id` currently carries in the wallet manager —
     /// the departure trigger the Failed arm must preserve.
     async fn dpns_labels(wallet: &IdentityWallet, identity_id: &Identifier) -> Vec<String> {
-        let wm = wallet.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet.wallet_id).expect("wallet info");
+        let wm = wallet.core.wallet_manager.read().await;
+        let info = wm
+            .get_wallet_info(&wallet.core.wallet_id)
+            .expect("wallet info");
         info.identity_manager
-            .wallet_identity(&wallet.wallet_id, identity_id)
+            .wallet_identity(&wallet.core.wallet_id, identity_id)
             .expect("managed identity")
             .dpns_names
             .iter()
@@ -3526,9 +3540,9 @@ mod tests {
         // The wallet still holds the identity AND its label; Platform
         // (the mock) no longer shows the identity owning any document.
         {
-            let mut wm = wallet.wallet_manager.write().await;
+            let mut wm = wallet.core.wallet_manager.write().await;
             let info = wm
-                .get_wallet_info_mut(&wallet.wallet_id)
+                .get_wallet_info_mut(&wallet.core.wallet_id)
                 .expect("wallet info");
             info.identity_manager
                 .add_identity(
@@ -3539,12 +3553,12 @@ mod tests {
                         revision: 0,
                     }),
                     0,
-                    wallet.wallet_id,
+                    wallet.core.wallet_id,
                     &wallet.persister,
                 )
                 .expect("add identity");
             info.identity_manager
-                .wallet_identity_mut(&wallet.wallet_id, &identity_id)
+                .wallet_identity_mut(&wallet.core.wallet_id, &identity_id)
                 .expect("managed identity")
                 .dpns_names
                 .push(DpnsNameInfo {
@@ -3607,6 +3621,7 @@ mod tests {
         // departure from the retained label).
         assert!(
             wallet
+                .operations
                 .dpns_sync_progress
                 .lock()
                 .expect("progress lock")
@@ -3674,9 +3689,9 @@ mod tests {
         // The identity does not carry the label (its list was lost); only
         // the tracked marketplace row remembers the name.
         {
-            let mut wm = wallet.wallet_manager.write().await;
+            let mut wm = wallet.core.wallet_manager.write().await;
             let info = wm
-                .get_wallet_info_mut(&wallet.wallet_id)
+                .get_wallet_info_mut(&wallet.core.wallet_id)
                 .expect("wallet info");
             info.identity_manager
                 .add_identity(
@@ -3687,7 +3702,7 @@ mod tests {
                         revision: 0,
                     }),
                     0,
-                    wallet.wallet_id,
+                    wallet.core.wallet_id,
                     &wallet.persister,
                 )
                 .expect("add identity");
@@ -3955,31 +3970,25 @@ mod tests {
             Arc::new(crate::events::PlatformEventManager::new(Vec::new())),
         ));
         let broadcaster = Arc::new(crate::broadcaster::SpvBroadcaster::new(spv));
-        let asset_locks = Arc::new(crate::wallet::asset_lock::manager::AssetLockManager::new(
-            Arc::clone(&sdk),
-            Arc::clone(&wallet_manager),
-            wallet_id,
-            Arc::new(tokio::sync::Notify::new()),
-            Arc::clone(&broadcaster),
-            persister.clone(),
-        ));
-        IdentityWallet {
-            sdk: Arc::clone(&sdk),
+        let core = Arc::new(CoreWallet::new(
+            sdk,
             wallet_manager,
             wallet_id,
-            asset_locks,
-            persister,
-            sync_fault: Arc::new(std::sync::atomic::AtomicBool::new(false)),
-            durable_cursors: crate::changeset::DurableCursors::default(),
-            generation,
             broadcaster,
-            sdk_writer: Arc::new(super::super::sdk_writer::SdkWriter::new(sdk)),
-            document_erase_gate: Default::default(),
-            dpns_operation_gate: Default::default(),
-            dpns_sync_progress: Arc::new(std::sync::Mutex::new(BTreeMap::new())),
+            generation,
+        ));
+        let asset_locks = Arc::new(AssetLockManager::for_core(
+            core,
+            Arc::new(Notify::new()),
+            persister,
+        ));
+        IdentityWallet::new(
+            asset_locks,
+            Default::default(),
+            Default::default(),
             #[cfg(feature = "shielded")]
-            contact_shielded_addresses: Default::default(),
-        }
+            Default::default(),
+        )
     }
 
     /// A sync pass on a handle whose wallet was removed and re-created under its id is
@@ -3996,10 +4005,11 @@ mod tests {
         );
         // The wallet is replaced before the pass gets to apply anything
         wallet
+            .core
             .wallet_manager
             .write()
             .await
-            .get_wallet_info_mut(&wallet.wallet_id)
+            .get_wallet_info_mut(&wallet.core.wallet_id)
             .expect("wallet info")
             .generation = Arc::new(WalletGeneration::new());
 
@@ -4034,13 +4044,14 @@ mod tests {
         }
         owner.add_public_key(bound);
         wallet
+            .core
             .wallet_manager
             .write()
             .await
-            .get_wallet_info_mut(&wallet.wallet_id)
+            .get_wallet_info_mut(&wallet.core.wallet_id)
             .expect("wallet info")
             .identity_manager
-            .add_identity(owner, 0, wallet.wallet_id, &wallet.persister)
+            .add_identity(owner, 0, wallet.core.wallet_id, &wallet.persister)
             .expect("add identity");
         let contract = dpp::system_data_contracts::load_system_data_contract(
             dpp::data_contracts::SystemDataContract::DPNS,
@@ -4075,12 +4086,12 @@ mod tests {
         let owner_id = Identifier::from([0xE1; 32]);
         owner.set_id(owner_id);
         {
-            let mut wm = wallet.wallet_manager.write().await;
+            let mut wm = wallet.core.wallet_manager.write().await;
             let info = wm
-                .get_wallet_info_mut(&wallet.wallet_id)
+                .get_wallet_info_mut(&wallet.core.wallet_id)
                 .expect("wallet info");
             info.identity_manager
-                .add_identity(owner, 0, wallet.wallet_id, &wallet.persister)
+                .add_identity(owner, 0, wallet.core.wallet_id, &wallet.persister)
                 .expect("add identity");
             info.identity_manager
                 .managed_identity_mut(&owner_id)
@@ -4115,8 +4126,10 @@ mod tests {
             "nothing is stored"
         );
         assert!(!wallet.is_wallet_identity(&owner_id).await);
-        let wm = wallet.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&wallet.wallet_id).expect("wallet info");
+        let wm = wallet.core.wallet_manager.read().await;
+        let info = wm
+            .get_wallet_info(&wallet.core.wallet_id)
+            .expect("wallet info");
         assert!(info.dpns_name_states.is_empty(), "no row is written");
         let labels: Vec<String> = info
             .identity_manager
@@ -4223,13 +4236,14 @@ mod tests {
         );
         identity.set_id(owner);
         wallet
+            .core
             .wallet_manager
             .write()
             .await
-            .get_wallet_info_mut(&wallet.wallet_id)
+            .get_wallet_info_mut(&wallet.core.wallet_id)
             .unwrap()
             .identity_manager
-            .add_identity(identity, 0, wallet.wallet_id, &wallet.persister)
+            .add_identity(identity, 0, wallet.core.wallet_id, &wallet.persister)
             .unwrap();
 
         let error = wallet
@@ -4585,9 +4599,9 @@ mod tests {
         let mirror = Arc::new(MirrorPersister::hydrated(Vec::new()));
         let wallet = mirror_backed_identity_wallet_with_sdk(Arc::clone(&mirror), sdk);
         {
-            let mut wm = wallet.wallet_manager.write().await;
+            let mut wm = wallet.core.wallet_manager.write().await;
             let info = wm
-                .get_wallet_info_mut(&wallet.wallet_id)
+                .get_wallet_info_mut(&wallet.core.wallet_id)
                 .expect("wallet info");
             info.identity_manager
                 .add_out_of_wallet_identity(
@@ -4618,8 +4632,8 @@ mod tests {
     }
 
     async fn watched_labels(wallet: &IdentityWallet, identity_id: &Identifier) -> Vec<String> {
-        let wm = wallet.wallet_manager.read().await;
-        wm.get_wallet_info(&wallet.wallet_id)
+        let wm = wallet.core.wallet_manager.read().await;
+        wm.get_wallet_info(&wallet.core.wallet_id)
             .expect("wallet info")
             .identity_manager
             .managed_identity(identity_id)

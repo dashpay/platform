@@ -59,56 +59,6 @@ impl Drop for TransientMissTally {
 pub struct WalletPersister {
     wallet_id: WalletId,
     inner: Arc<dyn PlatformWalletPersistence>,
-    contact_payment_gate: Arc<tokio::sync::Mutex<()>>,
-    /// Orders the raising of the hold on unrestored private payments
-    /// ([`Self::hold_until_private_payments_restored`]) against a held
-    /// public request's repeat broadcast ([`Self::held_request_dispatch`]):
-    /// the broadcast holds it shared from its check of the hold through its
-    /// dispatch, and the raise takes it alone. So a repeat broadcast is
-    /// either decided after the hold stands, and not made, or wholly made
-    /// before it. Shared by the clones the wallet and its views hold.
-    held_request_dispatch: Arc<tokio::sync::RwLock<()>>,
-    /// Commitments of private contact request entries a private sync read
-    /// back and recorded durably, whose records in the shielded store's
-    /// private payment journal are to be discharged: the wallet's view
-    /// notes them, and whoever holds the store discharges them (the shielded
-    /// coordinator's sync pass, a restoration, a private payment). Shared by
-    /// the clones the wallet and the coordinator hold. In memory only: a
-    /// record left undischarged by a restart holds nothing, as the request
-    /// it pays for is recorded. Only a shielded build keeps a journal to
-    /// discharge, so only it keeps them.
-    #[cfg(feature = "shielded")]
-    read_back_private_entries: Arc<std::sync::Mutex<BTreeSet<[u8; 32]>>>,
-    /// Commitments of private contact request entries a private sync read
-    /// back and recorded, whose records' flush failed: noted read back
-    /// (`read_back_private_entries`) once a later flush succeeds
-    /// ([`Self::note_read_back_once_durable`]), at the wallet's next private
-    /// sync, send or reservation. Shared by the clones the wallet and the
-    /// coordinator hold. In memory only: a restart loses them with the
-    /// records the failed flush did not keep.
-    #[cfg(feature = "shielded")]
-    unflushed_read_back_private_entries: Arc<std::sync::Mutex<BTreeSet<[u8; 32]>>>,
-    /// The commitments of the private contact request payments whose journal
-    /// records were discharged in this session (read back, never delivered,
-    /// or proven expired). Shared by the clones the wallet and the
-    /// coordinator hold. In memory only, as are the reservations they guard.
-    discharged_private_entries: Arc<std::sync::Mutex<DischargedPrivateEntries>>,
-    /// Whether the reservations of this wallet's unconfirmed private contact
-    /// request payments from an earlier process may still be unrestored:
-    /// raised at load for a wallet that bound a shielded account before, and
-    /// lowered once a restoration from the shielded store succeeds. While it
-    /// is up, public contact requests are neither sent nor accepted. Shared by
-    /// the clones the wallet and its views hold. In memory only.
-    private_payments_unrestored: Arc<AtomicBool>,
-    /// The marker each identity's position record was last stored with in
-    /// this session (`PrivateContactRequestsPosition::private_payments_unresolved`):
-    /// a record whose marker, its identity's and the journal's together,
-    /// differs from it is stored again. Absent when none was stored, when the
-    /// last store or its flush failed, or once any flush of the wallet id's
-    /// records failed for good since it was noted
-    /// ([`StoredPrivateMarkers`]). Shared by the clones the wallet and the
-    /// coordinator hold. In memory only.
-    stored_private_markers: Arc<std::sync::Mutex<StoredPrivateMarkers>>,
     /// What is known of the flushes of the records stored under this
     /// wallet's id: how many are in progress, and how many failed for good,
     /// the backend dropping what it buffered. Every flush of the id is
@@ -124,22 +74,77 @@ pub struct WalletPersister {
     /// of this wallet's, which tracks what its load read from disk.
     #[cfg(feature = "shielded")]
     flush_losses_at_start: u64,
+    payments: Arc<PaymentState>,
+}
+
+#[derive(Default)]
+struct PaymentState {
+    contact_payment_gate: tokio::sync::Mutex<()>,
+    /// Orders the raising of the hold on unrestored private payments
+    /// ([`WalletPersister::hold_until_private_payments_restored`]) against a held
+    /// public request's repeat broadcast ([`WalletPersister::held_request_dispatch`]):
+    /// the broadcast holds it shared from its check of the hold through its
+    /// dispatch, and the raise takes it alone. So a repeat broadcast is
+    /// either decided after the hold stands, and not made, or wholly made
+    /// before it. Shared by the clones the wallet and its views hold.
+    held_request_dispatch: tokio::sync::RwLock<()>,
+    /// Commitments of private contact request entries a private sync read
+    /// back and recorded durably, whose records in the shielded store's
+    /// private payment journal are to be discharged: the wallet's view
+    /// notes them, and whoever holds the store discharges them (the shielded
+    /// coordinator's sync pass, a restoration, a private payment). Shared by
+    /// the clones the wallet and the coordinator hold. In memory only: a
+    /// record left undischarged by a restart holds nothing, as the request
+    /// it pays for is recorded. Only a shielded build keeps a journal to
+    /// discharge, so only it keeps them.
+    #[cfg(feature = "shielded")]
+    read_back_private_entries: std::sync::Mutex<BTreeSet<[u8; 32]>>,
+    /// Commitments of private contact request entries a private sync read
+    /// back and recorded, whose records' flush failed: noted read back
+    /// (`read_back_private_entries`) once a later flush succeeds
+    /// ([`WalletPersister::note_read_back_once_durable`]), at the wallet's next private
+    /// sync, send or reservation. Shared by the clones the wallet and the
+    /// coordinator hold. In memory only: a restart loses them with the
+    /// records the failed flush did not keep.
+    #[cfg(feature = "shielded")]
+    unflushed_read_back_private_entries: std::sync::Mutex<BTreeSet<[u8; 32]>>,
+    /// The commitments of the private contact request payments whose journal
+    /// records were discharged in this session (read back, never delivered,
+    /// or proven expired). Shared by the clones the wallet and the
+    /// coordinator hold. In memory only, as are the reservations they guard.
+    discharged_private_entries: std::sync::Mutex<DischargedPrivateEntries>,
+    /// Whether the reservations of this wallet's unconfirmed private contact
+    /// request payments from an earlier process may still be unrestored:
+    /// raised at load for a wallet that bound a shielded account before, and
+    /// lowered once a restoration from the shielded store succeeds. While it
+    /// is up, public contact requests are neither sent nor accepted. Shared by
+    /// the clones the wallet and its views hold. In memory only.
+    private_payments_unrestored: AtomicBool,
+    /// The marker each identity's position record was last stored with in
+    /// this session (`PrivateContactRequestsPosition::private_payments_unresolved`):
+    /// a record whose marker, its identity's and the journal's together,
+    /// differs from it is stored again. Absent when none was stored, when the
+    /// last store or its flush failed, or once any flush of the wallet id's
+    /// records failed for good since it was noted
+    /// ([`StoredPrivateMarkers`]). Shared by the clones the wallet and the
+    /// coordinator hold. In memory only.
+    stored_private_markers: std::sync::Mutex<StoredPrivateMarkers>,
     /// The largest size of DashPay's private contact request store a page
     /// this wallet read proved, in this process
-    /// ([`Self::private_store_size_proved`]). In memory only.
-    private_store_size_proved: Arc<AtomicU64>,
+    /// ([`WalletPersister::private_store_size_proved`]). In memory only.
+    private_store_size_proved: AtomicU64,
     /// Why the last restoration of this wallet's private payments failed,
     /// while no later one succeeded (`PlatformWalletError::PrivateContactPaymentsNotRestored`
     /// then holds for it, not only for one not run yet). Shared by the
     /// clones the wallet and its views hold. In memory only.
-    private_payment_restore_failure: Arc<std::sync::Mutex<Option<String>>>,
+    private_payment_restore_failure: std::sync::Mutex<Option<String>>,
     /// How the wallet's views run one more restoration of its private
     /// payments, without waiting on the shielded store, before a contact
     /// request is refused as not restored: installed by the wallet whenever
     /// it builds a restoration with a shielded coordinator. Shared by the
     /// clones the wallet and its views hold. In memory only.
     #[cfg(feature = "shielded")]
-    private_payment_restore_retry: Arc<std::sync::Mutex<Option<PrivatePaymentRestoreRetry>>>,
+    private_payment_restore_retry: std::sync::Mutex<Option<PrivatePaymentRestoreRetry>>,
 }
 
 /// One more restoration of a wallet's private payments, run on the persister
@@ -278,22 +283,10 @@ impl WalletPersister {
         Self {
             wallet_id,
             inner,
-            contact_payment_gate: Arc::new(tokio::sync::Mutex::new(())),
-            held_request_dispatch: Arc::default(),
-            #[cfg(feature = "shielded")]
-            read_back_private_entries: Arc::default(),
-            #[cfg(feature = "shielded")]
-            unflushed_read_back_private_entries: Arc::default(),
-            discharged_private_entries: Arc::default(),
-            private_payments_unrestored: Arc::default(),
-            stored_private_markers: Arc::default(),
             #[cfg(feature = "shielded")]
             flush_losses_at_start,
             flush_ledger,
-            private_store_size_proved: Arc::default(),
-            private_payment_restore_failure: Arc::default(),
-            #[cfg(feature = "shielded")]
-            private_payment_restore_retry: Arc::default(),
+            payments: Arc::default(),
         }
     }
 
@@ -303,6 +296,7 @@ impl WalletPersister {
     #[cfg(feature = "shielded")]
     pub(crate) fn note_private_payment_restore(&self, failure: Option<String>) {
         *self
+            .payments
             .private_payment_restore_failure
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = failure;
@@ -311,7 +305,8 @@ impl WalletPersister {
     /// Why the last restoration of this wallet's private payments failed, if
     /// it did and none succeeded since.
     pub(crate) fn private_payment_restore_failure(&self) -> Option<String> {
-        self.private_payment_restore_failure
+        self.payments
+            .private_payment_restore_failure
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()
@@ -322,6 +317,7 @@ impl WalletPersister {
     #[cfg(feature = "shielded")]
     pub(crate) fn set_private_payment_restore_retry(&self, retry: PrivatePaymentRestoreRetry) {
         *self
+            .payments
             .private_payment_restore_retry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(retry);
@@ -334,6 +330,7 @@ impl WalletPersister {
     #[cfg(feature = "shielded")]
     pub(crate) async fn retry_private_payment_restore(&self) -> bool {
         let retry = self
+            .payments
             .private_payment_restore_retry
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -391,6 +388,7 @@ impl WalletPersister {
     /// counts them all. The next comparison then stores each marker again.
     fn stored_markers(&self) -> std::sync::MutexGuard<'_, StoredPrivateMarkers> {
         let mut stored = self
+            .payments
             .stored_private_markers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -514,7 +512,8 @@ impl WalletPersister {
 
     #[cfg(feature = "shielded")]
     fn unflushed_read_back_entries(&self) -> std::sync::MutexGuard<'_, BTreeSet<[u8; 32]>> {
-        self.unflushed_read_back_private_entries
+        self.payments
+            .unflushed_read_back_private_entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -622,7 +621,8 @@ impl WalletPersister {
     }
 
     fn discharged_entries(&self) -> std::sync::MutexGuard<'_, DischargedPrivateEntries> {
-        self.discharged_private_entries
+        self.payments
+            .discharged_private_entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -667,11 +667,12 @@ impl WalletPersister {
         if self.private_payments_unrestored() {
             return;
         }
-        let _no_repeat_broadcast = self.held_request_dispatch.write().await;
+        let _no_repeat_broadcast = self.payments.held_request_dispatch.write().await;
         let Some(_not_overtaken) = still_unrestored() else {
             return;
         };
-        self.private_payments_unrestored
+        self.payments
+            .private_payments_unrestored
             .store(true, Ordering::Release);
     }
 
@@ -680,7 +681,7 @@ impl WalletPersister {
     /// dispatched: the hold is not raised meanwhile
     /// ([`Self::hold_until_private_payments_restored`]).
     pub(crate) async fn held_request_dispatch(&self) -> tokio::sync::RwLockReadGuard<'_, ()> {
-        self.held_request_dispatch.read().await
+        self.payments.held_request_dispatch.read().await
     }
 
     /// The reservations of this wallet's unconfirmed private payments are
@@ -689,19 +690,23 @@ impl WalletPersister {
     /// that sees the hold gone sees them.
     #[cfg(feature = "shielded")]
     pub(crate) fn private_payments_restored(&self) {
-        self.private_payments_unrestored
+        self.payments
+            .private_payments_unrestored
             .store(false, Ordering::Release);
     }
 
     /// Whether [`Self::hold_until_private_payments_restored`] holds this
     /// wallet's public contact requests.
     pub(crate) fn private_payments_unrestored(&self) -> bool {
-        self.private_payments_unrestored.load(Ordering::Acquire)
+        self.payments
+            .private_payments_unrestored
+            .load(Ordering::Acquire)
     }
 
     #[cfg(feature = "shielded")]
     fn read_back_entries(&self) -> std::sync::MutexGuard<'_, BTreeSet<[u8; 32]>> {
-        self.read_back_private_entries
+        self.payments
+            .read_back_private_entries
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
@@ -717,7 +722,7 @@ impl WalletPersister {
     /// handle; a separately constructed one (such as the incoming-payment
     /// hook's) would silently bypass the ordering.
     pub(crate) async fn lock_contact_payments(&self) -> tokio::sync::MutexGuard<'_, ()> {
-        self.contact_payment_gate.lock().await
+        self.payments.contact_payment_gate.lock().await
     }
 
     /// Store `changeset` for this wallet.
@@ -1163,7 +1168,8 @@ impl WalletPersister {
     /// Note that a page this wallet read proved DashPay's private contact
     /// request store held `size` entries.
     pub(crate) fn note_private_store_size_proved(&self, size: u64) {
-        self.private_store_size_proved
+        self.payments
+            .private_store_size_proved
             .fetch_max(size, Ordering::SeqCst);
     }
 
@@ -1173,7 +1179,9 @@ impl WalletPersister {
     /// this many entries from then on: a read reaches its end only once its
     /// cursor reaches it, whatever a later page from a node behind shows.
     pub(crate) fn private_store_size_proved(&self) -> u64 {
-        self.private_store_size_proved.load(Ordering::SeqCst)
+        self.payments
+            .private_store_size_proved
+            .load(Ordering::SeqCst)
     }
 
     pub(crate) fn store_commits_inline(&self) -> bool {
@@ -1307,6 +1315,7 @@ impl PlatformWalletPersistence for NoPlatformPersistence {
 mod tests {
     use super::*;
     use crate::changeset::{ContactChangeSet, PersistenceErrorKind, SentContactRequestKey};
+    use crate::test_support::noop_persistence;
     use crate::wallet::identity::types::dashpay::{ContactRequest, EstablishedContact};
     use std::sync::{mpsc, OnceLock};
     use std::time::Duration;
@@ -1320,19 +1329,7 @@ mod tests {
     fn durability_attestation_defaults_to_fail_closed() {
         struct BareMinimum;
         impl PlatformWalletPersistence for BareMinimum {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(store, flush, load);
         }
         assert!(!BareMinimum.persists_durably());
         assert!(!NoPlatformPersistence.persists_durably());
@@ -1390,9 +1387,7 @@ mod tests {
                     .fetch_add(self.buffered.swap(0, Ordering::SeqCst), Ordering::SeqCst);
                 Ok(())
             }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(load);
         }
 
         for in_store in [true, false] {
@@ -1475,9 +1470,7 @@ mod tests {
             self.host_commit_drops_the_buffer();
             Ok(())
         }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
     }
 
     /// A store made durable is committed in one step where the backend
@@ -1643,9 +1636,7 @@ mod tests {
             Ok(())
         }
 
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
     }
 
     /// A store made durable is committed in one step where the backend
@@ -1748,9 +1739,7 @@ mod tests {
                 .take()
                 .map_or(Ok(()), Err)
         }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
     }
 
     fn busy() -> PersistenceError {
@@ -1848,12 +1837,7 @@ mod tests {
             ) -> Result<(), PersistenceError> {
                 Err(busy())
             }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(flush, load);
         }
 
         let persister = WalletPersister::new([0; 32], Arc::new(RefusesItsStore) as _);
@@ -1991,9 +1975,7 @@ mod tests {
                 .load(Ordering::SeqCst)
                 .then(|| self.dropped.load(Ordering::SeqCst))
         }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
     }
 
     /// On a backend whose store is the commit, a store committed in one step
@@ -2192,13 +2174,7 @@ mod tests {
             for_good: AtomicBool,
         }
         impl PlatformWalletPersistence for Failing {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
+            noop_persistence!(store, load);
             fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
                 Err(if self.for_good.load(Ordering::SeqCst) {
                     PersistenceError::backend("the database is corrupt")
@@ -2208,9 +2184,6 @@ mod tests {
                         "the database is locked",
                     )
                 })
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
             }
         }
 
@@ -2281,9 +2254,7 @@ mod tests {
                 }
                 Ok(())
             }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(load);
         }
 
         let backend = Arc::new(Overtaken {
@@ -2367,9 +2338,7 @@ mod tests {
                 .fetch_add(self.buffered.swap(0, Ordering::SeqCst), Ordering::SeqCst);
             Ok(())
         }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
     }
 
     /// A store is not answered for on the strength of a flush that succeeded
@@ -2430,18 +2399,9 @@ mod tests {
             fn store_commits_inline(&self) -> bool {
                 true
             }
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
+            noop_persistence!(store, load);
             fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
                 Err(PersistenceError::backend("the host refused the flush"))
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
             }
         }
 
@@ -2471,13 +2431,7 @@ mod tests {
             release: std::sync::Mutex<mpsc::Receiver<()>>,
         }
         impl PlatformWalletPersistence for Stalled {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
+            noop_persistence!(store, load);
             fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
                 if self.flushes.fetch_add(1, Ordering::SeqCst) != 0 {
                     return Ok(());
@@ -2494,9 +2448,6 @@ mod tests {
                     .recv_timeout(Duration::from_secs(10))
                     .expect("released");
                 Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
             }
         }
 
@@ -2545,13 +2496,7 @@ mod tests {
             release: std::sync::Mutex<mpsc::Receiver<()>>,
         }
         impl PlatformWalletPersistence for StalledThenFailing {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
+            noop_persistence!(store, load);
             fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
                 if self.flushes.fetch_add(1, Ordering::SeqCst) != 0 {
                     return Err(if self.fails_for_good.load(Ordering::SeqCst) {
@@ -2575,9 +2520,6 @@ mod tests {
                     .recv_timeout(Duration::from_secs(10))
                     .expect("released");
                 Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
             }
         }
 
@@ -2644,13 +2586,7 @@ mod tests {
             fails_for_good: AtomicBool,
         }
         impl PlatformWalletPersistence for CrossedThenFailing {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
+            noop_persistence!(store, load);
             fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
                 if self.crossing.load(Ordering::SeqCst) {
                     // The other flush.
@@ -2671,9 +2607,6 @@ mod tests {
                         "the disk is busy",
                     )
                 })
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
             }
         }
 
@@ -2722,13 +2655,7 @@ mod tests {
             first_returned: std::sync::Mutex<mpsc::Receiver<()>>,
         }
         impl PlatformWalletPersistence for LateFirstFlush {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
+            noop_persistence!(store, load);
             fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
                 if self.flushes.fetch_add(1, Ordering::SeqCst) != 0 {
                     self.let_go
@@ -2754,9 +2681,6 @@ mod tests {
                     .recv_timeout(Duration::from_secs(10))
                     .expect("released");
                 Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
             }
         }
 
@@ -2917,9 +2841,7 @@ mod tests {
             Ok(())
         }
 
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
     }
 
     /// A store is not answered for when another flush of the wallet's
@@ -3030,9 +2952,7 @@ mod tests {
             Some(self.dropped.load(Ordering::SeqCst))
         }
 
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
     }
 
     /// A store is not answered for when the backend dropped what it had
@@ -3184,9 +3104,7 @@ mod tests {
                 self.disk.lock().expect("disk").extend(taken);
                 Ok(())
             }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(load);
         }
 
         let (first_entered, has_entered) = mpsc::channel();
@@ -3275,13 +3193,7 @@ mod tests {
             reentered: AtomicBool,
         }
         impl PlatformWalletPersistence for Reentrant {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
+            noop_persistence!(store, load);
             fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
                 // The first flush notes another commitment before it ends.
                 if !self.reentered.swap(true, Ordering::SeqCst) {
@@ -3296,9 +3208,6 @@ mod tests {
                     ));
                 }
                 Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
             }
         }
 
@@ -3337,13 +3246,7 @@ mod tests {
             flushes: AtomicU64,
         }
         impl PlatformWalletPersistence for Overtaken {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
+            noop_persistence!(store, load);
             fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
                 match self.flushes.fetch_add(1, Ordering::SeqCst) {
                     // The flush under test: before it ends, another, as from
@@ -3356,9 +3259,6 @@ mod tests {
                     1 => Err(PersistenceError::backend("the database is corrupt")),
                     _ => Ok(()),
                 }
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
             }
         }
 
@@ -3389,13 +3289,7 @@ mod tests {
             release: std::sync::Mutex<mpsc::Receiver<()>>,
         }
         impl PlatformWalletPersistence for Stalled {
-            fn store(
-                &self,
-                _wallet_id: WalletId,
-                _changeset: PlatformWalletChangeSet,
-            ) -> Result<(), PersistenceError> {
-                Ok(())
-            }
+            noop_persistence!(store, load);
             fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
                 if self.flushes.fetch_add(1, Ordering::SeqCst) != 0 {
                     return Ok(());
@@ -3413,9 +3307,6 @@ mod tests {
                     .recv_timeout(Duration::from_secs(10))
                     .expect("released");
                 Err(PersistenceError::backend("the database is corrupt"))
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
             }
         }
 

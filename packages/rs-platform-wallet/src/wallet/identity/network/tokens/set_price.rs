@@ -61,7 +61,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk
+        self.core
+            .sdk
             .token_set_price_for_direct_purchase(builder, signing_key, signer)
             .await
     }

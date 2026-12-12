@@ -312,7 +312,7 @@ impl PlatformAddressWallet {
         let funding = enforce_asset_lock_amount_covers_address_funding_floor(
             funding,
             addresses.len(),
-            self.sdk.version(),
+            self.core().sdk.version(),
         )?;
 
         // Step 2: resolve funding. `AssetLockAddressTopUp` selects the
@@ -372,7 +372,7 @@ impl PlatformAddressWallet {
                 "platform-address top-up",
                 |proof, s| {
                     addresses.top_up_with_signers(
-                        &self.sdk,
+                        &self.core().sdk,
                         proof,
                         &path,
                         fee_strategy.clone(),
@@ -683,13 +683,15 @@ async fn validate_recipient_addresses(
     // rather than being masked by `WalletNotFound` / `AddressSync`.
     validate_recipient_shape(addresses)?;
 
-    let wm = wallet.wallet_manager.read().await;
-    let info = wm.get_wallet_info(&wallet.wallet_id).ok_or_else(|| {
-        PlatformWalletError::WalletNotFound(format!(
-            "Wallet {:?} not found in wallet manager",
-            hex::encode(wallet.wallet_id)
-        ))
-    })?;
+    let wm = wallet.core().wallet_manager.read().await;
+    let info = wm
+        .get_wallet_info(&wallet.core().wallet_id)
+        .ok_or_else(|| {
+            PlatformWalletError::WalletNotFound(format!(
+                "Wallet {:?} not found in wallet manager",
+                hex::encode(wallet.wallet_id())
+            ))
+        })?;
     let account = info
         .core_wallet
         .platform_payment_managed_account_at_index(platform_account_index)

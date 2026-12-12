@@ -1239,49 +1239,26 @@ mod scoped_wallet_id_tests {
 
 #[cfg(test)]
 mod register_wallet_duplicate_tests {
+    use crate::test_support::noop_persistence;
+    use crate::test_support::{
+        empty_manager as make_manager, NoopTestEventHandler as NoopEventHandler,
+        NoopTestPersister as NoopPersister,
+    };
     use std::sync::{Arc, Mutex};
 
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
+    use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
     use crate::error::PlatformWalletError;
-    use crate::events::{EventHandler, PlatformEventHandler};
+    use crate::events::PlatformEventHandler;
     use crate::wallet::platform_wallet::WalletId;
     use crate::PlatformWalletManager;
 
     // Canonical all-`abandon` BIP-39 test vector.
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
-
-    /// No-op persister: lifecycle tests don't need the real persistence
-    /// pipeline, just a handle satisfying the constructor.
-    struct NoopPersister;
-
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
-    struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
 
     /// Persister that records every store round so a test can assert on
     /// exactly what registration hands the host.
@@ -1300,13 +1277,7 @@ mod register_wallet_duplicate_tests {
             Ok(())
         }
 
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     /// Registration must not run (or record) an identity scan: the wallet
@@ -1360,18 +1331,6 @@ mod register_wallet_duplicate_tests {
                 .identity_scan_is_incomplete(&wallet.wallet_id()),
             "registration must not leave an incomplete-scan verdict behind"
         );
-    }
-
-    /// Build a manager wired to a no-op persister over a mock SDK. The
-    /// duplicate-create path under test never reaches the network:
-    /// registration runs no identity discovery, so the first `create`
-    /// returns `Ok` without a query, and the second fails at
-    /// `WalletManager::insert_wallet` before any.
-    fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(NoopPersister);
-        let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
     }
 
     /// Registering the SAME wallet (same mnemonic/seed + network) twice
@@ -1737,6 +1696,7 @@ mod persister_error_tests {
     //! Registration and discovery persistence: caller-owned retry policy,
     //! typed error propagation, and log-level policy.
 
+    use crate::test_support::noop_persistence;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use std::time::Duration;
@@ -2082,9 +2042,7 @@ mod persister_error_tests {
                 Ok(())
             }
 
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
+            noop_persistence!(flush);
 
             fn load(&self) -> Result<ClientStartState, PersistenceError> {
                 let manager = self

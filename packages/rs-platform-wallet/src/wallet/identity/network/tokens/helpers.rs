@@ -40,10 +40,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         identity_id: &Identifier,
         signer: &impl Signer<IdentityPublicKey>,
     ) -> Result<IdentityPublicKey, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         let info = wm
-            .get_wallet_info(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            .get_wallet_info(&self.core.wallet_id)
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))?;
 
         let identity = info
             .identity_manager
@@ -80,7 +80,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     ) -> Result<Arc<DataContract>, PlatformWalletError> {
         use dash_sdk::platform::{ContextProvider, Fetch};
 
-        let contract = DataContract::fetch(&self.sdk, contract_id)
+        let contract = DataContract::fetch(&self.core.sdk, contract_id)
             .await
             .map_err(|e| PlatformWalletError::TokenError(format!("Fetch contract failed: {}", e)))?
             .ok_or_else(|| {
@@ -99,7 +99,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         // `TrustedHttpContextProvider` never fetches contracts itself, so
         // without this the returned-proof verification fails with "unknown
         // contract" even though the token write already landed on-chain.
-        if let Some(provider) = self.sdk.context_provider() {
+        if let Some(provider) = self.core.sdk.context_provider() {
             provider.register_data_contract(Arc::clone(&contract));
         }
         Ok(contract)

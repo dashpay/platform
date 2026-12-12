@@ -846,9 +846,8 @@ fn with_disable_from(cached: &IdentityPublicKey, fetched: &IdentityPublicKey) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
+    use crate::changeset::{PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence};
+    use crate::test_support::noop_persistence;
     use crate::wallet::identity::PaymentEntry;
     use crate::wallet::platform_wallet::WalletId;
     use dpp::identity::identity_public_key::v0::IdentityPublicKeyV0;
@@ -874,12 +873,7 @@ mod tests {
             self.stores.lock().unwrap().push(changeset);
             Ok(())
         }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     /// Persister whose every `store` fails — pins that a key-persist failure
@@ -893,12 +887,7 @@ mod tests {
         ) -> Result<(), PersistenceError> {
             Err(PersistenceError::backend("add_keys store armed to fail"))
         }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     fn key(id: KeyID) -> IdentityPublicKey {

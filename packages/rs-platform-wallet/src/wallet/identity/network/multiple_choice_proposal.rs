@@ -68,6 +68,7 @@ impl IdentityWallet {
             .decision_proposals_document_type(MULTIPLE_CHOICE_PROPOSAL_DOCUMENT_TYPE_NAME)
             .await?;
         let DecisionProposalDocument { document, entropy } = self
+            .core
             .sdk
             .build_multiple_choice_proposal(*owner_identity_id, input)
             .await?;
@@ -123,6 +124,7 @@ impl IdentityWallet {
             .decision_proposals_document_type(MULTIPLE_CHOICE_PROPOSAL_DOCUMENT_TYPE_NAME)
             .await?;
         let read = self
+            .core
             .sdk
             .fetch_multiple_choice_proposal(*proposal_id)
             .await?;
@@ -174,8 +176,11 @@ impl IdentityWallet {
         let document_type = self
             .decision_proposals_document_type(CHOICE_DOCUMENT_TYPE_NAME)
             .await?;
-        let DecisionProposalDocument { document, entropy } =
-            self.sdk.build_choice(*owner_identity_id, input).await?;
+        let DecisionProposalDocument { document, entropy } = self
+            .core
+            .sdk
+            .build_choice(*owner_identity_id, input)
+            .await?;
         let signing_key = self
             .select_document_create_signing_key(owner_identity_id, &document_type, signer)
             .await?;

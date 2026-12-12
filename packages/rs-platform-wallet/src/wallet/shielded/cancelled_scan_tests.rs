@@ -14,6 +14,7 @@
 //! what the host recorded carries no scan coverage until a pass
 //! completes.
 
+use crate::test_support::noop_persistence;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -37,8 +38,8 @@ use super::{
     FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore, SubwalletId,
 };
 use crate::changeset::{
-    ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    ShieldedChangeSet, ShieldedSubwalletStartState, ShieldedSyncStartState,
+    PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence, ShieldedChangeSet,
+    ShieldedSubwalletStartState, ShieldedSyncStartState,
 };
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
@@ -66,13 +67,7 @@ impl PlatformWalletPersistence for RecordingPersistence {
         Ok(())
     }
 
-    fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-        Ok(())
-    }
-
-    fn load(&self) -> Result<ClientStartState, PersistenceError> {
-        Ok(ClientStartState::default())
-    }
+    noop_persistence!(flush, load);
 }
 
 impl RecordingPersistence {

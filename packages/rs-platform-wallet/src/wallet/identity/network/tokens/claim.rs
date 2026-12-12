@@ -45,7 +45,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk.token_claim(builder, signing_key, signer).await
+        self.core
+            .sdk
+            .token_claim(builder, signing_key, signer)
+            .await
     }
 
     /// Claim a token distribution with an external signer. Contract

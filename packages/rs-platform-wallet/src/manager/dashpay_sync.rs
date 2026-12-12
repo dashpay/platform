@@ -45,21 +45,17 @@
 //! entry points stay available for pull-to-refresh.
 
 use std::collections::BTreeMap;
-use std::num::NonZeroUsize;
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
-};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
 
 use arc_swap::ArcSwap;
-use dash_async::{ThreadRegistry, WorkerConfig};
+use dash_async::ThreadRegistry;
 
+use super::sync_control::{sync_api, SyncControl};
 use crate::error::PlatformWalletError;
-use crate::manager::{
-    coordinator_worker_config, drain_pass, QuiesceGate, QuiesceGuard, SyncSlotGuard, WalletWorker,
-    COORDINATOR_DRAIN_BUDGET, LATCHED_RETRY_INTERVAL,
-};
+use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
 
@@ -71,17 +67,6 @@ use crate::wallet::PlatformWallet;
 /// their own refresh window, so the tighter cadence does not multiply DAPI
 /// traffic by 4. Tunable at runtime via [`DashPaySyncManager::set_interval`].
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 15;
-
-/// Stack size for the DashPay sync loop's OS thread.
-///
-/// DashPay sync verifies GroveDB *document-query* proofs (contactRequest /
-/// profile fetches), whose recursive `verify_layer_proof_v1` descent
-/// overflows the platform default thread stack (SIGBUS on the stack guard,
-/// observed on-device 2026-06-12). The sibling sync loops survive on the
-/// default only because their proofs are shallower. Matches the FFI worker
-/// convention (`runtime.rs` WORKER_STACK_BYTES) since `Handle::block_on`
-/// polls the future on the registry's worker thread.
-const DASHPAY_SYNC_STACK_BYTES: usize = 8 * 1024 * 1024;
 
 /// Outcome of syncing a single wallet's DashPay state in a pass.
 #[derive(Debug)]
@@ -132,23 +117,7 @@ impl DashPaySyncSummary {
 /// token registry, so DashPay-only identities are never skipped.
 pub struct DashPaySyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
-    /// Shared registry that owns this loop's lifecycle: it spawns the
-    /// OS thread (with the deep-stack config below), owns its cancellation
-    /// token, and joins it at shutdown. A generation-guarded slot handles a
-    /// `stop()` + quick `start()` without a stale loop clobbering the new one.
-    registry: Arc<ThreadRegistry<WalletWorker>>,
-    interval_secs: AtomicU64,
-    is_syncing: AtomicBool,
-    /// Gates new passes while a [`quiesce`](Self::quiesce) drains an
-    /// in-flight one, while a [`QuiesceGuard`] holder mutates state, and
-    /// terminally once shutdown seals it. `sync_now` bails (after taking the
-    /// `is_syncing` slot) when it is closed, so once a drain observes
-    /// `is_syncing == false` no further pass can start — giving shutdown
-    /// a real "no more host-visible persister stores" barrier that
-    /// cancel-only [`stop`](Self::stop) does not provide.
-    quiescing: QuiesceGate,
-    /// Unix seconds of the last completed pass. `0` = never.
-    last_sync_unix: AtomicU64,
+    control: SyncControl,
 }
 
 impl DashPaySyncManager {
@@ -158,114 +127,15 @@ impl DashPaySyncManager {
     ) -> Self {
         Self {
             wallets,
-            registry,
-            interval_secs: AtomicU64::new(DEFAULT_SYNC_INTERVAL_SECS),
-            is_syncing: AtomicBool::new(false),
-            quiescing: QuiesceGate::default(),
-            last_sync_unix: AtomicU64::new(0),
+            control: SyncControl::new(
+                registry,
+                WalletWorker::DashPaySync,
+                DEFAULT_SYNC_INTERVAL_SECS,
+            ),
         }
     }
 
-    /// Set the polling interval. Clamped to a minimum of 1s.
-    ///
-    /// The running loop picks this up on its next sleep.
-    pub fn set_interval(&self, interval: Duration) {
-        let secs = interval.as_secs().max(1);
-        self.interval_secs.store(secs, Ordering::Release);
-    }
-
-    /// Current polling interval.
-    pub fn interval(&self) -> Duration {
-        Duration::from_secs(self.interval_secs.load(Ordering::Acquire))
-    }
-
-    /// Whether the background loop is currently running.
-    pub fn is_running(&self) -> bool {
-        self.registry.is_running(WalletWorker::DashPaySync)
-    }
-
-    /// Whether a sync pass is in flight right now.
-    pub fn is_syncing(&self) -> bool {
-        self.is_syncing.load(Ordering::Acquire)
-    }
-
-    /// Unix seconds of the last completed pass, or `None` if no pass
-    /// has ever completed.
-    pub fn last_sync_unix_seconds(&self) -> Option<u64> {
-        match self.last_sync_unix.load(Ordering::Acquire) {
-            0 => None,
-            n => Some(n),
-        }
-    }
-
-    /// Start the background sync loop. Idempotent — calling while
-    /// already running is a no-op.
-    ///
-    /// The loop runs on a dedicated OS thread, not on a tokio worker,
-    /// because the SDK futures driven by `dashpay_sync` are `!Send` (the
-    /// gRPC client state inside the SDK isn't `Send + Sync`), so they
-    /// can't ride on `tokio::spawn`, which demands `Future: Send +
-    /// 'static`. We use [`tokio::runtime::Handle::block_on`] so the
-    /// future still has access to the main runtime's reactor for network
-    /// I/O — only the polling thread is dedicated. Mirrors the address-
-    /// and identity-sync coordinators.
-    ///
-    /// The first pass runs immediately; subsequent passes fire every
-    /// [`interval`](Self::interval).
-    ///
-    /// **Blocks briefly on restart**: the shared registry synchronously
-    /// reaps a still-draining prior-generation thread, spinning up to the
-    /// registry reap backstop (default 1 s) before returning. Call it from
-    /// the FFI host thread, not an async task.
-    pub fn start(self: Arc<Self>) {
-        let handle = tokio::runtime::Handle::current();
-        let registry = Arc::clone(&self.registry);
-        let this = self;
-        // Deep stack for the GroveDB proof descent — see
-        // [`DASHPAY_SYNC_STACK_BYTES`]. The registry spawns the OS thread
-        // with this size and owns the whole lifecycle (see
-        // `IdentitySyncManager::start`): teardown latch, cancellation token,
-        // thread spawn, and prior-generation reap under one slot lock.
-        let cfg = WorkerConfig {
-            stack_size: NonZeroUsize::new(DASHPAY_SYNC_STACK_BYTES),
-            ..coordinator_worker_config()
-        };
-        // A timed-out `quiesce` latched the gate; reopen it once the wedged
-        // pass has drained (now, or before each pass below).
-        if !this.quiescing.reopen_if_drained(&this.is_syncing) {
-            tracing::debug!(
-                "dashpay sync loop started behind a wedged pass; passes resume once it drains"
-            );
-        }
-        registry.start_thread(WalletWorker::DashPaySync, cfg, move |cancel| {
-            handle.block_on(async move {
-                loop {
-                    if cancel.is_cancelled() {
-                        break;
-                    }
-
-                    this.sync_now().await;
-
-                    // `sync_now` clears a drained latch itself before its slot CAS.
-                    // Sample the latch AFTER the pass, so a latch raised or cleared
-                    // while it ran is what picks the cadence: behind a still-wedged
-                    // pass the call above bailed, so poll the slot briskly instead of
-                    // sleeping a full interval and passes resume promptly once that
-                    // pass drains.
-                    let gate_open = this.quiescing.reopen_if_drained(&this.is_syncing);
-                    let interval = if gate_open {
-                        this.interval()
-                    } else {
-                        this.interval().min(LATCHED_RETRY_INTERVAL)
-                    };
-                    tokio::select! {
-                        _ = tokio::time::sleep(interval) => {}
-                        _ = cancel.cancelled() => break,
-                    }
-                }
-            });
-        });
-    }
+    sync_api!();
 
     /// Stop the background sync loop. No-op if not running.
     ///
@@ -276,53 +146,7 @@ impl DashPaySyncManager {
     /// by manager shutdown so the host can free the persister context —
     /// use [`quiesce`](Self::quiesce).
     pub fn stop(&self) {
-        self.registry.cancel(WalletWorker::DashPaySync);
-    }
-
-    /// Cancel the background loop **and wait for any in-flight sync pass
-    /// to fully drain** before returning — a real quiescence barrier,
-    /// unlike cancel-only [`stop`](Self::stop).
-    ///
-    /// After this returns, no sync pass is running and none can start
-    /// until the next [`start`](Self::start) / `sync_now`, so a caller
-    /// that immediately tears the manager down (and frees the host-owned
-    /// persister context the FFI handed to us) cannot be raced by a pass
-    /// that calls `persister.store(...)` through a now-dangling pointer.
-    ///
-    /// Mechanism: close the `quiescing` gate so any pass that hasn't yet
-    /// taken the `is_syncing` slot bails, cancel the loop, then wait for
-    /// `is_syncing` to clear. `is_syncing` is held for the whole pass
-    /// including the per-wallet persister fan-out (`sync_now` clears it
-    /// only after every wallet's `dashpay_sync` completes), so its
-    /// falling edge (with the gate up) is a sound "fully drained"
-    /// signal. The gate is reopened before returning so a later
-    /// start/sync works normally.
-    ///
-    /// **Bounded** by `COORDINATOR_DRAIN_BUDGET`: returns `false` if
-    /// the in-flight pass did not drain in time — see
-    /// `quiesce_within` for the timeout contract.
-    #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
-    pub async fn quiesce(&self) -> bool {
-        self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await
-    }
-
-    /// [`quiesce`](Self::quiesce) with an explicit drain budget.
-    ///
-    /// Returns `true` when the drain completed: no pass is running and
-    /// none can start until the next `start`/`sync_now`. Returns `false`
-    /// when `is_syncing` was still held at the deadline — a pass is
-    /// wedged (stalled network / persister / host-callback await). On
-    /// that path the `quiescing` gate is deliberately **left closed** so the
-    /// wedged pass cannot be followed by a fresh one; the caller must
-    /// treat the coordinator as non-clean (shutdown reports it, clear /
-    /// reset paths abort fail-closed). A later successful `quiesce`
-    /// reopens the gate, as does [`start`](Self::start), the running
-    /// loop, or a one-shot `sync_now`, once the wedged pass has released
-    /// `is_syncing`.
-    pub(crate) async fn quiesce_within(&self, budget: Duration) -> bool {
-        // The guard drops here, reopening the gate — this is the
-        // "drain only" flavor.
-        self.quiesce_held_within(budget).await.is_some()
+        self.control.stop();
     }
 
     /// [`quiesce_within`](Self::quiesce_within) that **keeps sync admission
@@ -333,25 +157,7 @@ impl DashPaySyncManager {
     /// gate is left closed and the caller must fail closed.
     #[must_use = "None means the pass did NOT drain; the caller must fail closed"]
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
-        drain_pass(&self.quiescing, &self.is_syncing, || self.stop(), budget).await
-    }
-
-    /// [`quiesce_within`](Self::quiesce_within) that **seals** the gate:
-    /// admission never reopens on this coordinator instance.
-    ///
-    /// Used by manager shutdown. Reopening there would let a direct
-    /// `sync_now` that was already dispatched on a host thread — the FFI
-    /// resolves the manager under a shared read guard, so it can be
-    /// mid-flight while `destroy` runs — start a fresh pass *after* the
-    /// drain concluded and fire persister / completion callbacks through
-    /// a context the host has since freed.
-    pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
-        let guard = self.quiesce_held_within(budget).await;
-        let drained = guard.is_some();
-        // Seal before the guard drops so its Drop cannot reopen.
-        self.quiescing.seal();
-        drop(guard);
-        drained
+        self.control.drain(|| self.stop(), budget).await
     }
 
     /// Run one DashPay sync pass across every registered wallet.
@@ -363,31 +169,9 @@ impl DashPaySyncManager {
     /// consulted), calling `dashpay_sync()` per wallet. Errors are
     /// logged and recorded in the summary but never abort the sweep.
     pub async fn sync_now(&self) -> DashPaySyncSummary {
-        // A drained timeout latch is cleared here as well as in `start()`:
-        // with no loop running, a one-shot pass after a timed-out drain
-        // would otherwise bail on the stale latch until something
-        // restarted the loop. Safe before the CAS — a false `is_syncing`
-        // means no pass is in flight — and the gate check after the CAS
-        // still honors a live hold or the seal.
-        self.quiescing.reopen_if_drained(&self.is_syncing);
-        if self
-            .is_syncing
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        let Ok(_slot) = self.control.enter() else {
             return DashPaySyncSummary::default();
-        }
-        // Clears `is_syncing` on every exit path — including panic unwind —
-        // so a failed pass can never wedge `quiesce()`'s drain.
-        let _slot = SyncSlotGuard(&self.is_syncing);
-
-        // A `quiesce()` may have raised the gate between our CAS and
-        // here; if so, release the slot and bail without running a pass
-        // so the drain can complete and shutdown gets a true barrier
-        // (no further `persister.store(...)` after quiesce returns).
-        if self.quiescing.is_closed() {
-            return DashPaySyncSummary::default();
-        }
+        };
 
         let snapshot: Vec<(WalletId, Arc<PlatformWallet>)> = {
             let wallets = self.wallets.load();
@@ -412,12 +196,7 @@ impl DashPaySyncManager {
             summary.wallet_results.insert(wallet_id, outcome);
         }
 
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        summary.sync_unix_seconds = now;
-        self.last_sync_unix.store(now, Ordering::Release);
+        summary.sync_unix_seconds = self.control.complete(0);
 
         summary
     }
@@ -549,7 +328,7 @@ impl std::fmt::Debug for DashPaySyncManager {
         f.debug_struct("DashPaySyncManager")
             .field("is_running", &self.is_running())
             .field("is_syncing", &self.is_syncing())
-            .field("interval_secs", &self.interval_secs.load(Ordering::Acquire))
+            .field("interval_secs", &self.interval().as_secs())
             .field("last_sync_unix", &self.last_sync_unix_seconds())
             .finish()
     }
@@ -558,58 +337,18 @@ impl std::fmt::Debug for DashPaySyncManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{empty_manager as make_manager, NoopTestPersister as NoopPersister};
 
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
-    use crate::events::{EventHandler, PlatformEventHandler};
     use crate::PlatformWalletManager;
 
     // Canonical all-`abandon` BIP-39 test vector. Deterministic, so the
     // wallet id is reproducible across runs.
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
-
-    /// No-op persister: these tests don't need the real persistence
-    /// pipeline, just a handle satisfying the manager constructor.
-    struct NoopPersister;
-
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
-    struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
-
-    /// Build a manager over a mock SDK. None of the tests below reach
-    /// the network: the wallets they register carry zero identities, so
-    /// each `dashpay_sync()` iterates an empty identity set and returns
-    /// `Ok(())` without issuing a query.
-    fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let persister = Arc::new(NoopPersister);
-        let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
-        Arc::new(PlatformWalletManager::new(sdk, persister, event_handler))
-    }
 
     /// Register a fresh wallet on the manager and return its id.
     /// `Some(0)` birth height skips the SPV-tip lookup so the test never
@@ -690,7 +429,8 @@ mod tests {
         // Take the `is_syncing` slot exactly as a real pass does, so the
         // concurrent `sync_now` below observes a pass in flight.
         assert!(
-            mgr.is_syncing
+            mgr.control
+                .is_syncing
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok(),
             "test should own the is_syncing slot"
@@ -705,7 +445,7 @@ mod tests {
         );
 
         // Release the slot — a subsequent pass works normally.
-        mgr.is_syncing.store(false, Ordering::Release);
+        mgr.control.is_syncing.store(false, Ordering::Release);
     }
 
     /// `quiesce()` must not return while a pass is in flight, and must
@@ -727,13 +467,14 @@ mod tests {
         let pass = tokio::spawn(async move {
             assert!(
                 holder
+                    .control
                     .is_syncing
                     .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                     .is_ok(),
                 "test should own the is_syncing slot"
             );
             tokio::time::sleep(Duration::from_millis(200)).await;
-            holder.is_syncing.store(false, Ordering::Release);
+            holder.control.is_syncing.store(false, Ordering::Release);
         });
 
         while !mgr.is_syncing() {
@@ -755,7 +496,7 @@ mod tests {
             .await
             .expect("quiesce did not return after the pass drained");
 
-        assert!(!mgr.quiescing.is_closed());
+        assert!(!mgr.control.quiescing.is_closed());
         assert!(!mgr.is_syncing());
         pass.await.unwrap();
     }
@@ -774,6 +515,7 @@ mod tests {
         // Wedge: take the slot exactly as a real pass would and never
         // release it (stands in for a pass stalled in an await).
         assert!(mgr
+            .control
             .is_syncing
             .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
             .is_ok());
@@ -786,14 +528,14 @@ mod tests {
         .expect("bounded quiesce must return at its deadline");
         assert!(!drained, "a wedged pass must be reported as non-drained");
         assert!(
-            mgr.quiescing.is_closed(),
+            mgr.control.quiescing.is_closed(),
             "gate must stay up after a timed-out drain"
         );
 
         // Release the wedge; the next quiesce drains and reopens the gate.
-        mgr.is_syncing.store(false, Ordering::Release);
+        mgr.control.is_syncing.store(false, Ordering::Release);
         assert!(mgr.quiesce().await);
-        assert!(!mgr.quiescing.is_closed());
+        assert!(!mgr.control.quiescing.is_closed());
     }
 
     /// A `sync_now()` invoked while `quiescing` is set must bail without
@@ -807,7 +549,7 @@ mod tests {
 
         // Raise the gate as an in-flight `quiesce()` would (a drain holds
         // the gate from its first instruction).
-        let gate_hold = mgr.quiescing.hold();
+        let gate_hold = mgr.control.quiescing.hold();
 
         let summary = mgr.sync_now().await;
 

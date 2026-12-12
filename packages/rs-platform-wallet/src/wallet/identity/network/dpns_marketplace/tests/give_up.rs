@@ -113,12 +113,12 @@ async fn wallet_holding_over(
     );
     owner.set_id(Identifier::from(OWNER));
     {
-        let mut wm = wallet.wallet_manager.write().await;
+        let mut wm = wallet.core.wallet_manager.write().await;
         let info = wm
-            .get_wallet_info_mut(&wallet.wallet_id)
+            .get_wallet_info_mut(&wallet.core.wallet_id)
             .expect("wallet info");
         info.identity_manager
-            .add_identity(owner, 0, wallet.wallet_id, &wallet.persister)
+            .add_identity(owner, 0, wallet.core.wallet_id, &wallet.persister)
             .expect("add identity");
         info.identity_manager
             .managed_identity_mut(&Identifier::from(OWNER))
@@ -529,7 +529,10 @@ async fn should_change_nothing_and_hold_nothing_when_a_give_up_stops_before_sign
         );
         assert!(mirror.stored_dpns_removals().is_empty(), "{method:?}");
         // Nothing left the wallet, so the give-up is not held as unresolved
-        assert!(wallet.dpns_operation_gate.holds_nothing(), "{method:?}");
+        assert!(
+            wallet.operations.dpns_operation_gate.holds_nothing(),
+            "{method:?}"
+        );
         assert_eq!(
             wallet
                 .local_dpns_name_states(Some(&owner))
@@ -610,6 +613,7 @@ async fn should_refuse_another_give_up_while_an_earlier_one_is_unconfirmed() {
     let owner = Identifier::from(OWNER);
     let (wallet, mirror) = wallet_with_name(PLAIN_LABEL, owner).await;
     wallet
+        .operations
         .dpns_operation_gate
         .hold((owner, convert_to_homograph_safe_chars(PLAIN_LABEL)));
     let unconfirmed = |error: &PlatformWalletError| matches!(error, PlatformWalletError::Sdk(sdk) if sdk.is_state_transition_result_unconfirmed());
@@ -644,6 +648,7 @@ async fn should_settle_an_unconfirmed_give_up_once_the_name_is_gone() {
     let owner = Identifier::from(OWNER);
     let (wallet, _mirror) = wallet_holding(sdk_holding(PLAIN_LABEL, None).await, &[]).await;
     wallet
+        .operations
         .dpns_operation_gate
         .hold((owner, convert_to_homograph_safe_chars(PLAIN_LABEL)));
 
@@ -655,7 +660,7 @@ async fn should_settle_an_unconfirmed_give_up_once_the_name_is_gone() {
         matches!(error, PlatformWalletError::DpnsNameNotFound { .. }),
         "{error:?}"
     );
-    assert!(wallet.dpns_operation_gate.holds_nothing());
+    assert!(wallet.operations.dpns_operation_gate.holds_nothing());
 }
 
 /// A name asked for with a `.DASH` suffix settles the hold of the label the SDK queried
@@ -664,6 +669,7 @@ async fn should_settle_an_unconfirmed_give_up_asked_for_with_a_mixed_case_suffix
     let owner = Identifier::from(OWNER);
     let (wallet, _mirror) = wallet_holding(sdk_holding(PLAIN_LABEL, None).await, &[]).await;
     wallet
+        .operations
         .dpns_operation_gate
         .hold((owner, convert_to_homograph_safe_chars(PLAIN_LABEL)));
 
@@ -675,7 +681,7 @@ async fn should_settle_an_unconfirmed_give_up_asked_for_with_a_mixed_case_suffix
         matches!(error, PlatformWalletError::DpnsNameNotFound { .. }),
         "{error:?}"
     );
-    assert!(wallet.dpns_operation_gate.holds_nothing());
+    assert!(wallet.operations.dpns_operation_gate.holds_nothing());
 }
 
 /// A signer answering every signature with `signs`, for [`HoldWhenSigned`].
@@ -794,11 +800,11 @@ async fn should_send_the_delete_of_the_checked_document_only_for_a_delete() {
             load_system_data_contract(SystemDataContract::DPNS, PlatformVersion::latest())
                 .expect("bundled DPNS contract");
         let owner_identity = {
-            let wm = wallet.wallet_manager.read().await;
-            wm.get_wallet_info(&wallet.wallet_id)
+            let wm = wallet.core.wallet_manager.read().await;
+            wm.get_wallet_info(&wallet.core.wallet_id)
                 .expect("wallet info")
                 .identity_manager
-                .wallet_identity(&wallet.wallet_id, &owner)
+                .wallet_identity(&wallet.core.wallet_id, &owner)
                 .expect("the owner")
                 .identity
                 .clone()
@@ -1121,13 +1127,14 @@ async fn should_give_up_with_an_ecdsa_hash160_key() {
     );
     hash160_owner.set_id(owner);
     wallet
+        .core
         .wallet_manager
         .write()
         .await
-        .get_wallet_info_mut(&wallet.wallet_id)
+        .get_wallet_info_mut(&wallet.core.wallet_id)
         .expect("wallet info")
         .identity_manager
-        .add_identity(hash160_owner, 0, wallet.wallet_id, &wallet.persister)
+        .add_identity(hash160_owner, 0, wallet.core.wallet_id, &wallet.persister)
         .expect("add identity");
 
     for method in [

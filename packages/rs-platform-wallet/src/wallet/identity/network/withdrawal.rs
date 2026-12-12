@@ -1,14 +1,10 @@
 //! Withdraw credits from an identity.
 
-use async_trait::async_trait;
 use dashcore::Address as DashAddress;
-use dpp::address_funds::AddressWitness;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
 use dpp::identity::Purpose;
-use dpp::platform_value::BinaryData;
 use dpp::prelude::Identifier;
-use dpp::ProtocolError;
 
 use dpp::identity::signer::Signer;
 
@@ -19,44 +15,9 @@ use dash_sdk::platform::transition::withdraw_from_identity::{
 };
 
 use crate::error::PlatformWalletError;
-use crate::BlockTime;
 
-use super::signing_key::credit_signing_key;
+use super::signing_key::{credit_signing_key, SignerRef};
 use super::*;
-
-// Borrowed-signer adapter — see `dpns.rs`/`transfer.rs` for the same
-// pattern. Lets a `&S: Signer<IdentityPublicKey>` satisfy APIs that
-// take an owned signer by generic bound.
-struct SignerRef<'a, S: ?Sized>(&'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
-}
 
 // ---------------------------------------------------------------------------
 // Withdrawal
@@ -83,23 +44,11 @@ impl IdentityWallet {
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
-        let identity = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            manager
-                .identity(identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*identity_id))?
-        };
+        let identity = self.identity_snapshot(identity_id).await?;
 
         let (new_balance, metadata) = identity
             .withdraw_with_metadata(
-                &self.sdk,
+                &self.core.sdk,
                 Some(to_address.clone()),
                 amount,
                 None, // core_fee_per_byte
@@ -121,21 +70,8 @@ impl IdentityWallet {
                 })
             })?;
 
-        {
-            let mut wm = self.wallet_manager.write().await;
-            let info_guard = wm.get_wallet_info_mut(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            if let Some(managed) = info_guard.identity_manager.identity_mut(identity_id) {
-                managed.persist_confirmed_balance(
-                    new_balance,
-                    BlockTime::from(metadata),
-                    &self.persister,
-                );
-            }
-        }
+        self.record_credit_balance(identity_id, new_balance, metadata)
+            .await?;
 
         Ok(())
     }
@@ -155,6 +91,7 @@ impl IdentityWallet {
         identity_id: &Identifier,
     ) -> Result<Vec<IdentityWithdrawal>, PlatformWalletError> {
         Ok(self
+            .core
             .sdk
             .fetch_all_identity_withdrawals(*identity_id)
             .await?)
@@ -184,7 +121,7 @@ impl IdentityWallet {
             credit_signing_key(identity, signing_withdrawal_key_to_use, &signer, true)?;
         identity
             .withdraw(
-                &self.sdk,
+                &self.core.sdk,
                 to_address,
                 amount,
                 Some(1), // core_fee_per_byte

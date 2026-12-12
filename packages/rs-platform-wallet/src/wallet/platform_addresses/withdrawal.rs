@@ -114,7 +114,7 @@ impl PlatformAddressWallet {
         // max_withdrawal_amount, and `estimate_min_fee`) against the SAME
         // version. Defaulting to LATEST here would let the gate and the spend
         // path diverge on a non-latest-pinned SDK.
-        let version = platform_version.unwrap_or_else(|| self.sdk.version());
+        let version = platform_version.unwrap_or_else(|| self.core().sdk.version());
 
         // `proof_height` is the broadcast proof's committed block — the
         // height pin for the reconciled absolutes below.
@@ -125,7 +125,8 @@ impl PlatformAddressWallet {
                         "Withdrawal requires at least one input address".to_string(),
                     ));
                 }
-                self.sdk
+                self.core()
+                    .sdk
                     .withdraw_address_funds(
                         inputs,
                         None,
@@ -145,7 +146,8 @@ impl PlatformAddressWallet {
                         "Withdrawal requires at least one input address".to_string(),
                     ));
                 }
-                self.sdk
+                self.core()
+                    .sdk
                     .withdraw_address_funds_with_nonce(
                         inputs,
                         None,
@@ -179,7 +181,8 @@ impl PlatformAddressWallet {
                 let plan = self
                     .plan_withdrawal(account_index, core_fee_per_byte, version)
                     .await?;
-                self.sdk
+                self.core()
+                    .sdk
                     .withdraw_address_funds(
                         plan.inputs,
                         None,
@@ -239,7 +242,7 @@ impl PlatformAddressWallet {
         account_index: u32,
         core_fee_per_byte: u32,
     ) -> Result<WithdrawalPlan, PlatformWalletError> {
-        let version = self.sdk.version();
+        let version = self.core().sdk.version();
         self.plan_withdrawal(account_index, core_fee_per_byte, version)
             .await
     }
@@ -334,7 +337,7 @@ impl PlatformAddressWallet {
         // absent / missing (`None`) has no on-chain balance and maps to 0,
         // which the dust filter then drops.
         let on_chain: dash_sdk::query_types::AddressInfos =
-            AddressInfo::fetch_many(self.sdk.as_ref(), candidate_addresses).await?;
+            AddressInfo::fetch_many(self.core().sdk.as_ref(), candidate_addresses).await?;
 
         // Collect every funded address's (PlatformAddress, on-chain balance)
         // pair, then let the helper apply the per-input-minimum filter and

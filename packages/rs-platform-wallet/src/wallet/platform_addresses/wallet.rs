@@ -12,10 +12,8 @@ use tokio::sync::RwLock;
 use crate::broadcaster::SpvBroadcaster;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
-use key_wallet_manager::WalletManager;
-
-use crate::wallet::persister::WalletPersister;
+use crate::wallet::core::CoreWallet;
+use crate::wallet::platform_wallet::WalletId;
 
 use super::provider::PlatformPaymentAddressProvider;
 
@@ -58,11 +56,6 @@ pub(crate) fn platform_payment_account_candidate_addresses(
 /// Platform address wallet providing DIP-17 platform payment address functionality.
 #[derive(Clone)]
 pub struct PlatformAddressWallet {
-    pub(crate) sdk: Arc<dash_sdk::Sdk>,
-    /// The shared wallet manager lock for all mutable wallet state.
-    pub(crate) wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    /// Identifies which wallet within the manager this sub-wallet operates on.
-    pub(crate) wallet_id: WalletId,
     /// Single provider covering every platform payment account on the
     /// wallet. `None` until [`initialize`] runs so that no-account
     /// wallets don't allocate empty state. Both sync and the
@@ -76,29 +69,21 @@ pub struct PlatformAddressWallet {
     /// build → IS-or-CL wait → consume on the same tracked locks
     /// every other sub-wallet sees. Cloned `Arc`, not owned.
     pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
-    /// Per-wallet persistence handle for queuing changesets.
-    pub(crate) persister: WalletPersister,
 }
 
 impl PlatformAddressWallet {
     /// Create a new PlatformAddressWallet without initializing the provider.
     ///
     /// Call [`initialize`] afterwards to build the unified provider.
-    pub(crate) fn new(
-        sdk: Arc<dash_sdk::Sdk>,
-        wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-        wallet_id: WalletId,
-        asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
-        persister: WalletPersister,
-    ) -> Self {
+    pub(crate) fn new(asset_locks: Arc<AssetLockManager<SpvBroadcaster>>) -> Self {
         Self {
-            sdk,
-            wallet_manager,
-            wallet_id,
-            provider: Arc::new(RwLock::new(None)),
+            provider: Arc::default(),
             asset_locks,
-            persister,
         }
+    }
+
+    pub(super) fn core(&self) -> &CoreWallet<SpvBroadcaster> {
+        &self.asset_locks.core
     }
 
     /// Enumerate the candidate address SET for `account_index`: the union of
@@ -122,11 +107,11 @@ impl PlatformAddressWallet {
         &self,
         account_index: u32,
     ) -> Result<BTreeSet<PlatformAddress>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+        let wm = self.core().wallet_manager.read().await;
+        let info = wm.get_wallet_info(&self.core().wallet_id).ok_or_else(|| {
             PlatformWalletError::WalletNotFound(format!(
                 "Wallet {:?} not found in wallet manager",
-                hex::encode(self.wallet_id)
+                hex::encode(self.wallet_id())
             ))
         })?;
 
@@ -154,8 +139,8 @@ impl PlatformAddressWallet {
     /// [`restore_sync_state`] on the fresh provider.
     pub async fn initialize(&self) {
         match PlatformPaymentAddressProvider::from_wallets(
-            Arc::clone(&self.wallet_manager),
-            [self.wallet_id],
+            Arc::clone(&self.core().wallet_manager),
+            [self.core().wallet_id],
         )
         .await
         {
@@ -166,7 +151,7 @@ impl PlatformAddressWallet {
             Err(e) => {
                 tracing::warn!(
                     "Failed to create platform address provider for wallet {}: {}",
-                    hex::encode(self.wallet_id),
+                    hex::encode(self.wallet_id()),
                     e
                 );
             }
@@ -211,8 +196,8 @@ impl PlatformAddressWallet {
         // sync repopulates the in-memory map, even though SwiftData
         // reports a real balance to the UI.
         {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core().wallet_manager.write().await;
+            if let Some(info) = wm.get_wallet_info_mut(&self.core().wallet_id) {
                 for (account_index, account_state) in &persisted.per_account {
                     if let Some(account) = info
                         .core_wallet
@@ -227,9 +212,9 @@ impl PlatformAddressWallet {
         }
 
         let mut per_wallet = std::collections::BTreeMap::new();
-        per_wallet.insert(self.wallet_id, persisted.per_account);
+        per_wallet.insert(self.core().wallet_id, persisted.per_account);
         let provider = PlatformPaymentAddressProvider::from_persisted(
-            Arc::clone(&self.wallet_manager),
+            Arc::clone(&self.core().wallet_manager),
             per_wallet,
             persisted.sync_height,
             persisted.sync_timestamp,
@@ -335,7 +320,7 @@ impl PlatformAddressWallet {
         let mut guard = self.provider.write().await;
         let Some(provider) = guard.as_mut() else {
             tracing::warn!(
-                wallet_id = ?self.wallet_id,
+                wallet_id = ?self.wallet_id(),
                 context,
                 "Address reconciliation skipped: no platform-address \
                  provider for this wallet; local balances stay stale \
@@ -343,9 +328,9 @@ impl PlatformAddressWallet {
             );
             return (crate::PlatformAddressChangeSet::default(), true);
         };
-        if provider.per_wallet_state(&self.wallet_id).is_none() {
+        if provider.per_wallet_state(&self.core().wallet_id).is_none() {
             tracing::warn!(
-                wallet_id = ?self.wallet_id,
+                wallet_id = ?self.wallet_id(),
                 context,
                 "Address reconciliation skipped: no platform-address \
                  provider state for this wallet; local balances stay \
@@ -360,9 +345,9 @@ impl PlatformAddressWallet {
         // follows the provider → wallet-manager order the sync callbacks
         // use.
         let pool_indexes: BTreeMap<PlatformP2PKHAddress, (u32, u32)> = {
-            let wm = self.wallet_manager.read().await;
+            let wm = self.core().wallet_manager.read().await;
             let mut out = BTreeMap::new();
-            if let Some(info) = wm.get_wallet_info(&self.wallet_id) {
+            if let Some(info) = wm.get_wallet_info(&self.core().wallet_id) {
                 for account in info.core_wallet.all_platform_payment_managed_accounts() {
                     // The provider tracks key-class-0 accounts only; other
                     // key classes have no per-account provider state to
@@ -381,7 +366,7 @@ impl PlatformAddressWallet {
         };
 
         let outcome = provider.commit_reconciliation(
-            &self.wallet_id,
+            &self.core().wallet_id,
             address_infos,
             &pool_indexes,
             as_of_height,
@@ -389,7 +374,7 @@ impl PlatformAddressWallet {
 
         if outcome.resolved == 0 {
             tracing::warn!(
-                wallet_id = ?self.wallet_id,
+                wallet_id = ?self.wallet_id(),
                 context,
                 proof_addresses = address_infos.len(),
                 "Address reconciliation resolved none of the proof's \
@@ -401,7 +386,7 @@ impl PlatformAddressWallet {
         }
         if outcome.stale_skipped > 0 || outcome.unchanged_skipped > 0 {
             tracing::debug!(
-                wallet_id = ?self.wallet_id,
+                wallet_id = ?self.wallet_id(),
                 context,
                 stale_skipped = outcome.stale_skipped,
                 unchanged_skipped = outcome.unchanged_skipped,
@@ -427,12 +412,12 @@ impl PlatformAddressWallet {
                 .into_iter()
                 .filter_map(|account_index| {
                     provider
-                        .key_source(&self.wallet_id, account_index)
+                        .key_source(&self.core().wallet_id, account_index)
                         .map(|ks| (account_index, ks))
                 })
                 .collect();
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core().wallet_manager.write().await;
+            if let Some(info) = wm.get_wallet_info_mut(&self.core().wallet_id) {
                 for entry in &outcome.entries {
                     if let Some(account) = info
                         .core_wallet
@@ -461,7 +446,7 @@ impl PlatformAddressWallet {
             ..Default::default()
         };
 
-        let persisted = match self.persister.store(cs.clone().into()) {
+        let persisted = match self.asset_locks.persister.store(cs.clone().into()) {
             Ok(()) => true,
             Err(e) => {
                 tracing::error!(
@@ -480,7 +465,7 @@ impl PlatformAddressWallet {
 
     /// Get the network from the SDK.
     pub fn network(&self) -> key_wallet::Network {
-        self.sdk.network
+        self.core().sdk.network
     }
 
     /// The per-input minimum credit amount enforced by the chain for
@@ -504,7 +489,8 @@ impl PlatformAddressWallet {
     /// figure is version-locked rather than a hardcoded mirror of the
     /// constant.
     pub fn min_input_amount(&self) -> Credits {
-        self.sdk
+        self.core()
+            .sdk
             .version()
             .dpp
             .state_transitions
@@ -530,7 +516,8 @@ impl PlatformAddressWallet {
     /// protocol-version-tracking source the spend paths run under, so the
     /// figure is version-locked. Companion to [`min_input_amount`](Self::min_input_amount).
     pub fn min_output_amount(&self) -> Credits {
-        self.sdk
+        self.core()
+            .sdk
             .version()
             .dpp
             .state_transitions
@@ -543,7 +530,7 @@ impl PlatformAddressWallet {
     /// can thread the wallet id through to the resolver callback.
     /// Mirrors [`AssetLockManager::wallet_id`].
     pub fn wallet_id(&self) -> WalletId {
-        self.wallet_id
+        self.core().wallet_id
     }
 
     /// Rebuild the provider so it covers a newly added account.
@@ -632,8 +619,8 @@ impl PlatformAddressWallet {
         // can't deadlock.
         let mut guard = self.provider.write().await;
         {
-            let mut wm = self.wallet_manager.write().await;
-            if let Some(info) = wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core().wallet_manager.write().await;
+            if let Some(info) = wm.get_wallet_info_mut(&self.core().wallet_id) {
                 for account in info.core_wallet.all_platform_payment_managed_accounts_mut() {
                     account.clear_balances();
                 }
@@ -671,13 +658,13 @@ impl PlatformAddressWallet {
         &self,
         account_key: key_wallet::account::account_collection::PlatformPaymentAccountKey,
     ) -> Result<PlatformAddress, PlatformWalletError> {
-        let mut wm = self.wallet_manager.write().await;
+        let mut wm = self.core().wallet_manager.write().await;
         let (wallet, info) = wm
-            .get_wallet_mut_and_info_mut(&self.wallet_id)
+            .get_wallet_mut_and_info_mut(&self.core().wallet_id)
             .ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(format!(
                     "Wallet {:?} not found",
-                    hex::encode(self.wallet_id)
+                    hex::encode(self.wallet_id())
                 ))
             })?;
 
@@ -728,8 +715,8 @@ impl PlatformAddressWallet {
     /// [`InputSelection::Auto`](super::InputSelection::Auto), which resolves the
     /// requested account on the Rust side.
     pub async fn addresses_with_balances(&self) -> Vec<(PlatformAddress, Credits)> {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
+        let wm = self.core().wallet_manager.read().await;
+        wm.get_wallet_info(&self.core().wallet_id)
             .and_then(|info| info.core_wallet.first_platform_payment_managed_account())
             .map(|account| {
                 account
@@ -760,8 +747,8 @@ impl PlatformAddressWallet {
     ///
     /// Returns the sum of all cached balances.
     pub async fn total_credits(&self) -> Credits {
-        let wm = self.wallet_manager.read().await;
-        wm.get_wallet_info(&self.wallet_id)
+        let wm = self.core().wallet_manager.read().await;
+        wm.get_wallet_info(&self.core().wallet_id)
             .and_then(|info| info.core_wallet.first_platform_payment_managed_account())
             .map(|account| account.total_credit_balance())
             .unwrap_or(0)
@@ -771,14 +758,15 @@ impl PlatformAddressWallet {
 impl std::fmt::Debug for PlatformAddressWallet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("PlatformAddressWallet")
-            .field("network", &self.sdk.network)
+            .field("network", &self.core().sdk.network)
             .finish()
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{merge_platform_payment_candidate_addresses, PlatformAddressWallet};
+    use super::merge_platform_payment_candidate_addresses;
+    use crate::test_support::empty_address_wallet as build_test_wallet;
     use key_wallet::PlatformP2PKHAddress;
 
     #[test]
@@ -802,38 +790,6 @@ mod tests {
         );
     }
 
-    /// Build a `PlatformAddressWallet` on a mock SDK for getter tests that
-    /// touch no I/O. Mirrors `transfer::tests::build_short_circuit_wallet`,
-    /// duplicated here because that helper is private to the transfer
-    /// module's `tests`.
-    fn build_test_wallet() -> PlatformAddressWallet {
-        use crate::broadcaster::SpvBroadcaster;
-        use crate::events::PlatformEventManager;
-        use crate::spv::SpvRuntime;
-        use crate::wallet::asset_lock::manager::AssetLockManager;
-        use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
-        use std::sync::Arc;
-        use tokio::sync::{Notify, RwLock};
-
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        let wallet_manager = Arc::new(RwLock::new(key_wallet_manager::WalletManager::new(
-            sdk.network,
-        )));
-        let persister = WalletPersister::new([0u8; 32], Arc::new(NoPlatformPersistence));
-        let event_manager = Arc::new(PlatformEventManager::new(Vec::new()));
-        let spv = Arc::new(SpvRuntime::new(Arc::clone(&wallet_manager), event_manager));
-        let broadcaster = Arc::new(SpvBroadcaster::new(spv));
-        let asset_locks = Arc::new(AssetLockManager::new(
-            Arc::clone(&sdk),
-            Arc::clone(&wallet_manager),
-            [0u8; 32],
-            Arc::new(Notify::new()),
-            broadcaster,
-            persister.clone(),
-        ));
-        PlatformAddressWallet::new(sdk, wallet_manager, [0u8; 32], asset_locks, persister)
-    }
-
     /// `min_input_amount()` must return the constant from the wallet's own
     /// SDK-resolved `PlatformVersion`, i.e. exactly
     /// `version.dpp.state_transitions.address_funds.min_input_amount` — the
@@ -844,6 +800,7 @@ mod tests {
     fn min_input_amount_matches_sdk_version_constant() {
         let wallet = build_test_wallet();
         let expected = wallet
+            .core()
             .sdk
             .version()
             .dpp
@@ -863,6 +820,7 @@ mod tests {
     fn min_output_amount_matches_sdk_version_constant() {
         let wallet = build_test_wallet();
         let expected = wallet
+            .core()
             .sdk
             .version()
             .dpp

@@ -50,7 +50,10 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk.token_purchase(builder, signing_key, signer).await
+        self.core
+            .sdk
+            .token_purchase(builder, signing_key, signer)
+            .await
     }
 
     /// Purchase with an external signer. Contract fetched internally.

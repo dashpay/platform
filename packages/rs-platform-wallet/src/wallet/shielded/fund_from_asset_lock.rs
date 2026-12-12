@@ -208,9 +208,9 @@ impl PlatformWallet {
         let _operation_registration = operation
             .as_ref()
             .map(|operation| self.register_wallet_drain_operation(operation.clone()));
-        let _shield_guard = self.shield_guard.lock().await;
+        let _shield_guard = self.shielded().funding.lock().await;
         let funding = if let Some(operation) = &operation {
-            match self.asset_locks.begin_wallet_drain(operation).await? {
+            match self.asset_locks().begin_wallet_drain(operation).await? {
                 Some(out_point) => AssetLockFunding::FromExistingAssetLock {
                     out_point,
                     consume_invitation_voucher: false,
@@ -285,7 +285,10 @@ impl PlatformWallet {
         // the caller's, as before.
         let recipient = match &funding {
             AssetLockFunding::FromExistingAssetLock { out_point, .. } => {
-                let recorded = self.asset_locks.tracked_shielded_recipient(out_point).await;
+                let recorded = self
+                    .asset_locks()
+                    .tracked_shielded_recipient(out_point)
+                    .await;
                 resume_recipient(*out_point, recorded, requested_recipient)?
             }
             _ => requested_recipient,
@@ -355,10 +358,11 @@ impl PlatformWallet {
                 // Live history recording and the recoverable `sender_ovk`
                 // ciphertext need bound viewing keys, and Core funds must not
                 // be locked into a pool this wallet cannot see. Refuse before
-                // Core funding while shield_guard serializes this operation
+                // Core funding while the funding lock serializes this operation
                 // with key binding and removal.
                 if self
-                    .shielded_keys
+                    .shielded()
+                    .keys
                     .read()
                     .await
                     .as_ref()
@@ -393,7 +397,7 @@ impl PlatformWallet {
             path,
             tracked_out_point,
         } = match self
-            .asset_locks
+            .asset_locks()
             .resolve_funding_with_is_timeout_fallback(
                 funding,
                 AssetLockFundingType::AssetLockShieldedAddressTopUp,
@@ -415,7 +419,7 @@ impl PlatformWallet {
                 // resume of this lock does not fall back into the
                 // proof wait that just timed out.
                 let (chain_proof, path) = self
-                    .asset_locks
+                    .asset_locks()
                     .resolve_chain_proof_after_is_timeout(&out_point, cl_wait)
                     .await?;
                 ResolvedFunding {
@@ -475,7 +479,7 @@ impl PlatformWallet {
             .unwrap_or(0);
         if surplus_output.is_none() {
             let implicit_fee_cap = self
-                .sdk
+                .sdk()
                 .version()
                 .drive_abci
                 .validation_and_processing
@@ -497,7 +501,7 @@ impl PlatformWallet {
         // lowest bound account, or `None` (unrecoverable out_ciphertext) if
         // the shielded sub-wallet isn't bound.
         let sender_ovk = {
-            let guard = self.shielded_keys.read().await;
+            let guard = self.shielded().keys.read().await;
             guard.as_ref().and_then(|keys| {
                 keys.values()
                     .find(|ks| {
@@ -530,14 +534,14 @@ impl PlatformWallet {
         // diversifier (e.g. a memo-derived bump) to keep CL-height
         // retries from silently degrading into duplicate-hash submits.
         let proof_out_point = out_point_from_proof(&proof);
-        let sdk = self.sdk.clone();
+        let sdk = self.sdk_arc();
         // Serialized actions of the bundle that actually landed — fed to
         // the live activity recorder below. Each retry re-randomizes the
         // bundle, so only the landed attempt's actions are the ones a
         // later scan will recover; `build_and_broadcast_shielded` returns
         // them on success, with the proof's verdict on the lock.
         let (submit_result, effective_proof) = self
-            .asset_locks
+            .asset_locks()
             .submit_with_chain_lock_fallback(
                 proof,
                 settings,
@@ -566,11 +570,11 @@ impl PlatformWallet {
         // for the same lock landed: the drain completes with no landed bundle
         // to record (the scan surfaces the note).
         let drain_operation_id = self
-            .asset_locks
+            .asset_locks()
             .tracked_operation_id(&proof_out_point)
             .await;
         let Some(landed) = self
-            .asset_locks
+            .asset_locks()
             .settle_asset_lock_submit_result(
                 submit_result,
                 &proof_out_point,
@@ -623,7 +627,7 @@ impl PlatformWallet {
             // A drain writes its durable completion receipt. An error here
             // keeps the operation Pending with its outpoint.
             (Some(operation_id), _) => {
-                self.asset_locks
+                self.asset_locks()
                     .complete_wallet_drain(proof_out_point, operation_id)
                     .await?;
             }
@@ -634,7 +638,7 @@ impl PlatformWallet {
                 // Funding list; a user Resume on it would be
                 // deterministically rejected by Platform with "lock
                 // already consumed". Log so it's visible.
-                if let Err(e) = self.asset_locks.consume_asset_lock(&out_point).await {
+                if let Err(e) = self.asset_locks().consume_asset_lock(&out_point).await {
                     match &e {
                         PlatformWalletError::WalletNotFound(_) => {
                             tracing::warn!(
@@ -691,7 +695,7 @@ impl PlatformWallet {
         &self,
         num_actions: usize,
     ) -> Result<Credits, PlatformWalletError> {
-        let pv = self.sdk.version();
+        let pv = self.sdk().version();
         let albc_duffs = pv
             .dpp
             .state_transitions
@@ -753,7 +757,7 @@ impl PlatformWallet {
         use crate::wallet::shielded::activity_recorder::{build_pending_entry, with_status};
 
         let (account, pending) = {
-            let guard = self.shielded_keys.read().await;
+            let guard = self.shielded().keys.read().await;
             let Some(keys_map) = guard.as_ref() else {
                 return;
             };
@@ -837,7 +841,7 @@ async fn lookup_asset_lock_value_credits(
                     "ChainAssetLockProof but no tracked outpoint to look up value".to_string(),
                 )
             })?;
-            let locks: Vec<TrackedAssetLock> = wallet.asset_locks.list_tracked_locks().await;
+            let locks: Vec<TrackedAssetLock> = wallet.asset_locks().list_tracked_locks().await;
             locks
                 .iter()
                 .find(|l| l.out_point == *op)
@@ -1033,6 +1037,7 @@ pub(super) fn validate_shielded_recipients<T>(
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::noop_persistence;
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex};
 
@@ -1045,8 +1050,8 @@ mod tests {
 
     use super::*;
     use crate::changeset::{
-        ClientStartState, PersistenceCapabilities, PersistenceError, PersistenceErrorKind,
-        PlatformWalletChangeSet, PlatformWalletPersistence,
+        PersistenceCapabilities, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
+        PlatformWalletPersistence,
     };
     use crate::test_support::{funded_wallet_manager, AlwaysRejectedBroadcaster};
     use crate::wallet::asset_lock::manager::AssetLockManager;
@@ -1226,9 +1231,7 @@ mod tests {
             }
         }
 
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(load);
     }
 
     struct ConsumptionReportContext {

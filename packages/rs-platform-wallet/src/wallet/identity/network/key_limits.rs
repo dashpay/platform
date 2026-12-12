@@ -27,7 +27,7 @@ use dpp::identity::{Identity, IdentityPublicKey, KeyID, TimestampMillis};
 use dpp::prelude::Identifier;
 
 use super::contact_requests::{GatedSigner, SigningGate};
-use super::update::SignerRef;
+use super::signing_key::SignerRef;
 use super::*;
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::state::managed_identity::with_raised_limits;
@@ -202,7 +202,7 @@ impl IdentityWallet {
         &self,
         identity_id: &Identifier,
     ) -> Result<(Identity, Option<TimestampMillis>), PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.core.wallet_manager.read().await;
         let info = self.current_wallet_info(&wm)?;
         info.identity_manager
             .identity(identity_id)
@@ -321,7 +321,7 @@ impl IdentityWallet {
         };
         let updated_key = identity
             .update_key_limits(
-                &self.sdk,
+                &self.core.sdk,
                 key_id,
                 preview.new_total_budget,
                 preview.new_expires_at,
@@ -331,7 +331,9 @@ impl IdentityWallet {
             )
             .await
             .map_err(|error| match gated.removed() {
-                true => PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id)),
+                true => {
+                    PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.core.wallet_id))
+                }
                 false => PlatformWalletError::from(error),
             })?;
 
@@ -340,7 +342,7 @@ impl IdentityWallet {
         // update waited for its proof, so the proved key is merged into the held one rather
         // than laid over it; the client's key row follows through the persister.
         {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             let info = self.current_wallet_info_mut(&mut wm)?;
             // The identity can have been removed from the wallet while the update waited for
             // its proof. The requested limits were proved on Platform all the same, so this is

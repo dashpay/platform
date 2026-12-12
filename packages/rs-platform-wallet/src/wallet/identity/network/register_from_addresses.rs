@@ -99,7 +99,7 @@ impl IdentityWallet {
         // always the source of truth at submit time.
         let (mut registered_identity, address_infos, proof_height) = identity
             .put_with_address_funding_fetching_nonces(
-                &self.sdk,
+                &self.core.sdk,
                 inputs,
                 output,
                 identity_signer,
@@ -153,13 +153,13 @@ impl IdentityWallet {
         // which likewise treat post-acceptance local bookkeeping as
         // best-effort.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => {
                     if let Err(e) = info.identity_manager.add_identity(
                         identity.clone(),
                         identity_index,
-                        self.wallet_id,
+                        self.core.wallet_id,
                         &self.persister,
                     ) {
                         tracing::warn!(

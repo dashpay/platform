@@ -1596,45 +1596,21 @@ fn tx_record_snapshot(rec: &TransactionRecord) -> AccountTransactionSnapshot {
 
 #[cfg(test)]
 mod spv_rescan_tests {
+    use crate::test_support::{
+        NoopTestEventHandler as NoopEventHandler, NoopTestPersister as NoopPersister,
+    };
     use std::sync::Arc;
 
     use key_wallet::mnemonic::Mnemonic;
     use key_wallet::wallet::initialization::WalletAccountCreationOptions;
     use key_wallet::Network;
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
-    use crate::events::{EventHandler, PlatformEventHandler};
-    use crate::wallet::platform_wallet::WalletId;
+    use crate::events::PlatformEventHandler;
+
     use crate::PlatformWalletManager;
 
     const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
          abandon abandon abandon abandon abandon about";
-
-    pub(super) struct NoopPersister;
-
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
-
-    pub(super) struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
 
     #[tokio::test]
     async fn spv_rescan_only_rewinds_known_wallets() {
@@ -1721,8 +1697,10 @@ fn computed_core_balance(
 
 #[cfg(test)]
 mod computed_balance_tests {
-    use super::spv_rescan_tests::{NoopEventHandler, NoopPersister};
     use super::*;
+    use crate::test_support::{
+        NoopTestEventHandler as NoopEventHandler, NoopTestPersister as NoopPersister,
+    };
     use key_wallet::account::StandardAccountType;
     use key_wallet_manager::WalletManager;
     use tokio::sync::RwLock;

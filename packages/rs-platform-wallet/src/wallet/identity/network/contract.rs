@@ -26,22 +26,18 @@
 //!     the rs-sdk-ffi path — classic stack-guard fingerprint, not
 //!     memory unsafety.
 
-use super::signing_key::AvailableSigningKey;
-use async_trait::async_trait;
+use super::signing_key::{AvailableSigningKey, SignerRef};
 
-use dpp::address_funds::AddressWitness;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
 use dpp::data_contract::config::v2::DataContractConfigGettersV2;
 use dpp::data_contract::serialized_version::DataContractInSerializationFormat;
 use dpp::data_contract::INITIAL_DATA_CONTRACT_VERSION;
 use dpp::identity::signer::Signer;
 use dpp::identity::{IdentityPublicKey, KeyType, PartialIdentity, Purpose, SecurityLevel};
-use dpp::platform_value::BinaryData;
 use dpp::prelude::{DataContract, Identifier};
 use dpp::state_transition::data_contract_update_transition::methods::DataContractUpdateTransitionMethodsV0;
 use dpp::state_transition::data_contract_update_transition::DataContractUpdateTransition;
 use dpp::version::{PlatformVersion, TryFromPlatformVersioned};
-use dpp::ProtocolError;
 use std::collections::BTreeSet;
 
 use dash_sdk::platform::transition::broadcast::BroadcastStateTransition;
@@ -53,42 +49,6 @@ use dash_sdk::platform::Fetch;
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 
 use super::*;
-
-/// Borrowed-signer adapter — same shape as the local `SignerRef`
-/// in `update.rs` / `dpns.rs` / `transfer.rs`. Lets the
-/// `Signer<IdentityPublicKey>` trait bound on the SDK's
-/// `PutContract` extension be satisfied with a `&S` instead of a
-/// `Box<S>` / `Arc<S>` per call.
-struct SignerRef<'a, S: ?Sized>(&'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(&self, key: &K, data: &[u8]) -> Result<BinaryData, ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<AddressWitness, ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
-}
 
 impl IdentityWallet {
     /// Create a new data contract owned by `owner_identity_id` and
@@ -153,18 +113,7 @@ impl IdentityWallet {
     {
         // 1. Owner identity + signing key from the wallet manager.
         let signing_key = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            let identity = manager
-                .identity(owner_identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?;
-            drop(wm);
+            let identity = self.identity_snapshot(owner_identity_id).await?;
             // Contract create requires CRITICAL + AUTHENTICATION +
             // ECDSA_SECP256K1 specifically — DPP rejects HIGH /
             // MEDIUM / non-ECDSA keys on this state-transition
@@ -196,7 +145,7 @@ impl IdentityWallet {
         // config we build with the protocol's
         // `default_current_version` (which equals `min_version` here)
         // rather than a hardcoded "0".
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
         let config_format_version = platform_version
             .dpp
             .contract_versions
@@ -299,7 +248,12 @@ impl IdentityWallet {
         //    `(owner, nonce)` derivation; the placeholder id we
         //    set above is intentionally discarded.
         let confirmed = data_contract
-            .put_to_platform_and_wait_for_response(&self.sdk, signing_key, &SignerRef(signer), None)
+            .put_to_platform_and_wait_for_response(
+                &self.core.sdk,
+                signing_key,
+                &SignerRef(signer),
+                None,
+            )
             .await
             .map_err(|e| {
                 preserve_signer_key_unavailable_or(e, |e| {
@@ -391,18 +345,7 @@ impl IdentityWallet {
     {
         // 1. Owner identity + signing key from the wallet manager.
         let signing_key = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                PlatformWalletError::WalletNotFound(
-                    "Wallet info not found in wallet manager".to_string(),
-                )
-            })?;
-            let manager = &info.identity_manager;
-            let identity = manager
-                .identity(owner_identity_id)
-                .map(|m| m.identity.clone())
-                .ok_or(PlatformWalletError::IdentityNotFound(*owner_identity_id))?;
-            drop(wm);
+            let identity = self.identity_snapshot(owner_identity_id).await?;
             // Contract update requires the same CRITICAL +
             // AUTHENTICATION + ECDSA_SECP256K1 key as create — DPP
             // rejects HIGH / MEDIUM / non-ECDSA keys on this
@@ -444,7 +387,7 @@ impl IdentityWallet {
                 expected_current_version,
             )
             .await?;
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
 
         // 4. Build + broadcast the update transition. There's no
         //    `UpdateContract` SDK extension mirroring `PutContract`,
@@ -456,6 +399,7 @@ impl IdentityWallet {
         //    transition may have been accepted as unconfirmed, and waits
         //    for the affected state, as an update proof requires.
         let new_identity_contract_nonce = self
+            .core
             .sdk
             .get_identity_contract_nonce(*owner_identity_id, *contract_id, true, None)
             .await
@@ -491,7 +435,7 @@ impl IdentityWallet {
         })?;
 
         let confirmed = transition
-            .broadcast_and_wait_for_affected_state::<DataContract>(&self.sdk, None)
+            .broadcast_and_wait_for_affected_state::<DataContract>(&self.core.sdk, None)
             .await
             .map_err(PlatformWalletError::Sdk)?;
 
@@ -542,7 +486,7 @@ impl IdentityWallet {
                 None,
             )
             .await?;
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
         let existing_format = contract_format_json(&draft.existing, "existing", platform_version)?;
         let updated_format = contract_format_json(&draft.updated, "updated", platform_version)?;
 
@@ -589,7 +533,7 @@ impl IdentityWallet {
         // A failed fetch (a timeout, a proof that does not verify) keeps the
         // SDK's typed error; only a contract that is not there is reported
         // as invalid input.
-        let existing = DataContract::fetch(&self.sdk, *contract_id)
+        let existing = DataContract::fetch(&self.core.sdk, *contract_id)
             .await
             .map_err(PlatformWalletError::Sdk)?
             .ok_or_else(|| {
@@ -635,7 +579,7 @@ impl IdentityWallet {
         //    gives us a base that carries every live field (config keeps
         //    its on-chain version, document/token/group sets are
         //    complete). We then overlay only what the caller supplied.
-        let platform_version = self.sdk.version();
+        let platform_version = self.core.sdk.version();
         let base_value = contract_format_json(&existing, "existing", platform_version)?;
 
         let merged_value = merge_contract_update_payload(

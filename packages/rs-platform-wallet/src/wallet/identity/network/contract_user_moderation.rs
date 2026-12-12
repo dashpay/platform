@@ -46,7 +46,7 @@ use std::sync::Arc;
 use crate::error::PlatformWalletError;
 
 use super::contract_fee_claim::moderators_team;
-use super::document::SignerRef;
+use super::signing_key::SignerRef;
 use super::*;
 
 /// One of the six moderations of an identity on a contract's lists.
@@ -316,7 +316,7 @@ impl IdentityWallet {
         let moderator = self.wallet_signing_identity(moderator_identity_id).await?;
         Ok(moderator
             .moderate_contract_user(
-                &self.sdk,
+                &self.core.sdk,
                 *contract_id,
                 action,
                 None,
@@ -375,20 +375,20 @@ impl IdentityWallet {
                 ))
             })?
             .with_document_id(document_id);
-        let document = Document::fetch(&self.sdk, query).await?.ok_or_else(|| {
-            PlatformWalletError::DocumentNotFound {
+        let document = Document::fetch(&self.core.sdk, query)
+            .await?
+            .ok_or_else(|| PlatformWalletError::DocumentNotFound {
                 contract_id: *contract_id,
                 document_type_name: document_type_name.to_string(),
                 document_id: *document_id,
-            }
-        })?;
+            })?;
         let document_bytes = document
-            .serialize(document_type, &contract, self.sdk.version())
+            .serialize(document_type, &contract, self.core.sdk.version())
             .map_err(dash_sdk::Error::from)?;
 
         let removal = moderator
             .delete_contract_document(
-                &self.sdk,
+                &self.core.sdk,
                 *contract_id,
                 document_type_name.to_string(),
                 *document_id,
@@ -447,7 +447,7 @@ impl IdentityWallet {
         let moderator = self.wallet_signing_identity(moderator_identity_id).await?;
         let contract = self.fetch_moderated_contract(contract_id).await?;
         let document_type = moderated_document_type(&contract, document_type_name)?;
-        let document = Document::from_bytes(document_bytes, document_type, self.sdk.version())
+        let document = Document::from_bytes(document_bytes, document_type, self.core.sdk.version())
             .map_err(|error| {
                 PlatformWalletError::InvalidParameter(format!(
                     "the bytes are not a {document_type_name} document: {error}"
@@ -456,7 +456,7 @@ impl IdentityWallet {
         let document_id = document.id();
         let removal = moderator
             .restore_contract_document(
-                &self.sdk,
+                &self.core.sdk,
                 &contract,
                 document_type_name.to_string(),
                 &document,
@@ -522,7 +522,7 @@ impl IdentityWallet {
             .sanitize_document_properties(&mut fields);
         Ok(moderator
             .change_contract_document_fields(
-                &self.sdk,
+                &self.core.sdk,
                 *contract_id,
                 document_type_name.to_string(),
                 *document_id,
@@ -564,7 +564,7 @@ impl IdentityWallet {
         let moderator = self.wallet_signing_identity(moderator_identity_id).await?;
         Ok(moderator
             .delete_settled_contract_document(
-                &self.sdk,
+                &self.core.sdk,
                 *contract_id,
                 document_type_name.to_string(),
                 *document_id,
@@ -600,7 +600,7 @@ impl IdentityWallet {
         let moderator = self.wallet_signing_identity(moderator_identity_id).await?;
         Ok(moderator
             .approve_contract_team_action(
-                &self.sdk,
+                &self.core.sdk,
                 *contract_id,
                 *action_id,
                 None,
@@ -616,11 +616,11 @@ impl IdentityWallet {
         &self,
         contract_id: &Identifier,
     ) -> Result<DataContract, PlatformWalletError> {
-        let contract = DataContract::fetch(&self.sdk, *contract_id).await?.ok_or(
-            PlatformWalletError::ContractNotFound {
+        let contract = DataContract::fetch(&self.core.sdk, *contract_id)
+            .await?
+            .ok_or(PlatformWalletError::ContractNotFound {
                 contract_id: *contract_id,
-            },
-        )?;
+            })?;
         self.register_contract_for_proof_verification(&contract);
         Ok(contract)
     }

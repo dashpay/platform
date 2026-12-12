@@ -238,7 +238,7 @@ impl IdentityWallet {
                 "identity registration",
                 |proof, s| {
                     placeholder.put_to_platform_and_wait_for_response_with_signer(
-                        &self.sdk,
+                        &self.core.sdk,
                         proof,
                         &path,
                         asset_lock_signer,
@@ -272,16 +272,16 @@ impl IdentityWallet {
         {
             use dpp::identity::accessors::IdentityGettersV0;
 
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => match info.identity_manager.add_identity(
                     identity.clone(),
                     identity_index,
-                    self.wallet_id,
+                    self.core.wallet_id,
                     &self.persister,
                 ) {
                     Ok(()) => {
-                        let wallet_id = self.wallet_id;
+                        let wallet_id = self.core.wallet_id;
                         let identity_id = identity.id();
                         let public_keys: Vec<(KeyID, IdentityPublicKey)> = identity
                             .public_keys()
@@ -391,8 +391,8 @@ impl IdentityWallet {
     {
         // Step 1: retrieve the identity + its HD index.
         let (identity, identity_index) = {
-            let wm = self.wallet_manager.read().await;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+            let wm = self.core.wallet_manager.read().await;
+            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
                 PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
@@ -461,7 +461,7 @@ impl IdentityWallet {
                 "identity top-up",
                 |proof, s| {
                     identity.top_up_identity_with_signer_with_metadata(
-                        &self.sdk,
+                        &self.core.sdk,
                         proof,
                         &path,
                         asset_lock_signer,
@@ -492,8 +492,8 @@ impl IdentityWallet {
         // The stale local balance self-heals on the next identity
         // re-sync. Same posture as register's Step 4.
         {
-            let mut wm = self.wallet_manager.write().await;
-            match wm.get_wallet_info_mut(&self.wallet_id) {
+            let mut wm = self.core.wallet_manager.write().await;
+            match wm.get_wallet_info_mut(&self.core.wallet_id) {
                 Some(info) => {
                     if let Some(managed) = info.identity_manager.managed_identity_mut(identity_id) {
                         new_balance = managed.persist_confirmed_balance(

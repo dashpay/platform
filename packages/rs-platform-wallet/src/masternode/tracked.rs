@@ -1140,8 +1140,9 @@ pub(crate) type TrackedMasternodeMap = BTreeMap<[u8; 32], TrackedMasternode>;
 mod tests {
     use super::super::list::test_support::{evonode, masternode};
     use super::*;
-    use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletChangeSet};
-    use crate::wallet::platform_wallet::WalletId;
+    use crate::changeset::PersistenceError;
+    use crate::test_support::noop_persistence;
+
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, RwLock};
 
@@ -1216,17 +1217,7 @@ mod tests {
     }
 
     impl PlatformWalletPersistence for RegistryPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, flush, load);
 
         fn persist_tracked_masternodes(
             &self,
@@ -1240,10 +1231,6 @@ mod tests {
             }
             self.writes.lock().unwrap().push(records.to_vec());
             Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
         }
     }
 

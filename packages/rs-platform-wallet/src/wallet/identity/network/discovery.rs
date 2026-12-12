@@ -289,13 +289,13 @@ impl IdentityWallet {
                 }
             }
             None => {
-                let wm_read = self.wallet_manager.read().await;
+                let wm_read = self.core.wallet_manager.read().await;
                 // The wallet was present for the master probe one step
                 // earlier; its absence here is a genuine error, so fail loud
                 // (consistent with every other manager lookup in this file)
                 // rather than silently leaving every key watch-only.
-                let wallet = wm_read.get_wallet(&self.wallet_id).ok_or_else(|| {
-                    crate::error::PlatformWalletError::WalletNotFound(
+                let wallet = wm_read.get_wallet(&self.core.wallet_id).ok_or_else(|| {
+                    PlatformWalletError::WalletNotFound(
                         "Wallet not found in wallet manager".to_string(),
                     )
                 })?;
@@ -312,7 +312,7 @@ impl IdentityWallet {
         Ok(breadcrumb_decisions(
             identity,
             identity_index,
-            self.wallet_id,
+            self.core.wallet_id,
             network,
             &candidate_scalars,
         ))
@@ -344,23 +344,23 @@ impl IdentityWallet {
         // pubkey hashes.
 
         let (network, cached_start_index, wallet_id) = {
-            let wm = self.wallet_manager.read().await;
-            let wallet = wm.get_wallet(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
+            let wm = self.core.wallet_manager.read().await;
+            let wallet = wm.get_wallet(&self.core.wallet_id).ok_or_else(|| {
+                PlatformWalletError::WalletNotFound(
                     "Wallet not found in wallet manager".to_string(),
                 )
             })?;
-            let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
-                crate::error::PlatformWalletError::WalletNotFound(
+            let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
+                PlatformWalletError::WalletNotFound(
                     "Wallet info not found in wallet manager".to_string(),
                 )
             })?;
             // Resume one past the highest already-registered slot.
             let resume_from = info
                 .identity_manager
-                .highest_registration_index(&self.wallet_id)
+                .highest_registration_index(&self.core.wallet_id)
                 .map_or(0, |i| i + 1);
-            (wallet.network, resume_from, self.wallet_id)
+            (wallet.network, resume_from, self.core.wallet_id)
         };
 
         let start_index = opts.start_index.unwrap_or(cached_start_index);
@@ -390,9 +390,9 @@ impl IdentityWallet {
                 // lock-free secp256k1 pass.
                 let key_hash_array = match source {
                     KeyHashSource::ResidentWallet => {
-                        let wm = self.wallet_manager.read().await;
-                        let wallet = wm.get_wallet(&self.wallet_id).ok_or_else(|| {
-                            crate::error::PlatformWalletError::WalletNotFound(
+                        let wm = self.core.wallet_manager.read().await;
+                        let wallet = wm.get_wallet(&self.core.wallet_id).ok_or_else(|| {
+                            PlatformWalletError::WalletNotFound(
                                 "Wallet not found in wallet manager".to_string(),
                             )
                         })?;
@@ -413,9 +413,12 @@ impl IdentityWallet {
 
                 // Query Platform for an identity registered with this key
                 // hash. No locks are held during this network call.
-                let fetch_result =
-                    Identity::fetch_with_metadata(&self.sdk, PublicKeyHash(key_hash_array), None)
-                        .await;
+                let fetch_result = Identity::fetch_with_metadata(
+                    &self.core.sdk,
+                    PublicKeyHash(key_hash_array),
+                    None,
+                )
+                .await;
 
                 match fetch_result {
                     Ok((Some(identity), metadata)) => {
@@ -440,15 +443,14 @@ impl IdentityWallet {
 
                         // Acquire write lock to add/enrich the identity, then emit
                         // every per-key breadcrumb in one batched changeset.
-                        let mut wm_guard = self.wallet_manager.write().await;
-                        let info_guard =
-                            wm_guard
-                                .get_wallet_info_mut(&self.wallet_id)
-                                .ok_or_else(|| {
-                                    crate::error::PlatformWalletError::WalletNotFound(
-                                        "Wallet info not found in wallet manager".to_string(),
-                                    )
-                                })?;
+                        let mut wm_guard = self.core.wallet_manager.write().await;
+                        let info_guard = wm_guard
+                            .get_wallet_info_mut(&self.core.wallet_id)
+                            .ok_or_else(|| {
+                                PlatformWalletError::WalletNotFound(
+                                    "Wallet info not found in wallet manager".to_string(),
+                                )
+                            })?;
                         let is_new = info_guard.identity_manager.identity(&identity_id).is_none();
                         if is_new {
                             // Stored below, with its verified keys, as one
@@ -591,15 +593,14 @@ impl IdentityWallet {
             let identity_id = identity.id();
             match self.fetch_owned_dpns_names(identity_id, None).await {
                 Ok((names, fetch)) => {
-                    let mut wm_guard = self.wallet_manager.write().await;
-                    let info_guard =
-                        wm_guard
-                            .get_wallet_info_mut(&self.wallet_id)
-                            .ok_or_else(|| {
-                                crate::error::PlatformWalletError::WalletNotFound(
-                                    "Wallet info not found in wallet manager".to_string(),
-                                )
-                            })?;
+                    let mut wm_guard = self.core.wallet_manager.write().await;
+                    let info_guard = wm_guard
+                        .get_wallet_info_mut(&self.core.wallet_id)
+                        .ok_or_else(|| {
+                            PlatformWalletError::WalletNotFound(
+                                "Wallet info not found in wallet manager".to_string(),
+                            )
+                        })?;
                     if let Some(managed) = info_guard
                         .identity_manager
                         .managed_identity_mut(&identity_id)
@@ -644,7 +645,7 @@ impl IdentityWallet {
         // record, so that is what gets persisted too — persisting this scan's
         // own verdict instead would drop the gaps the fold carried forward.
         let recorded = {
-            let mut wm = self.wallet_manager.write().await;
+            let mut wm = self.core.wallet_manager.write().await;
             match wm.get_wallet_info_mut(&wallet_id) {
                 Some(info) => info
                     .identity_manager

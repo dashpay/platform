@@ -151,6 +151,7 @@ impl PlatformAddressWallet {
                 .collect();
 
         let result = self
+            .core()
             .sdk
             .sync_address_balances(&mut *provider, config, last_sync_timestamp)
             .await?;
@@ -188,7 +189,7 @@ impl PlatformAddressWallet {
         // commits its seed later also lands on disk later, and an older
         // diff can never overwrite a fresher row.
         if !cs.is_empty() {
-            if let Err(e) = self.persister.store(cs.into()) {
+            if let Err(e) = self.asset_locks.persister.store(cs.into()) {
                 tracing::error!("Failed to persist address sync changeset: {}", e);
             }
         }

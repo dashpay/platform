@@ -148,7 +148,7 @@ impl PlatformAddressWallet {
                 proved_height: min_proved_height,
             });
         }
-        let sdk = self.sdk.as_ref();
+        let sdk = self.core().sdk.as_ref();
         let read = wallet_balance_history(
             &wallet_addresses,
             include_compacted,
@@ -203,11 +203,11 @@ impl PlatformAddressWallet {
     async fn all_accounts_address_set(
         &self,
     ) -> Result<BTreeSet<PlatformAddress>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
-        let info = wm.get_wallet_info(&self.wallet_id).ok_or_else(|| {
+        let wm = self.core().wallet_manager.read().await;
+        let info = wm.get_wallet_info(&self.core().wallet_id).ok_or_else(|| {
             PlatformWalletError::WalletNotFound(format!(
                 "Wallet {:?} not found in wallet manager",
-                hex::encode(self.wallet_id)
+                hex::encode(self.wallet_id())
             ))
         })?;
 

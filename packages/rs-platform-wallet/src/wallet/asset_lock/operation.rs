@@ -139,6 +139,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// for the manager's lifetime. Durable DrainCompleted remains authoritative.
     fn publish_completed_operation(&self, operation_id: [u8; 16], out_point: OutPoint) {
         let mut operations = self
+            .operations
             .drain_operations
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -165,9 +166,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     ) -> Result<(), PlatformWalletError> {
         self.require_wallet_drain_persistence()?;
         {
-            let mut manager = self.wallet_manager.write().await;
+            let mut manager = self.core.wallet_manager.write().await;
             let lock = manager
-                .get_wallet_info_mut(&self.wallet_id)
+                .get_wallet_info_mut(&self.core.wallet_id)
                 .and_then(|info| info.tracked_asset_locks.get_mut(&out_point))
                 .filter(|lock| lock.operation_id == Some(operation_id))
                 .ok_or(PlatformWalletError::AssetLockNotTracked(out_point))?;
@@ -194,7 +195,8 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             }
         }
         self.publish_completed_operation(operation_id, out_point);
-        self.resume_dispatch_claims
+        self.operations
+            .resume_dispatch_claims
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&out_point);
@@ -268,7 +270,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // A successful global load may omit a wallet whose metadata/accounts
         // could not be restored. That is not evidence that its operation never
         // reached the network; require the requested wallet's snapshot too.
-        let persisted_wallet = persisted.wallets.get(&self.wallet_id).ok_or_else(|| {
+        let persisted_wallet = persisted.wallets.get(&self.core.wallet_id).ok_or_else(|| {
             PlatformWalletError::Persistence(
                 "cannot read drain operation: wallet missing from durable snapshot".into(),
             )
@@ -280,16 +282,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .find(|lock| lock.operation_id == Some(operation_id))
             .map(snapshot_for_lock);
         let live = {
-            let manager = self.wallet_manager.read().await;
-            let info = manager
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info_by_id().await?;
             info.tracked_asset_locks
                 .values()
                 .find(|lock| lock.operation_id == Some(operation_id))
                 .map(snapshot_for_lock)
         };
         let context = self
+            .operations
             .drain_operations
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -322,6 +322,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         operation: Arc<AssetLockOperationContext>,
     ) -> AssetLockOperationRegistration {
         let mut operations = self
+            .operations
             .drain_operations
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -335,7 +336,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // leaving status falsely NotSent until that contender starts polling.
         current.registrations.fetch_add(1, Ordering::SeqCst);
         AssetLockOperationRegistration {
-            operations: Arc::clone(&self.drain_operations),
+            operations: Arc::clone(&self.operations.drain_operations),
             operation: Arc::clone(current),
         }
     }
@@ -349,17 +350,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         operation_id: [u8; 16],
         out_point: OutPoint,
     ) -> Result<(), PlatformWalletError> {
-        let _checkpoint_guard = self.build_persist_serial.lock().await;
+        let _checkpoint_guard = self.operations.build_persist_serial.lock().await;
         let context = self
+            .operations
             .drain_operations
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .get(&operation_id)
             .cloned();
         {
-            let manager = self.wallet_manager.read().await;
+            let manager = self.core.wallet_manager.read().await;
             if manager
-                .get_wallet_info(&self.wallet_id)
+                .get_wallet_info(&self.core.wallet_id)
                 .and_then(|info| info.tracked_asset_locks.get(&out_point))
                 .is_some_and(|lock| lock.operation_id == Some(operation_id))
             {
@@ -372,7 +374,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let persisted = self.persister.load().map_err(|error| {
             PlatformWalletError::Persistence(format!("cannot restore checkpointed drain: {error}"))
         })?;
-        let wallet = persisted.wallets.get(&self.wallet_id).ok_or_else(|| {
+        let wallet = persisted.wallets.get(&self.core.wallet_id).ok_or_else(|| {
             PlatformWalletError::Persistence(
                 "cannot restore checkpointed drain: wallet missing from durable snapshot".into(),
             )
@@ -407,10 +409,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             self.persist_drain_lock_snapshot(&candidate)?;
             candidate
         };
-        let mut manager = self.wallet_manager.write().await;
-        let info = manager
-            .get_wallet_info_mut(&self.wallet_id)
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+        let mut info = self.core.write_info_by_id().await?;
         // A live advance wins over the loaded snapshot. In particular, never
         // replace a newer proof or consumption state.
         let current = info
@@ -470,6 +469,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         // just resolved to NotSent. Its guard still owns the slot until drop;
         // an unregistered contender must retry instead of building invisibly.
         if !self
+            .operations
             .drain_operations
             .lock()
             .unwrap_or_else(|error| error.into_inner())
@@ -486,7 +486,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         let persisted = self.persister.load().map_err(|error| {
             PlatformWalletError::Persistence(format!("cannot read pending drains: {error}"))
         })?;
-        let persisted_wallet = persisted.wallets.get(&self.wallet_id).ok_or_else(|| {
+        let persisted_wallet = persisted.wallets.get(&self.core.wallet_id).ok_or_else(|| {
             PlatformWalletError::Persistence(
                 "cannot read pending drains: wallet missing from durable snapshot".into(),
             )
@@ -507,7 +507,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .chain(
                 persisted
                     .wallets
-                    .get(&self.wallet_id)
+                    .get(&self.core.wallet_id)
                     .into_iter()
                     .flat_map(|wallet| wallet.unused_asset_locks.values())
                     .flat_map(|locks| locks.values()),
@@ -516,6 +516,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .filter_map(|lock| lock.operation_id)
             .collect::<BTreeSet<_>>();
         let context_pending = self
+            .operations
             .drain_operations
             .lock()
             .unwrap_or_else(|error| error.into_inner())

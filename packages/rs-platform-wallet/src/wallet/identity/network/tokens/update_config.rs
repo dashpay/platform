@@ -201,7 +201,8 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             builder = builder.with_state_transition_creation_options(opts);
         }
 
-        self.sdk
+        self.core
+            .sdk
             .token_update_contract_token_configuration_with_metadata(builder, signing_key, signer)
             .await
     }
@@ -294,7 +295,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
             CONFIG_UPDATE_REFRESH_DELAY,
             || {
                 DataContractWithSerialization::fetch_with_metadata(
-                    &self.sdk,
+                    &self.core.sdk,
                     token_contract_id,
                     None,
                 )
@@ -303,7 +304,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         .await;
         Ok(match refreshed {
             Ok((contract, serialization)) => {
-                if let Some(provider) = self.sdk.context_provider() {
+                if let Some(provider) = self.core.sdk.context_provider() {
                     provider.register_data_contract(Arc::new(contract.clone()));
                 }
                 TokenConfigUpdateOutcome::Applied {

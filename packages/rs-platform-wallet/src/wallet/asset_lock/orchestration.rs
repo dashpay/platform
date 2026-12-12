@@ -740,6 +740,7 @@ fn validate_existing_asset_lock_role(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::noop_persistence;
 
     #[test]
     fn existing_lock_role_validation_binds_identity_funding() {
@@ -855,9 +856,7 @@ mod tests {
     // the shared downgrade outcome.
     // -----------------------------------------------------------------
 
-    use crate::changeset::{
-        ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
-    };
+    use crate::changeset::{PersistenceError, PlatformWalletPersistence};
     use crate::test_support::{
         funded_wallet_manager, AlwaysRejectedBroadcaster, NoopTestPersister,
     };
@@ -903,21 +902,7 @@ mod tests {
     struct FailingLookupPersister;
 
     impl PlatformWalletPersistence for FailingLookupPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(store, flush, load);
 
         fn get_core_tx_record(
             &self,

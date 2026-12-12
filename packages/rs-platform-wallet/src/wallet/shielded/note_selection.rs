@@ -524,7 +524,7 @@ pub fn select_notes_with_fee<'a>(
 }
 
 /// Reject a zero spend `amount`. Lock-free, so callers can run it before taking the store lock
-/// or `shield_guard`.
+/// or `ShieldedSession::funding`.
 pub(crate) fn ensure_positive_amount(amount: u64) -> Result<(), PlatformWalletError> {
     if amount == 0 {
         return Err(PlatformWalletError::ShieldedBuildError(

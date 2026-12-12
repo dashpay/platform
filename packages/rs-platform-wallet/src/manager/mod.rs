@@ -21,6 +21,10 @@ mod spv_quorums;
 #[cfg(feature = "spv-context")]
 pub use spv_quorums::claim_spv_quorum_lease;
 pub mod startup;
+mod sync_control;
+use sync_control::QuiesceGuard;
+#[cfg(test)]
+use sync_control::{drain_pass, QuiesceGate, SyncSlotGuard};
 pub mod txo_reconcile;
 mod wallet_lifecycle;
 
@@ -30,7 +34,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use dash_async::{ShutdownReport, ThreadRegistry, WorkerConfig, WorkerStatus, DEFAULT_JOIN_BUDGET};
+use dash_async::{ShutdownReport, ThreadRegistry, WorkerStatus};
 use tokio::sync::{Notify, RwLock};
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
@@ -55,7 +59,7 @@ use crate::manager::shielded_sync::ShieldedSyncManager;
 use crate::manager::txo_reconcile::TxoReconcileSchedule;
 use crate::spv::SpvRuntime;
 use crate::wallet::asset_lock::LockNotifyHandler;
-use crate::wallet::core::{BalanceUpdateHandler, SpendObservationHandler};
+use crate::wallet::core::{BalanceUpdateHandler, EventTargets, SpendObservationHandler};
 use crate::wallet::identity::network::DashPayPaymentHandler;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
@@ -68,7 +72,7 @@ use crate::wallet::PlatformWallet;
 /// Registry key identifying each background worker the manager joins at
 /// shutdown.
 ///
-/// The four periodic sync coordinators run their `!Send` loops on OS
+/// The periodic sync coordinators run their `!Send` loops on OS
 /// threads the shared [`ThreadRegistry`] spawns and owns end to end: it
 /// installs each loop's cancellation token, and
 /// [`shutdown`](PlatformWalletManager::shutdown) cancels and joins them —
@@ -131,13 +135,6 @@ pub enum WalletWorker {
 /// so `all_clean()` fails and the host keeps its callback context alive.
 pub(crate) const COORDINATOR_DRAIN_BUDGET: Duration = Duration::from_secs(10);
 
-/// How often a running sync loop re-checks a latched gate while the pass
-/// a timed-out drain gave up on still holds `is_syncing`. The loop cannot
-/// run a pass behind that one anyway, so instead of sleeping its normal
-/// interval (up to 60 s) it polls the slot at this cadence and resumes
-/// within about a second of the wedged pass draining.
-pub(crate) const LATCHED_RETRY_INTERVAL: Duration = Duration::from_secs(1);
-
 /// Deadline for draining the DashPay payment-hook tasks at shutdown.
 /// After it lapses each straggler is aborted and given
 /// [`PAYMENT_ABORT_GRACE`] to confirm termination; anything still alive
@@ -169,246 +166,6 @@ const EVENT_ADAPTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
 #[cfg(feature = "shielded")]
 const SHIELDED_BALANCE_EMITTER_JOIN_BUDGET: Duration = Duration::from_secs(10);
 
-/// RAII holder for a coordinator's `is_syncing` slot: clears the flag on
-/// drop, **including panic unwind out of a pass body**. Every pass must
-/// hold one of these instead of storing `false` manually — a panicking
-/// pass that leaves `is_syncing` latched would wedge `quiesce()`'s drain
-/// until its budget lapses on every subsequent teardown.
-pub(crate) struct SyncSlotGuard<'a>(pub(crate) &'a std::sync::atomic::AtomicBool);
-
-impl Drop for SyncSlotGuard<'_> {
-    fn drop(&mut self) {
-        self.0.store(false, std::sync::atomic::Ordering::Release);
-    }
-}
-
-/// Sync-pass admission gate shared by all four coordinators.
-///
-/// A pass claims its coordinator's `is_syncing` slot and then checks this
-/// gate; when the gate is closed it releases the slot and bails without
-/// touching any state. The gate is what turns "no pass is in flight right
-/// now" into "no pass is in flight *and none can start*", which is the
-/// barrier Clear / reset / shutdown need before they mutate or free the
-/// state a pass would touch.
-///
-/// Four independent reasons close it, deliberately kept apart:
-/// - an active drain ([`drain_pass`]) — the drain **counts as a holder
-///   from its first instruction**, so overlapping drains keep the gate
-///   shut for each other (see the race note on [`GateBookkeeping::holds`]),
-/// - a live [`QuiesceGuard`] holder — a caller that drained and is still
-///   mutating; the gate reopens when the last hold drops,
-/// - the latch — a drain that timed out leaves the gate stuck closed with
-///   no holder, so the wedged pass cannot be followed by a fresh one; the
-///   next *successful* drain clears it, as does a loop (re)start once the
-///   wedged pass has released `is_syncing`
-///   ([`reopen_if_drained`](Self::reopen_if_drained)),
-/// - [`seal`](Self::seal) — terminal, set by
-///   [`shutdown`](PlatformWalletManager::shutdown); never reopens, so a
-///   direct `sync_now` that was already dispatched on a host thread
-///   cannot start a fresh pass after the drain concluded and the FFI
-///   freed the callback context.
-#[derive(Default)]
-pub(crate) struct QuiesceGate {
-    /// The single flag every pass reads — one atomic load on the hot path
-    /// instead of taking `bookkeeping`. Only ever written while holding
-    /// that lock, so it is always consistent with the state below.
-    closed: std::sync::atomic::AtomicBool,
-    /// Serializes every transition. Without it, a guard dropping (reopen)
-    /// can interleave with another caller closing + taking a hold, and the
-    /// stale reopen wins — leaving admission open under a live holder.
-    /// Held for a handful of instructions and never across an `.await`.
-    bookkeeping: std::sync::Mutex<GateBookkeeping>,
-}
-
-#[derive(Default)]
-struct GateBookkeeping {
-    /// Live [`QuiesceGuard`]s — including every drain still in flight,
-    /// which takes its hold at [`drain_pass`] entry rather than after its
-    /// final `is_syncing` observation. The early hold is load-bearing:
-    /// were a drain not counted until it finished, a concurrent holder's
-    /// drop could reopen the gate in the window between the drain's last
-    /// `is_syncing` load and its own hold, letting a direct sync claim
-    /// the slot and pass the gate check — and the drain would then return
-    /// "success" to a caller about to wipe state under that live pass.
-    holds: usize,
-    /// A drain timed out with the pass still holding `is_syncing`; keeps
-    /// the gate closed with no holder until a later drain succeeds.
-    latched: bool,
-    /// Terminal close. Wins over everything.
-    sealed: bool,
-}
-
-impl GateBookkeeping {
-    fn should_close(&self) -> bool {
-        self.sealed || self.latched || self.holds > 0
-    }
-}
-
-impl QuiesceGate {
-    /// Whether new sync passes are currently barred.
-    pub(crate) fn is_closed(&self) -> bool {
-        self.closed.load(std::sync::atomic::Ordering::Acquire)
-    }
-
-    fn bookkeeping(&self) -> std::sync::MutexGuard<'_, GateBookkeeping> {
-        // The critical sections are straight-line counter updates that
-        // cannot panic, so the lock cannot actually be poisoned.
-        self.bookkeeping
-            .lock()
-            .expect("quiesce gate mutex poisoned")
-    }
-
-    /// Recompute the hot-path flag from the bookkeeping — the ONLY writer
-    /// of `closed`, always under the lock.
-    fn publish_locked(&self, bookkeeping: &GateBookkeeping) {
-        self.closed.store(
-            bookkeeping.should_close(),
-            std::sync::atomic::Ordering::Release,
-        );
-    }
-
-    /// Take a hold, closing the gate. Called at [`drain_pass`] entry (the
-    /// drain itself is a holder) — there is no close-without-hold except
-    /// the timeout latch and the seal.
-    fn hold(&self) -> QuiesceGuard<'_> {
-        let mut bookkeeping = self.bookkeeping();
-        bookkeeping.holds += 1;
-        self.publish_locked(&bookkeeping);
-        QuiesceGuard(self)
-    }
-
-    /// A drain observed the pass fully drained while holding the gate:
-    /// clear any latch left by a previously timed-out drain. The caller
-    /// still holds its guard, so the gate stays closed until that drops.
-    fn drain_succeeded(&self) {
-        let mut bookkeeping = self.bookkeeping();
-        bookkeeping.latched = false;
-        self.publish_locked(&bookkeeping);
-    }
-
-    /// A drain gave up with the pass still holding `is_syncing`: latch the
-    /// gate closed so dropping the drain's own hold cannot reopen it.
-    fn latch_closed(&self) {
-        let mut bookkeeping = self.bookkeeping();
-        bookkeeping.latched = true;
-        self.publish_locked(&bookkeeping);
-    }
-
-    /// Clear the timeout latch if the pass it guarded has since drained.
-    ///
-    /// Called by a coordinator's `start()` and by its loop before each
-    /// pass. Without it, a `quiesce` that timed out (the host saw
-    /// `ErrorShutdownIncomplete`) leaves the latch set until *another*
-    /// drain succeeds — and a plain restart never drains, so the new loop
-    /// reports running while every pass bails on the closed gate. Called
-    /// by `start()`, by the one-shot `sync_now` / per-wallet entry points
-    /// before they claim the slot, and by the running loop after each
-    /// pass to pick its cadence, so a stale latch never outlives the pass
-    /// it guarded.
-    ///
-    /// Keeps the latch's guarantee: while `is_syncing` is still held, the
-    /// wedged pass is the only thing that can hold it (a latched gate makes
-    /// every new pass bail right after its CAS), so the gate stays closed
-    /// until that pass is gone. A live hold or the seal still closes the
-    /// gate regardless of the latch.
-    ///
-    /// Returns `true` when no latch remains after the call.
-    fn reopen_if_drained(&self, is_syncing: &std::sync::atomic::AtomicBool) -> bool {
-        let mut bookkeeping = self.bookkeeping();
-        if bookkeeping.latched && !is_syncing.load(std::sync::atomic::Ordering::Acquire) {
-            bookkeeping.latched = false;
-        }
-        self.publish_locked(&bookkeeping);
-        !bookkeeping.latched
-    }
-
-    /// Drop a hold, reopening the gate only if nothing else closes it.
-    fn release(&self) {
-        let mut bookkeeping = self.bookkeeping();
-        bookkeeping.holds = bookkeeping.holds.saturating_sub(1);
-        self.publish_locked(&bookkeeping);
-    }
-
-    /// Close the gate permanently. Used by manager shutdown, after which
-    /// no pass may ever start again on this manager instance.
-    pub(crate) fn seal(&self) {
-        let mut bookkeeping = self.bookkeeping();
-        bookkeeping.sealed = true;
-        self.publish_locked(&bookkeeping);
-    }
-}
-
-/// RAII hold on a closed [`QuiesceGate`]: keeps new passes barred for as
-/// long as the holder is mutating state a pass would touch, and reopens
-/// the gate on drop — including `?` early-return and panic unwind.
-///
-/// Without this, `quiesce()` reopened the gate the instant it returned, so
-/// `clear_shielded` / `reset_platform_address_sync_state` ran their wipe
-/// with admission already re-opened: a direct `sync_now` on a host thread
-/// could snapshot pre-wipe state and re-persist it right after the wipe.
-#[must_use = "dropping the guard immediately reopens sync admission, which defeats the barrier"]
-pub(crate) struct QuiesceGuard<'a>(&'a QuiesceGate);
-
-impl Drop for QuiesceGuard<'_> {
-    fn drop(&mut self) {
-        self.0.release();
-    }
-}
-
-/// Shared drain body behind every coordinator's `quiesce*` family: take a
-/// hold on the gate so no new pass can start, cancel the loop, then wait
-/// for the in-flight pass (if any) to release `is_syncing`.
-///
-/// `is_syncing` is held across a pass's persister / host-callback fan-out,
-/// so its falling edge *with the gate closed* is a sound "fully drained,
-/// nothing more will fire" signal. The hold is taken at ENTRY — before the
-/// first `is_syncing` observation — so the gate is closed continuously
-/// from here to the returned guard's drop, and no concurrent holder's
-/// release can open an admission window mid-drain (the race a
-/// close-then-hold-at-the-end sequence has).
-///
-/// Returns a [`QuiesceGuard`] that keeps the gate closed until it drops.
-/// Returns `None` when the pass was still holding `is_syncing` at the
-/// deadline; the gate is latched closed on that path (the wedged pass
-/// must not be followed by a fresh one — a later successful drain clears
-/// the latch) and the caller must fail closed.
-pub(crate) async fn drain_pass<'a>(
-    gate: &'a QuiesceGate,
-    is_syncing: &std::sync::atomic::AtomicBool,
-    stop: impl FnOnce(),
-    budget: Duration,
-) -> Option<QuiesceGuard<'a>> {
-    let guard = gate.hold();
-    stop();
-    let deadline = tokio::time::Instant::now() + budget;
-    while is_syncing.load(std::sync::atomic::Ordering::Acquire) {
-        if tokio::time::Instant::now() >= deadline {
-            // Latch BEFORE the guard drops so there is no instant in
-            // which the gate is open on the timeout path.
-            gate.latch_closed();
-            drop(guard);
-            return None;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    gate.drain_succeeded();
-    Some(guard)
-}
-
-/// Base [`WorkerConfig`] each coordinator starts its loop thread with — the
-/// registry's default managed-join budget ([`DEFAULT_JOIN_BUDGET`]) so a
-/// wedged loop pass surfaces as
-/// [`WorkerStatus::Timeout`](dash_async::WorkerStatus::Timeout) instead of
-/// hanging shutdown forever, and the platform default OS-thread stack. A
-/// coordinator that needs a deeper stack (e.g. DashPay's GroveDB proof
-/// descent) overrides `stack_size` on top of this.
-pub(crate) fn coordinator_worker_config() -> WorkerConfig {
-    WorkerConfig {
-        join_budget: DEFAULT_JOIN_BUDGET,
-        stack_size: None,
-    }
-}
-
 /// Multi-wallet coordinator with SPV sync and event handling.
 ///
 /// Events are dispatched through [`PlatformEventManager`] to all registered
@@ -438,6 +195,7 @@ pub struct PlatformWalletManager<P: PlatformWalletPersistence + 'static> {
     /// map the CAS compares against.
     pub(super) wallets:
         Arc<arc_swap::ArcSwap<std::collections::BTreeMap<WalletId, Arc<PlatformWallet>>>>,
+    event_targets: Arc<EventTargets>,
     /// Notified on InstantLock / ChainLock events for `AssetLockManager` waiters.
     pub(super) lock_notify: Arc<Notify>,
     pub(super) spv_manager: Arc<SpvRuntime>,
@@ -673,23 +431,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             event_adapter_cancel.clone(),
         );
 
-        // Build handler list: app handler + internal handlers.
-        // BalanceUpdateHandler holds a clone of the wallets map (a
-        // wait-free `ArcSwap`, separate from the wallet_manager lock)
-        // so it can look up PlatformWallets and write to their
-        // lock-free balance atomics from broadcast-handler context
-        // without contending with SPV's write lock — and without any
-        // window in which a lifecycle write could make the lookup fail.
         let lock_handler = Arc::new(LockNotifyHandler::new(Arc::clone(&lock_notify)));
-        let balance_handler = Arc::new(BalanceUpdateHandler::new(Arc::clone(&wallets)));
-        // SpendObservationHandler releases in-broadcast input fences when the
-        // wallet observes the fenced outpoints spent — the evidence that ends
-        // the fence a dispatch installs. It takes the
-        // same `wallets` map, and for the same lock reason as the balance
-        // handler: the event fires inside SPV's block-processing write section,
-        // so the generation cannot be resolved through the wallet-manager lock.
-        let spend_observation_handler =
-            Arc::new(SpendObservationHandler::new(Arc::clone(&wallets)));
+        let event_targets = EventTargets::new(Arc::clone(&wallets));
         // DashPayPaymentHandler records incoming DashPay payments and
         // confirms sent ones off the wallet-event fan-out, keeping that
         // domain logic out of the generic core-changeset bridge. It holds
@@ -702,8 +445,12 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let event_manager = Arc::new(PlatformEventManager::new(vec![
             app_handler,
             lock_handler,
-            balance_handler,
-            spend_observation_handler,
+            Arc::new(BalanceUpdateHandler {
+                targets: Arc::clone(&event_targets),
+            }),
+            Arc::new(SpendObservationHandler {
+                targets: Arc::clone(&event_targets),
+            }),
             Arc::clone(&dashpay_payment_handler) as Arc<dyn PlatformEventHandler>,
         ]));
 
@@ -748,6 +495,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             sdk,
             wallet_manager,
             wallets,
+            event_targets,
             lock_notify,
             spv_manager: spv,
             platform_address_sync_manager: platform_address_sync,
@@ -1475,8 +1223,8 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         // `_sealed_` (not plain `quiesce_within`): shutdown is terminal, so
         // sync admission must NOT reopen when the drain returns. The FFI
         // resolves the manager under a shared read guard, so a `sync_now`
-        // dispatched on a host thread can still be between its slot CAS and
-        // its gate check while `destroy` runs; a reopened gate would let it
+        // dispatched on a host thread can still be waiting for admission
+        // while `destroy` runs; a reopened gate would let it
         // run a full pass — and fire persister / completion callbacks —
         // after `destroy` returned and the host freed those contexts.
         #[cfg(feature = "shielded")]
@@ -1647,6 +1395,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
 /// fields can no longer be moved out.
 impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
     fn drop(&mut self) {
+        self.event_targets.detach();
         // As in `shutdown`: stop serving SPV quorum keys first. Until the lease
         // goes, the SDK's slot keeps this manager's SPV runtime alive.
         #[cfg(feature = "spv-context")]
@@ -1665,6 +1414,11 @@ impl<P: PlatformWalletPersistence + 'static> Drop for PlatformWalletManager<P> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::{
+        empty_manager as make_manager, noop_persistence, observed_spend_event, p2pkh_spend_tx,
+        test_platform_wallet_manager, NoopTestEventHandler as NoopEventHandler,
+        NoopTestPersister as NoopPersister,
+    };
 
     use std::sync::OnceLock;
 
@@ -1672,29 +1426,12 @@ mod tests {
 
     use crate::changeset::flush_ledger::FlushLedgers;
     use crate::changeset::{
-        ClientStartState, FlushLedger, PersistenceError, PersistenceErrorKind,
-        PlatformWalletChangeSet, PlatformWalletPersistence,
+        FlushLedger, PersistenceError, PersistenceErrorKind, PlatformWalletChangeSet,
+        PlatformWalletPersistence,
     };
     use crate::events::{EventHandler, PlatformEventHandler};
     #[cfg(feature = "shielded")]
     use crate::wallet::shielded::store::ShieldedStore;
-
-    struct NoopPersister;
-    impl PlatformWalletPersistence for NoopPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
-    }
 
     /// Records the highest `synced_height` any `store()` carried, into state
     /// held OUTSIDE the persister — so a test can read the outcome after the
@@ -1715,34 +1452,16 @@ mod tests {
             }
             Ok(())
         }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
-
-    struct NoopEventHandler;
-    impl EventHandler for NoopEventHandler {}
-    impl PlatformEventHandler for NoopEventHandler {}
 
     /// A buffering backend whose flush fails for good, dropping its buffer.
     struct FatalFlushPersister;
 
     impl PlatformWalletPersistence for FatalFlushPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, load);
         fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
             Err(PersistenceError::backend("the database is corrupt"))
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
         }
     }
 
@@ -1813,21 +1532,12 @@ mod tests {
     struct TransientFlushPersister;
 
     impl PlatformWalletPersistence for TransientFlushPersister {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, load);
         fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
             Err(PersistenceError::backend_with_kind(
                 PersistenceErrorKind::Transient,
                 "the database is locked",
             ))
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
         }
     }
 
@@ -1847,12 +1557,7 @@ mod tests {
             }
             Ok(())
         }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
-        }
+        noop_persistence!(flush, load);
     }
 
     /// The manager's own flush of the backfill record it replaces succeeding
@@ -1907,13 +1612,34 @@ mod tests {
         }
     }
 
-    fn make_manager() -> Arc<PlatformWalletManager<NoopPersister>> {
-        let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
-        Arc::new(PlatformWalletManager::new(
-            sdk,
-            Arc::new(NoopPersister),
-            Arc::new(NoopEventHandler) as Arc<dyn PlatformEventHandler>,
-        ))
+    #[tokio::test]
+    async fn should_release_registered_wallet_and_runtime_when_manager_drops() {
+        let (manager, id) = test_platform_wallet_manager().await;
+        let wallet = Arc::downgrade(&manager.get_wallet(&id).await.expect("registered wallet"));
+        let runtime = Arc::downgrade(&manager.spv_arc());
+        drop(manager);
+        assert!(wallet.upgrade().is_none());
+        assert!(runtime.upgrade().is_none());
+    }
+
+    #[tokio::test]
+    async fn should_deliver_balance_and_spends_to_a_wallet_outliving_its_manager() {
+        let (manager, id) = test_platform_wallet_manager().await;
+        let wallet = manager.get_wallet(&id).await.expect("registered wallet");
+        let events = Arc::clone(&manager.event_manager);
+        let directory = Arc::downgrade(&manager.wallets);
+        let (transaction, _) = p2pkh_spend_tx();
+        let generation = wallet.generation();
+        generation
+            .pin_in_broadcast(&transaction)
+            .settle_pending_spend();
+        generation.balance().set(100, 0, 0, 0);
+        drop(manager);
+        assert!(directory.upgrade().is_none());
+        assert!(generation.in_broadcast_conflict(&transaction).is_some());
+        events.on_wallet_event(&observed_spend_event(id, &transaction));
+        assert!(generation.in_broadcast_conflict(&transaction).is_none());
+        assert_eq!(wallet.balance().confirmed(), 0);
     }
 
     /// The constructor must register [`SpendObservationHandler`] on the event
@@ -1981,7 +1707,7 @@ mod tests {
         // The spend event, dispatched through the manager's OWN fan-out — not
         // a hand-built handler — so the assertion covers registration itself.
         mgr.event_manager
-            .on_wallet_event(&crate::test_support::observed_spend_event(wallet_id, &tx));
+            .on_wallet_event(&observed_spend_event(wallet_id, &tx));
 
         assert!(
             generation.in_broadcast_conflict(&tx).is_none(),
@@ -2341,7 +2067,6 @@ mod tests {
     async fn balance_snapshot_survives_wallets_map_write_contention() {
         use std::collections::BTreeMap;
 
-        use crate::test_support::test_platform_wallet_manager;
         use crate::wallet::core::BalanceUpdateHandler;
         use key_wallet::wallet::balance::WalletCoreBalance;
 

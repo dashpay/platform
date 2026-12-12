@@ -1123,7 +1123,8 @@ async fn should_refuse_a_bind_that_drops_the_account_of_an_unresolved_spend() {
         .await
         .expect("bind a second ordinary account");
     let payer = wallet
-        .shielded_keys
+        .shielded()
+        .keys
         .read()
         .await
         .as_ref()
@@ -1146,7 +1147,7 @@ async fn should_refuse_a_bind_that_drops_the_account_of_an_unresolved_spend() {
         ),
         "{result:?}"
     );
-    let keys = wallet.shielded_keys.read().await.clone().expect("bound");
+    let keys = wallet.shielded().keys.read().await.clone().expect("bound");
     assert_eq!(
         unresolved_transfer_recipients(
             &*coordinator.store().read().await,
@@ -1442,7 +1443,7 @@ async fn should_pay_an_identitys_tip_from_the_account_the_seed_proves() {
     // slot 4: the seed does not prove slot 3's account is its own.
     let misplaced = {
         let misplaced = Identifier::from([0x77; 32]);
-        let mut wm = wallet.wallet_manager.write().await;
+        let mut wm = wallet.wallet_manager().write().await;
         wm.get_wallet_info_mut(&wallet.wallet_id())
             .unwrap()
             .identity_manager
@@ -1508,7 +1509,8 @@ async fn should_pay_an_identitys_tip_from_the_account_the_seed_proves() {
 async fn should_refuse_a_tip_while_an_earlier_payment_to_its_recipient_is_unresolved() {
     let (wallet, seed, _id, coordinator) = tip_race_fixture("tip_unresolved_send").await;
     let payer = wallet
-        .shielded_keys
+        .shielded()
+        .keys
         .read()
         .await
         .as_ref()

@@ -282,27 +282,19 @@ impl FlushLedgers {
 
 #[cfg(test)]
 mod tests {
+    use crate::test_support::noop_persistence;
     use std::panic::{catch_unwind, AssertUnwindSafe};
 
     use super::*;
-    use crate::changeset::{ClientStartState, PersistenceErrorKind};
+    use crate::changeset::PersistenceErrorKind;
 
     /// A backend whose flush panics.
     struct Panicking;
 
     impl PlatformWalletPersistence for Panicking {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, load);
         fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
             panic!("the backend panics in its flush")
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
         }
     }
 
@@ -316,18 +308,9 @@ mod tests {
         fn store_commits_inline(&self) -> bool {
             self.inline
         }
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, load);
         fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
             Err(PersistenceError::backend("the host refused the flush"))
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
         }
     }
 
@@ -355,21 +338,12 @@ mod tests {
         fn store_commits_inline(&self) -> bool {
             true
         }
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, load);
         fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
             Err(PersistenceError::backend("the database is corrupt"))
         }
         fn offers_store_and_commit(&self) -> bool {
             true
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
         }
     }
 
@@ -430,18 +404,9 @@ mod tests {
     struct Unit<const N: usize>;
 
     impl<const N: usize> PlatformWalletPersistence for Unit<N> {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, load);
         fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
             Err(PersistenceError::backend("the database is corrupt"))
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
         }
     }
 
@@ -505,16 +470,8 @@ mod tests {
         fn store_commits_inline(&self) -> bool {
             self.inline
         }
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
-        fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, flush, load);
+
         fn offers_store_and_commit(&self) -> bool {
             true
         }
@@ -530,9 +487,6 @@ mod tests {
                 .expect("answers")
                 .pop()
                 .expect("the backend panics in its step")
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
         }
     }
 
@@ -648,20 +602,11 @@ mod tests {
     }
 
     impl PlatformWalletPersistence for Observing {
-        fn store(
-            &self,
-            _wallet_id: WalletId,
-            _changeset: PlatformWalletChangeSet,
-        ) -> Result<(), PersistenceError> {
-            Ok(())
-        }
+        noop_persistence!(store, load);
         fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
             *self.seen_inside.lock().expect("seen inside") =
                 Some((self.ledger.in_flight(), self.ledger.returned()));
             Ok(())
-        }
-        fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            Ok(ClientStartState::default())
         }
     }
 

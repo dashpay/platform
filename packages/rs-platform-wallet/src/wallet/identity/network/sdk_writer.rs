@@ -7,7 +7,7 @@
 //! type parameters (the signer plus three ECDH/xpub closure pairs) and
 //! the document put rides on the signer-generic
 //! [`PutDocument`](dash_sdk::platform::transition::put_document::PutDocument)
-//! trait. [`SdkWriter`] erases those generics behind two concrete
+//! trait. This module erases those generics behind two concrete
 //! methods that take by-value, already-derived inputs plus a borrowed
 //! `&dyn Signer<IdentityPublicKey>`.
 //!
@@ -16,9 +16,9 @@
 //! construction); this helper receives the already-derived
 //! primitives and performs the final SDK call.
 
-use std::sync::Arc;
+use super::IdentityWallet;
+use crate::broadcaster::TransactionBroadcaster;
 
-use async_trait::async_trait;
 use dpp::data_contract::document_type::DocumentType;
 use dpp::document::Document;
 use dpp::fee::Credits;
@@ -31,47 +31,8 @@ use dash_sdk::platform::dashpay::{
     SignedContactRequest,
 };
 
+use super::signing_key::SignerRef;
 use crate::error::PlatformWalletError;
-
-// Borrowed-signer adapter — same pattern used by `contact_requests.rs`.
-// Lets a `&dyn Signer<IdentityPublicKey>` satisfy the
-// owned, `Sized` `S: Signer<IdentityPublicKey>` bound the SDK input
-// types require, so the helper methods below can take a borrowed signer
-// while still threading the host's signer to the SDK.
-struct SignerRef<'a, S: ?Sized>(&'a S);
-
-impl<'a, S: ?Sized> std::fmt::Debug for SignerRef<'a, S> {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("SignerRef")
-    }
-}
-
-#[async_trait]
-impl<'a, K, S> Signer<K> for SignerRef<'a, S>
-where
-    K: Send + Sync,
-    S: Signer<K> + ?Sized + Send + Sync,
-{
-    async fn sign(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<dpp::platform_value::BinaryData, dpp::ProtocolError> {
-        self.0.sign(key, data).await
-    }
-
-    async fn sign_create_witness(
-        &self,
-        key: &K,
-        data: &[u8],
-    ) -> Result<dpp::address_funds::AddressWitness, dpp::ProtocolError> {
-        self.0.sign_create_witness(key, data).await
-    }
-
-    fn can_sign_with(&self, key: &K) -> bool {
-        self.0.can_sign_with(key)
-    }
-}
 
 /// Pre-derived inputs for a single contact-request broadcast.
 ///
@@ -149,43 +110,12 @@ pub(crate) struct PutDocumentParams<'a> {
     pub signer: &'a (dyn Signer<IdentityPublicKey> + Send + Sync),
 }
 
-/// Concrete DashPay write helper backed by a live [`Sdk`](dash_sdk::Sdk).
-///
-/// Held as a field on [`IdentityWallet`](super::IdentityWallet),
-/// forwarding to the real SDK. Its two methods erase the SDK's
-/// generic write signatures (`sign_contact_request`'s seven type
-/// params, the signer-generic `PutDocument`) behind concrete, by-value
-/// inputs so the call sites in `contact_requests.rs` /
-/// `contact_info.rs` stay simple.
-///
-/// The methods' returned futures are `Send`: the write paths this
-/// helper serves (`send_contact_request_with_external_signer`, the
-/// contact-info put) are driven through the FFI's `block_on_worker`, which
-/// requires `Future: Send`. (The DashPay *read*/sync path, which is
-/// `!Send` and runs on a dedicated thread, does not go through this
-/// helper.)
-#[derive(Clone)]
-pub(crate) struct SdkWriter {
-    sdk: Arc<dash_sdk::Sdk>,
-}
-
-impl std::fmt::Debug for SdkWriter {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("SdkWriter").finish()
-    }
-}
-
-impl SdkWriter {
-    /// Wrap an SDK handle.
-    pub(crate) fn new(sdk: Arc<dash_sdk::Sdk>) -> Self {
-        Self { sdk }
-    }
-
+impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     /// Build the ECDH provider + xpub closure from the pre-derived
     /// inputs and sign the contact-request document's create transition,
     /// which the caller broadcasts: it keeps the signed bytes, so a retry
     /// broadcasts the same transition rather than signing a second request.
-    pub(crate) async fn sign_contact_request(
+    pub(super) async fn sign_contact_request(
         &self,
         params: SendContactRequestParams<'_>,
     ) -> Result<SignedContactRequest, PlatformWalletError> {
@@ -253,7 +183,8 @@ impl SdkWriter {
         };
 
         let xpub_bytes_clone = xpub_bytes.clone();
-        self.sdk
+        self.core
+            .sdk
             .sign_contact_request(send_input, ecdh_provider, |_account_ref: u32| async move {
                 Ok::<Vec<u8>, dash_sdk::Error>(xpub_bytes_clone)
             })
@@ -265,7 +196,7 @@ impl SdkWriter {
     /// confirmation proof. Returns the confirmed document, the owner's
     /// credit balance after the write when the proof carries it (from
     /// protocol version 14) and the proof's verified response metadata.
-    pub(crate) async fn put_document(
+    pub(super) async fn put_document(
         &self,
         params: PutDocumentParams<'_>,
     ) -> Result<(Document, Option<Credits>, ResponseMetadata), PlatformWalletError> {
@@ -280,7 +211,7 @@ impl SdkWriter {
 
         document
             .put_to_platform_and_wait_for_response_with_owner_balance_and_metadata(
-                &self.sdk,
+                &self.core.sdk,
                 document_type,
                 None,
                 signing_public_key,

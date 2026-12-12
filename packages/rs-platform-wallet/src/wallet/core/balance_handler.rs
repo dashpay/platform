@@ -7,6 +7,7 @@ use std::sync::Arc;
 use arc_swap::ArcSwap;
 use dash_spv::EventHandler;
 
+use super::EventTargets;
 use crate::events::{PlatformEventHandler, WalletEvent};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
@@ -21,11 +22,9 @@ use crate::wallet::PlatformWallet;
 /// This handler routes each balance-bearing event into the per-wallet
 /// `WalletBalance` atomics so SwiftUI subscribers see the new totals.
 ///
-/// Registered in `PlatformWalletManager`'s handler list. The handler
-/// holds an `Arc` clone of the manager's `wallets` map (a *separate*
-/// structure from the heavily-contended `wallet_manager` SPV write
-/// lock). SPV holds the wallet-manager write lock for the entire
-/// duration of block processing — looking the balance up through *that*
+/// While the manager is alive, both event handlers look up generations
+/// through its published `wallets` map. SPV holds the wallet-manager write
+/// lock throughout block processing — looking the balance up through *that*
 /// lock would silently lose every event during initial sync.
 ///
 /// The map is an [`ArcSwap`] so this lookup is wait-free and can never
@@ -41,12 +40,14 @@ use crate::wallet::PlatformWallet;
 /// exactly that snapshot when it raced a lifecycle write, leaving
 /// removed funds on display indefinitely.
 pub struct BalanceUpdateHandler {
-    wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
+    pub(crate) targets: Arc<EventTargets>,
 }
 
 impl BalanceUpdateHandler {
     pub fn new(wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>) -> Self {
-        Self { wallets }
+        Self {
+            targets: EventTargets::new(wallets),
+        }
     }
 }
 
@@ -94,9 +95,8 @@ impl EventHandler for BalanceUpdateHandler {
         // wallet immediately after publishing — `register_wallet` and
         // `load_from_persistor` alike — so the window costs a snapshot, not
         // the balance.
-        let wallets = self.wallets.load();
-        if let Some(pw) = wallets.get(wallet_id) {
-            pw.balance().set(
+        if let Some(generation) = self.targets.generation(wallet_id) {
+            generation.balance().set(
                 balance.confirmed(),
                 balance.unconfirmed(),
                 balance.immature(),

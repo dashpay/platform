@@ -21,6 +21,7 @@
 //! invariant lives in `PlatformWallet::new`.
 
 use std::collections::BTreeMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
 
 use dashcore::crypto::ecdsa::EcdsaPublicKey as PublicKey;
@@ -39,14 +40,17 @@ use key_wallet::dip9::{
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
 use key_wallet_manager::WalletManager;
-use tokio::sync::RwLock;
 use zeroize::Zeroizing;
 
 use crate::broadcaster::{SpvBroadcaster, TransactionBroadcaster};
+use crate::changeset::DurableCursors;
 use crate::error::PlatformWalletError;
 use crate::wallet::asset_lock::manager::AssetLockManager;
-use crate::wallet::core::WalletGeneration;
+use crate::wallet::core::CoreWallet;
+use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::{PlatformWalletInfo, WalletId};
+#[cfg(feature = "shielded")]
+use crate::wallet::shielded::ContactShieldedAddresses;
 
 /// Default gap limit for identity discovery scanning.
 ///
@@ -482,20 +486,13 @@ pub fn derive_identity_auth_key_hash_from_master(
 /// funding uses its own pinned-to-`SpvBroadcaster` manager; the `B`
 /// parameter is only for the DashPay payment broadcast surface.
 pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
-    pub(crate) sdk: Arc<dash_sdk::Sdk>,
-    /// Shared wallet manager holding key material and wallet info.
-    pub(crate) wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
-    /// Identifier for the wallet within the wallet manager.
-    pub(crate) wallet_id: WalletId,
-    /// Shared asset lock manager for building, broadcasting, and tracking
-    /// asset lock transactions. Used by funding methods that build asset
-    /// locks from wallet UTXOs.
-    // Pinned to `SpvBroadcaster` to match the parent `PlatformWallet`.
-    // If/when the outer broadcaster choice changes, flip this line
-    // and the corresponding field in `PlatformWallet`.
+    pub(crate) core: Arc<CoreWallet<B>>,
     pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
-    /// Per-wallet persistence handle for queuing changesets.
-    pub(crate) persister: crate::wallet::persister::WalletPersister,
+    pub(crate) persister: WalletPersister,
+    pub(super) operations: Arc<IdentityOperations>,
+}
+
+pub(super) struct IdentityOperations {
     /// The manager's persistence-fault latch (see
     /// [`PlatformWalletManager::sync_fault_detected`](crate::PlatformWalletManager::sync_fault_detected)).
     /// While it is set the wallet-event adapter holds the durable
@@ -503,44 +500,24 @@ pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
     /// direct cursor write from this side would advance it past rows that
     /// never landed. The DashPay rescan reconcile consults it before it
     /// stores a backfill record with a lowered cursor.
-    pub(crate) sync_fault: Arc<std::sync::atomic::AtomicBool>,
+    pub(crate) sync_fault: Arc<AtomicBool>,
     /// The manager's shared record of each wallet's durable sync cursor,
     /// also the lock that orders cursor writes between the wallet-event
     /// adapter and the DashPay rescan reconcile. See
     /// [`DurableCursors`](crate::changeset::DurableCursors).
-    pub(crate) durable_cursors: crate::changeset::DurableCursors,
-    /// The wallet generation this handle belongs to: a public contact
-    /// request is sent only while it is the live one, under its lifecycle
-    /// gate, so a send started on a wallet since removed and re-created under
-    /// the same id never publishes or records on the replacement.
-    pub(crate) generation: Arc<WalletGeneration>,
-    /// Broadcaster for DashPay payment transactions. Distinct from the
-    /// asset-lock broadcaster — the asset-lock manager is always
-    /// `SpvBroadcaster`-pinned, while this one picks the broadcaster
-    /// used by `send_payment` (static dispatch per call).
-    pub(crate) broadcaster: Arc<B>,
-    /// Concrete helper over the SDK's DashPay write operations
-    /// (contact-request broadcast, document put), wrapping `sdk`. It
-    /// erases the SDK's generic write signatures (`send_contact_request`
-    /// is generic over seven type params; the document put rides the
-    /// signer-generic `PutDocument` trait) behind two by-value methods
-    /// so the call sites stay simple.
-    pub(crate) sdk_writer: Arc<super::sdk_writer::SdkWriter>,
+    pub(crate) durable_cursors: DurableCursors,
     /// Prevents overlapping erase attempts for a document across cloned handles.
-    pub(crate) document_erase_gate: Arc<super::DocumentEraseGate>,
+    pub(crate) document_erase_gate: super::DocumentEraseGate,
     /// Serializes DPNS marketplace mutations and sync reconciliation for
     /// this wallet. Every cloned handle shares the same gate.
-    pub(crate) dpns_operation_gate: Arc<super::dpns_marketplace::DpnsOperationGate>,
+    pub(crate) dpns_operation_gate: super::dpns_marketplace::DpnsOperationGate,
     /// Bounded ownership-scan cursors, one per wallet identity. This is a
     /// short-lived in-memory optimization; durable marketplace rows remain
     /// the source rendered after process restart.
     pub(crate) dpns_sync_progress:
-        Arc<StdMutex<BTreeMap<Identifier, super::dpns_marketplace::DpnsMarketplaceSyncProgress>>>,
-    /// The platform wallet's shielded viewing keys, from which the address a contact
-    /// request carries is derived
-    /// ([`Self::contact_shielded_address`]).
+        StdMutex<BTreeMap<Identifier, super::dpns_marketplace::DpnsMarketplaceSyncProgress>>,
     #[cfg(feature = "shielded")]
-    pub(crate) contact_shielded_addresses: crate::wallet::shielded::ContactShieldedAddresses,
+    pub(crate) contact_shielded_addresses: ContactShieldedAddresses,
 }
 
 // Manual `Debug`: the derive would require `B: Debug`, which is not part
@@ -557,21 +534,34 @@ impl<B: TransactionBroadcaster + ?Sized> std::fmt::Debug for IdentityWallet<B> {
 impl<B: TransactionBroadcaster + ?Sized> Clone for IdentityWallet<B> {
     fn clone(&self) -> Self {
         Self {
-            sdk: Arc::clone(&self.sdk),
-            wallet_manager: Arc::clone(&self.wallet_manager),
-            wallet_id: self.wallet_id,
+            core: Arc::clone(&self.core),
             asset_locks: Arc::clone(&self.asset_locks),
             persister: self.persister.clone(),
-            sync_fault: Arc::clone(&self.sync_fault),
-            durable_cursors: Arc::clone(&self.durable_cursors),
-            generation: Arc::clone(&self.generation),
-            broadcaster: Arc::clone(&self.broadcaster),
-            sdk_writer: Arc::clone(&self.sdk_writer),
-            document_erase_gate: Arc::clone(&self.document_erase_gate),
-            dpns_operation_gate: Arc::clone(&self.dpns_operation_gate),
-            dpns_sync_progress: Arc::clone(&self.dpns_sync_progress),
-            #[cfg(feature = "shielded")]
-            contact_shielded_addresses: self.contact_shielded_addresses.clone(),
+            operations: Arc::clone(&self.operations),
+        }
+    }
+}
+
+impl IdentityWallet {
+    pub(crate) fn new(
+        asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
+        sync_fault: Arc<AtomicBool>,
+        durable_cursors: DurableCursors,
+        #[cfg(feature = "shielded")] contact_shielded_addresses: ContactShieldedAddresses,
+    ) -> Self {
+        Self {
+            core: Arc::clone(&asset_locks.core),
+            persister: asset_locks.persister.clone(),
+            asset_locks,
+            operations: Arc::new(IdentityOperations {
+                sync_fault,
+                durable_cursors,
+                document_erase_gate: Default::default(),
+                dpns_operation_gate: Default::default(),
+                dpns_sync_progress: Default::default(),
+                #[cfg(feature = "shielded")]
+                contact_shielded_addresses,
+            }),
         }
     }
 }
@@ -588,9 +578,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,
     ) -> Result<&'w mut PlatformWalletInfo, PlatformWalletError> {
-        wm.get_wallet_info_mut(&self.wallet_id)
-            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+        wm.get_wallet_info_mut(&self.core.wallet_id)
+            .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 
     /// [`Self::current_wallet_info_mut`], for a read: under the manager's
@@ -599,9 +589,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         wm: &'w WalletManager<PlatformWalletInfo>,
     ) -> Result<&'w PlatformWalletInfo, PlatformWalletError> {
-        wm.get_wallet_info(&self.wallet_id)
-            .filter(|info| Arc::ptr_eq(&info.generation, &self.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+        wm.get_wallet_info(&self.core.wallet_id)
+            .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 
     /// [`Self::current_wallet_info_mut`], with the wallet itself.
@@ -609,9 +599,9 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,
     ) -> Result<(&'w mut Wallet, &'w mut PlatformWalletInfo), PlatformWalletError> {
-        wm.get_wallet_mut_and_info_mut(&self.wallet_id)
-            .filter(|(_, info)| Arc::ptr_eq(&info.generation, &self.generation))
-            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))
+        wm.get_wallet_mut_and_info_mut(&self.core.wallet_id)
+            .filter(|(_, info)| Arc::ptr_eq(&info.generation, self.core.generation()))
+            .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
     }
 
     /// Build the DIP-9 identity authentication derivation path.
@@ -697,7 +687,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub async fn wallet_manager_read(
         &self,
     ) -> tokio::sync::RwLockReadGuard<'_, WalletManager<PlatformWalletInfo>> {
-        self.wallet_manager.read().await
+        self.core.wallet_manager.read().await
     }
 
     /// Get a write-lock handle to the shared [`WalletManager`].
@@ -708,7 +698,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub async fn wallet_manager_write(
         &self,
     ) -> tokio::sync::RwLockWriteGuard<'_, WalletManager<PlatformWalletInfo>> {
-        self.wallet_manager.write().await
+        self.core.wallet_manager.write().await
     }
 
     /// Try to acquire a write-lock on the shared [`WalletManager`] without blocking.
@@ -718,12 +708,12 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub fn try_wallet_manager_write(
         &self,
     ) -> Option<tokio::sync::RwLockWriteGuard<'_, WalletManager<PlatformWalletInfo>>> {
-        self.wallet_manager.try_write().ok()
+        self.core.wallet_manager.try_write().ok()
     }
 
     /// The wallet ID for this identity wallet's underlying key material.
     pub fn wallet_id(&self) -> &WalletId {
-        &self.wallet_id
+        &self.core.wallet_id
     }
 }
 

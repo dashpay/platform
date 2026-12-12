@@ -1497,6 +1497,7 @@ impl ManagedIdentity {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::noop_persistence;
     use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
     use dpp::identity::v0::IdentityV0;
     use std::collections::BTreeMap;
@@ -1510,7 +1511,7 @@ mod tests {
     /// failure instead of swallowing it.
     fn failing_persister() -> WalletPersister {
         use crate::changeset::{
-            ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+            PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
         };
         use crate::wallet::platform_wallet::WalletId;
         struct Failing;
@@ -1522,12 +1523,7 @@ mod tests {
             ) -> Result<(), PersistenceError> {
                 Err(PersistenceError::backend("store armed to fail"))
             }
-            fn flush(&self, _wallet_id: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(flush, load);
         }
         WalletPersister::new([0u8; 32], Arc::new(Failing))
     }
@@ -1938,7 +1934,7 @@ mod tests {
     #[test]
     fn set_contact_metadata_retry_after_failed_persist_actually_persists() {
         use crate::changeset::{
-            ClientStartState, PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
+            PersistenceError, PlatformWalletChangeSet, PlatformWalletPersistence,
         };
         use crate::wallet::platform_wallet::WalletId;
         use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1953,12 +1949,7 @@ mod tests {
                 self.0.fetch_add(1, Ordering::SeqCst);
                 Ok(())
             }
-            fn flush(&self, _w: WalletId) -> Result<(), PersistenceError> {
-                Ok(())
-            }
-            fn load(&self) -> Result<ClientStartState, PersistenceError> {
-                Ok(ClientStartState::default())
-            }
+            noop_persistence!(flush, load);
         }
 
         let mut managed = create_test_identity([1u8; 32]);

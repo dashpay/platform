@@ -26,22 +26,21 @@
 //! [`configure_shielded`]: crate::manager::PlatformWalletManager::configure_shielded
 
 use std::collections::BTreeMap;
-use std::sync::{
-    atomic::{AtomicBool, AtomicU64, Ordering},
-    Arc,
-};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(test)]
+use std::sync::atomic::Ordering;
+use std::sync::Arc;
+use std::time::Duration;
 
 use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 
 use dash_async::ThreadRegistry;
 
+use super::sync_control::{sync_api, SyncControl};
+#[cfg(test)]
+use super::SyncSlotGuard;
 use crate::events::PlatformEventManager;
-use crate::manager::{
-    coordinator_worker_config, drain_pass, QuiesceGate, QuiesceGuard, SyncSlotGuard, WalletWorker,
-    COORDINATOR_DRAIN_BUDGET, LATCHED_RETRY_INTERVAL,
-};
+use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::shielded::{NetworkShieldedCoordinator, ShieldedSyncSummary};
 
@@ -146,22 +145,7 @@ pub struct ShieldedSyncManager {
     /// run first, so an empty slot guarantees no shielded state
     /// exists).
     coordinator_slot: Arc<RwLock<Option<Arc<NetworkShieldedCoordinator>>>>,
-    /// Shared registry that owns this loop's lifecycle: it spawns the
-    /// OS thread, owns its cancellation token, and joins it at shutdown.
-    /// A generation-guarded slot handles a `stop()` + quick `start()`
-    /// without a stale loop clobbering the new one, and its per-key
-    /// clearing latch bars a (re)start mid `clear_shielded`.
-    registry: Arc<ThreadRegistry<WalletWorker>>,
-    interval_secs: AtomicU64,
-    is_syncing: AtomicBool,
-    /// Gates new passes while a [`quiesce`](Self::quiesce) drains an
-    /// in-flight one, while a [`QuiesceGuard`] holder mutates state, and
-    /// terminally once shutdown seals it. `sync_now` / `sync_wallet` bail
-    /// (after taking the `is_syncing` slot) when it is closed, so once a
-    /// drain observes `is_syncing == false` no further pass can start —
-    /// giving Clear / stop a real "no more host-visible mutations"
-    /// barrier that cancel-only [`stop`](Self::stop) does not provide.
-    quiescing: QuiesceGate,
+    control: SyncControl,
     /// Parent of the cancellation token every pass runs under. The
     /// manager owns it rather than reusing the loop's registry token so a
     /// pass dispatched directly from a host thread (`sync_now(true)`,
@@ -170,8 +154,6 @@ pub struct ShieldedSyncManager {
     /// the stop are not born cancelled. Held only for a handful of
     /// instructions, never across an `.await`.
     pass_cancel: std::sync::Mutex<CancellationToken>,
-    /// Unix seconds of the last completed pass. `0` = never.
-    last_sync_unix: AtomicU64,
 }
 
 impl ShieldedSyncManager {
@@ -183,12 +165,12 @@ impl ShieldedSyncManager {
         Self {
             event_manager,
             coordinator_slot,
-            registry,
-            interval_secs: AtomicU64::new(DEFAULT_SYNC_INTERVAL_SECS),
-            is_syncing: AtomicBool::new(false),
-            quiescing: QuiesceGate::default(),
+            control: SyncControl::new(
+                registry,
+                WalletWorker::ShieldedSync,
+                DEFAULT_SYNC_INTERVAL_SECS,
+            ),
             pass_cancel: std::sync::Mutex::new(CancellationToken::new()),
-            last_sync_unix: AtomicU64::new(0),
         }
     }
 
@@ -201,110 +183,7 @@ impl ShieldedSyncManager {
             .child_token()
     }
 
-    /// Set the polling interval. Clamped to a minimum of 1s.
-    ///
-    /// The running loop picks this up on its next sleep.
-    pub fn set_interval(&self, interval: Duration) {
-        let secs = interval.as_secs().max(1);
-        self.interval_secs.store(secs, Ordering::Release);
-    }
-
-    /// Current polling interval.
-    pub fn interval(&self) -> Duration {
-        Duration::from_secs(self.interval_secs.load(Ordering::Acquire))
-    }
-
-    /// Whether the background loop is currently running.
-    pub fn is_running(&self) -> bool {
-        self.registry.is_running(WalletWorker::ShieldedSync)
-    }
-
-    /// Whether a sync pass is in flight right now.
-    pub fn is_syncing(&self) -> bool {
-        self.is_syncing.load(Ordering::Acquire)
-    }
-
-    /// Unix seconds of the last completed pass, or `None` if no pass
-    /// has ever completed.
-    pub fn last_sync_unix_seconds(&self) -> Option<u64> {
-        match self.last_sync_unix.load(Ordering::Acquire) {
-            0 => None,
-            n => Some(n),
-        }
-    }
-
-    /// Start the background sync loop. Idempotent — calling while
-    /// already running is a no-op.
-    ///
-    /// Runs on a dedicated OS thread, not on a tokio worker, because
-    /// the underlying `dash-sdk` shielded-sync future is `!Send` (the
-    /// GRPC client state isn't `Send + Sync`). Same trade-off as
-    /// [`PlatformAddressSyncManager::start`](super::platform_address_sync::PlatformAddressSyncManager::start).
-    ///
-    /// **Blocks briefly on restart**: the shared registry synchronously
-    /// reaps a still-draining prior-generation thread, spinning up to the
-    /// registry reap backstop (default 1 s) before returning. Call it from
-    /// the FFI host thread, not an async task.
-    pub fn start(self: Arc<Self>) {
-        let handle = tokio::runtime::Handle::current();
-        let registry = Arc::clone(&self.registry);
-        let this = self;
-        // The registry owns the whole lifecycle under one slot lock: it
-        // refuses the start if teardown has latched `closing` OR a
-        // `clear_shielded` holds this key's clearing latch (so no fresh pass
-        // can re-persist notes into the store the clear is about to wipe),
-        // installs the cancellation token, spawns the thread, and reaps any
-        // prior generation. No check-then-spawn gap to race.
-        //
-        // A `quiesce` that timed out latched the gate closed. Clear it now
-        // if the wedged pass has since drained; otherwise the loop below
-        // re-checks before each pass, so admission resumes the moment the
-        // pass is gone without the host having to stop again.
-        if !this.quiescing.reopen_if_drained(&this.is_syncing) {
-            tracing::debug!(
-                "shielded sync loop started behind a wedged pass; passes resume once it drains"
-            );
-        }
-        registry.start_thread(
-            WalletWorker::ShieldedSync,
-            coordinator_worker_config(),
-            move |cancel| {
-                handle.block_on(async move {
-                    loop {
-                        if cancel.is_cancelled() {
-                            break;
-                        }
-
-                        // Background-loop cadence — honor the
-                        // per-wallet caught-up cooldown so a
-                        // sleepy network doesn't refetch +
-                        // re-trial-decrypt the partial buffer
-                        // chunk every interval. User-initiated
-                        // syncs pass `force=true` to the FFI
-                        // entry point below and bypass this.
-                        this.sync_now(false).await;
-
-                        // `sync_now` clears a drained latch itself before its slot CAS.
-                        // Sample the latch AFTER the pass, so a latch raised or cleared
-                        // while it ran is what picks the cadence: behind a still-wedged
-                        // pass the call above bailed, so poll the slot briskly instead of
-                        // sleeping a full interval and passes resume promptly once that
-                        // pass drains.
-                        let gate_open = this.quiescing.reopen_if_drained(&this.is_syncing);
-                        let interval = if gate_open {
-                            this.interval()
-                        } else {
-                            this.interval().min(LATCHED_RETRY_INTERVAL)
-                        };
-                        tokio::select! {
-                            _ = tokio::time::sleep(interval) => {}
-                            _ = cancel.cancelled() => break,
-                        }
-                    }
-                });
-            },
-        );
-    }
+    sync_api!(false);
 
     /// Stop the background sync loop and cancel the in-flight pass, if
     /// any. Returns immediately.
@@ -329,52 +208,7 @@ impl ShieldedSyncManager {
             std::mem::replace(&mut *parent, CancellationToken::new())
         };
         previous.cancel();
-        self.registry.cancel(WalletWorker::ShieldedSync);
-    }
-
-    /// Cancel the background loop **and wait for any in-flight sync pass
-    /// to fully drain** before returning — a real quiescence barrier,
-    /// unlike cancel-only [`stop`](Self::stop).
-    ///
-    /// After this returns, no sync pass is running and none can start
-    /// until the next [`start`](Self::start) / `sync_now`, so a caller
-    /// that immediately mutates state a pass touches (Clear's registry
-    /// wipe + the host's SwiftData delete; wallet unregister; rebind)
-    /// cannot be raced by a pass that re-persists notes after the caller
-    /// believed sync had stopped.
-    ///
-    /// Mechanism: close the `quiescing` gate so any pass that hasn't yet
-    /// taken the `is_syncing` slot bails, cancel the loop, then wait for
-    /// `is_syncing` to clear. `is_syncing` is held for the whole pass
-    /// including the persister fan-out, so its falling edge (with the
-    /// gate closed) is a sound "fully drained" signal. The gate is
-    /// reopened before returning so a later start/sync works normally —
-    /// a caller that must keep admission shut across a follow-up state
-    /// mutation uses [`quiesce_held`](Self::quiesce_held) instead.
-    ///
-    /// **Bounded** by `COORDINATOR_DRAIN_BUDGET`: returns `false` if
-    /// the in-flight pass did not drain in time — see
-    /// `quiesce_within` for the timeout contract.
-    #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
-    pub async fn quiesce(&self) -> bool {
-        self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await
-    }
-
-    /// [`quiesce`](Self::quiesce) with an explicit drain budget.
-    ///
-    /// Returns `true` when the drain completed. Returns `false` when
-    /// `is_syncing` was still held at the deadline — a wedged pass. On
-    /// that path the `quiescing` gate is deliberately **left closed** so
-    /// the wedged pass cannot be followed by a fresh one; the caller must
-    /// treat the coordinator as non-clean (Clear aborts fail-closed, the
-    /// FFI stop surfaces `ErrorShutdownIncomplete`). A later successful
-    /// `quiesce` reopens the gate, as does [`start`](Self::start), the
-    /// running loop, or a one-shot `sync_now`, once the wedged pass has
-    /// released `is_syncing`.
-    pub(crate) async fn quiesce_within(&self, budget: Duration) -> bool {
-        // The guard drops here, reopening the gate — this is the
-        // "drain only" flavor.
-        self.quiesce_held_within(budget).await.is_some()
+        self.control.stop();
     }
 
     /// [`quiesce`](Self::quiesce) that **keeps sync admission shut** until
@@ -396,25 +230,7 @@ impl ShieldedSyncManager {
 
     /// [`quiesce_held`](Self::quiesce_held) with an explicit drain budget.
     pub(crate) async fn quiesce_held_within(&self, budget: Duration) -> Option<QuiesceGuard<'_>> {
-        drain_pass(&self.quiescing, &self.is_syncing, || self.stop(), budget).await
-    }
-
-    /// [`quiesce_within`](Self::quiesce_within) that **seals** the gate:
-    /// admission never reopens on this coordinator instance.
-    ///
-    /// Used by manager shutdown. Reopening there would let a direct
-    /// `sync_now` that was already dispatched on a host thread — the FFI
-    /// resolves the manager under a shared read guard, so it can be
-    /// mid-flight while `destroy` runs — start a fresh pass *after* the
-    /// drain concluded and fire persister / completion callbacks through
-    /// a context the host has since freed.
-    pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
-        let guard = self.quiesce_held_within(budget).await;
-        let drained = guard.is_some();
-        // Seal before the guard drops so its Drop cannot reopen.
-        self.quiescing.seal();
-        drop(guard);
-        drained
+        self.control.drain(|| self.stop(), budget).await
     }
 
     /// Run one sync pass across every registered wallet.
@@ -440,30 +256,9 @@ impl ShieldedSyncManager {
         // lineage, and one that took it after sees the closed gate below.
         // Either way no pass runs past a drain.
         let pass_cancel = self.pass_token();
-        // A drained timeout latch is cleared here as well as in `start()`:
-        // with no loop running, a one-shot pass after a timed-out drain
-        // would otherwise bail on the stale latch until something
-        // restarted the loop. Safe before the CAS — a false `is_syncing`
-        // means no pass is in flight — and the gate check after the CAS
-        // still honors a live hold or the seal.
-        self.quiescing.reopen_if_drained(&self.is_syncing);
-        if self
-            .is_syncing
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        let Ok(_slot) = self.control.enter() else {
             return ShieldedSyncPassSummary::default();
-        }
-        // Clears `is_syncing` on every exit path — including panic unwind —
-        // so a failed pass can never wedge `quiesce()`'s drain.
-        let _slot = SyncSlotGuard(&self.is_syncing);
-
-        // A `quiesce()` may have raised the gate between our CAS and
-        // here; if so, release the slot and bail without running a pass
-        // so the drain can complete and Clear/stop get a true barrier.
-        if self.quiescing.is_closed() {
-            return ShieldedSyncPassSummary::default();
-        }
+        };
 
         // Snapshot the coordinator Arc and release the slot lock
         // before awaiting so a concurrent `configure_shielded`
@@ -507,17 +302,7 @@ impl ShieldedSyncManager {
             return summary;
         }
 
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        // Honor the coordinator's own `sync_unix_seconds` stamp
-        // when it set one; supply our own otherwise (empty pass).
-        if summary.sync_unix_seconds == 0 {
-            summary.sync_unix_seconds = now;
-        }
-        self.last_sync_unix
-            .store(summary.sync_unix_seconds, Ordering::Release);
+        summary.sync_unix_seconds = self.control.complete(summary.sync_unix_seconds);
 
         // Dispatch the completion event BEFORE clearing `is_syncing`.
         // `quiesce()` drains on the falling edge of `is_syncing`, so if
@@ -566,34 +351,9 @@ impl ShieldedSyncManager {
         let Some(coordinator) = coordinator_snapshot else {
             return Ok(None);
         };
-        // Reuse the manager-wide `is_syncing` flag so a per-wallet
-        // `sync_wallet()` can't race the periodic `sync_now()`
-        // against the same store — both go through
-        // `coordinator.sync()`, which serializes per-coordinator
-        // but the manager flag is what the host UI watches.
-        // A drained timeout latch is cleared here as well as in `start()`:
-        // with no loop running, a one-shot pass after a timed-out drain
-        // would otherwise bail on the stale latch until something
-        // restarted the loop. Safe before the CAS — a false `is_syncing`
-        // means no pass is in flight — and the gate check after the CAS
-        // still honors a live hold or the seal.
-        self.quiescing.reopen_if_drained(&self.is_syncing);
-        if self
-            .is_syncing
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_err()
-        {
+        let Ok(_slot) = self.control.enter() else {
             return Ok(None);
-        }
-        // Clears `is_syncing` on every exit path — including panic unwind —
-        // so a failed pass can never wedge `quiesce()`'s drain.
-        let _slot = SyncSlotGuard(&self.is_syncing);
-
-        // Bail if a `quiesce()` raised the gate after our CAS (see
-        // `sync_now`) so the drain barrier holds.
-        if self.quiescing.is_closed() {
-            return Ok(None);
-        }
+        };
 
         let pass = coordinator.sync(force, &pass_cancel).await;
 
@@ -620,7 +380,7 @@ impl std::fmt::Debug for ShieldedSyncManager {
         f.debug_struct("ShieldedSyncManager")
             .field("is_running", &self.is_running())
             .field("is_syncing", &self.is_syncing())
-            .field("interval_secs", &self.interval_secs.load(Ordering::Acquire))
+            .field("interval_secs", &self.interval().as_secs())
             .field("last_sync_unix", &self.last_sync_unix_seconds())
             .finish()
     }
@@ -793,7 +553,8 @@ mod tests {
 
     fn wedge_sync_slot(mgr: &ShieldedSyncManager) {
         assert!(
-            mgr.is_syncing
+            mgr.control
+                .is_syncing
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_ok(),
             "test should own the is_syncing slot"
@@ -813,7 +574,7 @@ mod tests {
         wedge_sync_slot(&mgr);
         assert!(!mgr.quiesce_within(Duration::from_millis(50)).await);
         assert!(
-            mgr.quiescing.is_closed(),
+            mgr.control.quiescing.is_closed(),
             "timed-out drain latches the gate"
         );
 
@@ -822,14 +583,17 @@ mod tests {
         Arc::clone(&mgr).start();
         assert!(mgr.is_running());
         tokio::time::sleep(Duration::from_millis(100)).await;
-        assert!(mgr.quiescing.is_closed(), "gate stays latched while wedged");
+        assert!(
+            mgr.control.quiescing.is_closed(),
+            "gate stays latched while wedged"
+        );
         assert_eq!(
             counter.completions.load(AtomicOrdering::SeqCst),
             0,
             "no pass may run behind a wedged one"
         );
 
-        mgr.is_syncing.store(false, Ordering::Release);
+        mgr.control.is_syncing.store(false, Ordering::Release);
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while counter.completions.load(AtomicOrdering::SeqCst) == 0 {
             assert!(
@@ -838,7 +602,7 @@ mod tests {
             );
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        assert!(!mgr.quiescing.is_closed(), "latch is cleared");
+        assert!(!mgr.control.quiescing.is_closed(), "latch is cleared");
 
         mgr.stop();
         assert!(mgr.quiesce().await);
@@ -852,11 +616,17 @@ mod tests {
 
         wedge_sync_slot(&mgr);
         assert!(!mgr.quiesce_within(Duration::from_millis(50)).await);
-        mgr.is_syncing.store(false, Ordering::Release);
-        assert!(mgr.quiescing.is_closed(), "latch outlives the wedged pass");
+        mgr.control.is_syncing.store(false, Ordering::Release);
+        assert!(
+            mgr.control.quiescing.is_closed(),
+            "latch outlives the wedged pass"
+        );
 
         Arc::clone(&mgr).start();
-        assert!(!mgr.quiescing.is_closed(), "start clears a stale latch");
+        assert!(
+            !mgr.control.quiescing.is_closed(),
+            "start clears a stale latch"
+        );
 
         let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
         while counter.completions.load(AtomicOrdering::SeqCst) == 0 {
@@ -884,9 +654,12 @@ mod tests {
             mgr.sync_now(true).await.is_empty(),
             "bails behind the wedge"
         );
-        assert!(mgr.quiescing.is_closed(), "latch stays while wedged");
+        assert!(
+            mgr.control.quiescing.is_closed(),
+            "latch stays while wedged"
+        );
 
-        mgr.is_syncing.store(false, Ordering::Release);
+        mgr.control.is_syncing.store(false, Ordering::Release);
         mgr.sync_now(true).await;
         assert_eq!(
             counter.completions.load(AtomicOrdering::SeqCst),
@@ -894,7 +667,7 @@ mod tests {
             "a direct pass runs once the wedged pass is gone"
         );
         assert!(
-            !mgr.quiescing.is_closed(),
+            !mgr.control.quiescing.is_closed(),
             "the direct pass cleared the latch"
         );
     }
@@ -935,7 +708,7 @@ mod tests {
             // a fresh, uncancelled lineage.
             let pass_cancel = holder.pass_token();
             wedge_sync_slot(&holder);
-            let _slot = SyncSlotGuard(&holder.is_syncing);
+            let _slot = SyncSlotGuard(&holder.control.is_syncing);
             pass_cancel.cancelled().await;
         });
         while !mgr.is_syncing() {

@@ -20,7 +20,7 @@ use dpp::identity::signer::Signer;
 use dpp::identity::{Identity, IdentityPublicKey, KeyType};
 use dpp::prelude::{DataContract, Identifier};
 
-use super::document::SignerRef;
+use super::signing_key::SignerRef;
 use super::{usable_authentication_key, IdentityWallet};
 use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 
@@ -202,7 +202,8 @@ impl IdentityWallet {
                     *document_id,
                     *submitting_identity_id,
                 );
-                self.sdk
+                self.core
+                    .sdk
                     .document_erase(builder, &key, &SignerRef(signer))
                     .await
                     .map(|_| ())
@@ -212,7 +213,7 @@ impl IdentityWallet {
     }
 
     async fn read_erase_history(&self, query: DocumentHistoryQuery) -> Option<DocumentHistory> {
-        match DocumentHistory::fetch(&self.sdk, query).await {
+        match DocumentHistory::fetch(&self.core.sdk, query).await {
             Ok(history) => history,
             Err(error) => {
                 tracing::warn!(%error, "Document erase lifecycle observation unavailable");
@@ -236,7 +237,10 @@ impl IdentityWallet {
         F: FnOnce(Arc<DataContract>, IdentityPublicKey) -> Fut,
         Fut: Future<Output = Result<(), SdkError>>,
     {
-        let _guard = self.document_erase_gate.enter(*contract_id, *document_id)?;
+        let _guard = self
+            .operations
+            .document_erase_gate
+            .enter(*contract_id, *document_id)?;
         let contract = self
             .fetch_contract_arc_for_document_op(contract_id, document_type_name)
             .await?;
@@ -291,10 +295,7 @@ impl IdentityWallet {
             return Ok(DocumentEraseOutcome::NotSubmitted { reason, before });
         }
         let identity = {
-            let manager = self.wallet_manager.read().await;
-            let info = manager
-                .get_wallet_info(&self.wallet_id)
-                .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
+            let info = self.core.read_info_by_id().await?;
             info.identity_manager
                 .identity(submitting_identity_id)
                 .map(|managed| managed.identity.clone())

@@ -124,7 +124,7 @@ fn verify_identity_index(
 
 impl PlatformWallet {
     pub(crate) async fn discovered_tip_accounts(&self) -> Result<Vec<u32>, PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.wallet_manager().read().await;
         let info = wm
             .get_wallet_info(&self.wallet_id())
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;
@@ -168,7 +168,7 @@ impl PlatformWallet {
         let public = root.to_root_extended_pub_key();
         drop(root);
         let scoped_id =
-            Wallet::compute_wallet_id_from_root_extended_pub_key(&public, Some(self.sdk.network));
+            Wallet::compute_wallet_id_from_root_extended_pub_key(&public, Some(self.sdk().network));
         let legacy_id = Wallet::compute_wallet_id_from_root_extended_pub_key(&public, None);
         if self.wallet_id() != scoped_id && self.wallet_id() != legacy_id {
             return Err(PlatformWalletError::ShieldedKeyDerivation(
@@ -192,7 +192,7 @@ impl PlatformWallet {
         // The account's keys are derived for this wallet's network. Bound to
         // a coordinator of another network they would scan the wrong chain,
         // while the address was handed out and recorded as prepared.
-        coordinator.ensure_network(self.sdk.network)?;
+        coordinator.ensure_network(self.sdk().network)?;
         // Sampled before the first wait. A Clear that runs while this waits
         // for admission below has bumped it by the time this is admitted, and
         // the host wipes its own rows only after that Clear returns: the bind
@@ -214,7 +214,7 @@ impl PlatformWallet {
         // Read the bound set and bind the augmented copy as one step: a bind
         // replaces the registration, so another bind landing in between
         // would have its ordinary accounts dropped by this stale snapshot.
-        let _config = self.shielded_config_lock.lock().await;
+        let _config = self.shielded().config.lock().await;
         // The keys this handle holds outlive a Clear, which drops the
         // registration without touching them. Preparing from them would bind
         // the wallet again on its own, and restore whatever rows the host has
@@ -246,7 +246,7 @@ impl PlatformWallet {
         // lock, which every change of a slot takes for writing: what is
         // recorded is the account of the slot the identity holds as it is
         // recorded.
-        let wm = self.wallet_manager.read().await;
+        let wm = self.wallet_manager().read().await;
         if self.verified_tip_account_in(&wm, seed, identity_id)?.0 != account {
             return Err(PlatformWalletError::InvalidIdentityData(
                 "The identity moved to another slot while its tip account was prepared; \
@@ -254,7 +254,8 @@ impl PlatformWallet {
                     .to_string(),
             ));
         }
-        self.prepared_tip_accounts
+        self.shielded()
+            .prepared_tips
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .insert(
@@ -287,7 +288,7 @@ impl PlatformWallet {
         &self,
         identity_id: &Identifier,
     ) -> Option<u32> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.wallet_manager().read().await;
         let managed = wm
             .get_wallet_info(&self.wallet_id())?
             .identity_manager
@@ -296,7 +297,8 @@ impl PlatformWallet {
         let current = managed
             .identity_index
             .and_then(|index| shielded_identity_account_index(index).ok())?;
-        self.prepared_tip_accounts
+        self.shielded()
+            .prepared_tips
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(identity_id)
@@ -338,7 +340,7 @@ impl PlatformWallet {
             )
         })?;
         let owning_account = {
-            let keys = self.shielded_keys.read().await;
+            let keys = self.shielded().keys.read().await;
             let keys = keys.as_ref().ok_or(PlatformWalletError::ShieldedNotBound)?;
             keys.iter().find_map(|(account, views)| {
                 views
@@ -392,7 +394,8 @@ impl PlatformWallet {
         &self,
         identity_id: &Identifier,
     ) -> Option<Arc<NetworkShieldedCoordinator>> {
-        self.prepared_tip_accounts
+        self.shielded()
+            .prepared_tips
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .get(identity_id)
@@ -409,7 +412,7 @@ impl PlatformWallet {
         seed: &[u8],
         identity_id: &Identifier,
     ) -> Result<(u32, [u8; 20]), PlatformWalletError> {
-        let wm = self.wallet_manager.read().await;
+        let wm = self.wallet_manager().read().await;
         self.verified_tip_account_in(&wm, seed, identity_id)
     }
 
@@ -449,7 +452,7 @@ impl PlatformWallet {
             .identity_index
             .ok_or(PlatformWalletError::IdentityIndexNotSet(*identity_id))?;
         let master_key_hash =
-            verify_identity_index(seed, self.sdk.network, index, &identity.identity)?;
+            verify_identity_index(seed, self.sdk().network, index, &identity.identity)?;
         Ok((shielded_identity_account_index(index)?, master_key_hash))
     }
 }
@@ -462,7 +465,7 @@ impl PlatformWallet {
 pub(crate) mod test_hooks {
     use super::PlatformWallet;
     use std::collections::HashMap;
-    use std::sync::{Arc, Mutex};
+    use std::sync::Mutex;
     use tokio::sync::oneshot;
 
     type Hook = (oneshot::Sender<()>, oneshot::Receiver<()>);
@@ -475,7 +478,7 @@ pub(crate) mod test_hooks {
     static HOOKS: Mutex<Option<HashMap<(usize, Stage), Hook>>> = Mutex::new(None);
 
     fn key(wallet: &PlatformWallet) -> usize {
-        Arc::as_ptr(&wallet.shielded_config_lock) as usize
+        std::ptr::from_ref(&wallet.shielded().config) as usize
     }
 
     fn pause(

@@ -66,6 +66,7 @@ impl IdentityWallet {
             .decision_proposals_document_type(PROPOSAL_DOCUMENT_TYPE_NAME)
             .await?;
         let DecisionProposalDocument { document, entropy } = self
+            .core
             .sdk
             .build_decision_proposal(*owner_identity_id, input)
             .await?;
@@ -118,7 +119,7 @@ impl IdentityWallet {
         let document_type = self
             .decision_proposals_document_type(PROPOSAL_DOCUMENT_TYPE_NAME)
             .await?;
-        let read = self.sdk.fetch_decision_proposal(*proposal_id).await?;
+        let read = self.core.sdk.fetch_decision_proposal(*proposal_id).await?;
         let replacement =
             decision_proposal_replacement(owner_identity_id, proposal_id, read, edit)?;
         let signing_key = self
@@ -144,7 +145,7 @@ impl IdentityWallet {
         &self,
         document_type_name: &str,
     ) -> Result<DocumentType, PlatformWalletError> {
-        let contract = self.sdk.fetch_decision_proposals_contract().await?;
+        let contract = self.core.sdk.fetch_decision_proposals_contract().await?;
         self.register_contract_for_proof_verification(&contract);
         contract
             .document_type_cloned_for_name(document_type_name)

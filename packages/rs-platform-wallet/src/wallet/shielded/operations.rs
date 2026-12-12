@@ -1673,157 +1673,31 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     // serves it before any note is reserved or anything is proved or saved.
     sdk.ensure_protocol_requirement(identity_top_up_from_shielded_pool_requirement())
         .await?;
-    let views = keys.viewing_keys();
-    let change_addr = default_orchard_address(&views)?;
-    let id = SubwalletId::new(wallet_id, account);
-
-    let (selected_notes, total_input, exact_fee, mut reservation) =
-        reserve_unspent_notes(sdk, store, id, amount, 2, ShieldedFeeKind::IdentityTopUp).await?;
-
-    info!(
-        account,
-        credits = amount,
-        fee = exact_fee,
-        inputs = selected_notes.len(),
-        total_input,
-        identity = %identity_id,
-        "IdentityTopUpFromShieldedPool"
-    );
-
-    let mut pending_entry = None;
-    let result = async {
-        let (spends, anchor, anchor_height) =
-            extract_spends_and_recorded_anchor(sdk, store, &selected_notes).await?;
-        let anchor_bytes = anchor.to_bytes();
-
-        let (state_transition, fee_used) = build_identity_top_up_from_shielded_pool_transition(
-            spends,
-            identity_id,
-            amount,
-            &change_addr,
-            &keys.full_viewing_key,
-            &keys.spend_auth_key,
-            anchor,
-            prover,
-            [0u8; 36],
-            sdk.version(),
-        )
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
-        debug_assert_eq!(
-            fee_used, exact_fee,
-            "builder fee must match the reserved identity top up fee"
-        );
-
-        pending_entry = record_pending_activity(
-            store,
-            persister,
-            wallet_id,
-            id,
-            &views,
-            LiveEntryParams {
-                kind: ShieldedActivityKind::IdentityTopUp {
-                    identity_id: identity_id.to_buffer(),
-                },
-                direction: ShieldedDirection::Out,
-                amount,
-                fee: Some(fee_used),
-                counterparty: Some(identity_id.to_vec()),
-                memo: None,
-                actions: shielded_actions(&state_transition),
-                spent_notes: &selected_notes,
-            },
-        )
-        .await;
-
-        trace!("IdentityTopUpFromShieldedPool: state transition built, saving and broadcasting...");
-        // Type 22 is classified affected state: its nullifiers are shared with any
-        // competing spend of the same notes and the identity's balance is a
-        // snapshot, so the strict wait would reject every success. The snapshot
-        // still proves the reserved notes are consumed and authenticates the
-        // credited identity's balance; the shield, shield-from-identity and
-        // identity-create paths accept the same class of outcome.
-        broadcast_shielded_spend_with_redrive_with_metadata(
-            sdk,
-            store,
-            id,
-            &pending_entry,
-            anchor_bytes,
-            anchor_height,
-            &selected_notes,
-            &mut reservation,
-            &state_transition,
-            "identity top up from shielded pool",
-            SpendResultWait::AffectedState,
-        )
-        .await
-    }
-    .await;
-
-    match result {
-        Ok((proof, metadata)) => {
-            // Its nullifiers read spent: the outcome owns the notes, which it
-            // marks spent.
-            reservation.hand_over();
-            // The affected-state wait returns the spent nullifiers plus the
-            // credited identity as a snapshot at the proof's block. The notes are
-            // spent either way; the identity's proven balance is the balance at
-            // that block, never derived from the requested amount.
-            //
-            // The row is confirmed here on purpose. The snapshot cannot tell this
-            // top-up apart from a competing spend of the same notes, but only this
-            // wallet's spending key can author one and the notes were reserved
-            // locally, so spent nullifiers are treated as this transition's
-            // execution, the same policy the transfer, unshield and withdrawal
-            // paths apply. Until the protocol stores a transition-bound receipt
-            // (a follow-up that would make every nullifier-spend family
-            // execution-proving), a second device on the same seed can show a
-            // confirmed row for a top-up its sibling displaced; immediate
-            // confirmation was chosen over a pending row for that edge case.
-            // The one exception is a top-up the wallet already proved failed:
-            // its row stays failed and it is reported as not executed
-            // ([`settle_affected_state_spend`]).
-            settle_affected_state_spend(
-                store,
-                persister,
-                wallet_id,
-                id,
-                &pending_entry,
-                &selected_notes,
-                "identity top up from shielded pool",
-            )
-            .await?;
-            info!(account, credits = amount, identity = %identity_id, "IdentityTopUpFromShieldedPool broadcast succeeded");
-            let proven_balance = match proof {
-                StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(proven, _)
-                    if proven.id() == identity_id =>
-                {
-                    Some(proven.balance())
-                }
-                other => {
-                    warn!(
-                        account,
-                        identity = %identity_id,
-                        result = ?other,
-                        "IdentityTopUpFromShieldedPool proof did not carry the credited \
-                         identity; managed balance left for the next identity refresh"
-                    );
-                    None
-                }
-            };
-            Ok((proven_balance, metadata))
+    let (proof, metadata) = execute_payout(
+        sdk,
+        store,
+        persister,
+        SubwalletId::new(wallet_id, account),
+        keys,
+        amount,
+        Payout::IdentityTopUp(identity_id),
+        prover,
+        || async { Ok(()) },
+    )
+    .await?;
+    let balance = match proof {
+        StateTransitionProofResult::VerifiedIdentityWithShieldedNullifiers(proven, _)
+            if proven.id() == identity_id =>
+        {
+            Some(proven.balance())
         }
-        Err(failure) => Err(settle_failed_spend(
-            store,
-            persister,
-            wallet_id,
-            id,
-            &pending_entry,
-            reservation,
-            "identity top up from shielded pool",
-            failure,
-        )
-        .await),
-    }
+        other => {
+            warn!(account, identity = %identity_id, result = ?other,
+                "IdentityTopUpFromShieldedPool proof did not carry the credited identity; managed balance left for the next identity refresh");
+            None
+        }
+    };
+    Ok((balance, metadata))
 }
 
 // -------------------------------------------------------------------------
@@ -3570,170 +3444,19 @@ pub async fn unshield<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     prover: &P,
 ) -> Result<(), PlatformWalletError> {
-    let views = keys.viewing_keys();
-    let change_addr = default_orchard_address(&views)?;
-    let id = SubwalletId::new(wallet_id, account);
-
-    // Reserve against the 2-action floor: Orchard's BundleType::DEFAULT pads single-spend
-    // bundles to 2 actions, and the builder prices the fee at spends.len().max(2). Reserving
-    // for 1 would under-fee a single-note transition and the builder would reject it locally.
-    // Unshield is carved with `compute_shielded_unshield_fee` (the base fee PLUS the flat storage
-    // cost of the single `AddBalanceToAddress` write crediting the net to the output address), so
-    // reserve against `ShieldedFeeKind::Unshield` — reserving the base fee here would under-fund the
-    // address-write cost and the builder would reject the spend (and the `fee_used == exact_fee`
-    // debug assert below would fire).
-    let (selected_notes, total_input, exact_fee, mut reservation) =
-        reserve_unspent_notes(sdk, store, id, amount, 2, ShieldedFeeKind::Unshield).await?;
-
-    info!(
-        account,
-        credits = amount,
-        fee = exact_fee,
-        inputs = selected_notes.len(),
-        total_input,
-        "Unshield"
-    );
-
-    // From here on an error before the spend's record is saved releases the
-    // reservation taken by `reserve_unspent_notes`; once it is saved, only a
-    // transition that never left the wallet does (`settle_failed_spend`).
-    //
-    // `pending_entry` is recorded once the transition is built (so we
-    // have its output cmxs) and flipped to Confirmed / Failed in the
-    // outer match. It lives outside the async block so the flip can see
-    // it. A build failure leaves it `None` and records nothing.
-    let mut pending_entry = None;
-    let result = async {
-        let (spends, anchor, anchor_height) =
-            extract_spends_and_recorded_anchor(sdk, store, &selected_notes).await?;
-        // Capture the recorded anchor before the builder consumes it, so a
-        // broadcast-accepted-but-unconfirmed spend can be auto-released once
-        // this anchor is pruned from Platform's recorded set.
-        let anchor_bytes = anchor.to_bytes();
-
-        // The builder computes and returns the fee authoritatively; `exact_fee` (== the
-        // minimum) was already used above for note reservation.
-        let (state_transition, fee_used) = build_unshield_transition(
-            spends,
-            *to_address,
-            amount,
-            &change_addr,
-            &keys.full_viewing_key,
-            &keys.spend_auth_key,
-            anchor,
-            prover,
-            [0u8; 36],
-            sdk.version(),
-        )
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
-        // The builder's fee and the wallet's reserved `exact_fee` both come from
-        // compute_shielded_unshield_fee with the same action count; lock that they agree.
-        debug_assert_eq!(
-            fee_used, exact_fee,
-            "builder fee must match the reserved unshield fee"
-        );
-
-        // Live activity: a confirmed Unshield is `direction out`,
-        // counterparty = the 21-byte serialized PlatformAddress, exact
-        // fee = the builder's metered fee.
-        pending_entry = record_pending_activity(
-            store,
-            persister,
-            wallet_id,
-            id,
-            &views,
-            LiveEntryParams {
-                kind: ShieldedActivityKind::Unshield,
-                direction: ShieldedDirection::Out,
-                amount,
-                fee: Some(fee_used),
-                counterparty: Some(to_address.to_bytes()),
-                memo: None,
-                actions: shielded_actions(&state_transition),
-                spent_notes: &selected_notes,
-            },
-        )
-        .await;
-
-        trace!("Unshield: state transition built, saving and broadcasting...");
-        broadcast_shielded_spend_with_redrive(
-            sdk,
-            store,
-            id,
-            &pending_entry,
-            anchor_bytes,
-            anchor_height,
-            &selected_notes,
-            &mut reservation,
-            &state_transition,
-            "unshield",
-            SpendResultWait::ExecutionProved,
-        )
-        .await
-    }
-    .await;
-
-    match result {
-        Ok(_) => {
-            // It executed: the outcome owns the notes, which it marks spent.
-            reservation.hand_over();
-            record_activity_status(
-                store,
-                persister,
-                wallet_id,
-                id,
-                &pending_entry,
-                ShieldedActivityStatus::Confirmed,
-                None,
-            )
-            .await;
-            // Broadcast already succeeded; spent-state bookkeeping is
-            // best-effort. Surfacing a local write failure as a send
-            // failure here would invite duplicate retries — the next
-            // note scan reconciles any drift (scan-based spend
-            // detection re-marks the note from its on-chain nullifier).
-            //
-            // No double-spend follows from this downgrade: the
-            // authoritative no-reuse guarantee is the on-chain nullifier
-            // set, not this local mark. Worst case, before the next note
-            // scan runs the note is re-selected and a second spend is
-            // built + proven, then rejected at broadcast with a
-            // nullifier-already-used error — wasted ~30 s proof, never
-            // fund loss. (A restart restores the reservation only while
-            // the spend's saved record is still there; the on-chain set
-            // protects either way.)
-            if let Err(e) = finalize_pending(store, persister, wallet_id, id, &selected_notes).await
-            {
-                warn!(
-                    account,
-                    error = %e,
-                    "Unshield broadcast succeeded but local spent-state update failed; \
-                     will heal on next sync"
-                );
-            }
-            info!(account, credits = amount, "Unshield broadcast succeeded");
-            Ok(())
-        }
-        // A spend that may have reached a node keeps its reservation, its
-        // saved record and its `Pending` activity row: a later scan that
-        // finds the spend marks the notes spent and flips the row to
-        // Confirmed (its id matches), and the saved record restores the
-        // reservation after a restart. Releasing the notes would invite
-        // re-selecting notes whose nullifiers may already be consumed on
-        // chain. Only a spend that failed before its record was saved, or
-        // whose transition never left the wallet, releases them.
-        Err(failure) => Err(settle_failed_spend(
-            store,
-            persister,
-            wallet_id,
-            id,
-            &pending_entry,
-            reservation,
-            "unshield",
-            failure,
-        )
-        .await),
-    }
+    execute_payout(
+        sdk,
+        store,
+        persister,
+        SubwalletId::new(wallet_id, account),
+        keys,
+        amount,
+        Payout::Unshield(*to_address),
+        prover,
+        || async { Ok(()) },
+    )
+    .await
+    .map(drop)
 }
 
 // -------------------------------------------------------------------------
@@ -3800,145 +3523,22 @@ where
     C: FnOnce() -> CFut,
     CFut: Future<Output = Result<(), PlatformWalletError>>,
 {
-    let recipient_addr = payment_address_to_orchard(to_address)?;
-    let views = keys.viewing_keys();
-    let change_addr = default_orchard_address(&views)?;
-    let id = SubwalletId::new(wallet_id, account);
-
-    // ShieldedTransfer is carved with the base `compute_minimum_shielded_fee`, so reserve
-    // against `ShieldedFeeKind::Base`.
-    let (selected_notes, total_input, exact_fee, mut reservation) =
-        reserve_unspent_notes(sdk, store, id, amount, 2, ShieldedFeeKind::Base).await?;
-    // Nothing is built or recorded yet: a refusal only gives the notes back.
-    if let Err(refusal) = once_claimed().await {
-        reservation.cancel().await;
-        return Err(refusal);
-    }
-
-    info!(
-        account,
-        credits = amount,
-        fee = exact_fee,
-        inputs = selected_notes.len(),
-        total_input,
-        "Shielded transfer"
-    );
-
-    let mut pending_entry = None;
-    let result = async {
-        let (spends, anchor, anchor_height) =
-            extract_spends_and_recorded_anchor(sdk, store, &selected_notes).await?;
-        // Capture the recorded anchor before the builder consumes it, so a
-        // broadcast-accepted-but-unconfirmed spend can be auto-released once
-        // this anchor is pruned from Platform's recorded set.
-        let anchor_bytes = anchor.to_bytes();
-
-        // The builder computes and returns the fee authoritatively; `exact_fee` (== the
-        // minimum) was already used above for note reservation.
-        let (state_transition, fee_used) = build_shielded_transfer_transition(
-            spends,
-            &recipient_addr,
-            amount,
-            &change_addr,
-            &keys.full_viewing_key,
-            &keys.spend_auth_key,
-            anchor,
-            prover,
+    execute_payout(
+        sdk,
+        store,
+        persister,
+        SubwalletId::new(wallet_id, account),
+        keys,
+        amount,
+        Payout::Transfer {
+            recipient: payment_address_to_orchard(to_address)?,
             memo,
-            sdk.version(),
-        )
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
-        // The builder's fee and the wallet's reserved `exact_fee` both come from
-        // compute_minimum_shielded_fee with the same action count; lock that they agree.
-        debug_assert_eq!(
-            fee_used, exact_fee,
-            "builder fee must match the reserved minimum fee"
-        );
-
-        // Live activity: a confirmed transfer is a `Sent` (direction out),
-        // counterparty = the recipient's 43-byte raw Orchard address, memo
-        // attached when non-zero.
-        pending_entry = record_pending_activity(
-            store,
-            persister,
-            wallet_id,
-            id,
-            &views,
-            LiveEntryParams {
-                kind: ShieldedActivityKind::Sent,
-                direction: ShieldedDirection::Out,
-                amount,
-                fee: Some(fee_used),
-                counterparty: Some(to_address.to_raw_address_bytes().to_vec()),
-                memo: non_zero_memo(&memo),
-                actions: shielded_actions(&state_transition),
-                spent_notes: &selected_notes,
-            },
-        )
-        .await;
-
-        trace!("Shielded transfer: state transition built, saving and broadcasting...");
-        broadcast_shielded_spend_with_redrive(
-            sdk,
-            store,
-            id,
-            &pending_entry,
-            anchor_bytes,
-            anchor_height,
-            &selected_notes,
-            &mut reservation,
-            &state_transition,
-            "transfer",
-            SpendResultWait::ExecutionProved,
-        )
-        .await
-    }
-    .await;
-
-    match result {
-        Ok(_) => {
-            // It executed: the outcome owns the notes, which it marks spent.
-            reservation.hand_over();
-            record_activity_status(
-                store,
-                persister,
-                wallet_id,
-                id,
-                &pending_entry,
-                ShieldedActivityStatus::Confirmed,
-                None,
-            )
-            .await;
-            // Best-effort post-broadcast bookkeeping (see unshield).
-            if let Err(e) = finalize_pending(store, persister, wallet_id, id, &selected_notes).await
-            {
-                warn!(
-                    account,
-                    error = %e,
-                    "Shielded transfer broadcast succeeded but local spent-state update \
-                     failed; will heal on next sync"
-                );
-            }
-            info!(
-                account,
-                credits = amount,
-                "Shielded transfer broadcast succeeded"
-            );
-            Ok(())
-        }
-        // See `unshield`'s outer match.
-        Err(failure) => Err(settle_failed_spend(
-            store,
-            persister,
-            wallet_id,
-            id,
-            &pending_entry,
-            reservation,
-            "transfer",
-            failure,
-        )
-        .await),
-    }
+        },
+        prover,
+        once_claimed,
+    )
+    .await
+    .map(drop)
 }
 
 // -------------------------------------------------------------------------
@@ -3959,153 +3559,278 @@ pub async fn withdraw<S: ShieldedStore, P: OrchardProver>(
     core_fee_per_byte: u32,
     prover: &P,
 ) -> Result<(), PlatformWalletError> {
+    execute_payout(
+        sdk,
+        store,
+        persister,
+        SubwalletId::new(wallet_id, account),
+        keys,
+        amount,
+        Payout::Withdrawal {
+            address: to_address,
+            core_fee_per_byte,
+        },
+        prover,
+        || async { Ok(()) },
+    )
+    .await
+    .map(drop)
+}
+
+enum Payout<'a> {
+    IdentityTopUp(Identifier),
+    Transfer {
+        recipient: OrchardAddress,
+        memo: [u8; 36],
+    },
+    Unshield(PlatformAddress),
+    Withdrawal {
+        address: &'a dashcore::Address,
+        core_fee_per_byte: u32,
+    },
+}
+
+impl Payout<'_> {
+    fn terms(&self) -> (&'static str, ShieldedFeeKind, ShieldedActivityKind) {
+        match self {
+            Self::IdentityTopUp(identity) => (
+                "identity top up from shielded pool",
+                ShieldedFeeKind::IdentityTopUp,
+                ShieldedActivityKind::IdentityTopUp {
+                    identity_id: identity.to_buffer(),
+                },
+            ),
+            Self::Transfer { .. } => (
+                "transfer",
+                ShieldedFeeKind::Base,
+                ShieldedActivityKind::Sent,
+            ),
+            Self::Unshield(_) => (
+                "unshield",
+                ShieldedFeeKind::Unshield,
+                ShieldedActivityKind::Unshield,
+            ),
+            Self::Withdrawal { .. } => (
+                "withdraw",
+                ShieldedFeeKind::Withdrawal,
+                ShieldedActivityKind::Withdrawal,
+            ),
+        }
+    }
+
+    fn counterparty(&self) -> Vec<u8> {
+        match self {
+            Self::IdentityTopUp(identity) => identity.to_vec(),
+            Self::Transfer { recipient, .. } => recipient.to_raw_bytes().to_vec(),
+            Self::Unshield(address) => address.to_bytes(),
+            Self::Withdrawal { address, .. } => address.script_pubkey().to_bytes(),
+        }
+    }
+
+    fn memo(&self) -> [u8; 36] {
+        match self {
+            Self::Transfer { memo, .. } => *memo,
+            _ => [0; 36],
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build(
+        &self,
+        spends: Vec<SpendableNote>,
+        amount: u64,
+        change: &OrchardAddress,
+        keys: &OrchardKeySet,
+        anchor: Anchor,
+        prover: &impl OrchardProver,
+        platform_version: &PlatformVersion,
+    ) -> Result<(StateTransition, u64), PlatformWalletError> {
+        let viewing = &keys.full_viewing_key;
+        let auth = &keys.spend_auth_key;
+        match self {
+            Self::IdentityTopUp(identity) => build_identity_top_up_from_shielded_pool_transition(
+                spends,
+                *identity,
+                amount,
+                change,
+                viewing,
+                auth,
+                anchor,
+                prover,
+                self.memo(),
+                platform_version,
+            ),
+            Self::Transfer { recipient, memo } => build_shielded_transfer_transition(
+                spends,
+                recipient,
+                amount,
+                change,
+                viewing,
+                auth,
+                anchor,
+                prover,
+                *memo,
+                platform_version,
+            ),
+            Self::Unshield(address) => build_unshield_transition(
+                spends,
+                *address,
+                amount,
+                change,
+                viewing,
+                auth,
+                anchor,
+                prover,
+                self.memo(),
+                platform_version,
+            ),
+            Self::Withdrawal {
+                address,
+                core_fee_per_byte,
+            } => build_shielded_withdrawal_transition(
+                spends,
+                amount,
+                CoreScript::from_bytes(address.script_pubkey().to_bytes()),
+                *core_fee_per_byte,
+                Pooling::Never,
+                change,
+                viewing,
+                auth,
+                anchor,
+                prover,
+                self.memo(),
+                platform_version,
+            ),
+        }
+        .map_err(|error| PlatformWalletError::ShieldedBuildError(error.to_string()))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_payout<S: ShieldedStore, P: OrchardProver, Fut>(
+    sdk: &Arc<dash_sdk::Sdk>,
+    store: &Arc<RwLock<S>>,
+    persister: Option<&WalletPersister>,
+    id: SubwalletId,
+    keys: &OrchardKeySet,
+    amount: u64,
+    payout: Payout<'_>,
+    prover: &P,
+    once_claimed: impl FnOnce() -> Fut,
+) -> Result<(StateTransitionProofResult, ResponseMetadata), PlatformWalletError>
+where
+    Fut: Future<Output = Result<(), PlatformWalletError>>,
+{
+    let wallet_id = id.wallet_id;
+    let account = id.account_index;
     let views = keys.viewing_keys();
-    let change_addr = default_orchard_address(&views)?;
-    let id = SubwalletId::new(wallet_id, account);
-    let output_script = CoreScript::from_bytes(to_address.script_pubkey().to_bytes());
-
-    // Reserve against the 2-action floor: Orchard's BundleType::DEFAULT pads single-spend
-    // bundles to 2 actions, and the builder prices the fee at spends.len().max(2). Reserving
-    // for 1 would under-fee a single-note transition and the builder would reject it locally.
-    // ShieldedWithdrawal is carved with `compute_shielded_withdrawal_fee` (the base fee PLUS the
-    // flat Core withdrawal-document storage cost), so reserve against
-    // `ShieldedFeeKind::Withdrawal` — reserving the base fee here would under-fund the document
-    // cost and the builder would reject the spend (and the `fee_used == exact_fee` debug assert
-    // below would fire).
-    let (selected_notes, total_input, exact_fee, mut reservation) =
-        reserve_unspent_notes(sdk, store, id, amount, 2, ShieldedFeeKind::Withdrawal).await?;
-
+    let change = default_orchard_address(&views)?;
+    let (operation, fee_kind, kind) = payout.terms();
+    let (notes, total_input, exact_fee, mut reservation) =
+        reserve_unspent_notes(sdk, store, id, amount, 2, fee_kind).await?;
+    if let Err(refusal) = once_claimed().await {
+        reservation.cancel().await;
+        return Err(refusal);
+    }
     info!(
+        operation,
         account,
         credits = amount,
         fee = exact_fee,
-        inputs = selected_notes.len(),
+        inputs = notes.len(),
         total_input,
-        "Shielded withdrawal"
+        "Shielded payout"
     );
-
-    // Capture the Core output script bytes for the activity counterparty
-    // (the same bytes that fed `output_script` above) before the builder
-    // consumes `output_script`.
-    let counterparty_script = to_address.script_pubkey().to_bytes();
-
-    let mut pending_entry = None;
+    let mut pending = None;
     let result = async {
-        let (spends, anchor, anchor_height) =
-            extract_spends_and_recorded_anchor(sdk, store, &selected_notes).await?;
-        // Capture the recorded anchor before the builder consumes it, so a
-        // broadcast-accepted-but-unconfirmed spend can be auto-released once
-        // this anchor is pruned from Platform's recorded set.
-        let anchor_bytes = anchor.to_bytes();
-
-        // The builder computes and returns the fee authoritatively; `exact_fee` (== the
-        // minimum) was already used above for note reservation.
-        let (state_transition, fee_used) = build_shielded_withdrawal_transition(
-            spends,
-            amount,
-            output_script,
-            core_fee_per_byte,
-            // Consensus pins shielded-withdrawal pooling to Never (validate_structure).
-            Pooling::Never,
-            &change_addr,
-            &keys.full_viewing_key,
-            &keys.spend_auth_key,
-            anchor,
-            prover,
-            [0u8; 36],
-            sdk.version(),
-        )
-        .map_err(|e| PlatformWalletError::ShieldedBuildError(e.to_string()))?;
-        // The builder's fee and the wallet's reserved `exact_fee` both come from
-        // compute_shielded_withdrawal_fee with the same action count; lock that they agree.
+        let (spends, anchor, height) =
+            extract_spends_and_recorded_anchor(sdk, store, &notes).await?;
+        let root = anchor.to_bytes();
+        let (transition, fee) =
+            payout.build(spends, amount, &change, keys, anchor, prover, sdk.version())?;
         debug_assert_eq!(
-            fee_used, exact_fee,
-            "builder fee must match the reserved withdrawal fee"
+            fee, exact_fee,
+            "builder fee must match the reserved {operation} fee"
         );
-
-        // Live activity: a Withdrawal (direction out), counterparty = the
-        // Core output script bytes, exact metered fee.
-        pending_entry = record_pending_activity(
+        pending = record_pending_activity(
             store,
             persister,
             wallet_id,
             id,
             &views,
             LiveEntryParams {
-                kind: ShieldedActivityKind::Withdrawal,
+                kind,
                 direction: ShieldedDirection::Out,
                 amount,
-                fee: Some(fee_used),
-                counterparty: Some(counterparty_script.clone()),
-                memo: None,
-                actions: shielded_actions(&state_transition),
-                spent_notes: &selected_notes,
+                fee: Some(fee),
+                counterparty: Some(payout.counterparty()),
+                memo: non_zero_memo(&payout.memo()),
+                actions: shielded_actions(&transition),
+                spent_notes: &notes,
             },
         )
         .await;
-
-        trace!("Shielded withdrawal: state transition built, saving and broadcasting...");
-        broadcast_shielded_spend_with_redrive(
+        broadcast_shielded_spend_with_redrive_with_metadata(
             sdk,
             store,
             id,
-            &pending_entry,
-            anchor_bytes,
-            anchor_height,
-            &selected_notes,
+            &pending,
+            root,
+            height,
+            &notes,
             &mut reservation,
-            &state_transition,
-            "withdraw",
-            SpendResultWait::ExecutionProved,
+            &transition,
+            operation,
+            match payout {
+                Payout::IdentityTopUp(_) => SpendResultWait::AffectedState,
+                _ => SpendResultWait::ExecutionProved,
+            },
         )
         .await
     }
     .await;
-
-    match result {
-        Ok(_) => {
-            // It executed: the outcome owns the notes, which it marks spent.
-            reservation.hand_over();
-            record_activity_status(
+    let receipt = match result {
+        Ok(receipt) => receipt,
+        Err(failure) => {
+            return Err(settle_failed_spend(
                 store,
                 persister,
                 wallet_id,
                 id,
-                &pending_entry,
-                ShieldedActivityStatus::Confirmed,
-                None,
+                &pending,
+                reservation,
+                operation,
+                failure,
             )
-            .await;
-            // Best-effort post-broadcast bookkeeping (see unshield).
-            if let Err(e) = finalize_pending(store, persister, wallet_id, id, &selected_notes).await
-            {
-                warn!(
-                    account,
-                    error = %e,
-                    "Shielded withdrawal broadcast succeeded but local spent-state update \
-                     failed; will heal on next sync"
-                );
-            }
-            info!(
-                account,
-                credits = amount,
-                "Shielded withdrawal broadcast succeeded"
-            );
-            Ok(())
+            .await)
         }
-        // See `unshield`'s outer match.
-        Err(failure) => Err(settle_failed_spend(
-            store,
-            persister,
-            wallet_id,
-            id,
-            &pending_entry,
-            reservation,
-            "withdraw",
-            failure,
-        )
-        .await),
+    };
+    reservation.hand_over();
+    if matches!(payout, Payout::IdentityTopUp(_)) {
+        settle_affected_state_spend(store, persister, wallet_id, id, &pending, &notes, operation)
+            .await?;
+        return Ok(receipt);
     }
+    record_activity_status(
+        store,
+        persister,
+        wallet_id,
+        id,
+        &pending,
+        ShieldedActivityStatus::Confirmed,
+        None,
+    )
+    .await;
+    if let Err(error) = finalize_pending(store, persister, wallet_id, id, &notes).await {
+        warn!(operation, account, %error, "Broadcast succeeded; next sync will reconcile local spent state");
+    }
+    info!(
+        operation,
+        account,
+        credits = amount,
+        "Shielded payout broadcast succeeded"
+    );
+    Ok(receipt)
 }
 
 // -------------------------------------------------------------------------
@@ -5239,40 +4964,6 @@ async fn arm_pending_release<S: ShieldedStore>(
 /// backstop owns the reservation.
 pub(super) const MAX_REDRIVE_ATTEMPTS: u32 = 3;
 
-/// Save a built shielded spend's recovery record, broadcast it and wait for
-/// its result ([`broadcast_shielded_spend_with_redrive_with_metadata`]),
-/// returning the proven result without its metadata.
-#[allow(clippy::too_many_arguments)]
-async fn broadcast_shielded_spend_with_redrive<S: ShieldedStore>(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
-    anchor: [u8; 32],
-    anchor_height: u64,
-    notes: &[ShieldedNote],
-    reservation: &mut NoteReservation<S>,
-    state_transition: &StateTransition,
-    operation: &'static str,
-    wait: SpendResultWait,
-) -> Result<StateTransitionProofResult, SpendFailure> {
-    broadcast_shielded_spend_with_redrive_with_metadata(
-        sdk,
-        store,
-        id,
-        pending_entry,
-        anchor,
-        anchor_height,
-        notes,
-        reservation,
-        state_transition,
-        operation,
-        wait,
-    )
-    .await
-    .map(|(result, _)| result)
-}
-
 /// Save a built shielded spend's recovery record ([`PendingRedrive`])
 /// durably, then broadcast it and wait for its result
 /// ([`save_spend_then_broadcast`], [`broadcast_shielded_spend_classified`]).
@@ -6222,10 +5913,78 @@ mod shield_recipient_tests {
     use super::*;
     use crate::wallet::shielded::keys::OrchardKeySet;
     use dashcore::Network;
+    use key_wallet::PlatformP2PKHAddress;
 
     fn keyset(seed_byte: u8) -> OrchardKeySet {
         OrchardKeySet::from_seed(&[seed_byte; 32], Network::Testnet, 0)
             .expect("ZIP-32 derivation from a fixed seed should succeed")
+    }
+
+    #[test]
+    fn should_route_payout_fees_and_activity_by_destination() {
+        let recipient = default_orchard_address(&keyset(42).viewing_keys()).unwrap();
+        let raw = recipient.to_raw_bytes();
+        let identity = Identifier::from([6; 32]);
+        let top_up = Payout::IdentityTopUp(identity);
+        assert_eq!(
+            top_up.terms(),
+            (
+                "identity top up from shielded pool",
+                ShieldedFeeKind::IdentityTopUp,
+                ShieldedActivityKind::IdentityTopUp {
+                    identity_id: identity.to_buffer()
+                }
+            )
+        );
+        assert_eq!(top_up.counterparty(), identity.to_vec());
+        assert_eq!(top_up.memo(), [0; 36]);
+
+        let transfer = Payout::Transfer {
+            recipient,
+            memo: [7; 36],
+        };
+        assert_eq!(
+            transfer.terms(),
+            (
+                "transfer",
+                ShieldedFeeKind::Base,
+                ShieldedActivityKind::Sent
+            )
+        );
+        assert_eq!(transfer.counterparty(), raw);
+        assert_eq!(transfer.memo(), [7; 36]);
+
+        let address = PlatformAddress::P2pkh([5; 20]);
+        let unshield = Payout::Unshield(address);
+        assert_eq!(
+            unshield.terms(),
+            (
+                "unshield",
+                ShieldedFeeKind::Unshield,
+                ShieldedActivityKind::Unshield
+            )
+        );
+        assert_eq!(unshield.counterparty(), address.to_bytes());
+        assert_eq!(unshield.memo(), [0; 36]);
+
+        let address = PlatformP2PKHAddress::new([5; 20]).to_address(Network::Testnet);
+        let withdrawal = Payout::Withdrawal {
+            address: &address,
+            core_fee_per_byte: 2,
+        };
+        assert_eq!(
+            withdrawal.terms(),
+            (
+                "withdraw",
+                ShieldedFeeKind::Withdrawal,
+                ShieldedActivityKind::Withdrawal
+            )
+        );
+        assert_eq!(
+            withdrawal.counterparty(),
+            address.script_pubkey().to_bytes()
+        );
+        assert_eq!(withdrawal.memo(), [0; 36]);
     }
 
     /// `None` = the self-shield: the default address, `Shield`/`In`,
@@ -6312,6 +6071,7 @@ mod shield_recipient_tests {
 
 #[cfg(test)]
 mod redrive_tests {
+    use crate::test_support::{UnreachableProver};
     use super::*;
     use crate::broadcast_outcome::test_sdks::{sdk_refusing_connections, sdk_without_addresses};
     use crate::wallet::identity::network::PaymentStarted;
@@ -7763,13 +7523,6 @@ mod redrive_tests {
     /// rollback has cleared them.
     #[tokio::test]
     async fn should_release_the_notes_of_a_spend_dropped_during_its_failure_rollback() {
-        struct UnreachableProver;
-        impl OrchardProver for UnreachableProver {
-            fn proving_key(&self) -> &ProvingKey {
-                panic!("nothing is proved")
-            }
-        }
-
         let sdk = Arc::new(
             dash_sdk::SdkBuilder::new_mock()
                 .with_version(PlatformVersion::latest())
@@ -7938,12 +7691,6 @@ mod redrive_tests {
                 &self,
             ) -> Result<CoreBlockHeight, ContextProviderError> {
                 Ok(1)
-            }
-        }
-        struct UnreachableProver;
-        impl OrchardProver for UnreachableProver {
-            fn proving_key(&self) -> &ProvingKey {
-                panic!("nothing is proved")
             }
         }
 
@@ -10278,6 +10025,7 @@ mod select_recorded_spends_tests {
 #[cfg(test)]
 mod token_shielded_transfer_tests {
     use super::*;
+    use crate::test_support::UnreachableProver;
     use crate::wallet::shielded::file_store::FileBackedShieldedStore;
     use crate::wallet::shielded::token_pool::{insert_note_for_test, TokenPoolNote};
     use dash_sdk::SdkBuilder;
@@ -10288,7 +10036,7 @@ mod token_shielded_transfer_tests {
     use dpp::data_contract::v1::DataContractV1;
     use dpp::data_contract::TokenConfiguration;
     use drive_proof_verifier::types::{NoParamQuery, ShieldedAnchors, TokenShieldedPoolQuery};
-    use grovedb_commitment_tree::ProvingKey;
+
     use std::collections::BTreeMap;
 
     const WALLET_ID: [u8; 32] = [0x72; 32];
@@ -10305,14 +10053,6 @@ mod token_shielded_transfer_tests {
             PlatformVersion::get(15).expect("protocol version 15")
         ));
         assert!(token_bundle_binds_fee_bundle(PlatformVersion::latest()));
-    }
-
-    /// A prover the transfers here never reach: each stops before the build.
-    struct UnreachableProver;
-    impl OrchardProver for UnreachableProver {
-        fn proving_key(&self) -> &ProvingKey {
-            panic!("nothing is proved")
-        }
     }
 
     fn subwallet() -> SubwalletId {
@@ -11114,6 +10854,7 @@ mod token_shielded_transfer_tests {
 #[cfg(test)]
 mod token_purchase_from_pool_tests {
     use super::*;
+    use crate::test_support::UnreachableProver;
     use crate::wallet::shielded::activity::ShieldedActivityEntry;
     use crate::wallet::shielded::note_selection::compute_token_purchase_from_pool_fee;
     use crate::wallet::shielded::InMemoryShieldedStore;
@@ -11129,19 +10870,11 @@ mod token_purchase_from_pool_tests {
     use dpp::state_transition::token_purchase_from_shielded_pool_transition::v0::TokenPurchaseFromShieldedPoolTransitionV0;
     use dpp::state_transition::token_purchase_from_shielded_pool_transition::TokenPurchaseFromShieldedPoolTransition;
     use drive_proof_verifier::types::{NoParamQuery, ShieldedAnchors};
-    use grovedb_commitment_tree::ProvingKey;
+
     use std::collections::BTreeMap;
 
     const WALLET_ID: [u8; 32] = [0x71; 32];
     const CONTRACT_ID: [u8; 32] = [0x44; 32];
-
-    /// A prover the purchases here never reach: each stops before the build.
-    struct UnreachableProver;
-    impl OrchardProver for UnreachableProver {
-        fn proving_key(&self) -> &ProvingKey {
-            panic!("nothing is proved")
-        }
-    }
 
     fn subwallet() -> SubwalletId {
         SubwalletId::new(WALLET_ID, 0)
