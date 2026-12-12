@@ -9,6 +9,7 @@ use super::WalletWorker;
 
 const LATCHED_RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
+#[derive(Debug)]
 pub(super) enum AdmissionError {
     Busy,
     Closed,
@@ -154,7 +155,8 @@ impl Drop for SyncSlotGuard<'_> {
     }
 }
 
-/// Sync-pass admission gate shared by all coordinators.
+/// Admission and the start of a drain serialize on the same mutex. A pass that
+/// claims the slot can clear a timeout latch, but never a live hold or a seal.
 #[derive(Default)]
 pub(super) struct QuiesceGate(Mutex<GateBookkeeping>);
 
@@ -293,9 +295,8 @@ macro_rules! sync_api {
         }
 
         pub(crate) async fn quiesce_sealed_within(&self, budget: Duration) -> bool {
-            let guard = self.quiesce_held_within(budget).await;
             self.control.quiescing.seal();
-            guard.is_some()
+            self.quiesce_within(budget).await
         }
     };
 }

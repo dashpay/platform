@@ -175,6 +175,20 @@ async fn quiesce_sealed_never_reopens_admission() {
     assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 0);
 }
 
+#[tokio::test(start_paused = true)]
+async fn should_keep_admission_sealed_if_shutdown_is_cancelled_during_a_pass() {
+    let (manager, counter) = make_manager();
+    let slot = manager.control.enter().unwrap();
+    let shutdown = manager.quiesce_sealed_within(Duration::from_secs(10));
+    assert!(tokio::time::timeout(Duration::from_secs(1), shutdown)
+        .await
+        .is_err());
+    drop(slot);
+
+    manager.sync_now().await;
+    assert_eq!(counter.completions.load(AtomicOrdering::SeqCst), 0);
+}
+
 #[tokio::test]
 async fn sync_wallet_is_refused_while_admission_is_shut() {
     let (mgr, _counter) = make_manager();
