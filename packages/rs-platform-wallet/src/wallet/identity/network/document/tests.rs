@@ -953,7 +953,7 @@ async fn should_sign_a_document_write_for_an_identity_holding_only_hash160_keys(
         &StoppedKeyTypes::none(),
     )
     .unwrap()
-    .expect("a HASH160 key signs a document write");
+    .unwrap();
     assert_eq!(key.id(), 2);
 
     let document = Document::V0(DocumentV0 {
@@ -978,7 +978,7 @@ async fn should_sign_a_document_write_for_an_identity_holding_only_hash160_keys(
     .unwrap();
     transition
         .verify_identity_signed_signature(key, &NativeBlsModule, platform_version)
-        .expect("Platform verifies the signature by the HASH160 key");
+        .unwrap();
 }
 
 fn bound_elsewhere(id: u32, level: SecurityLevel) -> IdentityPublicKey {
@@ -1026,7 +1026,7 @@ fn should_refuse_an_explicit_document_key_platform_would_refuse() {
     let check = |key: &IdentityPublicKey| {
         check_document_signing_key(key, &KeyFilter(|_| true), SecurityLevel::HIGH, scope())
     };
-    check(&key(1, SecurityLevel::HIGH)).expect("a HIGH key meets a HIGH requirement");
+    check(&key(1, SecurityLevel::HIGH)).unwrap();
     assert!(check(&key(1, SecurityLevel::MEDIUM)).is_err());
     assert!(check(&bound_elsewhere(1, SecurityLevel::HIGH)).is_err());
     assert!(check(&key(1, SecurityLevel::HIGH).with_limits(None, Some(1))).is_err());
@@ -1037,7 +1037,7 @@ fn should_refuse_an_explicit_document_key_platform_would_refuse() {
     ] {
         let mut explicit = key(1, SecurityLevel::HIGH);
         explicit.set_key_type(key_type);
-        check(&explicit).expect("Platform verifies a signature by this key type");
+        check(&explicit).unwrap();
     }
     let mut eddsa = key(1, SecurityLevel::HIGH);
     eddsa.set_key_type(KeyType::EDDSA_25519_HASH160);

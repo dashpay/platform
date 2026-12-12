@@ -191,11 +191,11 @@ fn should_refuse_seed_tree_keys_in_a_wallet_without_its_seed() {
 fn should_derive_an_ecdsa_identity_key_from_the_seed_as_the_master_helper_does() {
     let network = Network::Testnet;
     let seed = Mnemonic::from_phrase(TEST_MNEMONIC).unwrap().to_seed("");
-    let derived = derive_identity_key_from_seed(&seed, network, KeyType::ECDSA_SECP256K1, 2, 3)
-        .expect("an ECDSA key derives from the seed");
+    let derived =
+        derive_identity_key_from_seed(&seed, network, KeyType::ECDSA_SECP256K1, 2, 3).unwrap();
     let expected =
         derive_ecdsa_identity_auth_keypair_from_master(&master_for(network), network, 2, 3)
-            .expect("the master helper derives the key");
+            .unwrap();
     assert_eq!(&*derived.private_key, &expected.private_key[..]);
     assert_eq!(derived.public_key_data, expected.public_key.to_vec());
     for key_type in [KeyType::BLS12_381, KeyType::BIP13_SCRIPT_HASH] {
@@ -335,7 +335,7 @@ fn should_keep_a_derived_ecdsa_key_held_uncompressed() {
         &uncompressed,
     )
     .unwrap()
-    .expect("the key held uncompressed is the derived key");
+    .unwrap();
     assert_eq!(&kept.private_key[..], &derived.private_key[..]);
     assert_eq!(kept.public_key_data, uncompressed.to_vec());
     assert!(derive_identity_key_from_seed_for_key(
@@ -376,7 +376,7 @@ fn should_keep_a_derived_key_only_when_it_is_the_identity_key() {
             &derived.public_key_data,
         )
         .unwrap()
-        .expect("the derived key is the identity key");
+        .unwrap();
         assert_eq!(
             &kept.private_key[..],
             &derived.private_key[..],
@@ -436,7 +436,7 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
             data,
         )
         .unwrap()
-        .expect("the key derived at the path is the key");
+        .unwrap();
         match key_type {
             KeyType::ML_DSA_65_HASH256 => {
                 dpp::util::ml_dsa_65::verify_data_signature_with_public_key(
@@ -444,7 +444,7 @@ fn should_sign_at_an_identity_key_path_only_for_the_key_derived_there() {
                     &signature,
                     &derived.public_key_data,
                 )
-                .expect("the signature verifies against the hashed key");
+                .unwrap();
             }
             KeyType::ECDSA_HASH160 => {
                 let ecdsa =
@@ -541,7 +541,7 @@ fn master_hash_matches_resident_wallet_hash() {
         for identity_index in 0..6u32 {
             let resident =
                 derive_identity_auth_key_hash(&wallet, network, identity_index, MASTER_KEY_INDEX)
-                    .expect("resident-wallet derive should succeed for a Mnemonic wallet");
+                    .unwrap();
 
             let from_master = derive_identity_auth_key_hash_from_master(
                 &master,
@@ -577,8 +577,7 @@ fn external_signable_errors_but_master_succeeds() {
     external.downgrade_to_external_signable();
 
     let resident_err = derive_identity_auth_key_hash(&external, network, 0, MASTER_KEY_INDEX);
-    let err =
-        resident_err.expect_err("ExternalSignable wallet has no resident key — derive must error");
+    let err = resident_err.unwrap_err();
     let msg = err.to_string();
     assert!(
         msg.contains("External signable wallet has no private key"),
@@ -587,8 +586,7 @@ fn external_signable_errors_but_master_succeeds() {
 
     let master = master_for(network);
     let from_master =
-        derive_identity_auth_key_hash_from_master(&master, network, 0, MASTER_KEY_INDEX)
-            .expect("master derive must succeed where the resident derive failed");
+        derive_identity_auth_key_hash_from_master(&master, network, 0, MASTER_KEY_INDEX).unwrap();
     assert_eq!(from_master, expected);
 }
 
@@ -604,7 +602,7 @@ fn master_hash_matches_registration_keypair_pubkey_hash() {
             identity_index,
             MASTER_KEY_INDEX,
         )
-        .expect("registration-shaped keypair derive should succeed");
+        .unwrap();
         let expected = ripemd160_sha256(&keypair.public_key);
 
         let hash = derive_identity_auth_key_hash_from_master(
@@ -613,7 +611,7 @@ fn master_hash_matches_registration_keypair_pubkey_hash() {
             identity_index,
             MASTER_KEY_INDEX,
         )
-        .expect("master hash derive should succeed");
+        .unwrap();
 
         assert_eq!(
             hash.as_slice(),
@@ -764,7 +762,7 @@ fn app_encryption_rotation_must_fit_a_hardened_index() {
     for rotation in [0x8000_0000, u32::MAX] {
         let err = derive_connect_keypair_from_master(&master, Network::Testnet, key(rotation))
             .err()
-            .expect("rotation >= 2^31 must be refused");
+            .unwrap();
         std::assert_matches!(err, PlatformWalletError::InvalidParameter(_));
     }
 }
@@ -829,7 +827,7 @@ fn connect_key_from_parts_refuses_other_combinations() {
         (5, 0, 0, "sub_feature 5 with purpose 0 and rotation 0"),
     ] {
         let err = ConnectKey::from_parts(sub_feature, identity_id, CONNECT_LEAF, purpose, rotation)
-            .expect_err("invalid combination must be refused");
+            .unwrap_err();
         match err {
             PlatformWalletError::InvalidParameter(message) => {
                 assert!(message.contains(expected), "{message}")
@@ -839,7 +837,7 @@ fn connect_key_from_parts_refuses_other_combinations() {
     }
     for purpose in [0, 3] {
         let err = ConnectKey::legacy_app_encryption_from_parts(identity_id, CONNECT_LEAF, purpose)
-            .expect_err("invalid legacy purpose must be refused");
+            .unwrap_err();
         std::assert_matches!(&err, PlatformWalletError::InvalidParameter(m) if m.contains(&format!("purpose {purpose}")));
     }
 }

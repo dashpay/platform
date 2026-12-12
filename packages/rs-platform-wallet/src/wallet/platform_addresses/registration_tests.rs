@@ -260,7 +260,7 @@ async fn should_hold_a_removal_and_later_readers_only_while_a_store_runs_and_not
 
     let read = tokio::time::timeout(Duration::from_secs(5), wallet.platform().total_credits())
         .await
-        .expect("a reader gets through while only a store runs");
+        .unwrap();
     assert_eq!(read, 100);
 
     let removal = {
@@ -275,7 +275,7 @@ async fn should_hold_a_removal_and_later_readers_only_while_a_store_runs_and_not
         }
     })
     .await
-    .expect("the removal reaches the wallet-manager lock");
+    .unwrap();
     assert!(!removal.is_finished());
 
     let late_reader = {
@@ -291,7 +291,7 @@ async fn should_hold_a_removal_and_later_readers_only_while_a_store_runs_and_not
     assert!(persisted);
     tokio::time::timeout(Duration::from_secs(5), removal)
         .await
-        .expect("the removal goes on once the store has returned")
+        .unwrap()
         .unwrap()
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), late_reader)
@@ -300,9 +300,7 @@ async fn should_hold_a_removal_and_later_readers_only_while_a_store_runs_and_not
         .unwrap();
 
     assert_eq!(store.address_writes(), writes + 1);
-    let stored = store
-        .last_address_write()
-        .expect("the writer's platform address state");
+    let stored = store.last_address_write().unwrap();
     assert_eq!(stored.addresses.len(), 1);
     assert_eq!(stored.addresses[0].address, address);
     assert_eq!(stored.addresses[0].funds, funds_at(100, 0, 50));

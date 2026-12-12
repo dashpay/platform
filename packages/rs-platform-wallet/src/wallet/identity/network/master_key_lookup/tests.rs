@@ -74,7 +74,7 @@ fn should_give_a_wallet_without_a_seed_its_bip32_master_key_hash_alone() {
     assert!(wallet.wallet_seed_bytes().is_none());
 
     let hashes = ResidentMasterKeys::of(&wallet, network, 2)
-        .expect("the wallet derives its secp256k1 keys")
+        .unwrap()
         .into_hashes(network, 2)
         .unwrap();
     let from_seed = seed_master_key_hashes(&test_seed(), network, 2).unwrap();

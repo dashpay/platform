@@ -163,10 +163,9 @@ struct StoreObserved {
     rejected: bool,
 }
 
-/// Test persister: records every `store()` (over an unbounded tokio
-/// channel so the async test can await progress without blocking the
-/// current-thread runtime) and can be told to reject the NEXT store for
-/// a given wallet exactly once.
+/// Test persister: records every `store()` (over an unbounded tokio channel so the async test can
+/// await progress without blocking the current-thread runtime) and can be told to reject the NEXT
+/// store for a given wallet exactly once.
 struct ProbePersister {
     obs: UnboundedSender<StoreObserved>,
     fail_once: Mutex<HashSet<WalletId>>,
@@ -761,9 +760,7 @@ async fn cancellation_commits_the_events_already_buffered() {
     )
     .await;
 
-    let observed = obs_rx
-        .try_recv()
-        .expect("a cancelled adapter must still commit the buffered backlog");
+    let observed = obs_rx.try_recv().unwrap();
     assert_eq!(observed.wallet_id, wallet_id);
     assert_eq!(observed.synced_height, Some(42));
     assert!(obs_rx.try_recv().is_err());
@@ -805,15 +802,9 @@ async fn a_cancelled_drain_holds_the_persister_until_its_backlog_is_committed() 
     drop(persister);
     drop(release);
 
-    let first = obs_rx
-        .recv()
-        .await
-        .expect("the first chunk of the backlog must commit");
+    let first = obs_rx.recv().await.unwrap();
     assert_eq!(first.synced_height, Some(ADAPTER_STORE_BATCH_LIMIT as u32));
-    let second = obs_rx.recv().await.expect(
-        "the chunk after the first must still commit: a drain owns the \
-         persister until its backlog is on disk",
-    );
+    let second = obs_rx.recv().await.unwrap();
     assert_eq!(second.synced_height, Some(backlog));
 
     handle.await.unwrap();
@@ -840,10 +831,7 @@ async fn rejected_store_freezes_wallet_and_strips_watermark() {
     ));
 
     tx.send(block_processed_event(wallet_id, 10)).unwrap();
-    let first = obs_rx
-        .recv()
-        .await
-        .expect("rejected store still calls store()");
+    let first = obs_rx.recv().await.unwrap();
     assert!(first.rejected);
     assert_eq!(first.last_processed_height, Some(10));
 
@@ -886,10 +874,7 @@ async fn record_bearing_changesets_persist_after_guard_activates() {
     let _ = obs_rx.recv().await.unwrap();
 
     tx.send(block_processed_event(wallet_id, 30)).unwrap();
-    let later = obs_rx
-        .recv()
-        .await
-        .expect("post-guard record-bearing store must arrive");
+    let later = obs_rx.recv().await.unwrap();
     assert_eq!(later.last_processed_height, Some(30));
     assert_eq!(later.synced_height, None);
     assert!(!later.rejected);
@@ -918,10 +903,7 @@ async fn events_emitted_before_task_poll_are_received() {
         cancel.clone(),
     ));
 
-    let observed = obs_rx
-        .recv()
-        .await
-        .expect("a pre-spawn event must still be delivered");
+    let observed = obs_rx.recv().await.unwrap();
     assert_eq!(observed.wallet_id, wallet_id);
     assert_eq!(observed.last_processed_height, Some(77));
     assert_eq!(observed.n_records, 0);
@@ -1031,7 +1013,7 @@ async fn a_panicking_commit_freezes_the_batch_wallets() {
         }
     })
     .await
-    .expect("a panicked commit must raise the hard-fault signal");
+    .unwrap();
 
     assert!(!handle.is_finished());
 
@@ -1041,8 +1023,8 @@ async fn a_panicking_commit_freezes_the_batch_wallets() {
 
     let post = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
         .await
-        .expect("a faulted wallet must still persist its rows")
-        .expect("the record-bearing event must still persist while faulted");
+        .unwrap()
+        .unwrap();
     assert_eq!(post.wallet_id, wallet_id);
     assert_eq!(post.synced_height, None);
 
@@ -1098,7 +1080,7 @@ fn a_blocked_store_does_not_park_the_runtime() {
     runtime.block_on(async {
         let observed = tokio::time::timeout(Duration::from_secs(5), obs_rx.recv())
             .await
-            .expect("the released store must complete")
+            .unwrap()
             .unwrap();
         assert_eq!(observed.wallet_id, wallet_id);
 
@@ -1139,10 +1121,7 @@ async fn an_in_flight_commit_holds_a_strong_persister_reference() {
     assert_eq!(Arc::strong_count(&persister), 2);
 
     drop(release);
-    obs_rx
-        .recv()
-        .await
-        .expect("the released store must complete");
+    obs_rx.recv().await.unwrap();
     cancel.cancel();
     drop(tx);
     handle.await.unwrap();
@@ -1187,7 +1166,7 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
         }
     })
     .await
-    .expect("the panicked commit must raise the hard-fault signal");
+    .unwrap();
 
     while obs_rx.try_recv().is_ok() {}
 
@@ -1198,7 +1177,7 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
     // reporting which invariant broke.
     let after_healthy = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
         .await
-        .expect("a wallet whose store completed must still be storable")
+        .unwrap()
         .unwrap();
     assert_eq!(after_healthy.wallet_id, healthy);
     assert_eq!(after_healthy.synced_height, Some(900));
@@ -1207,8 +1186,8 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
     emit_advance(&manager, &tx, doomed, 900).await;
     let after_doomed = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
         .await
-        .expect("a faulted wallet must still persist its rows")
-        .expect("doomed wallet still persists rows");
+        .unwrap()
+        .unwrap();
     assert_eq!(after_doomed.wallet_id, doomed);
     assert_eq!(after_doomed.synced_height, None);
 
@@ -1216,8 +1195,8 @@ async fn a_panicking_commit_spares_the_wallets_it_already_stored() {
     emit_advance(&manager, &tx, unreached, 900).await;
     let after_unreached = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
         .await
-        .expect("a faulted wallet must still persist its rows")
-        .expect("unreached wallet still persists rows");
+        .unwrap()
+        .unwrap();
     assert_eq!(after_unreached.wallet_id, unreached);
     assert_eq!(after_unreached.synced_height, None);
 
@@ -1259,10 +1238,7 @@ async fn watermark_is_still_stripped_after_a_fault() {
     tx.send(block_processed_event(wallet_id, 60)).unwrap();
     tx.send(sync_height_event(wallet_id, 900)).unwrap();
 
-    let post = obs_rx
-        .recv()
-        .await
-        .expect("the record-bearing event must still persist while faulted");
+    let post = obs_rx.recv().await.unwrap();
     assert_eq!(post.wallet_id, wallet_id);
     assert_eq!(post.synced_height, None);
     assert_eq!(post.last_processed_height, Some(60));
@@ -1308,10 +1284,7 @@ async fn sweep_without_declared_capability_freezes_the_wallet_despite_a_successf
     ));
 
     tx.send(swept_event(wallet_id, 0x51, 0x52)).unwrap();
-    let first = obs_rx
-        .recv()
-        .await
-        .expect("the round is still handed to store()");
+    let first = obs_rx.recv().await.unwrap();
     assert!(!first.rejected);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !sync_fault.load(Ordering::Relaxed) {
@@ -1319,10 +1292,7 @@ async fn sweep_without_declared_capability_freezes_the_wallet_despite_a_successf
         }
     })
     .await
-    .expect(
-        "the fail-closed guard must trip for an undeclared sweep even \
-         though store() itself reported success",
-    );
+    .unwrap();
 
     tx.send(sync_height_event(wallet_id, 500)).unwrap();
     tx.send(block_processed_event(wallet_id, 40)).unwrap();
@@ -1361,7 +1331,7 @@ async fn a_coalesced_sweep_and_watermark_never_commits_the_height() {
     let observed = tokio::time::timeout(std::time::Duration::from_secs(5), obs_rx.recv())
         .await
         .expect("the folded round reaches store() within the timeout")
-        .expect("the folded round reaches store()");
+        .unwrap();
     assert_eq!(observed.synced_height, None);
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
         while !sync_fault.load(Ordering::Relaxed) {
@@ -1369,7 +1339,7 @@ async fn a_coalesced_sweep_and_watermark_never_commits_the_height() {
         }
     })
     .await
-    .expect("the fail-closed guard must still trip for the folded round");
+    .unwrap();
 
     cancel.cancel();
     drop(tx);
@@ -1708,10 +1678,7 @@ async fn a_reinstating_reconstruction_folded_after_a_sweep_cancels_its_tombstone
     let reinstated =
         reconstruction::reconstruct_tracked_asset_locks(&wallet_manager, &wallet_id, &[&record])
             .await;
-    let reinstated_entry = reinstated
-        .asset_locks
-        .get(&out_point)
-        .expect("reconstruction must re-insert the entry the sweep removed");
+    let reinstated_entry = reinstated.asset_locks.get(&out_point).unwrap();
     assert_ne!(reinstated_entry.status, AssetLockStatus::Consumed);
     folded.merge(reinstated);
 
@@ -1903,9 +1870,7 @@ fn asset_locks_only_batch_reaches_store() {
         &mut Vec::new(),
     );
 
-    let observed = obs_rx
-        .try_recv()
-        .expect("an asset-locks-only batch must not be skipped");
+    let observed = obs_rx.try_recv().unwrap();
     assert_eq!(observed.n_asset_locks, 1);
     assert!(!observed.rejected);
 }
@@ -2032,7 +1997,7 @@ fn a_verdict_is_withheld_from_a_persister_without_dashpay_payments() {
         &mut Vec::new(),
     );
 
-    let observed = obs_rx.try_recv().expect("the rest of the round still runs");
+    let observed = obs_rx.try_recv().unwrap();
     assert_eq!(observed.dashpay_payments, None);
     assert_eq!(observed.dashpay_identity_payments, None);
     assert_eq!(diag.persisted, Some(700));
@@ -2103,9 +2068,7 @@ fn a_verdict_alone_still_reaches_a_capable_store() {
         &freeze_logged,
         &mut Vec::new(),
     );
-    let observed = obs_rx
-        .try_recv()
-        .expect("a verdict-only round must still be stored");
+    let observed = obs_rx.try_recv().unwrap();
     assert_eq!(
         observed.dashpay_payments,
         Some(one_verdict_overlay(PaymentStatus::Confirmed))
@@ -2255,9 +2218,7 @@ fn guard_stripped_watermark_is_reported_as_frozen_not_persisted() {
     assert_eq!(diag.rejected, None);
     assert_eq!(diag.faulted, 1);
 
-    let observed = obs_rx
-        .try_recv()
-        .expect("record-bearing rows still persist while frozen");
+    let observed = obs_rx.try_recv().unwrap();
     assert_eq!(observed.synced_height, None);
     assert_eq!(observed.last_processed_height, Some(900));
 

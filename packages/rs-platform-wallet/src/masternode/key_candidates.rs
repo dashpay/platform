@@ -44,24 +44,21 @@ pub fn live_provider_key_candidates_blocking(
     provider_key_candidates(wallet, &summaries, kind, count)
 }
 
-/// Derive up to the first `count` keys of `kind` and join each against the
-/// list. Only indices a registrar update accepts are listed: the wallet's
-/// tracked operator window
-/// ([`PlatformWallet::provider_operator_tracked_window`]) or its registered
-/// voting pool ([`PlatformWallet::provider_voting_tracked_window`]). A
-/// `count` past that window returns the whole window.
+/// Derive up to the first `count` keys of `kind` and join each against the list. Only indices a
+/// registrar update accepts are listed: the wallet's tracked operator window
+/// ([`PlatformWallet::provider_operator_tracked_window`]) or its registered voting pool
+/// ([`PlatformWallet::provider_voting_tracked_window`]). A `count` past that window returns the
+/// whole window.
 ///
-/// Supports [`ProviderKeyKind::Operator`] (matched against entry operator
-/// keys under both serializations) and [`ProviderKeyKind::Voting`] (hash160
-/// matched against entry voting key ids); other kinds are refused — owner
-/// keys are immutable and never candidates, platform-node keys need the
-/// seed.
+/// Supports [`ProviderKeyKind::Operator`] (matched against entry operator keys under both
+/// serializations) and [`ProviderKeyKind::Voting`] (hash160 matched against entry voting key ids);
+/// other kinds are refused — owner keys are immutable and never candidates, platform-node keys need
+/// the seed.
 ///
 /// Blocking, like
 /// [`wallet_masternodes_blocking`](crate::PlatformWalletManager::wallet_masternodes_blocking):
-/// every derivation takes the wallet-manager lock via tokio's
-/// `blocking_read`, so call this from a plain or blocking thread — from
-/// async code, wrap it in `tokio::task::spawn_blocking`.
+/// every derivation takes the wallet-manager lock via tokio's `blocking_read`, so call this from a
+/// plain or blocking thread — from async code, wrap it in `tokio::task::spawn_blocking`.
 ///
 /// # Panics
 /// Called on an async runtime worker with a supported kind — tokio's

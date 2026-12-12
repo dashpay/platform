@@ -52,7 +52,7 @@ async fn should_sign_a_witness_platform_verifies_for_the_address() {
         assert_eq!(witness.public_key_to_store(), None);
         address
             .verify_bytes_against_witness(&witness, None, data, platform_version)
-            .expect("the witness verifies for its address");
+            .unwrap();
         assert!(address
             .verify_bytes_against_witness(&witness, None, b"other bytes", platform_version)
             .is_err());
@@ -87,7 +87,7 @@ async fn should_sign_a_transfer_that_spends_from_an_address_of_the_wallet() {
         platform_version,
     )
     .await
-    .expect("the transition is built and signed");
+    .unwrap();
 
     let signable_bytes = transition.signable_bytes().unwrap();
     let StateTransition::AddressFundsTransfer(transfer) = &transition else {
@@ -98,7 +98,7 @@ async fn should_sign_a_transfer_that_spends_from_an_address_of_the_wallet() {
     };
     assert!(witness.is_p2pqkh());
     from.verify_bytes_against_witness(witness, None, &signable_bytes, platform_version)
-        .expect("the witness spends from the input address");
+        .unwrap();
     assert!(to
         .verify_bytes_against_witness(witness, None, &signable_bytes, platform_version)
         .is_err());

@@ -20,9 +20,8 @@ use drive_proof_verifier::types::ShieldedEncryptedNote;
 use crate::wallet::shielded::keys::OrchardKeySet;
 use crate::wallet::shielded::prover::CachedOrchardProver;
 
-/// Fake transparent-side signer: the input witnesses are irrelevant
-/// to note encryption (they sign the transparent inputs, not the
-/// Orchard bundle), so a dummy 65-byte signature suffices.
+/// Fake transparent-side signer: the input witnesses are irrelevant to note encryption (they sign
+/// the transparent inputs, not the Orchard bundle), so a dummy 65-byte signature suffices.
 #[derive(Debug)]
 struct DummySigner;
 
@@ -54,11 +53,10 @@ impl Signer<PlatformAddress> for DummySigner {
 #[tokio::test]
 async fn shield_built_note_is_trial_decryptable_by_own_ivk() {
     let seed = [0x42u8; 32];
-    let keys = OrchardKeySet::from_seed(&seed, Network::Testnet, 0)
-        .expect("ZIP-32 derivation from a fixed seed should succeed");
+    let keys = OrchardKeySet::from_seed(&seed, Network::Testnet, 0).unwrap();
 
-    let recipient = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes())
-        .expect("default address must convert to OrchardAddress");
+    let recipient =
+        OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes()).unwrap();
 
     let amount: u64 = 200_000_000_000; // 2 DASH in credits
     let mut inputs = BTreeMap::new();
@@ -81,7 +79,7 @@ async fn shield_built_note_is_trial_decryptable_by_own_ivk() {
         PlatformVersion::latest(),
     )
     .await
-    .expect("shield transition build should succeed");
+    .unwrap();
 
     let StateTransition::Shield(ShieldTransition::V0(v0)) = st else {
         panic!("expected a Shield state transition");
@@ -112,14 +110,11 @@ async fn shield_built_note_is_trial_decryptable_by_own_ivk() {
 async fn shield_to_external_recipient_decrypts_for_recipient_and_recovers_for_sender() {
     use dash_sdk::platform::shielded::try_recover_outgoing_note;
 
-    let sender_keys = OrchardKeySet::from_seed(&[0x42u8; 32], Network::Testnet, 0)
-        .expect("ZIP-32 derivation from a fixed seed should succeed");
-    let recipient_keys = OrchardKeySet::from_seed(&[0x77u8; 32], Network::Testnet, 0)
-        .expect("ZIP-32 derivation from a fixed seed should succeed");
+    let sender_keys = OrchardKeySet::from_seed(&[0x42u8; 32], Network::Testnet, 0).unwrap();
+    let recipient_keys = OrchardKeySet::from_seed(&[0x77u8; 32], Network::Testnet, 0).unwrap();
 
     let recipient_raw = recipient_keys.default_address.to_raw_address_bytes();
-    let recipient = OrchardAddress::from_raw_bytes(&recipient_raw)
-        .expect("recipient default address must convert to OrchardAddress");
+    let recipient = OrchardAddress::from_raw_bytes(&recipient_raw).unwrap();
 
     let amount: u64 = 150_000_000_000; // 1.5 DASH in credits
     let mut inputs = BTreeMap::new();
@@ -146,7 +141,7 @@ async fn shield_to_external_recipient_decrypts_for_recipient_and_recovers_for_se
         PlatformVersion::latest(),
     )
     .await
-    .expect("shield transition build should succeed");
+    .unwrap();
 
     let StateTransition::Shield(ShieldTransition::V0(v0)) = st else {
         panic!("expected a Shield state transition");

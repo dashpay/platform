@@ -1553,8 +1553,7 @@ fn should_refuse_a_symlinked_database_file() {
     drop(live);
 
     assert_symlink_refused(FileBackedShieldedStore::open_path(&alias, 100), &alias);
-    let reopened = FileBackedShieldedStore::open_path(&real, 100)
-        .expect("a refused alias leaves no lock behind");
+    let reopened = FileBackedShieldedStore::open_path(&real, 100).unwrap();
     drop(reopened);
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -1620,8 +1619,7 @@ fn should_release_its_lock_after_a_failed_open() {
         Ok(_) => panic!("a directory is not a database"),
     }
     std::fs::remove_dir(&path).unwrap();
-    let store = FileBackedShieldedStore::open_path(&path, 100)
-        .expect("a failed open must not keep the lock");
+    let store = FileBackedShieldedStore::open_path(&path, 100).unwrap();
     drop(store);
     remove_store_files(&path);
 }

@@ -18,9 +18,8 @@ const SHARED_IDENTITY_ID: [u8; 32] = [0x1D; 32];
 const TEST_MNEMONIC: &str = "abandon abandon abandon abandon abandon abandon \
      abandon abandon abandon abandon abandon about";
 
-/// Clears [`REMOVE_WALLET_MIDPOINT_HOOK`] on drop, including on panic, so a
-/// failing assertion can never leave the hook armed for another test in the
-/// same binary.
+/// Clears [`REMOVE_WALLET_MIDPOINT_HOOK`] on drop, including on panic, so a failing assertion can
+/// never leave the hook armed for another test in the same binary.
 struct MidpointHookGuard;
 
 impl Drop for MidpointHookGuard {
@@ -85,10 +84,7 @@ async fn removal_leaves_a_generation_registered_during_it_intact() {
                         Some(0),
                     )
                     .await
-                    .expect(
-                        "the id is free in the inner manager at this point, so a same-seed \
-                         re-registration must succeed",
-                    );
+                    .unwrap();
                 assert_eq!(wallet.wallet_id(), id);
                 manager
                     .identity_sync_manager
@@ -111,13 +107,9 @@ async fn removal_leaves_a_generation_registered_during_it_intact() {
             *torn_down_slot.lock().unwrap() = Some(Arc::clone(wallet.generation()));
         })
         .await
-        .expect("removal of the validated generation succeeds");
+        .unwrap();
 
-    let recreated = recreated
-        .lock()
-        .unwrap()
-        .clone()
-        .expect("the rendezvous must have re-registered the wallet");
+    let recreated = recreated.lock().unwrap().clone().unwrap();
     assert!(!Arc::ptr_eq(original.generation(), recreated.generation()));
 
     assert!(Arc::ptr_eq(removed.generation(), original.generation()));

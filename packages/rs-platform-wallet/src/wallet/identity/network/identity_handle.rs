@@ -43,9 +43,8 @@ use crate::wallet::shielded::ContactShieldedAddresses;
 /// Default gap limit for identity discovery scanning.
 pub const IDENTITY_GAP_LIMIT: u32 = identity_keys::IDENTITY_GAP_LIMIT;
 
-/// Identity-authentication key index that the discovery scan probes
-/// and that every identity this crate registers uses as its MASTER
-/// auth key.
+/// Identity-authentication key index that the discovery scan probes and that every identity this
+/// crate registers uses as its MASTER auth key.
 pub const MASTER_KEY_INDEX: u32 = identity_keys::MASTER_KEY_ID;
 
 /// Build the DIP-9 identity-authentication derivation path for the
@@ -63,11 +62,10 @@ pub(crate) fn identity_auth_derivation_path(
     )
 }
 
-/// Build the DIP-9 identity-authentication derivation path for the
-/// given `(key_derivation_type, identity_index, key_index)` on
-/// `network`. Generalizes the ECDSA-hardcoded
-/// [`identity_auth_derivation_path`] so callers building keys for
-/// different key types (BLS, EdDSA) can reach the right slot.
+/// Build the DIP-9 identity-authentication derivation path for the given `(key_derivation_type,
+/// identity_index, key_index)` on `network`. Generalizes the ECDSA-hardcoded
+/// [`identity_auth_derivation_path`] so callers building keys for different key types (BLS, EdDSA)
+/// can reach the right slot.
 pub fn identity_auth_derivation_path_for_type(
     network: key_wallet::Network,
     key_derivation_type: KeyDerivationType,
@@ -117,11 +115,9 @@ pub enum ConnectKey {
         purpose: ApplicationKeyPurpose,
         rotation: u32,
     },
-    /// The pre-rotation layout
-    /// `m/9'/coin'/5'/7'/0'/identity_id'/contract_id'/purpose'`, without the
-    /// trailing `rotation'` level. Only for recognising keys registered on
-    /// testnet/devnet before DIP-13 gained that level; never derive new keys
-    /// here.
+    /// The pre-rotation layout `m/9'/coin'/5'/7'/0'/identity_id'/contract_id'/purpose'`, without
+    /// the trailing `rotation'` level. Only for recognising keys registered on testnet/devnet
+    /// before DIP-13 gained that level; never derive new keys here.
     AppEncryptionLegacy {
         identity_id: Identifier,
         contract_id: [u8; 32],
@@ -192,10 +188,9 @@ impl ConnectKey {
         })
     }
 
-    /// The key's derivation path on `network`. Fails with
-    /// [`PlatformWalletError::InvalidParameter`] when an
-    /// [`AppEncryption`](Self::AppEncryption) rotation does not fit a
-    /// hardened index (`rotation >= 2^31`).
+    /// The key's derivation path on `network`. Fails with [`PlatformWalletError::InvalidParameter`]
+    /// when an [`AppEncryption`](Self::AppEncryption) rotation does not fit a hardened index
+    /// (`rotation >= 2^31`).
     pub fn derivation_path(&self, network: key_wallet::Network) -> WalletResult<DerivationPath> {
         match *self {
             ConnectKey::SessionAuthentication {
@@ -283,12 +278,10 @@ pub fn derive_connect_keypair_from_master(
     })
 }
 
-/// One ECDSA identity-authentication keypair derived from a master
-/// xpriv at a specific `(identity_index, key_index)` slot. Wraps
-/// the secret scalar in [`Zeroizing`] so it is wiped on drop —
-/// callers that ship the bytes elsewhere (FFI, Keychain) should
-/// copy what they need and let this struct fall out of scope to
-/// reclaim the secret memory.
+/// One ECDSA identity-authentication keypair derived from a master xpriv at a specific
+/// `(identity_index, key_index)` slot. Wraps the secret scalar in [`Zeroizing`] so it is wiped on
+/// drop — callers that ship the bytes elsewhere (FFI, Keychain) should copy what they need and let
+/// this struct fall out of scope to reclaim the secret memory.
 pub struct DerivedIdentityAuthKey {
     /// Full DIP-9 path used (so callers can persist the breadcrumb).
     pub derivation_path: DerivationPath,
@@ -298,9 +291,8 @@ pub struct DerivedIdentityAuthKey {
     pub public_key: [u8; 33],
 }
 
-/// Derive a single ECDSA identity-authentication keypair from a
-/// master xpriv at `(identity_index, key_index)`. Pure function —
-/// no `Wallet` required, so this works for watch-only wallets where
+/// Derive a single ECDSA identity-authentication keypair from a master xpriv at `(identity_index,
+/// key_index)`. Pure function — no `Wallet` required, so this works for watch-only wallets where
 /// the seed is held outside the in-memory wallet manager.
 pub fn derive_ecdsa_identity_auth_keypair_from_master(
     master: &ExtendedPrivKey,
@@ -368,17 +360,15 @@ pub(crate) fn derive_identity_auth_key_hash(
     Ok(key_hash_array)
 }
 
-/// Master-xpriv sibling of [`derive_identity_auth_key_hash`]: derive the
-/// 20-byte RIPEMD160(SHA256) pubkey hash for the identity-authentication
-/// slot `(identity_index, key_index)` directly from a master
-/// `ExtendedPrivKey` instead of from an in-memory [`Wallet`].
+/// Master-xpriv sibling of [`derive_identity_auth_key_hash`]: derive the 20-byte RIPEMD160(SHA256)
+/// pubkey hash for the identity-authentication slot `(identity_index, key_index)` directly from a
+/// master `ExtendedPrivKey` instead of from an in-memory [`Wallet`].
 ///
-/// Goes through [`derive_ecdsa_identity_auth_keypair_from_master`] so the
-/// rescan scan, the registration derive path, and the in-creation key #0
-/// can never drift on the path shape / secp256k1 derive: it derives the
-/// same compressed pubkey the wallet-internal
-/// [`derive_identity_auth_key_hash`] would for a key-resident wallet at
-/// the same slot, then `ripemd160_sha256`-hashes it identically.
+/// Goes through [`derive_ecdsa_identity_auth_keypair_from_master`] so the rescan scan, the
+/// registration derive path, and the in-creation key #0 can never drift on the path shape /
+/// secp256k1 derive: it derives the same compressed pubkey the wallet-internal
+/// [`derive_identity_auth_key_hash`] would for a key-resident wallet at the same slot, then
+/// `ripemd160_sha256`-hashes it identically.
 pub fn derive_identity_auth_key_hash_from_master(
     master: &ExtendedPrivKey,
     network: key_wallet::Network,
@@ -408,23 +398,21 @@ pub(crate) fn master_key_from_seed(
 
 /// An identity key derived from a wallet's seed at a slot.
 pub struct DerivedIdentityKey {
-    /// The private key, in the form dpp takes it (`KeyType::private_key_size`): a secp256k1
-    /// scalar or the seed of an ML-DSA or SLH-DSA key (32 bytes), a P-384 scalar (48), the
-    /// seed `d || z` of an ML-KEM key (64), or the ML-DSA-65 seed and the P-384 scalar of a
-    /// composite key (80).
+    /// The private key, in the form dpp takes it (`KeyType::private_key_size`): a secp256k1 scalar
+    /// or the seed of an ML-DSA or SLH-DSA key (32 bytes), a P-384 scalar (48), the seed `d || z`
+    /// of an ML-KEM key (64), or the ML-DSA-65 seed and the P-384 scalar of a composite key (80).
     pub private_key: Zeroizing<Vec<u8>>,
     /// The key's data as an identity holds it
     /// (`KeyType::public_key_data_from_private_key_slice`).
     pub public_key_data: Vec<u8>,
 }
 
-/// The private key of the identity key of `key_type` at `(identity_index, key_index)` of the
-/// wallet whose BIP39 seed is `seed`, as [`identity_key_derivation`] derives it: a secp256k1
-/// scalar on DIP-9's ECDSA identity path, or a key of the trees that derive from the seed alone
-/// (the hardened tree and the P-384 tree) through the SDK's derivation
-/// ([`derive_seed_tree_identity_key`]). A key type the wallet does not derive (BLS, a script
-/// hash) is refused. For a secp256k1 key it derives the private key only; for a seed-tree key
-/// the SDK computes the public key too, which this drops.
+/// The private key of the identity key of `key_type` at `(identity_index, key_index)` of the wallet
+/// whose BIP39 seed is `seed`, as [`identity_key_derivation`] derives it: a secp256k1 scalar on
+/// DIP-9's ECDSA identity path, or a key of the trees that derive from the seed alone (the hardened
+/// tree and the P-384 tree) through the SDK's derivation ([`derive_seed_tree_identity_key`]). A key
+/// type the wallet does not derive (BLS, a script hash) is refused. For a secp256k1 key it derives
+/// the private key only; for a seed-tree key the SDK computes the public key too, which this drops.
 pub(crate) fn derive_identity_private_key_from_seed(
     seed: &[u8; 64],
     network: Network,
@@ -507,10 +495,9 @@ pub fn derive_identity_key_from_seed(
 
 /// [`derive_identity_key_from_seed`], keeping the derived key only when it is the identity key
 /// whose data is `public_key_data` (`IdentityPublicKey::data()`): `Ok(None)` when the wallet
-/// derives another key of `key_type` at the slot. A host that keeps or signs with a key it
-/// derives at a breadcrumb asks this, so the slot of another key, or a breadcrumb stored
-/// against a key of a type the derivation does not reproduce, never puts a private key under
-/// this key's name.
+/// derives another key of `key_type` at the slot. A host that keeps or signs with a key it derives
+/// at a breadcrumb asks this, so the slot of another key, or a breadcrumb stored against a key of a
+/// type the derivation does not reproduce, never puts a private key under this key's name.
 pub fn derive_identity_key_from_seed_for_key(
     seed: &[u8; 64],
     network: Network,
@@ -597,10 +584,9 @@ pub fn identity_key_slot_from_derivation_path(
     (&expected == path).then_some((identity_index, key_index))
 }
 
-/// Signs `data` for the identity key of `key_type` whose data is `public_key_data`, with the
-/// key the wallet whose BIP39 seed is `seed` derives at `path`, in the scheme of the key's type:
-/// a 65 byte ECDSA signature, or an ML-DSA-44, ML-DSA-65, ML-DSA-65-HASH256 or SLH-DSA-SHA2-128s
-/// one.
+/// Signs `data` for the identity key of `key_type` whose data is `public_key_data`, with the key
+/// the wallet whose BIP39 seed is `seed` derives at `path`, in the scheme of the key's type: a 65
+/// byte ECDSA signature, or an ML-DSA-44, ML-DSA-65, ML-DSA-65-HASH256 or SLH-DSA-SHA2-128s one.
 pub fn sign_with_identity_key_at_path_from_seed(
     seed: &[u8; 64],
     network: Network,
@@ -648,11 +634,10 @@ pub struct IdentityWallet<B: TransactionBroadcaster + ?Sized = SpvBroadcaster> {
 pub(super) struct IdentityOperations {
     /// The manager's persistence-fault latch (see
     /// [`PlatformWalletManager::sync_fault_detected`](crate::PlatformWalletManager::sync_fault_detected)).
-    /// While it is set the wallet-event adapter holds the durable
-    /// `synced_height` back at the last fully persisted height, and a
-    /// direct cursor write from this side would advance it past rows that
-    /// never landed. The DashPay rescan reconcile consults it before it
-    /// stores a backfill record with a lowered cursor.
+    /// While it is set the wallet-event adapter holds the durable `synced_height` back at the last
+    /// fully persisted height, and a direct cursor write from this side would advance it past rows
+    /// that never landed. The DashPay rescan reconcile consults it before it stores a backfill
+    /// record with a lowered cursor.
     pub(crate) sync_fault: Arc<AtomicBool>,
     pub(crate) durable_cursors: DurableCursors,
     pub(crate) document_erase_gate: super::DocumentEraseGate,
@@ -705,13 +690,12 @@ impl IdentityWallet {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    /// This handle's wallet in `wm`, the wallet manager under its write lock,
-    /// while it is still this handle's generation: refused, as not found, once
-    /// the wallet was removed, or re-created under its id, since the handle
-    /// was taken. Work that ran without the wallet's lifecycle gate (network
-    /// reads, host key resolution) applies its results through this, so a
-    /// replacement never receives a stale handle's state: the check and the
-    /// write are under the one lock a removal takes.
+    /// This handle's wallet in `wm`, the wallet manager under its write lock, while it is still
+    /// this handle's generation: refused, as not found, once the wallet was removed, or re-created
+    /// under its id, since the handle was taken. Work that ran without the wallet's lifecycle gate
+    /// (network reads, host key resolution) applies its results through this, so a replacement
+    /// never receives a stale handle's state: the check and the write are under the one lock a
+    /// removal takes.
     pub(crate) fn current_wallet_info_mut<'w>(
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,

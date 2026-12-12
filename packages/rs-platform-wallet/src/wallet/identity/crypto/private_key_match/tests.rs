@@ -83,7 +83,7 @@ fn should_match_an_ml_kem_key_by_its_seed_and_refuse_another_size() {
         let seed = [9u8; 64];
         let data = key_type
             .public_key_data_from_private_key_slice(&seed, NETWORK)
-            .expect("the encapsulation key of the seed");
+            .unwrap();
         assert_eq!(
             identity_private_key_match(key_type, &data, &seed, NETWORK),
             IdentityPrivateKeyMatch::Matches,

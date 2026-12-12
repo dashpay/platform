@@ -420,7 +420,7 @@ fn should_read_the_post_quantum_platform_address_of_a_profile() {
         "postQuantumPlatformPaymentAddress",
         &post_quantum,
     )]))
-    .expect("a profile with a post-quantum address alone is present");
+    .unwrap();
     assert_eq!(only.platform_payment_address, Some(post_quantum.clone()));
 
     let both = profile_from_properties(&properties(&[

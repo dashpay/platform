@@ -67,7 +67,7 @@ async fn pooled_send_spans_families_and_abandon_releases_all() {
             &signer,
         )
         .await
-        .expect("pooled finalize must fund from both standard families");
+        .unwrap();
     assert_eq!(finalized.funding_accounts().len(), 2);
     assert!(finalized.transaction().input.len() >= 2);
 
@@ -80,7 +80,7 @@ async fn pooled_send_spans_families_and_abandon_releases_all() {
             &signer,
         )
         .await
-        .expect("abandon must release every contributing account's reservation");
+        .unwrap();
     core.abandon_transaction(&rebuilt).await;
 }
 
@@ -105,7 +105,7 @@ async fn pooled_send_spends_dashpay_contact_funds() {
             &signer,
         )
         .await
-        .expect("pooled finalize must reach contact funds");
+        .unwrap();
     assert!(
         finalized.funding_accounts().contains(&contact_account),
         "the contact account must be recorded as a contributor, got {:?}",
@@ -141,7 +141,7 @@ async fn pooled_send_spends_dashpay_contact_funds() {
             &signer,
         )
         .await
-        .expect("abandon must release the contact account's reservation");
+        .unwrap();
     core.abandon_transaction(&rebuilt).await;
 }
 
@@ -248,7 +248,7 @@ async fn pooled_max_sendable_is_an_amount_a_build_accepts() {
     let finalized = core
         .finalize_transaction(spend(max, 71), &crate::SEND_FUNDING_SOURCES, 0, &signer)
         .await
-        .expect("max sendable must be an amount a build accepts");
+        .unwrap();
     assert_eq!(finalized.transaction().input.len(), 2);
     core.abandon_transaction(&finalized).await;
 }
@@ -400,7 +400,7 @@ async fn pooled_max_sendable_respects_the_input_cap() {
     let finalized = core
         .finalize_transaction(spend(max, 81), sources, 0, &signer)
         .await
-        .expect("the capped maximum must be an amount a build accepts");
+        .unwrap();
     assert_eq!(finalized.transaction().input.len(), MAX_STANDARD_TX_INPUTS);
     core.abandon_transaction(&finalized).await;
 }
@@ -540,8 +540,7 @@ async fn should_reserve_nothing_when_finalizing_from_a_recreated_generation() {
         .await;
     assert_matches!(
         refused,
-        Err(PlatformWalletError::WalletRemovedBeforeSend(_)),
-        "got {refused:?}"
+        Err(PlatformWalletError::WalletRemovedBeforeSend(_))
     );
     let fresh = CoreWallet::new(sdk, manager, wallet_id, broadcaster, fresh_generation);
     let funded = fresh
@@ -552,7 +551,7 @@ async fn should_reserve_nothing_when_finalizing_from_a_recreated_generation() {
             &signer,
         )
         .await
-        .expect("the refused build reserved nothing");
+        .unwrap();
     fresh.abandon_transaction(&funded).await;
 }
 
@@ -581,7 +580,7 @@ async fn memo_bearing_drain_delivers_the_whole_balance_minus_fee() {
     let finalized = core
         .finalize_transaction(builder, &[AccountTypePreference::BIP44], 0, &signer)
         .await
-        .expect("a drain may carry a zero-value OP_RETURN memo beside its destination");
+        .unwrap();
 
     let tx = finalized.transaction();
     let (memos, carriers): (Vec<_>, Vec<_>) = tx
@@ -638,7 +637,7 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
             true,
         )
         .await
-        .expect_err("the account's other UTXO must not be reachable under the flag");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::CoreInsufficientFunds { .. },
@@ -656,7 +655,7 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
             true,
         )
         .await
-        .expect("the seeded input alone covers this payment");
+        .unwrap();
     let inputs = &finalized.transaction().input;
     assert_eq!(inputs.len(), 1);
     assert_eq!(inputs[0].previous_output, seeded.outpoint);
@@ -671,7 +670,7 @@ async fn reservation_only_finalize_spends_only_the_seeded_inputs() {
             false,
         )
         .await
-        .expect("without the flag both UTXOs fund the payment");
+        .unwrap();
     assert_eq!(pooled.transaction().input.len(), 2);
     core.abandon_transaction(&pooled).await;
 }
@@ -968,7 +967,7 @@ async fn should_not_spend_a_seeded_masternode_collateral() {
             true,
         )
         .await
-        .expect_err("the seeded collateral must not fund the send");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::CoreInsufficientFunds { .. },
@@ -992,7 +991,7 @@ async fn should_spend_the_masternode_collateral_after_an_explicit_unlock() {
             &signer,
         )
         .await
-        .expect("the unlocked collateral funds the send");
+        .unwrap();
     let inputs: Vec<_> = finalized
         .transaction()
         .input
@@ -1060,7 +1059,7 @@ async fn should_not_spend_a_coin_that_is_not_final() {
     let finalized = core
         .finalize_transaction(payment(100, 300_000), &BIP44, 0, &signer)
         .await
-        .expect("the final coin covers the payment");
+        .unwrap();
     let inputs: Vec<_> = finalized
         .transaction()
         .input
@@ -1080,7 +1079,7 @@ async fn should_report_funds_awaiting_finality_when_waiting_coins_would_cover_th
     let single = core
         .finalize_transaction(payment(101, 1_000_000), &BIP44, 0, &signer)
         .await
-        .expect_err("the final coin alone cannot cover the payment");
+        .unwrap_err();
     assert_matches!(
         single,
         PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
@@ -1095,7 +1094,7 @@ async fn should_report_funds_awaiting_finality_when_waiting_coins_would_cover_th
             &signer,
         )
         .await
-        .expect_err("the final coin alone cannot cover the pooled payment");
+        .unwrap_err();
     assert_matches!(
         pooled,
         PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
@@ -1111,7 +1110,7 @@ async fn should_keep_insufficient_funds_when_waiting_coins_would_not_cover_the_p
     let err = core
         .finalize_transaction(payment(103, 5_000_000), &BIP44, 0, &signer)
         .await
-        .expect_err("no coin of the wallet covers the payment");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::CoreInsufficientFunds { .. },
@@ -1138,7 +1137,7 @@ async fn should_spend_the_coin_once_it_is_instant_locked() {
     let finalized = core
         .finalize_transaction(payment(104, 1_000_000), &BIP44, 0, &signer)
         .await
-        .expect("an InstantSend-locked coin is final");
+        .unwrap();
     assert_eq!(finalized.transaction().input.len(), 2);
     core.abandon_transaction(&finalized).await;
 }
@@ -1151,7 +1150,7 @@ async fn should_build_again_after_an_awaiting_finality_refusal() {
     let err = core
         .finalize_transaction(payment(105, 1_000_000), &BIP44, 0, &signer)
         .await
-        .expect_err("the final coin alone cannot cover the payment");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::CoreFundsAwaitingFinality { .. },
@@ -1161,7 +1160,7 @@ async fn should_build_again_after_an_awaiting_finality_refusal() {
     let finalized = core
         .finalize_transaction(payment(106, 300_000), &BIP44, 0, &signer)
         .await
-        .expect("the refusal must leave the final coin unreserved");
+        .unwrap();
     core.abandon_transaction(&finalized).await;
 }
 
@@ -1206,7 +1205,7 @@ async fn should_report_awaiting_finality_for_a_seeded_coin_that_is_not_final() {
             true,
         )
         .await
-        .expect_err("the only chosen coin is not final");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
@@ -1223,7 +1222,7 @@ async fn should_report_awaiting_finality_for_a_seeded_coin_that_is_not_final() {
             true,
         )
         .await
-        .expect("the chosen coin is final once InstantSend-locked");
+        .unwrap();
     assert_eq!(
         finalized.transaction().input[0].previous_output,
         seeded.outpoint
@@ -1246,7 +1245,7 @@ async fn should_refuse_a_seeded_coin_that_lost_its_finality_after_seeding() {
             true,
         )
         .await
-        .expect_err("the account's coin is no longer final");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::CoreFundsAwaitingFinality { waiting: 900_000 },
@@ -1263,7 +1262,7 @@ async fn should_refuse_a_seeded_coin_that_lost_its_finality_after_seeding() {
             true,
         )
         .await
-        .expect("the refusal must leave the coin unreserved");
+        .unwrap();
     assert_eq!(
         finalized.transaction().input[0].previous_output,
         seeded.outpoint

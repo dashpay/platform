@@ -45,10 +45,9 @@ impl PlatformWallet {
     /// Derive the private key for `address_str`, one of this wallet's
     /// tracked core addresses.
     ///
-    /// Looks the address up across *every* managed account pool (standard
-    /// BIP44/BIP32, CoinJoin, identity registration/top-up funding,
-    /// provider keys, DashPay) to find its full derivation path, then
-    /// derives the secp256k1 private key at that path.
+    /// Looks the address up across *every* managed account pool (standard BIP44/BIP32, CoinJoin,
+    /// identity registration/top-up funding, provider keys, DashPay) to find its full derivation
+    /// path, then derives the secp256k1 private key at that path.
     ///
     /// `master_key` supplies the master key of a wallet without resident
     /// private keys (see the module docs).
@@ -93,9 +92,8 @@ impl PlatformWallet {
     /// [`BIP44_ADDRESS_SCAN_LIMIT`] indexes of BIP-44 account 0, external
     /// chain before internal, or `None` when the scan does not reach it.
     ///
-    /// The account pools are not consulted, so an address on any other
-    /// account is not found. The scan derives public keys from the account
-    /// xpub, so it needs no private key.
+    /// The account pools are not consulted, so an address on any other account is not found. The
+    /// scan derives public keys from the account xpub, so it needs no private key.
     ///
     /// Takes a short `blocking_read` on the wallet manager, so call it off
     /// the async runtime's worker.

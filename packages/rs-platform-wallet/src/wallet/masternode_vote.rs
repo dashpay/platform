@@ -32,18 +32,15 @@ pub struct MasternodeVotingKey {
 }
 
 impl PlatformWallet {
-    /// The wallet's voting key whose hash160 is `voting_key_hash`, the voting
-    /// key hash the masternode has on record. Seedless: the public keys are
-    /// derived from the `ProviderVotingKeys` account xpub and their hash160s
-    /// compared.
+    /// The wallet's voting key whose hash160 is `voting_key_hash`, the voting key hash the
+    /// masternode has on record. Seedless: the public keys are derived from the
+    /// `ProviderVotingKeys` account xpub and their hash160s compared.
     ///
-    /// `index_hint` is an index the caller already knows for this key (a
-    /// previous call's result, or the host's own address join). It is
-    /// VERIFIED, never trusted: the key at that index is derived and compared
-    /// first. Without a hint, or if the hint does not match or is not an
-    /// index the account can derive (a hardened one), the indices the voting
-    /// pool holds ([`Self::provider_voting_tracked_window`]) are scanned, and
-    /// never fewer than the first 20.
+    /// `index_hint` is an index the caller already knows for this key (a previous call's result, or
+    /// the host's own address join). It is VERIFIED, never trusted: the key at that index is
+    /// derived and compared first. Without a hint, or if the hint does not match or is not an index
+    /// the account can derive (a hardened one), the indices the voting pool holds
+    /// ([`Self::provider_voting_tracked_window`]) are scanned, and never fewer than the first 20.
     ///
     /// Blocking (takes the wallet-manager read lock): call from a plain
     /// thread, not from inside the async runtime.
@@ -104,20 +101,17 @@ impl PlatformWallet {
         Ok(Some(&hash == voting_key_hash))
     }
 
-    /// Sign `vote` for the masternode `pro_tx_hash` (stored WIRE order, as
-    /// the masternode list returns it) with the wallet's voting key
-    /// `voting_key`, derived through `signer`, broadcast it, and return the
-    /// vote Platform recorded, as proved.
+    /// Sign `vote` for the masternode `pro_tx_hash` (stored WIRE order, as the masternode list
+    /// returns it) with the wallet's voting key `voting_key`, derived through `signer`, broadcast
+    /// it, and return the vote Platform recorded, as proved.
     ///
-    /// The signer re-checks the key it derived against
-    /// `voting_key.key_hash160` before it emits a signature, so a wrong index
-    /// or a wrong seed never signs.
+    /// The signer re-checks the key it derived against `voting_key.key_hash160` before it emits a
+    /// signature, so a wrong index or a wrong seed never signs.
     ///
-    /// A failure after the broadcast (the SDK's unconfirmed result) leaves the
-    /// vote possibly recorded. Read the masternode's vote on the poll before
-    /// voting again: Platform refuses a repeat of the recorded choice
-    /// (`MasternodeVoteAlreadyPresentError`), and every changed choice counts
-    /// against the masternode's vote changes.
+    /// A failure after the broadcast (the SDK's unconfirmed result) leaves the vote possibly
+    /// recorded. Read the masternode's vote on the poll before voting again: Platform refuses a
+    /// repeat of the recorded choice (`MasternodeVoteAlreadyPresentError`), and every changed
+    /// choice counts against the masternode's vote changes.
     ///
     /// # Errors
     /// - [`PlatformWalletError::InvalidParameter`]: `signer` cannot sign

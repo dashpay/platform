@@ -23,16 +23,13 @@ use super::master_key_lookup::{
 };
 use super::*;
 
-/// Where the MASTER key hashes each identity index of the discovery scan is
-/// looked up by, and the candidates that decide each found key's breadcrumb,
-/// come from. The two
-/// discovery entry points differ *only* in this: everything else (gap-limit
-/// bookkeeping, Platform lookup, identity folding, DPNS enrichment) is shared
-/// in [`IdentityWallet::discover_inner`].
+/// Where the MASTER key hashes each identity index of the discovery scan is looked up by, and the
+/// candidates that decide each found key's breadcrumb, come from. The two discovery entry points
+/// differ *only* in this: everything else (gap-limit bookkeeping, Platform lookup, identity
+/// folding, DPNS enrichment) is shared in [`IdentityWallet::discover_inner`].
 enum KeyHashSource<'a> {
-    /// Derive each index's hashes from the in-memory wallet, whose key
-    /// material is read under a per-index read lock on the shared
-    /// `WalletManager`.
+    /// Derive each index's hashes from the in-memory wallet, whose key material is read under a
+    /// per-index read lock on the shared `WalletManager`.
     ResidentWallet,
     /// Derive each index's hashes from this BIP39 seed (pure, no lock).
     Seed(&'a [u8; 64]),
@@ -81,9 +78,8 @@ fn breadcrumb_decisions(
 /// Configuration knobs for [`IdentityWallet::discover`].
 #[derive(Debug, Clone, Copy)]
 pub struct IdentityDiscoveryOptions {
-    /// Identity index to start scanning from. `None` means "resume one
-    /// past the wallet's highest already-registered identity index"
-    /// (default).
+    /// Identity index to start scanning from. `None` means "resume one past the wallet's highest
+    /// already-registered identity index" (default).
     pub start_index: Option<u32>,
     /// How many consecutive empty identity indices to tolerate before
     /// stopping. Defaults to [`IDENTITY_GAP_LIMIT`].
@@ -102,26 +98,21 @@ impl Default for IdentityDiscoveryOptions {
 impl IdentityWallet {
     /// Discover identities owned by this wallet via gap-limit scanning.
     ///
-    /// For each identity index starting at `opts.start_index` (or one
-    /// past the wallet's highest already-registered identity index
-    /// when `None`), derives the MASTER authentication key at key index 0
-    /// in each type an identity registered there may carry (see
-    /// [`IdentityDiscoveryOptions`]) and queries Platform for a registered
-    /// identity bound to each key's hash (the unique-key lookup), all at
-    /// once. Stops after `opts.gap_limit` consecutive indices at which none
-    /// of them found an identity.
+    /// For each identity index starting at `opts.start_index` (or one past the wallet's highest
+    /// already-registered identity index when `None`), derives the MASTER authentication key at key
+    /// index 0 in each type an identity registered there may carry (see
+    /// [`IdentityDiscoveryOptions`]) and queries Platform for a registered identity bound to each
+    /// key's hash (the unique-key lookup), all at once. Stops after `opts.gap_limit` consecutive
+    /// indices at which none of them found an identity.
     ///
-    /// A wallet holds one identity at an index. When identities were
-    /// registered at one index with MASTER keys of different types, the
-    /// wallet keeps the one it already holds there, or takes the first
-    /// found (`master_key_lookup::identity_for_index`), and logs that there
-    /// are others. An identity found is taken whether or not the other
-    /// lookups of its index were answered.
+    /// A wallet holds one identity at an index. When identities were registered at one index with
+    /// MASTER keys of different types, the wallet keeps the one it already holds there, or takes
+    /// the first found (`master_key_lookup::identity_for_index`), and logs that there are others.
+    /// An identity found is taken whether or not the other lookups of its index were answered.
     ///
-    /// The scan works for the wallet this handle was taken for. Once that
-    /// wallet is removed, or re-created under its id, the scan stops as
-    /// `WalletNotFound` and writes nothing to the replacement: no identity,
-    /// no key, no scan verdict, no username.
+    /// The scan works for the wallet this handle was taken for. Once that wallet is removed, or
+    /// re-created under its id, the scan stops as `WalletNotFound` and writes nothing to the
+    /// replacement: no identity, no key, no scan verdict, no username.
     ///
     /// For every discovered identity this method also:
     /// - queries DPNS for associated usernames,
@@ -131,9 +122,8 @@ impl IdentityWallet {
     /// - records the wallet id on the managed identity, and
     /// - sets the identity status to `Active`.
     ///
-    /// Newly-discovered identities are added to the local identity
-    /// manager and returned. Resume position is derived from
-    /// [`IdentityManager::highest_registration_index`] — no separate
+    /// Newly-discovered identities are added to the local identity manager and returned. Resume
+    /// position is derived from [`IdentityManager::highest_registration_index`] — no separate
     /// watermark to maintain.
     pub async fn discover(&self, opts: IdentityDiscoveryOptions) -> WalletResult<Vec<Identity>> {
         self.discover_inner(opts, KeyHashSource::ResidentWallet, None)
@@ -149,22 +139,18 @@ impl IdentityWallet {
             .await
     }
 
-    /// Seed variant of [`Self::discover`]: run the identical gap-limit scan /
-    /// identity-folding / DPNS-enrichment logic, but derive each probe's
-    /// MASTER auth pubkey hash, and each found key's breadcrumb candidate,
-    /// from the supplied BIP39 seed instead of from the in-memory wallet.
+    /// Seed variant of [`Self::discover`]: run the identical gap-limit scan / identity-folding /
+    /// DPNS-enrichment logic, but derive each probe's MASTER auth pubkey hash, and each found key's
+    /// breadcrumb candidate, from the supplied BIP39 seed instead of from the in-memory wallet.
     ///
-    /// This is the path the iOS Keychain-backed
-    /// `WalletType::ExternalSignable` wallets must take: their seed lives
-    /// outside the in-process wallet manager, so [`Self::discover`]'s
-    /// resident-wallet derive fails with
-    /// `External signable wallet has no private key`. The caller resolves
-    /// the wallet's mnemonic into `seed` on demand (see the FFI resolver
-    /// path) and hands it in here; the hashes are the ones a key-resident
-    /// wallet with the same seed is looked up by
-    /// (`master_key_lookup::seed_master_key_hashes`), so a rescan finds the
-    /// same identities. A found key of the hardened tree or the P-384 tree
-    /// gets its breadcrumb here too: both trees start from the seed.
+    /// This is the path the iOS Keychain-backed `WalletType::ExternalSignable` wallets must take:
+    /// their seed lives outside the in-process wallet manager, so [`Self::discover`]'s
+    /// resident-wallet derive fails with `External signable wallet has no private key`. The caller
+    /// resolves the wallet's mnemonic into `seed` on demand (see the FFI resolver path) and hands
+    /// it in here; the hashes are the ones a key-resident wallet with the same seed is looked up by
+    /// (`master_key_lookup::seed_master_key_hashes`), so a rescan finds the same identities. A
+    /// found key of the hardened tree or the P-384 tree gets its breadcrumb here too: both trees
+    /// start from the seed.
     pub async fn discover_from_seed(
         &self,
         opts: IdentityDiscoveryOptions,
@@ -545,12 +531,11 @@ struct ScanTally {
     /// Probes that never reached Platform.
     failed_probes: u32,
     failed_indices: Vec<u32>,
-    /// Every index Platform answered with an identity — including ones the
-    /// manager already tracked, which never reach the returned `discovered`
-    /// list. A rescan from index 0 (what the app's "Find identities" command
-    /// does) re-confirms known identities without adding to `discovered`, so
-    /// judging by that list reports a plainly reachable scan as incomplete the
-    /// moment any later index fails.
+    /// Every index Platform answered with an identity — including ones the manager already tracked,
+    /// which never reach the returned `discovered` list. A rescan from index 0 (what the app's
+    /// "Find identities" command does) re-confirms known identities without adding to `discovered`,
+    /// so judging by that list reports a plainly reachable scan as incomplete the moment any later
+    /// index fails.
     identities_seen: usize,
     last_probe_error: Option<dash_sdk::Error>,
     aborted_at_index: Option<u32>,

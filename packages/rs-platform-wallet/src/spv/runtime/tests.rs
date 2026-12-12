@@ -85,7 +85,7 @@ async fn should_refuse_a_start_while_a_stop_is_joining_the_run_loop() {
         }
     })
     .await
-    .expect("the stop should take the run-loop handle promptly");
+    .unwrap();
 
     let result = runtime.start(ClientConfig::testnet()).await;
 
@@ -99,10 +99,7 @@ async fn should_refuse_a_start_while_a_stop_is_joining_the_run_loop() {
     release_tx
         .send(())
         .expect("the run loop is still waiting to be released");
-    stopping
-        .await
-        .unwrap()
-        .expect("the released run loop exits cleanly");
+    stopping.await.unwrap().unwrap();
     assert!(runtime.ensure_no_live_run_loop().is_ok());
 }
 
@@ -125,7 +122,7 @@ async fn should_not_finish_a_second_stop_while_the_first_is_joining() {
         }
     })
     .await
-    .expect("the first stop should take the run-loop handle promptly");
+    .unwrap();
 
     let second = {
         let runtime = Arc::clone(&runtime);
@@ -139,14 +136,8 @@ async fn should_not_finish_a_second_stop_while_the_first_is_joining() {
     release_tx
         .send(())
         .expect("the run loop is still waiting to be released");
-    first
-        .await
-        .unwrap()
-        .expect("the released run loop exits cleanly");
-    second
-        .await
-        .unwrap()
-        .expect("the second stop finds nothing left to stop");
+    first.await.unwrap().unwrap();
+    second.await.unwrap().unwrap();
 }
 
 #[tokio::test]
@@ -159,7 +150,7 @@ async fn should_join_a_completed_startup_before_allowing_restart() {
         }
     })
     .await
-    .expect("an empty task should finish promptly");
+    .unwrap();
     *runtime.task.lock().unwrap() = Some(exited);
 
     assert!(runtime.ensure_no_live_run_loop().is_err());
@@ -521,15 +512,10 @@ async fn should_publish_the_run_loop_before_a_concurrent_stop_can_run() {
     assert!(published);
 
     let racing = stop_rx.try_recv().unwrap();
-    racing
-        .await
-        .expect("the racing stop completes once the published run loop is torn down");
+    racing.await.unwrap();
     assert!(!runtime.is_started());
 
-    runtime
-        .start(offline_config(&storage))
-        .await
-        .expect("the stop joined the published run loop, so nothing is left unjoined");
+    runtime.start(offline_config(&storage)).await.unwrap();
     runtime.stop().await.unwrap();
 }
 
@@ -634,10 +620,7 @@ async fn should_stop_the_built_client_when_its_owner_is_gone_at_publication() {
 
     assert!(!published);
     assert!(!runtime.is_started());
-    runtime
-        .start(offline_config(&storage))
-        .await
-        .expect("the orphan stop left nothing unjoined");
+    runtime.start(offline_config(&storage)).await.unwrap();
     runtime.stop().await.unwrap();
 }
 
@@ -654,10 +637,7 @@ async fn should_run_the_real_startup_and_stop_a_running_client() {
     runtime.stop().await.unwrap();
     assert!(!runtime.is_started());
     assert!(!runtime.is_running());
-    runtime
-        .start(offline_config(&storage))
-        .await
-        .expect("restart after stopping a running client");
+    runtime.start(offline_config(&storage)).await.unwrap();
     runtime.stop().await.unwrap();
 }
 
@@ -693,8 +673,8 @@ async fn should_not_report_running_after_upstream_background_sync_fails() {
     *runtime.wallet_manager.write().await = WalletManager::new(Network::Testnet);
     let (error, running_in_callback) = tokio::time::timeout(Duration::from_secs(5), error)
         .await
-        .expect("upstream must report the background failure")
-        .expect("the error observer must remain registered");
+        .unwrap()
+        .unwrap();
     assert!(!running_in_callback);
     assert!(
         error.contains("WalletEvent monitor channel closed unexpectedly"),
@@ -709,10 +689,7 @@ async fn should_not_report_running_after_upstream_background_sync_fails() {
     runtime.stop().await.unwrap();
     assert!(!runtime.is_started());
     assert!(!runtime.is_running());
-    runtime
-        .start(offline_config(&storage))
-        .await
-        .expect("restart after releasing the stopped client");
+    runtime.start(offline_config(&storage)).await.unwrap();
     run_offline(&runtime).await;
     assert!(runtime.is_running());
     runtime.stop().await.unwrap();
@@ -750,7 +727,7 @@ async fn should_keep_timed_out_upstream_stop_alive_until_retry_joins_it() {
                 .with_restrict_to_configured_peers(true),
         )
         .await
-        .expect("restart after confirmed teardown");
+        .unwrap();
     runtime.stop().await.unwrap();
     runtime.stop().await.unwrap();
 }
@@ -781,9 +758,7 @@ async fn should_keep_upstream_stop_alive_when_its_caller_is_cancelled() {
             .await
             .is_err()
     );
-    release
-        .send(())
-        .expect("cancelled caller must leave upstream stop owned");
+    release.send(()).unwrap();
     runtime.stop().await.unwrap();
 }
 
@@ -803,7 +778,7 @@ async fn should_leave_spv_stopped_and_restartable_after_clearing_a_running_clien
                 .with_restrict_to_configured_peers(true),
         )
         .await
-        .expect("restart after clearing a running client");
+        .unwrap();
     runtime.stop().await.unwrap();
 }
 
@@ -874,9 +849,7 @@ async fn should_keep_teardown_tracked_when_a_clear_storage_caller_is_cancelled()
             .await
             .is_err()
     );
-    release
-        .send(())
-        .expect("cancelled caller must leave upstream stop owned");
+    release.send(()).unwrap();
     runtime.clear_storage().await.unwrap();
     runtime
         .start(
@@ -885,7 +858,7 @@ async fn should_keep_teardown_tracked_when_a_clear_storage_caller_is_cancelled()
                 .with_restrict_to_configured_peers(true),
         )
         .await
-        .expect("restart after the retried clear joins teardown");
+        .unwrap();
     runtime.stop().await.unwrap();
 }
 
@@ -951,10 +924,7 @@ async fn should_clean_up_failed_startup_and_allow_restart_after_stop() {
     assert!(!runtime.is_started());
     assert!(is_retryable(&runtime.start(config()).await));
     runtime.stop().await.unwrap();
-    runtime
-        .start(config())
-        .await
-        .expect("restart after stop joins the failed startup");
+    runtime.start(config()).await.unwrap();
     runtime.stop().await.unwrap();
 }
 
@@ -1232,7 +1202,7 @@ async fn readiness_arrives_when_a_started_client_reports_its_first_peer() {
                 .with_restrict_to_configured_peers(true),
         )
         .await
-        .expect("an offline client with no configured peers still starts");
+        .unwrap();
     assert!(runtime.is_started());
 
     assert!(!runtime.wait_until_ready(Duration::from_secs(30)).await);
@@ -1249,10 +1219,7 @@ async fn readiness_arrives_when_a_started_client_reports_its_first_peer() {
 
     assert!(runtime.wait_until_ready(Duration::from_secs(30)).await);
 
-    runtime
-        .stop()
-        .await
-        .expect("clean stop releases the data dir");
+    runtime.stop().await.unwrap();
     let _ = std::fs::remove_dir_all(&storage);
 }
 

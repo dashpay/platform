@@ -259,10 +259,9 @@ impl IdentityWallet {
         Ok(self.core.sdk.invitation_claim_status(invitation).await?)
     }
 
-    /// [`Self::invitation_claim_status`], plus whether this wallet made the
-    /// claim: `Some(true)` only when this wallet records the invitation's
-    /// identity in one of its registration slots, `Some(false)` when nobody
-    /// claimed it, and `None` (unknown) for any other claimed invitation.
+    /// [`Self::invitation_claim_status`], plus whether this wallet made the claim: `Some(true)`
+    /// only when this wallet records the invitation's identity in one of its registration slots,
+    /// `Some(false)` when nobody claimed it, and `None` (unknown) for any other claimed invitation.
     pub async fn invitation_claim_status_for_identity(
         &self,
         invitation: &ParsedInvitation,
@@ -284,10 +283,9 @@ impl IdentityWallet {
             .then_some(true)
     }
 
-    /// The wallet error for a refused claim. A claimed invitation is this
-    /// wallet's only when the wallet records its identity in one of its
-    /// registration slots ([`Self::holds_identity`]); the SDK never decides
-    /// that, since no key the identity holds proves whose it is.
+    /// The wallet error for a refused claim. A claimed invitation is this wallet's only when the
+    /// wallet records its identity in one of its registration slots ([`Self::holds_identity`]); the
+    /// SDK never decides that, since no key the identity holds proves whose it is.
     async fn claim_refusal(&self, error: InvitationError) -> PlatformWalletError {
         let preflight = matches!(
             error,

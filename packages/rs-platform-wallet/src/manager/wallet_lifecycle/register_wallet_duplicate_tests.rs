@@ -88,7 +88,7 @@ async fn duplicate_register_wallet_returns_wallet_already_exists() {
             Some(0),
         )
         .await
-        .expect_err("second create of the same wallet must fail");
+        .unwrap_err();
 
     std::assert_matches!(
         err,

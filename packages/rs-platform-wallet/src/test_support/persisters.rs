@@ -50,11 +50,10 @@ impl RecordingStore {
 type Buffer = BTreeMap<WalletId, Vec<PlatformWalletChangeSet>>;
 type StartStateFactory = Box<dyn Fn() -> ClientStartState + Send + Sync>;
 
-/// A persister that records every changeset and keeps the contract of a
-/// buffering backend: a store is buffered, a flush commits the wallet's
-/// buffer in order, a write that fails transiently keeps the buffer and one
-/// that fails for good drops it and counts the drop. Told to take a store
-/// again after a transient failure, it keeps nothing of that store instead.
+/// A persister that records every changeset and keeps the contract of a buffering backend: a store
+/// is buffered, a flush commits the wallet's buffer in order, a write that fails transiently keeps
+/// the buffer and one that fails for good drops it and counts the drop. Told to take a store again
+/// after a transient failure, it keeps nothing of that store instead.
 pub struct RecordingPersister {
     store: Arc<RecordingStore>,
     commits_inline: bool,

@@ -27,9 +27,8 @@ use super::record::MasternodeRecord;
 use crate::spv::SpvRuntime;
 use crate::wallet::platform_wallet::WalletId;
 
-/// A private key's job on a masternode. The discriminants are the FFI wire
-/// values and line up with the Android wallet's `MasternodeKeyType` for the
-/// first four.
+/// A private key's job on a masternode. The discriminants are the FFI wire values and line up with
+/// the Android wallet's `MasternodeKeyType` for the first four.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum MasternodeKeyRole {
     /// secp256k1; signs ProUpRegTx, and is the OWNER key of the Platform
@@ -317,10 +316,9 @@ pub fn ecdsa_key_id(secret: &[u8; 32], compressed: bool) -> Option<[u8; 20]> {
     Some(public.pubkey_hash().to_byte_array())
 }
 
-/// The ids Platform may give the operator identity of a masternode whose list
-/// entry carries `operator_public_key`, in the order to try them: the id
-/// derived from those bytes, then, when they read as a basic-scheme key, the
-/// id derived from the same key's legacy-scheme bytes.
+/// The ids Platform may give the operator identity of a masternode whose list entry carries
+/// `operator_public_key`, in the order to try them: the id derived from those bytes, then, when
+/// they read as a basic-scheme key, the id derived from the same key's legacy-scheme bytes.
 pub fn operator_identity_ids(
     pro_tx_hash_display: &[u8; 32],
     operator_public_key: &[u8; 48],
@@ -376,9 +374,8 @@ pub struct MasternodeLocateMatch {
     /// Roles the pasted key fills on this masternode (empty unless
     /// `matched_by == Key`).
     pub matched_keys: Vec<MasternodeKeyRole>,
-    /// This masternode is already one of a loaded wallet's own (registered
-    /// with that wallet's keys) — hosts show "already in wallet" instead of
-    /// offering to track it.
+    /// This masternode is already one of a loaded wallet's own (registered with that wallet's keys)
+    /// — hosts show "already in wallet" instead of offering to track it.
     pub in_wallet: Option<WalletId>,
     /// Already in the tracked-masternode registry — hosts jump to it
     /// instead of tracking twice.
@@ -443,10 +440,9 @@ pub struct EcdsaKeyCandidate {
     pub key_id: [u8; 20],
 }
 
-/// Resolve `parsed` against a DML snapshot. Pure. Returns the matches and
-/// the secp256k1 key ids the input produced (for the optional Platform
-/// step). A secret's *voting* role is matched here; owner / payout roles
-/// are not on the list.
+/// Resolve `parsed` against a DML snapshot. Pure. Returns the matches and the secp256k1 key ids the
+/// input produced (for the optional Platform step). A secret's *voting* role is matched here; owner
+/// / payout roles are not on the list.
 pub fn locate_in_summaries(
     parsed: &ParsedLocatorInput,
     summaries: &[MasternodeListSummary],
@@ -553,13 +549,12 @@ pub struct PlatformKeyRole {
     pub role: MasternodeKeyRole,
 }
 
-/// Interpret one identity returned by the non-unique-key-hash query for
-/// `key_id`: an owner identity (id == display proTxHash of a listed node)
-/// yields `Owner` / `OwnerPayout` by the matching key's purpose; an operator
-/// identity (an id from [`operator_identity_ids`] of a listed node) yields
-/// `OperatorPayout`. Anything else — a voter identity (voting keys are
-/// matched from the list), a non-masternode identity that happens to hold the
-/// key — yields nothing. Pure; the network step is the caller's.
+/// Interpret one identity returned by the non-unique-key-hash query for `key_id`: an owner identity
+/// (id == display proTxHash of a listed node) yields `Owner` / `OwnerPayout` by the matching key's
+/// purpose; an operator identity (an id from [`operator_identity_ids`] of a listed node) yields
+/// `OperatorPayout`. Anything else — a voter identity (voting keys are matched from the list), a
+/// non-masternode identity that happens to hold the key — yields nothing. Pure; the network step is
+/// the caller's.
 pub fn platform_roles_from_identity(
     identity: &Identity,
     key_id: &[u8; 20],
@@ -616,9 +611,8 @@ pub fn platform_roles_from_identity(
 
 const PLATFORM_LOOKUP_MAX_PAGES: usize = 16;
 
-/// The snapshot a locate runs against: SPV for the list, the SDK for the
-/// Platform step, the network for WIF checks, and the wallets' own
-/// masternodes so matches can say "already in wallet".
+/// The snapshot a locate runs against: SPV for the list, the SDK for the Platform step, the network
+/// for WIF checks, and the wallets' own masternodes so matches can say "already in wallet".
 #[derive(Clone)]
 pub struct MasternodeLocator {
     pub spv: Arc<SpvRuntime>,
@@ -722,10 +716,9 @@ impl MasternodeLocator {
     }
 }
 
-/// The on-chain / on-Platform references a key is checked against. Built
-/// from whatever the caller knows: the DML summary (voting / operator /
-/// platform node), the wallet record or a tracked node's enrichment (owner
-/// / payout hashes). Missing references make a role `Unverifiable`.
+/// The on-chain / on-Platform references a key is checked against. Built from whatever the caller
+/// knows: the DML summary (voting / operator / platform node), the wallet record or a tracked
+/// node's enrichment (owner / payout hashes). Missing references make a role `Unverifiable`.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MasternodeKeyReference {
     pub owner_key_hash: Option<[u8; 20]>,
@@ -785,10 +778,9 @@ impl MasternodeKeyReference {
         self
     }
 
-    /// Put together the reference for one masternode from the current list
-    /// read (`from_list`: the node's entry, `None` when the list does not
-    /// hold it, or the reason the list was refused) and what the wallet
-    /// records and the tracked registry know (`local`).
+    /// Put together the reference for one masternode from the current list read (`from_list`: the
+    /// node's entry, `None` when the list does not hold it, or the reason the list was refused) and
+    /// what the wallet records and the tracked registry know (`local`).
     pub fn resolve(
         from_list: WalletResult<Option<Self>>,
         local: Option<Self>,
@@ -818,10 +810,9 @@ pub fn p2pkh_script_hash(script: &[u8]) -> Option<[u8; 20]> {
 pub enum KeyVerification {
     Matches = 0,
     DoesNotMatch = 1,
-    /// The reference for this role isn't known (e.g. owner / payout of a
-    /// node whose registration details haven't been fetched), or the role
-    /// cannot be checked this way (an operator key by its 20-byte id) — not a
-    /// pass.
+    /// The reference for this role isn't known (e.g. owner / payout of a node whose registration
+    /// details haven't been fetched), or the role cannot be checked this way (an operator key by
+    /// its 20-byte id) — not a pass.
     Unverifiable = 2,
 }
 

@@ -39,10 +39,9 @@ pub trait ConformanceBackend {
         Expectations::default()
     }
 
-    /// Make the next write of `persister` to its storage fail with `kind`:
-    /// the next `flush`, or the next `store` of a backend that writes in it.
-    /// `false`, the default, when the backend cannot be made to fail; the
-    /// obligations about failed writes are then not checked.
+    /// Make the next write of `persister` to its storage fail with `kind`: the next `flush`, or the
+    /// next `store` of a backend that writes in it. `false`, the default, when the backend cannot
+    /// be made to fail; the obligations about failed writes are then not checked.
     fn fail_next_write(&self, persister: &Self::Persister, kind: PersistenceErrorKind) -> bool {
         let _ = (persister, kind);
         false
@@ -577,9 +576,8 @@ pub fn should_report_a_store_durable_only_when_it_survives_a_restart<B: Conforma
     }
 }
 
-/// A write that failed for good leaves none of its changeset behind, neither
-/// at once nor at a later flush, and a backend that counts the buffers it
-/// drops counts this one.
+/// A write that failed for good leaves none of its changeset behind, neither at once nor at a later
+/// flush, and a backend that counts the buffers it drops counts this one.
 pub fn should_keep_nothing_of_a_write_that_failed_for_good<B: ConformanceBackend>(backend: &B) {
     let wallet = FixtureWallet::new(0x16);
     let persister = backend.open();

@@ -21,8 +21,7 @@ pub(crate) const STREAM_FOLLOW_UP_DELAY: Duration = Duration::from_secs(5);
 const PASSES_PER_WAKE: u8 = 2;
 
 /// What a state transition stream tells a coordinator's loop: run a pass now, and whether the
-/// stream covers what the coordinator syncs, which slows its timer to
-/// [`STREAMED_SYNC_INTERVAL`].
+/// stream covers what the coordinator syncs, which slows its timer to [`STREAMED_SYNC_INTERVAL`].
 #[derive(Default)]
 pub(crate) struct StreamTrigger {
     wake: Notify,
@@ -74,16 +73,14 @@ pub(crate) enum Admission<'a> {
     Admitted(PassPermit<'a>),
     /// Another pass holds the slot.
     Busy,
-    /// The slot was free but the gate is closed (a drain in flight, a
-    /// held guard, a latched timeout or the seal). The slot has been
-    /// released again.
+    /// The slot was free but the gate is closed (a drain in flight, a held guard, a latched timeout
+    /// or the seal). The slot has been released again.
     Closed,
 }
 
-/// Holds a coordinator's `is_syncing` slot for one pass and releases it on
-/// drop, **including panic unwind out of the pass body**. Declare it where
-/// the pass starts: it must outlive the completion-event dispatch, so a
-/// drain waiting on the slot also waits out the host callback.
+/// Holds a coordinator's `is_syncing` slot for one pass and releases it on drop, **including panic
+/// unwind out of the pass body**. Declare it where the pass starts: it must outlive the
+/// completion-event dispatch, so a drain waiting on the slot also waits out the host callback.
 pub(crate) struct PassPermit<'a> {
     _slot: SyncSlotGuard<'a>,
 }
@@ -204,9 +201,8 @@ impl SyncLoop {
         drain_pass(&self.gate, &self.is_syncing, stop, budget).await
     }
 
-    /// [`drain`](Self::drain) that **seals** the gate: admission never
-    /// reopens on this coordinator instance. Returns whether the pass
-    /// drained.
+    /// [`drain`](Self::drain) that **seals** the gate: admission never reopens on this coordinator
+    /// instance. Returns whether the pass drained.
     pub(crate) async fn drain_sealed(&self, stop: impl FnOnce(), budget: Duration) -> bool {
         let guard = self.drain(stop, budget).await;
         let drained = guard.is_some();

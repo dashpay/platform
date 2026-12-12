@@ -315,7 +315,7 @@ async fn should_check_the_keys_before_broadcasting_a_resumed_built_lock() {
             None,
         )
         .await
-        .expect_err("the mock SDK proves no protocol version");
+        .unwrap_err();
 
     assert_holds(&error, out_point);
     assert_eq!(
@@ -426,7 +426,7 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
             None,
         )
         .await
-        .expect_err("the identity signer holds no key");
+        .unwrap_err();
     assert_holds(&error, out_point);
     let asked = identity_signer.asked();
     assert!(!asked.is_empty());
@@ -450,7 +450,7 @@ async fn should_take_the_post_quantum_keys_of_a_new_identity_to_the_identity_sig
             None,
         )
         .await
-        .expect_err("the network refuses a classical master key");
+        .unwrap_err();
     assert_holds(&error, out_point);
     assert!(
         error.to_string().contains("protocol version"),
@@ -526,7 +526,7 @@ async fn should_refuse_a_new_lock_below_what_the_identitys_keys_need() {
             None,
         )
         .await
-        .expect_err("the identity signer holds no key");
+        .unwrap_err();
     assert_holds(&error, out_point);
     assert!(!identity_signer.asked().is_empty());
 }
@@ -938,7 +938,7 @@ async fn should_name_no_voucher_lock_when_its_invitation_row_is_not_saved() {
             &SeedCryptoProvider::from_seed([0; 64], dashcore::Network::Testnet),
         )
         .await
-        .expect_err("the invitation record cannot be stored");
+        .unwrap_err();
 
     assert_matches!(
         error.dispatched_source(),
@@ -1030,7 +1030,7 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
             None,
         )
         .await
-        .expect_err("the lock cannot pay the pool fee");
+        .unwrap_err();
     let _ = std::fs::remove_dir_all(&dir);
 
     assert_matches!(
@@ -1077,7 +1077,7 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
             None,
         )
         .await
-        .expect_err("the lock could not pay the pool fee");
+        .unwrap_err();
     let _ = std::fs::remove_dir_all(&dir);
 
     let requested = pool_fee / CREDITS_PER_DUFF;

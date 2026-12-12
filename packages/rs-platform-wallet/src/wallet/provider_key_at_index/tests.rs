@@ -47,7 +47,7 @@ fn platform_node_keys_are_consistent_and_pinned() {
         let via_api = EdDSAAccount::platform_node_key_at(
             &*seed,
             Network::Mainnet,
-            ChildIndex::new(i as u32).expect("test index is a valid child index"),
+            ChildIndex::new(i as u32).unwrap(),
         )
         .unwrap();
         assert_eq!(
@@ -165,7 +165,7 @@ fn operator_cross_check_rejects_mismatched_seed() {
 
     let err =
         checked_operator_private_bytes_at(&xpub_a_modern, &*seed_b, Network::Mainnet, 0, true)
-            .expect_err("a seed not matching the account xpub must be rejected");
+            .unwrap_err();
     std::assert_matches!(
         err,
         PlatformWalletError::KeyDerivation(_),
@@ -173,7 +173,7 @@ fn operator_cross_check_rejects_mismatched_seed() {
     );
 
     let ok = checked_operator_private_bytes_at(&xpub_a_modern, &*seed_a, Network::Mainnet, 0, true)
-        .expect("the matching seed must pass the cross-check");
+        .unwrap();
     assert_eq!(
         hex::encode(&*ok.expect("private scalar returned when include_private")),
         "11122e1ad656d0610ce0f80d40da874d67ea656a3e66ed371c915ec3a488a43a"
@@ -219,11 +219,7 @@ fn populate_platform_node_pool_lands_typed_eddsa_rows() {
     let mut info = ManagedWalletInfo::from_wallet(&wallet, 0);
     populate_platform_node_pool(&mut info, &keys, Network::Mainnet).unwrap();
 
-    let account = info
-        .accounts
-        .provider_platform_keys
-        .as_ref()
-        .expect("managed platform-node account must exist");
+    let account = info.accounts.provider_platform_keys.as_ref().unwrap();
     let pool = account
         .managed_account_type()
         .address_pools()

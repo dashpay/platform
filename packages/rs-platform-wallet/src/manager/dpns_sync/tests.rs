@@ -7,9 +7,8 @@ use dash_spv::EventHandler;
 
 use crate::events::PlatformEventHandler;
 
-/// Counts `on_dpns_marketplace_sync_completed` dispatches, standing in
-/// for the host's FFI handler, and records how many of them arrived
-/// while the coordinator still held its `is_syncing` slot.
+/// Counts `on_dpns_marketplace_sync_completed` dispatches, standing in for the host's FFI handler,
+/// and records how many of them arrived while the coordinator still held its `is_syncing` slot.
 struct CompletionCounter {
     completions: AtomicUsize,
     dispatched_with_slot_held: AtomicUsize,
@@ -158,7 +157,7 @@ async fn should_block_quiesce_until_in_flight_pass_drains() {
     mgr.release_sync_slot_for_test();
     let drained = tokio::time::timeout(Duration::from_secs(2), quiesce_fut)
         .await
-        .expect("quiesce did not return after the pass drained");
+        .unwrap();
     assert!(drained);
     assert!(!mgr.sync_admission_closed());
     assert!(!mgr.is_syncing());
@@ -190,7 +189,7 @@ async fn should_bail_sync_now_while_admission_is_shut() {
     let gate_hold = mgr
         .quiesce_held_within(Duration::from_secs(1))
         .await
-        .expect("an idle coordinator must drain immediately");
+        .unwrap();
 
     let summary = mgr.sync_now().await;
 
@@ -209,7 +208,7 @@ async fn should_bar_passes_until_the_quiesce_guard_drops() {
     let guard = mgr
         .quiesce_held_within(Duration::from_secs(1))
         .await
-        .expect("an idle coordinator must drain immediately");
+        .unwrap();
     assert!(mgr.sync_admission_closed());
 
     assert!(mgr.sync_now().await.is_empty());

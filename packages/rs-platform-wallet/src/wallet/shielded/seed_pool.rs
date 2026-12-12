@@ -55,10 +55,9 @@ pub struct SeedPoolOutcome {
 }
 
 impl PlatformWallet {
-    /// Seed the shielded pool up to `target_total_notes` by submitting a
-    /// series of `ShieldFromAssetLock` (Type 18) batches, each adding up
-    /// to [`max_actions_per_batch`] notes (1 real, the others zero-value
-    /// anonymity-set fillers).
+    /// Seed the shielded pool up to `target_total_notes` by submitting a series of
+    /// `ShieldFromAssetLock` (Type 18) batches, each adding up to [`max_actions_per_batch`] notes
+    /// (1 real, the others zero-value anonymity-set fillers).
     ///
     /// Devnet/testnet-only: hard-errors on `Network::Mainnet` (the mainnet
     /// pool is seeded at genesis via `DRIVE_SHIELDED_SNAPSHOT`).
@@ -84,10 +83,9 @@ impl PlatformWallet {
     /// * `settings` — optional `PutSettings` forwarded to each batch's
     ///   broadcast.
     ///
-    /// Batches run **serially**: each waits for proven execution (the
-    /// same `broadcast_and_wait` the single-note fund flow uses) before
-    /// the next starts. A batch failure aborts the run and returns the
-    /// error; notes from already-completed batches stay in the pool.
+    /// Batches run **serially**: each waits for proven execution (the same `broadcast_and_wait` the
+    /// single-note fund flow uses) before the next starts. A batch failure aborts the run and
+    /// returns the error; notes from already-completed batches stay in the pool.
     #[cfg(feature = "shielded")]
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_seed_pool_notes<AS, F>(

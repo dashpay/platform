@@ -134,7 +134,7 @@ fn should_bypass_the_cache_while_the_policy_cannot_be_read() {
     provider.busy.store(false, Ordering::SeqCst);
     cache.insert(set(&[2]), sent, 10, 100);
 
-    let hit = cache.get(10).expect("the earlier set's policy still holds");
+    let hit = cache.get(10).unwrap();
     assert!(hit.0.contains(&[1; 32]) && !hit.0.contains(&[2; 32]));
 }
 
@@ -207,7 +207,7 @@ fn should_return_a_fresh_set_for_the_same_tree_size() {
 
     cache.insert(set(&[1, 2]), FetchStamp::now(), 10, 100);
 
-    let hit = cache.get(10).expect("fresh set for the pinned tree size");
+    let hit = cache.get(10).unwrap();
     assert!(hit.0.contains(&[1; 32]) && hit.0.contains(&[2; 32]));
     assert_eq!(hit.1, 100);
 }

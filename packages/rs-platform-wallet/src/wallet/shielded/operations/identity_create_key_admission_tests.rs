@@ -150,7 +150,7 @@ async fn should_refuse_a_create_whose_keys_the_network_refuses_before_anything_i
         master_key(KeyType::ECDSA_SECP256K1, vec![0x02; 33]),
     )
     .await
-    .expect_err("the network refuses a classical master key");
+    .unwrap_err();
 
     std::assert_matches!(refused.dispatched_source(), PlatformWalletError::InvalidIdentityData(message)
             if message.contains("protocol version"));

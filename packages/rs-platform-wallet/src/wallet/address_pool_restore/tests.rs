@@ -54,8 +54,7 @@ fn should_reject_a_hardened_target_before_deriving_addresses() {
 
     for key_source in [KeySource::NoKeySource, key_source] {
         for index in [1 << 31, u32::MAX] {
-            let error = derive_through(&mut pool, &key_source, index)
-                .expect_err("hardened targets cannot be derived from an xpub");
+            let error = derive_through(&mut pool, &key_source, index).unwrap_err();
 
             std::assert_matches!(error, KeyWalletError::Bip32(_));
             assert_eq!(pool.highest_generated(), generated);

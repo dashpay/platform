@@ -137,10 +137,8 @@ fn should_verify_and_sign_with_an_uncompressed_owner_key() {
         compressed: false,
     };
 
-    verify_owner_secret(&uncompressed_key_hash, &uncompressed)
-        .expect("the uncompressed key id is accepted");
-    verify_owner_secret(&owner_key_hash(), &uncompressed)
-        .expect_err("the compressed key id is another key id");
+    verify_owner_secret(&uncompressed_key_hash, &uncompressed).unwrap();
+    verify_owner_secret(&owner_key_hash(), &uncompressed).unwrap_err();
 
     let payload = unsigned_payload();
     let signature = owner_compact_signature(&payload, &uncompressed).unwrap();
@@ -171,23 +169,20 @@ fn should_verify_and_sign_with_an_uncompressed_owner_key() {
 fn owner_secret_is_verified_against_the_registered_key_id() {
     verify_owner_secret(&owner_key_hash(), &owner()).unwrap();
 
-    let err = verify_owner_secret(&PubkeyHash::from_byte_array([9u8; 20]), &owner())
-        .expect_err("a different owner key id must be refused");
+    let err = verify_owner_secret(&PubkeyHash::from_byte_array([9u8; 20]), &owner()).unwrap_err();
     assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let invalid = OwnerSecret {
         secret: Zeroizing::new([0u8; 32]),
         compressed: true,
     };
-    let err = verify_owner_secret(&owner_key_hash(), &invalid)
-        .expect_err("an invalid scalar must be refused");
+    let err = verify_owner_secret(&owner_key_hash(), &invalid).unwrap_err();
     assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]
 fn payout_address_is_required_and_network_checked() {
-    let err = resolve_owner_payout_script("", Network::Testnet)
-        .expect_err("an empty payout must be refused, never cleared");
+    let err = resolve_owner_payout_script("", Network::Testnet).unwrap_err();
     assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let testnet = DashAddress::dummy(Network::Testnet, 3);
@@ -195,8 +190,7 @@ fn payout_address_is_required_and_network_checked() {
     assert_eq!(script, testnet.script_pubkey());
 
     let mainnet = DashAddress::dummy(Network::Mainnet, 3).to_string();
-    let err = resolve_owner_payout_script(&mainnet, Network::Testnet)
-        .expect_err("network mismatch must be refused");
+    let err = resolve_owner_payout_script(&mainnet, Network::Testnet).unwrap_err();
     assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 }
 
@@ -207,18 +201,16 @@ fn used_operator_keys_are_refused() {
     let summaries = vec![entry];
     let other_target = [0x99; 32];
 
-    let err = ensure_operator_key_unused(&summaries, &other_target, &[0xAA; 48], None)
-        .expect_err("modern-serialization clash refused");
+    let err = ensure_operator_key_unused(&summaries, &other_target, &[0xAA; 48], None).unwrap_err();
     assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let err = ensure_operator_key_unused(&summaries, &other_target, &[0xBB; 48], Some(&[0xAA; 48]))
-        .expect_err("legacy-serialization clash refused");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     ensure_operator_key_unused(&summaries, &other_target, &[0xBB; 48], Some(&[0xCC; 48])).unwrap();
 
-    ensure_operator_key_unused(&summaries, &[0x11; 32], &[0xAA; 48], None)
-        .expect("the target's own current operator key passes");
+    ensure_operator_key_unused(&summaries, &[0x11; 32], &[0xAA; 48], None).unwrap();
 }
 
 fn test_registration() -> ProviderRegistrationPayload {
@@ -285,7 +277,7 @@ fn assembles_and_signs_through_the_prepare_wiring() {
         &params,
         &owner(),
     )
-    .expect("the wiring assembles the placeholder");
+    .unwrap();
 
     assert_eq!(placeholder.pro_tx_hash, Txid::from_byte_array([0x11; 32]));
     assert_eq!(placeholder.provider_mode, 0);
@@ -311,7 +303,7 @@ fn assembles_and_signs_through_the_prepare_wiring() {
         &params,
         &owner(),
     )
-    .expect_err("collateral reuse by the chosen voting key is refused");
+    .unwrap_err();
     assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let runtime = tokio::runtime::Builder::new_multi_thread()
@@ -333,7 +325,7 @@ fn assembles_and_signs_through_the_prepare_wiring() {
 
         let prepared = build_sign_update_registrar(&core, placeholder, owner(), &signer)
             .await
-            .expect("the assembled placeholder funds and signs");
+            .unwrap();
         let txid = core
             .broadcast_finalized_transaction(&prepared)
             .await
@@ -406,8 +398,7 @@ fn should_refuse_every_registrar_update_of_a_version_3_entry() {
         assert_matches!(
                 &err,
                 PlatformWalletError::InvalidParameter(message)
-                    if message.contains("payout list"),
-            "unexpected error: {err:?}");
+                    if message.contains("payout list"));
     }
 }
 
@@ -431,7 +422,7 @@ fn should_refuse_a_kept_legacy_operator_key_another_masternode_holds() {
         &params,
         &owner(),
     )
-    .expect("a key no other masternode holds is kept");
+    .unwrap();
     assert_eq!(placeholder.operator_public_key, BLSPublicKey::from(basic));
 
     let mut holder = masternode(0x22);
@@ -444,12 +435,11 @@ fn should_refuse_a_kept_legacy_operator_key_another_masternode_holds() {
         &params,
         &owner(),
     )
-    .expect_err("the same key under the basic serialization is a duplicate");
+    .unwrap_err();
     assert_matches!(
             &err,
             PlatformWalletError::InvalidParameter(message)
-                if message.contains("current operator key"),
-        "unexpected error: {err:?}");
+                if message.contains("current operator key"));
 }
 
 #[test]
@@ -473,7 +463,7 @@ fn beyond_window_operator_indices_are_refused() {
         &params,
         &owner(),
     )
-    .expect_err("an untracked operator index is refused before funding");
+    .unwrap_err();
     assert!(
         err.to_string().contains("tracked provider pool"),
         "unexpected error: {err}"
@@ -495,7 +485,7 @@ fn beyond_window_operator_indices_are_refused() {
         &params,
         &owner(),
     )
-    .expect_err("an unregistered voting index is refused before funding");
+    .unwrap_err();
     assert!(
         err.to_string().contains("registered provider-voting pool"),
         "unexpected error: {err}"
@@ -529,7 +519,7 @@ fn assembly_derives_keys_from_an_async_context_without_panicking() {
                 owner(),
             ))
             .await
-            .expect("assembly task must not panic in an async context")
+            .unwrap()
         })
         .unwrap();
     assert_eq!(placeholder.pro_tx_hash, Txid::from_byte_array([0x11; 32]));
@@ -636,7 +626,7 @@ async fn should_fund_an_update_registrar_fee_without_the_masternode_collateral()
     }
     let err = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
         .await
-        .expect_err("only the collateral is left to pay the fee");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::CorePooledInsufficientFunds { .. },
@@ -659,14 +649,14 @@ async fn should_release_the_reservation_when_the_transaction_has_no_outputs() {
     let err = core
         .finalize_transaction(without_output, &SEND_FUNDING_SOURCES, 0, &signer)
         .await
-        .expect_err("a transaction with no outputs is refused");
+        .unwrap_err();
     assert_matches!(&err, PlatformWalletError::TransactionBuild(message) if message.contains("no outputs"),
         "the refusal names the missing outputs, got {err:?}");
     assert!(broadcaster.sent.lock().unwrap().is_empty());
 
     let rebuilt = build_sign_update_registrar(&core, registrar_placeholder(), owner(), &signer)
         .await
-        .expect("the released UTXO funds the next build");
+        .unwrap();
     assert_eq!(rebuilt.transaction().input.len(), 1);
 }
 
@@ -696,7 +686,7 @@ async fn builds_signs_and_broadcasts_a_pro_up_reg_tx() {
 
     let prepared = build_sign_update_registrar(&core, placeholder, owner(), &signer)
         .await
-        .expect("registrar update builds and signs");
+        .unwrap();
     assert!(broadcaster.sent.lock().unwrap().is_empty());
 
     let txid = core

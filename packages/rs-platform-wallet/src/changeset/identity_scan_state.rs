@@ -20,11 +20,10 @@ pub struct IdentityScanStateEntry {
     /// A scan ended without naming where its gap was, and nothing has covered
     /// that region since.
     ///
-    /// A scan abandoned mid-await answered no index and failed none, so
-    /// [`Self::failed_indices`] cannot speak for it: what it never reached has
-    /// no name. Only a scan that starts at index 0 and answers everything it
-    /// probed covers a region nobody can point at, so the fact rides the state
-    /// until one does.
+    /// A scan abandoned mid-await answered no index and failed none, so [`Self::failed_indices`]
+    /// cannot speak for it: what it never reached has no name. Only a scan that starts at index 0
+    /// and answers everything it probed covers a region nobody can point at, so the fact rides the
+    /// state until one does.
     pub unlocated_gap: bool,
 }
 
@@ -54,17 +53,14 @@ impl IdentityScanStateEntry {
 
     /// Fold this scan's verdict over `previous`, the one already on record.
     ///
-    /// A scan answers the range it walked and nothing else, so an index
-    /// `previous` recorded as unanswered is still unanswered unless this scan
-    /// covered it. Replacing the verdict outright is what let a clean suffix
-    /// scan erase a gap it never probed: discovery resumes one past the
-    /// highest registered identity by default, so a wallet with identities at
-    /// 0 and 2 and no answer at 1 resumes at 3, answers everything from there
-    /// cleanly, and publishes `complete` — after which the warm-launch
-    /// shortcut reports a settled identity set while the identity at index 1
-    /// and all of its contacts stay missing. That is the same
-    /// Ready-over-an-unprobed-gap failure the verdict exists to prevent,
-    /// reached from the other side.
+    /// A scan answers the range it walked and nothing else, so an index `previous` recorded as
+    /// unanswered is still unanswered unless this scan covered it. Replacing the verdict outright
+    /// is what let a clean suffix scan erase a gap it never probed: discovery resumes one past the
+    /// highest registered identity by default, so a wallet with identities at 0 and 2 and no answer
+    /// at 1 resumes at 3, answers everything from there cleanly, and publishes `complete` — after
+    /// which the warm-launch shortcut reports a settled identity set while the identity at index 1
+    /// and all of its contacts stay missing. That is the same Ready-over-an-unprobed-gap failure
+    /// the verdict exists to prevent, reached from the other side.
     pub fn superseding(mut self, previous: &Self) -> Self {
         let covered = self.probed_from..self.probed_through;
         for index in &previous.failed_indices {

@@ -27,9 +27,8 @@ impl PlatformAddressWallet {
         self.p2pqkh_book().records().collect()
     }
 
-    /// The credits of the wallet's `P2pqkh` addresses as far as proofs have spoken for them:
-    /// the sum of the balances last proven, and how many addresses no proof has spoken for
-    /// yet.
+    /// The credits of the wallet's `P2pqkh` addresses as far as proofs have spoken for them: the
+    /// sum of the balances last proven, and how many addresses no proof has spoken for yet.
     pub fn p2pqkh_balance(&self) -> P2pqkhBalance {
         self.p2pqkh_book().balance()
     }
@@ -51,23 +50,21 @@ impl PlatformAddressWallet {
     /// Asks Platform, with a proof, what the named `P2pqkh` addresses of this wallet hold now,
     /// records the answer in the address book and stores it. Returns what was recorded.
     ///
-    /// For a host that knows an address needs looking at: one whose proven balance did not
-    /// reach the store before the wallet restarted
-    /// ([`p2pqkh_addresses_awaiting_storage`](Self::p2pqkh_addresses_awaiting_storage) names
-    /// them while the wallet runs), one a transition of another part of the wallet paid
-    /// without telling the address book, one it handed out and expects a payment at, or the
-    /// addresses of a wallet after a reset. The balance sync
-    /// ([`sync_balances`](Self::sync_balances)) covers these addresses too, and asks a node
-    /// for less: a scan asks for the parts of the address tree the wallet's addresses lie
-    /// in, each a part of at least `min_privacy_count` addresses where the tree has one
-    /// that large, and so shows a node which parts interest the wallet, not which
+    /// For a host that knows an address needs looking at: one whose proven balance did not reach
+    /// the store before the wallet restarted
+    /// ([`p2pqkh_addresses_awaiting_storage`](Self::p2pqkh_addresses_awaiting_storage) names them
+    /// while the wallet runs), one a transition of another part of the wallet paid without telling
+    /// the address book, one it handed out and expects a payment at, or the addresses of a wallet
+    /// after a reset. The balance sync ([`sync_balances`](Self::sync_balances)) covers these
+    /// addresses too, and asks a node for less: a scan asks for the parts of the address tree the
+    /// wallet's addresses lie in, each a part of at least `min_privacy_count` addresses where the
+    /// tree has one that large, and so shows a node which parts interest the wallet, not which
     /// addresses. This is for a host that does not want to wait for its next pass.
     ///
-    /// The wallet never calls this itself. It names exactly the addresses passed, and no
-    /// others, to the node it asks: that node learns that they belong together. The answer
-    /// is recorded by the rule every proven state is
-    /// ([`reconcile_address_infos`](Self::reconcile_address_infos)): the later height
-    /// stands, so an answer from a node that lags the wallet's own last proof changes
+    /// The wallet never calls this itself. It names exactly the addresses passed, and no others, to
+    /// the node it asks: that node learns that they belong together. The answer is recorded by the
+    /// rule every proven state is ([`reconcile_address_infos`](Self::reconcile_address_infos)): the
+    /// later height stands, so an answer from a node that lags the wallet's own last proof changes
     /// nothing. An address the proof shows no state for holds nothing.
     ///
     /// The row of every address named is written, also when the answer is what the wallet
@@ -211,17 +208,15 @@ impl PlatformAddressWallet {
     /// payment account, every address up to the gap limit past the highest used one. A branch
     /// of another key type the wallet already holds addresses of is completed too.
     ///
-    /// The wallet keeps no seed once it is registered, and these addresses derive from the
-    /// seed alone, so this is how it comes by more of them: its host calls it whenever it has
-    /// the seed at hand, at unlock or before a spend. An address derived here has no proven
-    /// state yet.
+    /// The wallet keeps no seed once it is registered, and these addresses derive from the seed
+    /// alone, so this is how it comes by more of them: its host calls it whenever it has the seed
+    /// at hand, at unlock or before a spend. An address derived here has no proven state yet.
     ///
-    /// Derivation runs outside the wallet's locks. The new addresses are stored, and
-    /// committed to disk on a backend that buffers its writes, before the wallet holds them:
-    /// when that fails, the call fails, the wallet holds none of them and offers none, and
-    /// the same call derives and stores them again. An address
-    /// is therefore never shown to be received at while no stored row would make a restarted
-    /// wallet watch it.
+    /// Derivation runs outside the wallet's locks. The new addresses are stored, and committed to
+    /// disk on a backend that buffers its writes, before the wallet holds them: when that fails,
+    /// the call fails, the wallet holds none of them and offers none, and the same call derives and
+    /// stores them again. An address is therefore never shown to be received at while no stored row
+    /// would make a restarted wallet watch it.
     ///
     /// # Errors
     /// - [`PlatformWalletError::SeedMismatch`] when `seed` is not the seed of this wallet:
@@ -344,9 +339,8 @@ impl PlatformAddressWallet {
         Ok(())
     }
 
-    /// Refuses `seed` unless it derives the key of every one of `accounts`, the wallet's
-    /// platform payment accounts: the check in front of everything derived from a seed the
-    /// wallet is handed.
+    /// Refuses `seed` unless it derives the key of every one of `accounts`, the wallet's platform
+    /// payment accounts: the check in front of everything derived from a seed the wallet is handed.
     ///
     /// # Errors
     /// [`PlatformWalletError::SeedMismatch`] for a seed that does not derive one of them, and

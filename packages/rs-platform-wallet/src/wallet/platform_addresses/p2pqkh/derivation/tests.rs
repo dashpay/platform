@@ -97,7 +97,7 @@ fn should_tell_the_seed_of_an_account_from_another_seed() {
         .platform_payment_accounts
         .iter()
         .next()
-        .expect("the default wallet has a platform payment account");
+        .unwrap();
     let owns = |seed: &[u8; 64]| {
         seed_derives_platform_payment_account(
             seed,

@@ -105,9 +105,8 @@ impl PlatformWalletPersistence for RecordingPersister {
     }
 }
 
-/// A backend that implements the store-side reset, over a
-/// [`RecordingPersister`]. It keeps the order in which platform address
-/// writes and resets reached it, and can refuse a reset.
+/// A backend that implements the store-side reset, over a [`RecordingPersister`]. It keeps the
+/// order in which platform address writes and resets reached it, and can refuse a reset.
 #[derive(Default)]
 struct ResettingPersister {
     inner: RecordingPersister,
@@ -558,7 +557,7 @@ async fn should_build_a_signer_for_its_addresses_from_its_own_seed_only() {
         let witness = signer.sign_create_witness(&address, data).await.unwrap();
         address
             .verify_bytes_against_witness(&witness, None, data, PlatformVersion::latest())
-            .expect("the witness verifies for the wallet's address");
+            .unwrap();
     }
     assert!(!signer.can_sign_with(&PlatformAddress::P2pqkh([9; 32])));
 }
@@ -718,10 +717,7 @@ async fn should_forget_proven_states_on_a_reset_and_keep_the_addresses() {
     assert_eq!(platform.p2pqkh_balance().proven, 10);
     assert_eq!(platform.total_credits().await, 10);
 
-    platform
-        .reset_sync_state()
-        .await
-        .expect("the default backend has nothing to refuse");
+    platform.reset_sync_state().await.unwrap();
 
     let after = platform.p2pqkh_addresses();
     assert_eq!(
@@ -1067,7 +1063,7 @@ async fn should_refuse_to_look_up_an_address_the_wallet_does_not_hold() {
         let error = platform
             .refresh_p2pqkh_addresses([own, foreign])
             .await
-            .expect_err("an address of another wallet is refused");
+            .unwrap_err();
         assert_matches!(&error, PlatformWalletError::AddressOperation(message)
                 if message.contains("no address was looked up"),
             "{error}");

@@ -63,17 +63,14 @@ pub struct PlatformAddressWallet {
     pub(crate) provider: Arc<RwLock<Option<PlatformPaymentAddressProvider>>>,
     pub(crate) asset_locks: Arc<AssetLockManager<SpvBroadcaster>>,
     pub(crate) persister: WalletPersister,
-    /// The wallet's `P2pqkh` addresses and their proven states. A lock of
-    /// its own, taken last and never held across an `.await`: read it
-    /// through [`Self::p2pqkh_book`] and write it through
-    /// [`Self::p2pqkh_book_mut`]. The writer of proven states, the
-    /// post-broadcast reconciliation, holds the `provider` write lock
-    /// around its write, which orders it with the `P2pkh` writes.
+    /// The wallet's `P2pqkh` addresses and their proven states. A lock of its own, taken last and
+    /// never held across an `.await`: read it through [`Self::p2pqkh_book`] and write it through
+    /// [`Self::p2pqkh_book_mut`]. The writer of proven states, the post-broadcast reconciliation,
+    /// holds the `provider` write lock around its write, which orders it with the `P2pkh` writes.
     pub(crate) p2pqkh: Arc<SyncRwLock<P2pqkhAddressBook>>,
-    /// The `P2pqkh` addresses whose proven state is in the book and did not
-    /// reach the store: a write of it failed. Their rows go with the next
-    /// write of proven states, which empties this when it succeeds. Read
-    /// and written through [`Self::p2pqkh_unstored`], never held across an
+    /// The `P2pqkh` addresses whose proven state is in the book and did not reach the store: a
+    /// write of it failed. Their rows go with the next write of proven states, which empties this
+    /// when it succeeds. Read and written through [`Self::p2pqkh_unstored`], never held across an
     /// `.await`.
     pub(crate) p2pqkh_unstored: Arc<SyncMutex<BTreeSet<P2pqkhAddressHash>>>,
     registration: Option<Arc<WalletGeneration>>,
@@ -344,56 +341,44 @@ impl PlatformAddressWallet {
         Ok(())
     }
 
-    /// Reconcile platform-address balances from the proof-attested
-    /// `address_infos` an address-funds state transition returns (transfer,
-    /// withdrawal, asset-lock funding, identity registration / top-up /
-    /// credit transfer). This is the single apply-and-persist seam every
-    /// flow routes through.
+    /// Reconcile platform-address balances from the proof-attested `address_infos` an address-funds
+    /// state transition returns (transfer, withdrawal, asset-lock funding, identity registration /
+    /// top-up / credit transfer). This is the single apply-and-persist seam every flow routes
+    /// through.
     ///
-    /// Each address's `(account_index, address_index)` is resolved through
-    /// the provider's persisted `index <-> address` bijection — covering
-    /// addresses restored from disk that are no longer in a live derived
-    /// pool — with the live pools as fallback for addresses derived since
-    /// the last sync (e.g. a fresh change address). Non-P2PKH addresses and
-    /// addresses the wallet doesn't own (external recipients) are skipped.
+    /// Each address's `(account_index, address_index)` is resolved through the provider's persisted
+    /// `index <-> address` bijection — covering addresses restored from disk that are no longer in
+    /// a live derived pool — with the live pools as fallback for addresses derived since the last
+    /// sync (e.g. a fresh change address). Non-P2PKH addresses and addresses the wallet doesn't own
+    /// (external recipients) are skipped.
     ///
-    /// For each surviving entry the in-memory account balance is set to the
-    /// proof's attested value, the provider's committed `found` seed is
-    /// updated (so the background sync's diff baseline agrees with what we
-    /// just applied), and a `PlatformAddressChangeSet` is persisted so the
-    /// displayed balance and the next input selection both reflect on-chain
-    /// reality. Without this, local balances stay frozen at their
-    /// pre-transition values: the wallet displays a stale "Platform
-    /// Balance" and the next input selection over-selects drained
-    /// addresses, which Drive rejects with "Insufficient combined address
-    /// balances".
+    /// For each surviving entry the in-memory account balance is set to the proof's attested value,
+    /// the provider's committed `found` seed is updated (so the background sync's diff baseline
+    /// agrees with what we just applied), and a `PlatformAddressChangeSet` is persisted so the
+    /// displayed balance and the next input selection both reflect on-chain reality. Without this,
+    /// local balances stay frozen at their pre-transition values: the wallet displays a stale
+    /// "Platform Balance" and the next input selection over-selects drained addresses, which Drive
+    /// rejects with "Insufficient combined address balances".
     ///
-    /// A freshness guard protects against racing the 15s background sync:
-    /// height-pin authority (see `AddressFunds::as_of_height`) — entries
-    /// whose pin is below the committed seed's are dropped (a fresher
-    /// absolute was already committed; the nonce breaks same-block ties),
-    /// see [`PlatformPaymentAddressProvider::commit_reconciliation`]. The
-    /// provider write lock is held across the provider commit, the
-    /// account-balance write, AND the persist — mirroring
-    /// [`sync_balances`](Self::sync_balances), so the two writers' stores
-    /// are totally ordered by the lock and a sync pass can never
-    /// interleave between (or persist across) the seam's steps; the lock
-    /// order (provider → wallet manager) matches the sync callbacks.
+    /// A freshness guard protects against racing the 15s background sync: height-pin authority (see
+    /// `AddressFunds::as_of_height`) — entries whose pin is below the committed seed's are dropped
+    /// (a fresher absolute was already committed; the nonce breaks same-block ties), see
+    /// [`PlatformPaymentAddressProvider::commit_reconciliation`]. The provider write lock is held
+    /// across the provider commit, the account-balance write, AND the persist — mirroring
+    /// [`sync_balances`](Self::sync_balances), so the two writers' stores are totally ordered by
+    /// the lock and a sync pass can never interleave between (or persist across) the seam's steps;
+    /// the lock order (provider → wallet manager) matches the sync callbacks.
     ///
     /// # `as_of_height` — the height pin
     ///
-    /// `as_of_height` is the block height of the proof that attested
-    /// `address_infos` (the broadcast result's quorum-authenticated
-    /// `metadata.height`). Every committed entry carries it as its
-    /// balance pin, which is what makes the optimistic absolute write
-    /// safe against delta replay: the transition's on-chain
-    /// `AddBalanceToAddress` credit is recorded as a DELTA
-    /// (`AddToCredits`) at this same height in Drive's
-    /// recent-address-balance-changes tree, and the sync's apply loops
-    /// drop any delta at or below an entry's pin. This replaces the
-    /// former watermark-invalidation gate (`credited_outputs`), which
-    /// forced a full rescan but could not stop the rescan itself from
-    /// replaying the same delta on top of the fresh absolute.
+    /// `as_of_height` is the block height of the proof that attested `address_infos` (the broadcast
+    /// result's quorum-authenticated `metadata.height`). Every committed entry carries it as its
+    /// balance pin, which is what makes the optimistic absolute write safe against delta replay:
+    /// the transition's on-chain `AddBalanceToAddress` credit is recorded as a DELTA
+    /// (`AddToCredits`) at this same height in Drive's recent-address-balance-changes tree, and the
+    /// sync's apply loops drop any delta at or below an entry's pin. This replaces the former
+    /// watermark-invalidation gate (`credited_outputs`), which forced a full rescan but could not
+    /// stop the rescan itself from replaying the same delta on top of the fresh absolute.
     ///
     /// Persistence errors are logged rather than propagated — Platform
     /// already accepted the transition, and a later sync reconciles.
@@ -619,9 +604,8 @@ impl PlatformAddressWallet {
         self.sdk.network
     }
 
-    /// The per-input minimum credit amount enforced by the chain for
-    /// address-funds transitions, read from the wallet's **current**
-    /// platform version
+    /// The per-input minimum credit amount enforced by the chain for address-funds transitions,
+    /// read from the wallet's **current** platform version
     /// (`platform_version.dpp.state_transitions.address_funds.min_input_amount`).
     pub fn min_input_amount(&self) -> Credits {
         self.sdk
@@ -632,9 +616,8 @@ impl PlatformAddressWallet {
             .min_input_amount
     }
 
-    /// The per-output minimum credit amount enforced by the chain for
-    /// address-funds transitions, read from the wallet's **current**
-    /// platform version
+    /// The per-output minimum credit amount enforced by the chain for address-funds transitions,
+    /// read from the wallet's **current** platform version
     /// (`platform_version.dpp.state_transitions.address_funds.min_output_amount`).
     pub fn min_output_amount(&self) -> Credits {
         self.sdk
@@ -645,10 +628,9 @@ impl PlatformAddressWallet {
             .min_output_amount
     }
 
-    /// Wallet id this `PlatformAddressWallet` operates on. Exposed so
-    /// FFI callers that build a `MnemonicResolverCoreSigner` on demand
-    /// can thread the wallet id through to the resolver callback.
-    /// Mirrors [`AssetLockManager::wallet_id`].
+    /// Wallet id this `PlatformAddressWallet` operates on. Exposed so FFI callers that build a
+    /// `MnemonicResolverCoreSigner` on demand can thread the wallet id through to the resolver
+    /// callback. Mirrors [`AssetLockManager::wallet_id`].
     pub fn wallet_id(&self) -> WalletId {
         self.wallet_id
     }
@@ -692,9 +674,8 @@ impl PlatformAddressWallet {
         .await;
     }
 
-    /// Reset the platform-address sync watermark and drop every cached
-    /// balance for this wallet, forcing a full trunk/branch/compact
-    /// rescan on the next `sync_balances`.
+    /// Reset the platform-address sync watermark and drop every cached balance for this wallet,
+    /// forcing a full trunk/branch/compact rescan on the next `sync_balances`.
     ///
     /// Backs the host's "Clear" flow. Clears BOTH in-memory balance
     /// stores a resume would otherwise read from:
@@ -713,39 +694,32 @@ impl PlatformAddressWallet {
     ///
     /// The store is reset first
     /// ([`PlatformWalletPersistence::reset_platform_address_state`](crate::changeset::PlatformWalletPersistence::reset_platform_address_state)),
-    /// in one step that happens whole or not at all, and memory is cleared
-    /// only when it did. So a reset that returns `Ok` is in the store and
-    /// in memory, and a wallet opened again does not come back with what
-    /// the reset dropped; one that returns an error reset neither.
+    /// in one step that happens whole or not at all, and memory is cleared only when it did. So a
+    /// reset that returns `Ok` is in the store and in memory, and a wallet opened again does not
+    /// come back with what the reset dropped; one that returns an error reset neither.
     ///
-    /// A backend that keeps the trait's default does nothing in that step.
-    /// The FFI callbacks carry no reset, so for a host that stores through
-    /// them this clears what Rust holds and the host clears its own rows
-    /// after it returns, as the example apps do; until it has, a restart
+    /// A backend that keeps the trait's default does nothing in that step. The FFI callbacks carry
+    /// no reset, so for a host that stores through them this clears what Rust holds and the host
+    /// clears its own rows after it returns, as the example apps do; until it has, a restart
     /// reloads them.
     ///
     /// # Errors
     ///
-    /// [`PlatformWalletError::PersisterStore`] when the store refused the
-    /// reset, with the backend's own error kind: no part of the reset was
-    /// applied or kept for later, and nothing was cleared in memory, so
-    /// the call can be made again, and a transient failure says it is
-    /// worth making again. Writes that were pending in the store may have
-    /// been committed or dropped on the way, by the store's rules for a
-    /// flush.
+    /// [`PlatformWalletError::PersisterStore`] when the store refused the reset, with the backend's
+    /// own error kind: no part of the reset was applied or kept for later, and nothing was cleared
+    /// in memory, so the call can be made again, and a transient failure says it is worth making
+    /// again. Writes that were pending in the store may have been committed or dropped on the way,
+    /// by the store's rules for a flush.
     ///
-    /// Does NOT route through [`apply_sync_state`] — that helper's
-    /// all-None early-return guard is meant for persisted-state replay
-    /// and is irrelevant here. The wallet-manager write is nested
-    /// INSIDE the provider write (provider → wallet-manager, the same
-    /// order `reconcile_address_infos` uses) so the store's reset and the
-    /// two clears are atomic with respect to a concurrent sync or
-    /// reconciliation.
+    /// Does NOT route through [`apply_sync_state`] — that helper's all-None early-return guard is
+    /// meant for persisted-state replay and is irrelevant here. The wallet-manager write is nested
+    /// INSIDE the provider write (provider → wallet-manager, the same order
+    /// `reconcile_address_infos` uses) so the store's reset and the two clears are atomic with
+    /// respect to a concurrent sync or reconciliation.
     ///
-    /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer
-    /// the one registered under its id. Nothing is reset then: the store's
-    /// rows and the managed accounts under the id would be those of
-    /// another registration.
+    /// [`PlatformWalletError::WalletNotFound`] when the wallet is no longer the one registered
+    /// under its id. Nothing is reset then: the store's rows and the managed accounts under the id
+    /// would be those of another registration.
     pub async fn reset_sync_state(&self) -> WalletResult<()> {
         // Hold the provider write lock across the store's reset, the
         // managed-account balance clear AND the provider reset, so the
@@ -794,17 +768,15 @@ impl PlatformAddressWallet {
 }
 
 impl PlatformAddressWallet {
-    /// Get the next unused platform payment receive address from the
-    /// HD address pool for the given account key. Generates a new
-    /// address if the pool is exhausted, maintaining the gap limit.
+    /// Get the next unused platform payment receive address from the HD address pool for the given
+    /// account key. Generates a new address if the pool is exhausted, maintaining the gap limit.
     ///
     /// DIP-17 derivation: `m/9'/coin_type'/17'/account'/key_class'/index`
     /// - `account_key.account` selects the HD account
     /// - `account_key.key_class` selects the key purpose (0 = clear funds)
     ///
-    /// The address is derived from the wallet's public key material
-    /// via dashcore's `AddressPool::next_unused` — no seed access or
-    /// caller-side derivation needed.
+    /// The address is derived from the wallet's public key material via dashcore's
+    /// `AddressPool::next_unused` — no seed access or caller-side derivation needed.
     pub async fn next_unused_receive_address(
         &self,
         account_key: key_wallet::account::account_collection::PlatformPaymentAccountKey,
@@ -879,10 +851,9 @@ impl PlatformAddressWallet {
 
     /// Get total platform credits across all addresses.
     ///
-    /// Both sums are read under one hold of the wallet-manager lock, which a
-    /// transition's reconciliation writes both under, so a transfer between
-    /// the wallet's own addresses of the two kinds that the wallet made is
-    /// never counted on both sides.
+    /// Both sums are read under one hold of the wallet-manager lock, which a transition's
+    /// reconciliation writes both under, so a transfer between the wallet's own addresses of the
+    /// two kinds that the wallet made is never counted on both sides.
     pub async fn total_credits(&self) -> Credits {
         let wm = self.wallet_manager.read().await;
         let p2pkh = wm

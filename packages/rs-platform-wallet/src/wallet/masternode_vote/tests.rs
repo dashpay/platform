@@ -171,7 +171,7 @@ async fn should_sign_a_vote_with_the_wallet_voting_key() {
     let signature = adapter.sign(&voter_key, data).await.unwrap();
     let digest = sha256d::Hash::hash(data).to_byte_array();
     dashcore::signer::verify_hash_signature(&digest, signature.as_slice(), &key.key_hash160)
-        .expect("the signature recovers the voting key");
+        .unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread")]

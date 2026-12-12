@@ -20,12 +20,10 @@ use key_wallet::transaction_checking::transaction_router::TransactionType;
 /// - `has_external`: at least one output is neither wallet-owned nor an
 ///   OP_RETURN burn, so value leaves the wallet.
 ///
-/// An asset lock is `Internal` whenever nothing leaves the wallet, even
-/// with no change output: its OP_RETURN value becomes the wallet's own
-/// Platform credits. The Swift SDK's
-/// `PersistentTransaction.reconciledAccounting` applies the same rule;
-/// keep them in step. The case table
-/// shared with Swift lives in `platform-wallet-storage`
+/// An asset lock is `Internal` whenever nothing leaves the wallet, even with no change output: its
+/// OP_RETURN value becomes the wallet's own Platform credits. The Swift SDK's
+/// `PersistentTransaction.reconciledAccounting` applies the same rule; keep them in step. The case
+/// table shared with Swift lives in `platform-wallet-storage`
 /// (`should_classify_repaired_direction_like_the_swift_sdk`).
 pub fn wallet_direction(
     transaction_type: TransactionType,

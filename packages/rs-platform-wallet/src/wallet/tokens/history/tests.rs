@@ -301,7 +301,7 @@ fn should_offer_each_read_exactly_where_the_contract_has_the_index_for_it() {
     for kind in TokenHistoryKind::ALL {
         let has_by_date = contract
             .document_type_for_name(kind.document_type_name())
-            .expect("the kind is a document type of the contract")
+            .unwrap()
             .indexes()
             .values()
             .any(|index| {
@@ -693,7 +693,7 @@ async fn should_refuse_a_read_the_contract_has_no_index_for() {
         DocumentsPage::default(),
     )
     .await
-    .expect_err("freezes are not indexed by date alone");
+    .unwrap_err();
     assert_matches!(&by_date, PlatformWalletError::TokenError(message)
             if message.contains("freeze events by date alone"));
 
@@ -706,7 +706,7 @@ async fn should_refuse_a_read_the_contract_has_no_index_for() {
         DocumentsPage::default(),
     )
     .await
-    .expect_err("claims are not indexed by their actor");
+    .unwrap_err();
     assert_matches!(&by_actor, PlatformWalletError::TokenError(message)
             if message.contains("claim events by the identity that caused them"));
 }

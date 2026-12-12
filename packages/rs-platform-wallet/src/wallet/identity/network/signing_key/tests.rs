@@ -42,11 +42,10 @@ impl<F: Fn(&IdentityPublicKey) -> bool + Send + Sync> Signer<IdentityPublicKey> 
     }
 }
 
-/// A host signer whose stored private key for each of the `mismatched` keys is not that
-/// key's. Like the hosts, it reports every key available, since that check does not read
-/// the private key; asked to sign with a mismatched key it answers with the signer's
-/// key-unavailable error, and it signs with any other key. It records each key it was
-/// asked to sign with, in order.
+/// A host signer whose stored private key for each of the `mismatched` keys is not that key's. Like
+/// the hosts, it reports every key available, since that check does not read the private key; asked
+/// to sign with a mismatched key it answers with the signer's key-unavailable error, and it signs
+/// with any other key. It records each key it was asked to sign with, in order.
 #[derive(Debug)]
 pub(crate) struct MismatchedStoredKeys {
     mismatched: Vec<KeyID>,

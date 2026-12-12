@@ -109,17 +109,15 @@ impl FlushLedger {
     }
 }
 
-/// The [`FlushLedger`] of each wallet id, for the records one backend
-/// instance holds. An entry outlives its wallet, as the backend's buffer
-/// under the id does.
+/// The [`FlushLedger`] of each wallet id, for the records one backend instance holds. An entry
+/// outlives its wallet, as the backend's buffer under the id does.
 #[derive(Debug, Default)]
 pub(crate) struct FlushLedgers(Mutex<BTreeMap<WalletId, Arc<FlushLedger>>>);
 
-/// The ledgers of each backend instance that is still alive
-/// ([`FlushLedgers::of_backend`]): kept for as long as anything holds the
-/// backend, and dropped once nothing does. The backend is held weakly, which
-/// keeps its allocation from being reused while its entry stands, so an
-/// entry is never taken for another backend's.
+/// The ledgers of each backend instance that is still alive ([`FlushLedgers::of_backend`]): kept
+/// for as long as anything holds the backend, and dropped once nothing does. The backend is held
+/// weakly, which keeps its allocation from being reused while its entry stands, so an entry is
+/// never taken for another backend's.
 static BACKEND_LEDGERS: Mutex<Vec<BackendLedgers>> = Mutex::new(Vec::new());
 
 type BackendLedgers = (Weak<dyn PlatformWalletPersistence>, Arc<FlushLedgers>);

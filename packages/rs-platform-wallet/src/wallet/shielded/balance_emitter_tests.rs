@@ -138,9 +138,8 @@ impl Emitter {
     }
 }
 
-/// Holds the thread that reaches it, once armed, until released: stands in
-/// for a scan paused inside its download or a host callback that does not
-/// return.
+/// Holds the thread that reaches it, once armed, until released: stands in for a scan paused inside
+/// its download or a host callback that does not return.
 #[derive(Default)]
 struct Pause {
     state: Mutex<PauseState>,
@@ -313,10 +312,7 @@ async fn should_emit_once_a_held_store_is_released_while_a_scan_is_paused() {
         tokio::spawn(async move { coordinator.sync(true, &CancellationToken::new()).await })
     };
     pause.wait_entered().await;
-    let held = coordinator
-        .store()
-        .try_write()
-        .expect("the paused scan does not hold the store");
+    let held = coordinator.store().try_write().unwrap();
 
     coordinator.mark_hydrated(wallet, true).await;
     emitter.assert_quiet().await;

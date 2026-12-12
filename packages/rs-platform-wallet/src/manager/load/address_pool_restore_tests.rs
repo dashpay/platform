@@ -316,9 +316,7 @@ fn should_not_reissue_a_lost_dashpay_payment_address_after_restart() {
         wallet.accounts.account_of_type(account_type).unwrap(),
     )
     .unwrap();
-    info.accounts
-        .insert_funds_bearing_account(managed)
-        .expect("register the managed contact account");
+    info.accounts.insert_funds_bearing_account(managed).unwrap();
     let key_source = wallet.key_source_for_account(account_type);
     let mut probe = info.accounts.dashpay_external_accounts[&key]
         .managed_account_type()

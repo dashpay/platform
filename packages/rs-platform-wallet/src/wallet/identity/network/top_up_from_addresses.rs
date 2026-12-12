@@ -50,43 +50,34 @@ pub(crate) enum TopUpScope {
 }
 
 impl IdentityWallet {
-    /// Build and sign the top-up of an identity from platform address
-    /// balances, whoever owns the identity; [`Self::send_signed_top_up`]
-    /// sends it. Address nonces are looked up automatically.
+    /// Build and sign the top-up of an identity from platform address balances, whoever owns the
+    /// identity; [`Self::send_signed_top_up`] sends it. Address nonces are looked up automatically.
     ///
-    /// The identity is fetched from Platform (proved), never read from the
-    /// identity manager, and is never added to it: the manager's own
-    /// identities are written back by [`Self::record_top_up_balance`] once
-    /// the top-up is confirmed. The balance the top-up must grow is the one
-    /// in that fetched identity, read before anything is signed, so a cached
-    /// balance above Platform's cannot make an executed top-up look
-    /// unconfirmed.
+    /// The identity is fetched from Platform (proved), never read from the identity manager, and is
+    /// never added to it: the manager's own identities are written back by
+    /// [`Self::record_top_up_balance`] once the top-up is confirmed. The balance the top-up must
+    /// grow is the one in that fetched identity, read before anything is signed, so a cached
+    /// balance above Platform's cannot make an executed top-up look unconfirmed.
     ///
-    /// Crate-private: neither step holds the lifecycle gate, writes the
-    /// managed balance back or reconciles the spent addresses. Callers
-    /// outside the crate use
-    /// [`PlatformWallet::top_up_identity_from_addresses`], which signs
-    /// outside the lifecycle gate, sends under it, writes back and
-    /// reconciles. The sign step reads the wallet's state only through this
-    /// handle's generation: a wallet removed or re-created since the handle
-    /// was taken is [`PlatformWalletError::WalletRemovedBeforeSend`] before
-    /// the host is asked to sign, checked once the identity and the address
-    /// nonces are read and, with [`TopUpScope::ManagedOnly`], when the
-    /// identity manager is read.
+    /// Crate-private: neither step holds the lifecycle gate, writes the managed balance back or
+    /// reconciles the spent addresses. Callers outside the crate use
+    /// [`PlatformWallet::top_up_identity_from_addresses`], which signs outside the lifecycle gate,
+    /// sends under it, writes back and reconciles. The sign step reads the wallet's state only
+    /// through this handle's generation: a wallet removed or re-created since the handle was taken
+    /// is [`PlatformWalletError::WalletRemovedBeforeSend`] before the host is asked to sign,
+    /// checked once the identity and the address nonces are read and, with
+    /// [`TopUpScope::ManagedOnly`], when the identity manager is read.
     ///
     /// # Errors
     ///
-    /// Before any network I/O, funding rows that are empty or whose sum for
-    /// one address overflows are [`PlatformWalletError::InvalidParameter`].
-    /// With [`TopUpScope::ManagedOnly`], an identity the identity manager
-    /// does not hold is [`PlatformWalletError::IdentityNotFound`] before
-    /// Platform is asked, and Platform returning no identity (not yet
-    /// visible, or lagging) is
-    /// [`PlatformWalletError::IdentityBalanceUnavailable`]; with
-    /// [`TopUpScope::AnyIdentity`] that is
-    /// [`PlatformWalletError::IdentityNotFound`]. A failed lookup is
-    /// [`PlatformWalletError::IdentityLookupFailed`]. All of them before
-    /// anything is signed or broadcast.
+    /// Before any network I/O, funding rows that are empty or whose sum for one address overflows
+    /// are [`PlatformWalletError::InvalidParameter`]. With [`TopUpScope::ManagedOnly`], an identity
+    /// the identity manager does not hold is [`PlatformWalletError::IdentityNotFound`] before
+    /// Platform is asked, and Platform returning no identity (not yet visible, or lagging) is
+    /// [`PlatformWalletError::IdentityBalanceUnavailable`]; with [`TopUpScope::AnyIdentity`] that
+    /// is [`PlatformWalletError::IdentityNotFound`]. A failed lookup is
+    /// [`PlatformWalletError::IdentityLookupFailed`]. All of them before anything is signed or
+    /// broadcast.
     ///
     /// # Arguments
     ///
@@ -254,12 +245,10 @@ impl IdentityWallet {
     }
 }
 
-/// An identity top-up from platform addresses, built and signed and not yet
-/// sent: the output of [`IdentityWallet::sign_top_up_from_addresses`], the
-/// input of
-/// [`IdentityWallet::send_signed_top_up`]. The split lets the composite sign
-/// (the host's signer may prompt) outside the wallet generation's lifecycle
-/// gate and send under it.
+/// An identity top-up from platform addresses, built and signed and not yet sent: the output of
+/// [`IdentityWallet::sign_top_up_from_addresses`], the input of
+/// [`IdentityWallet::send_signed_top_up`]. The split lets the composite sign (the host's signer may
+/// prompt) outside the wallet generation's lifecycle gate and send under it.
 pub(crate) struct SignedTopUp {
     identity_id: Identifier,
     /// Platform's balance of the identity read before signing, the baseline
@@ -305,9 +294,8 @@ where
     bind_to_submitted_nonces(submitted, balance_before, confirmed)
 }
 
-/// The proved identity balance and input addresses of a top-up's result
-/// proof: the proof must name `identity_id`, carry its balance and show
-/// exactly the `submitted` input addresses.
+/// The proved identity balance and input addresses of a top-up's result proof: the proof must name
+/// `identity_id`, carry its balance and show exactly the `submitted` input addresses.
 fn proved_top_up(
     identity_id: Identifier,
     submitted: &BTreeMap<PlatformAddress, AddressNonce>,

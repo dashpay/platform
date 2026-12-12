@@ -220,7 +220,7 @@ fn should_leave_out_a_larger_address_whose_witness_takes_the_room_of_smaller_one
         CORE_FEE_PER_BYTE,
         platform_version,
     )
-    .expect("the twelve ML-DSA-65 addresses cover it");
+    .unwrap();
 
     let fee = AddressCreditWithdrawalTransition::estimate_min_fee(12, false, platform_version);
     assert_eq!(plan.inputs.len(), 12);
@@ -407,8 +407,8 @@ async fn should_refuse_an_automatic_withdrawal_whose_signer_stores_a_public_key(
 
 #[tokio::test]
 async fn should_plan_no_p2pqkh_input_where_the_type_does_not_exist() {
-    let older = PlatformVersion::get(POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION - 1)
-        .expect("the version before the addresses");
+    let older =
+        PlatformVersion::get(POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION - 1).unwrap();
     let pinned_older_on_network_at_16 = SdkBuilder::new_mock()
         .with_network(Network::Testnet)
         .with_version(older)
@@ -416,7 +416,7 @@ async fn should_plan_no_p2pqkh_input_where_the_type_does_not_exist() {
         .unwrap();
     pinned_older_on_network_at_16
         .mock_verified_protocol_version(POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION)
-        .expect("a mock SDK takes a verified version");
+        .unwrap();
 
     let cases = [
         ("a network at 15", cold_mock_sdk_on_network_at(15), None),

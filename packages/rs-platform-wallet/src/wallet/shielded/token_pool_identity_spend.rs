@@ -203,10 +203,9 @@ fn unshield_batch_wire_size(actions: usize) -> Result<u64, ProtocolError> {
     )))
 }
 
-/// The most token notes a batch may spend at `platform_version` when `wire_size` is its
-/// size for a bundle of that many actions: the bundle has at most
-/// `max_shielded_transition_actions` actions, and the batch must fit
-/// `max_state_transition_size`, which every node and DAPI enforce.
+/// The most token notes a batch may spend at `platform_version` when `wire_size` is its size for a
+/// bundle of that many actions: the bundle has at most `max_shielded_transition_actions` actions,
+/// and the batch must fit `max_state_transition_size`, which every node and DAPI enforce.
 fn max_notes_fitting(
     wire_size: fn(usize) -> Result<u64, ProtocolError>,
     platform_version: &PlatformVersion,
@@ -583,11 +582,10 @@ enum AnchorVerdict {
     Pruned,
 }
 
-/// Judge `spend` against the non-empty anchor set `recorded`, proved at `proven_height`. A
-/// pruned root never comes back, so a height already kept wins over a set from a node behind
-/// that still holds the anchor. A set lacking the anchor proves it pruned only when it is no
-/// older than the set that held it: below that height the anchor may not have been recorded
-/// yet.
+/// Judge `spend` against the non-empty anchor set `recorded`, proved at `proven_height`. A pruned
+/// root never comes back, so a height already kept wins over a set from a node behind that still
+/// holds the anchor. A set lacking the anchor proves it pruned only when it is no older than the
+/// set that held it: below that height the anchor may not have been recorded yet.
 fn judge_anchor(
     spend: &OpenSpend,
     covered_through: Option<u64>,

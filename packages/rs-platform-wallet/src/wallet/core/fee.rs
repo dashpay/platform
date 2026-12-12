@@ -19,12 +19,10 @@ pub fn core_fee_for_size(size_bytes: u64) -> Option<u64> {
 /// Returns an empty builder priced at [`core_fee_rate`] that spends only final
 /// coins.
 ///
-/// Every Core transaction the wallet builds starts here, so none falls back to
-/// key-wallet's own default rate, and none selects a coin that is neither
-/// confirmed nor InstantSend-locked. That includes the wallet's own change in
-/// the mempool: when the send that made it never reached the network, a
-/// payment built on it is one no node accepts, and each further send extends
-/// the chain.
+/// Every Core transaction the wallet builds starts here, so none falls back to key-wallet's own
+/// default rate, and none selects a coin that is neither confirmed nor InstantSend-locked. That
+/// includes the wallet's own change in the mempool: when the send that made it never reached the
+/// network, a payment built on it is one no node accepts, and each further send extends the chain.
 pub fn core_transaction_builder() -> TransactionBuilder {
     #[expect(
         clippy::disallowed_methods,

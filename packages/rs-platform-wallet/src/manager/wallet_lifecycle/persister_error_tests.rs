@@ -140,9 +140,7 @@ async fn transient_store_failure_surfaces_as_persister_store_without_retry() {
     });
     let manager = make_manager(Arc::clone(&persister));
 
-    let err = register(&manager)
-        .await
-        .expect_err("a transient store failure must abort registration, not retry it");
+    let err = register(&manager).await.unwrap_err();
 
     match err {
         PlatformWalletError::PersisterStore(pe) => assert!(pe.is_transient()),
@@ -163,9 +161,7 @@ async fn transient_store_failure_is_downgraded_without_a_reissue_attestation() {
     });
     let manager = make_manager(Arc::clone(&persister));
 
-    let err = register(&manager)
-        .await
-        .expect_err("a transient store failure must abort registration");
+    let err = register(&manager).await.unwrap_err();
 
     match err {
         PlatformWalletError::PersisterStore(pe) => assert!(!pe.is_transient()),
@@ -181,9 +177,7 @@ async fn fatal_store_failure_fails_fast_without_retry() {
     });
     let manager = make_manager(Arc::clone(&persister));
 
-    let err = register(&manager)
-        .await
-        .expect_err("a fatal store must abort registration");
+    let err = register(&manager).await.unwrap_err();
 
     match err {
         PlatformWalletError::PersisterStore(pe) => assert!(!pe.is_transient()),
@@ -202,9 +196,7 @@ async fn transient_load_failure_surfaces_without_retry() {
     });
     let manager = make_manager(Arc::clone(&persister));
 
-    let err = register(&manager)
-        .await
-        .expect_err("a transient load failure must reach the caller");
+    let err = register(&manager).await.unwrap_err();
 
     match err {
         PlatformWalletError::PersisterLoad(source) => assert!(source.is_transient()),
@@ -224,9 +216,7 @@ async fn fatal_load_failure_surfaces_as_persister_load() {
     });
     let manager = make_manager(Arc::clone(&persister));
 
-    let err = register(&manager)
-        .await
-        .expect_err("a fatal load must abort registration");
+    let err = register(&manager).await.unwrap_err();
 
     match err {
         PlatformWalletError::PersisterLoad(pe) => assert!(!pe.is_transient()),
@@ -244,10 +234,9 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
     use crate::wallet::platform_wallet::PlatformWalletInfo;
     use key_wallet_manager::{WalletInterface, WalletManager};
 
-    /// Fails every `load` transiently, and while doing so acts as the SPV
-    /// filter loop: any wallet already visible in the manager gets a
-    /// watermark advance, which reaches the persister through the live
-    /// wallet-event adapter.
+    /// Fails every `load` transiently, and while doing so acts as the SPV filter loop: any wallet
+    /// already visible in the manager gets a watermark advance, which reaches the persister through
+    /// the live wallet-event adapter.
     struct SpvRacingPersister {
         wallet_manager: OnceLock<Weak<RwLock<WalletManager<PlatformWalletInfo>>>>,
         store_calls: AtomicUsize,
@@ -268,11 +257,7 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
         noop_persistence!(flush);
 
         fn load(&self) -> Result<ClientStartState, PersistenceError> {
-            let manager = self
-                .wallet_manager
-                .get()
-                .and_then(Weak::upgrade)
-                .expect("the probe is wired to the manager before any registration");
+            let manager = self.wallet_manager.get().and_then(Weak::upgrade).unwrap();
             // On the blocking pool, and no caller holds this lock across
             // the call, so blocking on it here cannot deadlock.
             let emitted = {
@@ -327,7 +312,7 @@ async fn a_registration_read_precedes_any_wallet_the_event_producer_can_see() {
             Some(0),
         )
         .await
-        .expect_err("a transient load failure must abort registration");
+        .unwrap_err();
     match err {
         PlatformWalletError::PersisterLoad(pe) => assert!(pe.is_transient()),
         other => panic!("expected PersisterLoad, got {other:?}"),
@@ -349,9 +334,7 @@ async fn a_transient_load_failure_leaves_the_registration_unwritten() {
     });
     let manager = make_manager(Arc::clone(&persister));
 
-    let err = register(&manager)
-        .await
-        .expect_err("a transient load failure must abort registration");
+    let err = register(&manager).await.unwrap_err();
     match err {
         PlatformWalletError::PersisterLoad(pe) => assert!(pe.is_transient()),
         other => panic!("expected PersisterLoad, got {other:?}"),
@@ -359,9 +342,7 @@ async fn a_transient_load_failure_leaves_the_registration_unwritten() {
     assert_eq!(persister.load_calls.load(Ordering::SeqCst), 1);
     assert_eq!(persister.registration_store_calls.load(Ordering::SeqCst), 0);
 
-    register(&manager)
-        .await
-        .expect("the retry a transient load failure invites must succeed");
+    register(&manager).await.unwrap();
     assert_eq!(persister.registration_store_calls.load(Ordering::SeqCst), 1);
 }
 

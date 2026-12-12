@@ -53,21 +53,17 @@ impl IdentityWallet {
         .await
     }
 
-    /// Give the multiple choice proposal `proposal_id` of
-    /// `owner_identity_id` what `edit` changes, and return it as Platform
-    /// stored it.
+    /// Give the multiple choice proposal `proposal_id` of `owner_identity_id` what `edit` changes,
+    /// and return it as Platform stored it.
     ///
     /// Reads the proposal once, applies the edit with rs-sdk's
-    /// `build_multiple_choice_proposal_edit` (which refuses an edit that
-    /// changes nothing and moves to the revision after the one read) and
-    /// puts that document as a replace, signed and kept like
-    /// [`Self::create_multiple_choice_proposal_with_signer`]. The put
-    /// carries the revision after the one read: if another edit lands in
-    /// between, Platform refuses this one (`InvalidDocumentRevisionError`,
-    /// 40106) rather than overwrite it, and the caller reads the proposal
-    /// again. Platform also refuses an edit more than two hours after the
-    /// proposal was created, and one that leaves it with neither a
-    /// description document nor a url.
+    /// `build_multiple_choice_proposal_edit` (which refuses an edit that changes nothing and moves
+    /// to the revision after the one read) and puts that document as a replace, signed and kept
+    /// like [`Self::create_multiple_choice_proposal_with_signer`]. The put carries the revision
+    /// after the one read: if another edit lands in between, Platform refuses this one
+    /// (`InvalidDocumentRevisionError`, 40106) rather than overwrite it, and the caller reads the
+    /// proposal again. Platform also refuses an edit more than two hours after the proposal was
+    /// created, and one that leaves it with neither a description document nor a url.
     ///
     /// # Errors
     /// * [`PlatformWalletError::DecisionProposalNotFound`] when there is
@@ -108,9 +104,8 @@ impl IdentityWallet {
         .await
     }
 
-    /// Enter the choice `input` describes, owned by `owner_identity_id`,
-    /// for the multiple choice proposal it names, and return it as
-    /// Platform stored it.
+    /// Enter the choice `input` describes, owned by `owner_identity_id`, for the multiple choice
+    /// proposal it names, and return it as Platform stored it.
     pub async fn enter_choice_with_signer<S>(
         &self,
         owner_identity_id: &Identifier,

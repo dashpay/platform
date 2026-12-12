@@ -293,16 +293,15 @@ pub(super) fn master_signing_key<'a>(
 
 pub(super) const CREDIT_SIGNING_LEVELS: [SecurityLevel; 1] = [SecurityLevel::CRITICAL];
 
-/// The key that signs a credit transfer or withdrawal: a CRITICAL TRANSFER key, or a CRITICAL
-/// OWNER key when `allow_owner`. Automatic selection only sets it for a withdrawal to the
-/// identity's payout address.
-/// An explicit key is never substituted; it is checked by the rules automatic selection
-/// applies, and refused with Platform's typed error. Automatic withdrawals exhaust TRANSFER
-/// keys before OWNER. Among keys of one purpose the automatic choice takes the order of
-/// [`usable_signing_key`] over [`PLATFORM_SIGNING_KEY_TYPES`], so an identity holding only
-/// HASH160 keys still signs with one. A key of a type in `stopped` is the automatic choice
-/// only when no key of another type can sign, of either purpose: an OWNER key of a type no
-/// switch stops signs before a TRANSFER key of a stopped one.
+/// The key that signs a credit transfer or withdrawal: a CRITICAL TRANSFER key, or a CRITICAL OWNER
+/// key when `allow_owner`. Automatic selection only sets it for a withdrawal to the identity's
+/// payout address. An explicit key is never substituted; it is checked by the rules automatic
+/// selection applies, and refused with Platform's typed error. Automatic withdrawals exhaust
+/// TRANSFER keys before OWNER. Among keys of one purpose the automatic choice takes the order of
+/// [`usable_signing_key`] over [`PLATFORM_SIGNING_KEY_TYPES`], so an identity holding only HASH160
+/// keys still signs with one. A key of a type in `stopped` is the automatic choice only when no key
+/// of another type can sign, of either purpose: an OWNER key of a type no switch stops signs before
+/// a TRANSFER key of a stopped one.
 pub(crate) fn credit_signing_key<'a>(
     identity: &'a Identity,
     explicit: Option<&'a IdentityPublicKey>,

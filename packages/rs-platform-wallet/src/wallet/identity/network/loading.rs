@@ -29,10 +29,9 @@ pub(crate) enum FoldStoreFailure {
     Return,
 }
 
-/// Where the MASTER key hashes a single identity index is looked up by
-/// come from. The two `load_identity_by_index*` entry points
-/// differ *only* in this: everything else (Platform unique-hash lookups,
-/// identity folding, DPNS enrichment) is shared in
+/// Where the MASTER key hashes a single identity index is looked up by come from. The two
+/// `load_identity_by_index*` entry points differ *only* in this: everything else (Platform
+/// unique-hash lookups, identity folding, DPNS enrichment) is shared in
 /// [`IdentityWallet::load_identity_by_index_inner`].
 enum LoadKeyHashSource<'a> {
     /// Derive the hashes from the in-memory wallet, whose key material is
@@ -72,22 +71,18 @@ impl IdentityWallet {
             .await
     }
 
-    /// Seed variant of [`Self::load_identity_by_index`]: run the identical
-    /// Platform unique-hash lookup / identity-folding / DPNS-enrichment
-    /// logic, but derive the MASTER key hashes the index is looked up by,
-    /// and the found keys' breadcrumb candidates, from the supplied BIP39
+    /// Seed variant of [`Self::load_identity_by_index`]: run the identical Platform unique-hash
+    /// lookup / identity-folding / DPNS-enrichment logic, but derive the MASTER key hashes the
+    /// index is looked up by, and the found keys' breadcrumb candidates, from the supplied BIP39
     /// seed instead of from the in-memory wallet.
     ///
-    /// This is the path the iOS Keychain-backed
-    /// `WalletType::ExternalSignable` wallets must take: their seed lives
-    /// outside the in-process wallet manager, so
-    /// [`Self::load_identity_by_index`]'s resident-wallet derive fails
-    /// with `External signable wallet has no private key`. The caller
-    /// resolves the wallet's mnemonic into `seed` on demand (see the FFI
-    /// resolver path) and hands it in here; the hashes are the ones a
-    /// key-resident wallet with the same seed, and the discovery scan, look
-    /// the index up by (`master_key_lookup::seed_master_key_hashes`), so a
-    /// load finds the same identity.
+    /// This is the path the iOS Keychain-backed `WalletType::ExternalSignable` wallets must take:
+    /// their seed lives outside the in-process wallet manager, so
+    /// [`Self::load_identity_by_index`]'s resident-wallet derive fails with `External signable
+    /// wallet has no private key`. The caller resolves the wallet's mnemonic into `seed` on demand
+    /// (see the FFI resolver path) and hands it in here; the hashes are the ones a key-resident
+    /// wallet with the same seed, and the discovery scan, look the index up by
+    /// (`master_key_lookup::seed_master_key_hashes`), so a load finds the same identity.
     pub async fn load_identity_by_index_from_seed(
         &self,
         identity_index: u32,
@@ -265,22 +260,18 @@ impl IdentityWallet {
     /// Refresh an identity that is already in the local manager by
     /// re-fetching it from Platform.
     ///
-    /// The identity must already exist in the [`IdentityManager`]. Its
-    /// on-chain state (keys, revision) is replaced with the latest version
-    /// from Platform and the status is set to `Active`, key states included
-    /// (Core re-enables a masternode identity's keys at revision 0); a key
-    /// limit the cache holds higher stays. The
-    /// balance, at any revision, is taken only when the fetch's proof is at a
-    /// block above the cache's balance watermark. A fetch at a lower revision
-    /// than the cache's was answered before an update the cache already
-    /// holds (a node behind the block it landed in): the cache keeps its
-    /// revision, key set and every disable, and takes only a disable the
-    /// fetch shows on a key it holds enabled, or a raised limit
-    /// (`ManagedIdentity::take_fetched_identity`). The row of every key the
-    /// fold adds or changes is stored with the scalar snapshot, without a
-    /// derivation breadcrumb (the persisters keep the one they hold); a
-    /// failed store is returned and leaves the cache unchanged so a retry
-    /// still includes those keys.
+    /// The identity must already exist in the [`IdentityManager`]. Its on-chain state (keys,
+    /// revision) is replaced with the latest version from Platform and the status is set to
+    /// `Active`, key states included (Core re-enables a masternode identity's keys at revision 0);
+    /// a key limit the cache holds higher stays. The balance, at any revision, is taken only when
+    /// the fetch's proof is at a block above the cache's balance watermark. A fetch at a lower
+    /// revision than the cache's was answered before an update the cache already holds (a node
+    /// behind the block it landed in): the cache keeps its revision, key set and every disable, and
+    /// takes only a disable the fetch shows on a key it holds enabled, or a raised limit
+    /// (`ManagedIdentity::take_fetched_identity`). The row of every key the fold adds or changes is
+    /// stored with the scalar snapshot, without a derivation breadcrumb (the persisters keep the
+    /// one they hold); a failed store is returned and leaves the cache unchanged so a retry still
+    /// includes those keys.
     ///
     /// Returns the identity the cache holds afterwards.
     ///

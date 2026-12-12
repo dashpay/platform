@@ -28,17 +28,15 @@ pub enum ProfilePaymentAddressKind {
     /// `corePaymentAddress`, shown as a Base58Check Core address
     Core,
     /// The Platform address, shown as bech32m: a post-quantum one is held by
-    /// `postQuantumPlatformPaymentAddress`, a P2PKH or P2SH one by
-    /// `platformPaymentAddress`
+    /// `postQuantumPlatformPaymentAddress`, a P2PKH or P2SH one by `platformPaymentAddress`
     Platform,
     /// `shieldedAddress`, shown as a bech32m Orchard address
     Shielded,
 }
 
 impl ProfilePaymentAddressKind {
-    /// The profile document properties that can hold an address of this kind.
-    /// The Platform address has two, one for each size of address; the others
-    /// have one.
+    /// The profile document properties that can hold an address of this kind. The Platform address
+    /// has two, one for each size of address; the others have one.
     pub fn property_names(self) -> &'static [&'static str] {
         match self {
             Self::Core => &[CORE_PAYMENT_ADDRESS],
@@ -88,12 +86,11 @@ impl ProfilePaymentAddressSupport {
 
 /// Turn the address `text` into the bytes a profile stores for `kind`.
 ///
-/// `text` must be an address of `network`: Base58Check for a Core address,
-/// bech32m for a Platform or shielded address. Surrounding whitespace is
-/// ignored. A Core address must be P2PKH or P2SH, a Platform address may be
-/// of any type (which of them the network takes is decided when the profile
-/// is saved), and a shielded address must decode to a valid Orchard address;
-/// a shielded address needs a build with shielded support.
+/// `text` must be an address of `network`: Base58Check for a Core address, bech32m for a Platform
+/// or shielded address. Surrounding whitespace is ignored. A Core address must be P2PKH or P2SH, a
+/// Platform address may be of any type (which of them the network takes is decided when the profile
+/// is saved), and a shielded address must decode to a valid Orchard address; a shielded address
+/// needs a build with shielded support.
 pub fn profile_payment_address_from_string(
     kind: ProfilePaymentAddressKind,
     text: &str,

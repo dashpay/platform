@@ -18,20 +18,17 @@ pub struct FetchedIdentityPublicKeys {
     /// The block time, in milliseconds, of the response's metadata: the
     /// time of the Platform state the keys were proved against.
     ///
-    /// It is a lower bound on Platform's current time, not the current time:
-    /// the SDK accepts a proof whose time is up to its time tolerance behind
-    /// the local clock, and any proof on a builder without one, so a caller
-    /// that needs a fresh answer must build the SDK with a time tolerance.
-    /// A key with `expires_at <= block_time_ms` can no longer sign; any other
-    /// key may still have expired since. See
-    /// [`Self::is_expired_at_proof_time`].
+    /// It is a lower bound on Platform's current time, not the current time: the SDK accepts a
+    /// proof whose time is up to its time tolerance behind the local clock, and any proof on a
+    /// builder without one, so a caller that needs a fresh answer must build the SDK with a time
+    /// tolerance. A key with `expires_at <= block_time_ms` can no longer sign; any other key may
+    /// still have expired since. See [`Self::is_expired_at_proof_time`].
     pub block_time_ms: TimestampMillis,
 }
 
 impl FetchedIdentityPublicKeys {
-    /// Whether `key` has expired at [`Self::block_time_ms`], by dpp's own
-    /// rule ([`IdentityPublicKeyGettersV1::is_expired_at`], the expiry
-    /// instant included).
+    /// Whether `key` has expired at [`Self::block_time_ms`], by dpp's own rule
+    /// ([`IdentityPublicKeyGettersV1::is_expired_at`], the expiry instant included).
     pub fn is_expired_at_proof_time(&self, key: &IdentityPublicKey) -> bool {
         key.is_expired_at(self.block_time_ms)
     }

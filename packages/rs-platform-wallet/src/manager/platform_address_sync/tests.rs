@@ -7,11 +7,10 @@ use dash_spv::EventHandler;
 
 use crate::events::PlatformEventHandler;
 
-/// Event handler that just counts `on_platform_address_sync_completed`
-/// dispatches. Stands in for the host's FFI handler so we can assert
-/// the quiescing gate suppresses the completion callback. It also
-/// records how many dispatches arrived while the coordinator still
-/// held its `is_syncing` slot.
+/// Event handler that just counts `on_platform_address_sync_completed` dispatches. Stands in for
+/// the host's FFI handler so we can assert the quiescing gate suppresses the completion callback.
+/// It also records how many dispatches arrived while the coordinator still held its `is_syncing`
+/// slot.
 struct CompletionCounter {
     completions: AtomicUsize,
     dispatched_with_slot_held: AtomicUsize,
@@ -94,7 +93,7 @@ async fn quiesce_blocks_until_in_flight_pass_drains() {
     mgr.release_sync_slot_for_test();
     let drained = tokio::time::timeout(Duration::from_secs(2), quiesce_fut)
         .await
-        .expect("quiesce did not return after the pass drained");
+        .unwrap();
     assert!(drained);
     assert!(!mgr.sync_admission_closed());
     assert!(!mgr.is_syncing());
@@ -124,10 +123,7 @@ async fn quiesce_within_times_out_and_leaves_gate_up_when_pass_never_drains() {
 async fn sync_now_bails_when_quiescing() {
     let (mgr, counter) = make_manager();
 
-    let gate_hold = mgr
-        .quiesce_held()
-        .await
-        .expect("an idle coordinator must drain immediately");
+    let gate_hold = mgr.quiesce_held().await.unwrap();
 
     let summary = mgr.sync_now().await;
 
@@ -141,10 +137,7 @@ async fn sync_now_bails_when_quiescing() {
 async fn quiesce_held_bars_passes_until_the_guard_drops() {
     let (mgr, counter) = make_manager();
 
-    let guard = mgr
-        .quiesce_held()
-        .await
-        .expect("an idle coordinator must drain immediately");
+    let guard = mgr.quiesce_held().await.unwrap();
 
     // Stand-in for the mutation the holder performs (the per-wallet
     // reset): a pass dispatched concurrently must not run.
@@ -194,10 +187,7 @@ async fn sync_wallet_is_refused_while_admission_is_shut() {
 
     let _guard = mgr.quiesce_held().await.unwrap();
 
-    let error = mgr
-        .sync_wallet(&[7u8; 32])
-        .await
-        .expect_err("a per-wallet sync must be refused while a reset holds the gate");
+    let error = mgr.sync_wallet(&[7u8; 32]).await.unwrap_err();
     std::assert_matches!(
         error,
         PlatformWalletError::AddressSync(_),
@@ -354,10 +344,7 @@ async fn should_return_busy_error_when_slot_is_held() {
     let (mgr, _counter) = make_manager();
     assert!(mgr.wedge_sync_slot_for_test());
 
-    let error = mgr
-        .sync_wallet(&[7u8; 32])
-        .await
-        .expect_err("a per-wallet sync must be refused while a pass is in flight");
+    let error = mgr.sync_wallet(&[7u8; 32]).await.unwrap_err();
 
     match error {
         PlatformWalletError::AddressSync(message) => assert_eq!(
@@ -374,10 +361,7 @@ async fn should_return_quiescing_error_when_admission_is_shut() {
     let (mgr, _counter) = make_manager();
     let _guard = mgr.quiesce_held().await.unwrap();
 
-    let error = mgr
-        .sync_wallet(&[7u8; 32])
-        .await
-        .expect_err("a per-wallet sync must be refused while the gate is held");
+    let error = mgr.sync_wallet(&[7u8; 32]).await.unwrap_err();
 
     match error {
         PlatformWalletError::AddressSync(message) => assert_eq!(

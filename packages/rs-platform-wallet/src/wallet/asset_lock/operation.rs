@@ -145,12 +145,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// Durable drain-completion receipt, then live publication. Called once
-    /// Platform has executed this drain's Type18, or rejected a resumed Type18
-    /// because this exact outpoint was already consumed by an earlier attempt.
-    /// Durable BEFORE visible: a failed store or flush leaves the live row and
-    /// the context Pending, and the next resume re-derives completion from
-    /// Platform's verdict. Idempotent on an already completed row.
+    /// Durable drain-completion receipt, then live publication. Called once Platform has executed
+    /// this drain's Type18, or rejected a resumed Type18 because this exact outpoint was already
+    /// consumed by an earlier attempt. Durable BEFORE visible: a failed store or flush leaves the
+    /// live row and the context Pending, and the next resume re-derives completion from Platform's
+    /// verdict. Idempotent on an already completed row.
     #[cfg(feature = "shielded")]
     pub(crate) async fn complete_wallet_drain(
         &self,

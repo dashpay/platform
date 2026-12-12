@@ -100,7 +100,7 @@ async fn quiesce_blocks_until_in_flight_pass_drains() {
     mgr.release_sync_slot_for_test();
     let drained = tokio::time::timeout(Duration::from_secs(2), quiesce_fut)
         .await
-        .expect("quiesce did not return after the pass drained");
+        .unwrap();
     assert!(drained);
     assert!(!mgr.sync_admission_closed());
     assert!(!mgr.is_syncing());
@@ -136,7 +136,7 @@ async fn sync_now_bails_when_quiescing() {
     let gate_hold = mgr
         .quiesce_held_within(Duration::from_secs(1))
         .await
-        .expect("an idle coordinator must drain immediately");
+        .unwrap();
 
     let summary = mgr.sync_now().await;
 
@@ -201,7 +201,7 @@ async fn should_bar_passes_until_the_quiesce_guard_drops() {
     let guard = mgr
         .quiesce_held_within(Duration::from_secs(1))
         .await
-        .expect("an idle coordinator must drain immediately");
+        .unwrap();
     assert!(mgr.sync_admission_closed());
 
     assert!(mgr.sync_now().await.is_empty());

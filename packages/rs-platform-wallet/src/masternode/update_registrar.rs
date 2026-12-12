@@ -31,9 +31,8 @@ use crate::wallet::core::{CoreWallet, SignedCoreTransaction, SEND_FUNDING_SOURCE
 use crate::wallet::platform_wallet::PlatformWallet;
 use crate::wallet::provider_key_at_index::ProviderKeyKind;
 
-/// What a registrar update lets the caller change. `None` keeps the
-/// entry's current value (the payload always carries a full field set, so
-/// "keep" means "copy from the live list entry").
+/// What a registrar update lets the caller change. `None` keeps the entry's current value (the
+/// payload always carries a full field set, so "keep" means "copy from the live list entry").
 #[derive(Debug, Clone)]
 pub struct MasternodeUpdateRegistrarParams {
     /// ProRegTx hash of the masternode to update, in WIRE order.
@@ -44,9 +43,8 @@ pub struct MasternodeUpdateRegistrarParams {
     /// Wallet `ProviderVotingKeys` index for the NEW voting key, or `None`
     /// to keep the current voting key.
     pub new_voting_key_index: Option<u32>,
-    /// Owner payout address. Always required: the payload REPLACES the
-    /// payout script on-chain, so the caller must confirm it explicitly —
-    /// an empty script is refused outright.
+    /// Owner payout address. Always required: the payload REPLACES the payout script on-chain, so
+    /// the caller must confirm it explicitly — an empty script is refused outright.
     pub payout_address: String,
 }
 
@@ -103,13 +101,11 @@ pub async fn prepare_masternode_update_registrar<S: TransactionSigner + ?Sized +
     build_sign_update_registrar(wallet.core(), placeholder, owner, signer).await
 }
 
-/// The assembly step as the async orchestrator must run it: on the
-/// blocking pool. The assembly derives wallet keys, and
-/// [`PlatformWallet::derive_provider_key_at_index`] takes the
-/// wallet-manager lock via tokio's `blocking_read`, which panics when
-/// called on an async worker thread — exactly where the FFI's
-/// `block_on_worker` polls this future. The owner secret rides through and
-/// comes back so the caller can keep signing with it.
+/// The assembly step as the async orchestrator must run it: on the blocking pool. The assembly
+/// derives wallet keys, and [`PlatformWallet::derive_provider_key_at_index`] takes the
+/// wallet-manager lock via tokio's `blocking_read`, which panics when called on an async worker
+/// thread — exactly where the FFI's `block_on_worker` polls this future. The owner secret rides
+/// through and comes back so the caller can keep signing with it.
 async fn assemble_update_registrar_placeholder_from_async(
     wallet: PlatformWallet,
     summaries: Vec<MasternodeListSummary>,
@@ -363,9 +359,8 @@ fn invalid_owner_secret() -> PlatformWalletError {
     )
 }
 
-/// The payout rule for a registrar update: the payload replaces the owner
-/// payout script on-chain, so the address is always required and confirmed
-/// by the caller — never defaulted, never empty.
+/// The payout rule for a registrar update: the payload replaces the owner payout script on-chain,
+/// so the address is always required and confirmed by the caller — never defaulted, never empty.
 pub(crate) fn resolve_owner_payout_script(
     payout_address: &str,
     network: Network,

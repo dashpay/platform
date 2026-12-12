@@ -58,10 +58,9 @@ pub(super) fn identity_redrive_output_cmxs(
 /// - it OVK-recovers under `keys.outgoing_viewing_key` (a send the
 ///   wallet authored, encrypted to its own OVK at build time).
 ///
-/// Dummy fillers (random OVK, not own IVK) and spend actions (no
-/// recoverable output plaintext for this wallet) contribute nothing —
-/// exactly the outputs the scan can't see either. Order-independent: the
-/// caller hashes via [`compute_activity_id`], which sorts + dedups.
+/// Dummy fillers (random OVK, not own IVK) and spend actions (no recoverable output plaintext for
+/// this wallet) contribute nothing — exactly the outputs the scan can't see either.
+/// Order-independent: the caller hashes via [`compute_activity_id`], which sorts + dedups.
 pub fn visible_output_cmxs(
     actions: &[SerializedAction],
     keys: &AccountViewingKeys,
@@ -119,9 +118,8 @@ pub struct LiveEntryParams<'a> {
     /// Display amount in credits (principal — excludes self-change and
     /// zero-value fillers).
     pub amount: u64,
-    /// Exact fee in credits when derivable. The live path derives it as
-    /// `spent − outputs − change`; pass `None` only when genuinely
-    /// unknown.
+    /// Exact fee in credits when derivable. The live path derives it as `spent − outputs − change`;
+    /// pass `None` only when genuinely unknown.
     pub fee: Option<u64>,
     /// Counterparty bytes (43B Orchard / 21B PlatformAddress / Core
     /// script) or `None`.
@@ -136,10 +134,9 @@ pub struct LiveEntryParams<'a> {
     pub spent_notes: &'a [ShieldedNote],
 }
 
-/// Build a `Pending` [`ShieldedActivityEntry`] from the live operation's
-/// full knowledge. Returns `None` when the bundle exposes no
-/// wallet-visible output cmx (a degenerate all-dummy bundle), so the
-/// caller skips recording rather than persisting a degenerate id.
+/// Build a `Pending` [`ShieldedActivityEntry`] from the live operation's full knowledge. Returns
+/// `None` when the bundle exposes no wallet-visible output cmx (a degenerate all-dummy bundle), so
+/// the caller skips recording rather than persisting a degenerate id.
 pub fn build_pending_entry(
     keys: &AccountViewingKeys,
     params: LiveEntryParams<'_>,
@@ -167,9 +164,8 @@ pub fn build_pending_entry(
     })
 }
 
-/// Return a copy of `entry` with its status set to `status` and (when
-/// confirming) `block_height` filled if known. Re-emitting this through
-/// the changeset upserts the existing row by `entry.id`.
+/// Return a copy of `entry` with its status set to `status` and (when confirming) `block_height`
+/// filled if known. Re-emitting this through the changeset upserts the existing row by `entry.id`.
 pub fn with_status(
     entry: &ShieldedActivityEntry,
     status: ShieldedActivityStatus,
@@ -183,20 +179,16 @@ pub fn with_status(
     next
 }
 
-/// Convert a fixed 36-byte memo into `Some(memo)` when it carries
-/// content, or `None` when it's the all-zero "no memo" sentinel. Thin
-/// fixed-array adapter over the scan deriver's slice-keyed helper so
-/// the sentinel logic exists exactly once and the live and scan paths
-/// can never drift.
+/// Convert a fixed 36-byte memo into `Some(memo)` when it carries content, or `None` when it's the
+/// all-zero "no memo" sentinel. Thin fixed-array adapter over the scan deriver's slice-keyed helper
+/// so the sentinel logic exists exactly once and the live and scan paths can never drift.
 pub fn non_zero_memo(memo: &[u8; 36]) -> Option<Vec<u8>> {
     super::activity::non_zero_memo(&memo[..])
 }
 
-/// Ship one entry to the host persister through a fresh
-/// [`ShieldedChangeSet`]. Convenience for the operation paths, which
-/// already hold a `(persister, wallet_id, SubwalletId)` and a queue
-/// helper (`queue_shielded_changeset`) — they call that with the
-/// changeset this returns.
+/// Ship one entry to the host persister through a fresh [`ShieldedChangeSet`]. Convenience for the
+/// operation paths, which already hold a `(persister, wallet_id, SubwalletId)` and a queue helper
+/// (`queue_shielded_changeset`) — they call that with the changeset this returns.
 pub fn changeset_for_entry(id: SubwalletId, entry: ShieldedActivityEntry) -> ShieldedChangeSet {
     let mut cs = ShieldedChangeSet::default();
     cs.record_activity_entry(id, entry);

@@ -244,9 +244,7 @@ async fn should_bound_store_lock_hold_while_appending_a_large_batch() {
             probes
         })
     };
-    ready_rx
-        .recv_timeout(MID_PASS_LOCK_BOUND)
-        .expect("lock prober could not acquire the store before the first batch");
+    ready_rx.recv_timeout(MID_PASS_LOCK_BOUND).unwrap();
 
     let batch_started = Instant::now();
     tx.unbounded_send(Ok(batch(0, 4 * 2048))).unwrap();
@@ -588,7 +586,7 @@ async fn should_return_promptly_when_cancelled_while_a_writer_holds_the_store() 
     cancel.cancel();
     let outcome = tokio::time::timeout(MID_PASS_LOCK_BOUND, pass)
         .await
-        .expect("a cancelled pass must not wait for the held store lock")
+        .unwrap()
         .unwrap()
         .unwrap();
     expect_cancelled(outcome);

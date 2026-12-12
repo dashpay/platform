@@ -113,7 +113,7 @@ fn should_plan_the_ceiling_like_a_withdrawal_of_everything() {
         CORE_FEE_PER_BYTE,
         PlatformVersion::latest(),
     )
-    .expect("the account can withdraw everything");
+    .unwrap();
 
     let plan = plan(&balances, everything.net_withdrawable).unwrap();
 
@@ -168,7 +168,7 @@ fn should_use_no_more_addresses_than_one_transition_may_spend() {
         .collect();
     let max = max_inputs as Credits * DASH - fee_for(max_inputs);
 
-    let plan_at_max = plan(&balances, max).expect("the largest addresses cover the ceiling");
+    let plan_at_max = plan(&balances, max).unwrap();
     assert_eq!(plan_at_max.inputs.len(), max_inputs);
     assert_plan_is_valid(&plan_at_max, &balances, max);
 
@@ -185,7 +185,7 @@ fn should_leave_out_an_address_that_adds_more_fee_than_it_holds() {
     let balances = balances([(1, 4 * DASH), (2, small)]);
     let max = 4 * DASH - fee_for(1);
 
-    let plan = plan(&balances, max).expect("the large address alone reaches the ceiling");
+    let plan = plan(&balances, max).unwrap();
 
     assert_eq!(plan.max_withdrawable, max);
     assert_eq!(plan.inputs.len(), 1);
@@ -205,7 +205,7 @@ fn should_report_the_same_ceiling_for_the_full_balance_as_for_an_amount() {
         CORE_FEE_PER_BYTE,
         PlatformVersion::latest(),
     )
-    .expect("the account can withdraw everything");
+    .unwrap();
     let amount = plan(&balances, ceiling).unwrap();
 
     assert_eq!(everything.inputs.len(), 2);
@@ -222,8 +222,7 @@ fn should_say_the_largest_address_cannot_hold_the_fee() {
     let err = plan(&balances, min_input_amount()).unwrap_err();
 
     assert_matches!(&err, PlatformWalletError::AddressOperation(reason)
-            if reason.starts_with("Cannot reserve the withdrawal fee"),
-        "unexpected error: {err:?}");
+            if reason.starts_with("Cannot reserve the withdrawal fee"));
 }
 
 #[test]
@@ -232,11 +231,7 @@ fn should_report_insufficient_balance_when_no_amount_can_be_withdrawn() {
 
     let err = plan(&balances, DASH).unwrap_err();
 
-    assert_matches!(
-        err,
-        PlatformWalletError::AddressOperation(_),
-        "unexpected error: {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::AddressOperation(_));
 }
 
 #[test]
@@ -288,7 +283,7 @@ fn should_report_the_protocol_maximum_as_the_ceiling_on_both_paths() {
         CORE_FEE_PER_BYTE,
         latest,
     )
-    .expect("a net at the maximum is withdrawable");
+    .unwrap();
     let amount = plan_withdrawal_of_amount(
         exactly_the_maximum,
         &BTreeMap::new(),
@@ -296,7 +291,7 @@ fn should_report_the_protocol_maximum_as_the_ceiling_on_both_paths() {
         CORE_FEE_PER_BYTE,
         latest,
     )
-    .expect("the maximum is withdrawable as an amount");
+    .unwrap();
 
     assert_eq!(everything.net_withdrawable, protocol_max);
     assert_eq!(everything.max_withdrawable, protocol_max);

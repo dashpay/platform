@@ -106,10 +106,7 @@ async fn collateral_burn_seen_before_its_funding_yields_observed_spent() {
         .check_core_transaction(&fund_tx, in_block(100_000), &mut wallet, true, true)
         .await;
     assert!(fund_result.is_relevant);
-    let funding_record = fund_result
-        .new_records
-        .first()
-        .expect("the funding transaction is recorded");
+    let funding_record = fund_result.new_records.first().unwrap();
     assert!(funding_record
         .output_details
         .iter()

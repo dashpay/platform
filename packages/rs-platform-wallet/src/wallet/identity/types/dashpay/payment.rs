@@ -69,9 +69,8 @@ impl PaymentEntry {
         }
     }
 
-    /// Create a new received-payment entry with status
-    /// [`PaymentStatus::Confirmed`] (incoming payments are only
-    /// recorded once SPV sees the transaction on-chain).
+    /// Create a new received-payment entry with status [`PaymentStatus::Confirmed`] (incoming
+    /// payments are only recorded once SPV sees the transaction on-chain).
     pub fn new_received(
         counterparty_id: Identifier,
         amount_duffs: u64,

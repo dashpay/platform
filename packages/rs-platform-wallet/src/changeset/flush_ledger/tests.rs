@@ -120,10 +120,9 @@ fn should_tell_apart_live_backends_of_zero_sized_types() {
     assert!(Arc::ptr_eq(&ledger_of(&first), &of_first));
 }
 
-/// A backend that commits a store in one step, and answers each call
-/// with the next of `answers`, or panics once they run out. It buffers
-/// unless `inline`. It notes how many flushes its ledger counted as in
-/// progress while the step ran.
+/// A backend that commits a store in one step, and answers each call with the next of `answers`, or
+/// panics once they run out. It buffers unless `inline`. It notes how many flushes its ledger
+/// counted as in progress while the step ran.
 struct InOneStep {
     inline: bool,
     answers: Mutex<Vec<Result<(), StoreAndCommitError>>>,

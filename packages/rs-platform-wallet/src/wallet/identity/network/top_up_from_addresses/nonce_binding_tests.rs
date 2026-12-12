@@ -97,8 +97,7 @@ fn should_keep_growth_over_platforms_balance_that_a_stale_cache_hides() {
         )
     };
 
-    let (_, balance, _) = bind_to_submitted_nonces(&submitted, BALANCE_BEFORE, proof())
-        .expect("growth over Platform's balance stands");
+    let (_, balance, _) = bind_to_submitted_nonces(&submitted, BALANCE_BEFORE, proof()).unwrap();
     assert_eq!(balance, PROVED);
     let against_cache = bind_to_submitted_nonces(&submitted, STALE_CACHE, proof());
     assert_matches!(

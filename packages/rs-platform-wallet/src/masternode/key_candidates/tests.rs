@@ -45,7 +45,7 @@ fn candidates_join_operator_keys_under_both_serializations() {
         .derive_provider_key_at_index(ProviderKeyKind::Operator, 1, None, false)
         .unwrap()
         .legacy_public_key_bytes
-        .expect("operator keys carry a legacy form")
+        .unwrap()
         .as_slice()
         .try_into()
         .unwrap();
@@ -98,8 +98,8 @@ fn removed_wallet_is_an_error_not_a_panic() {
         .remove_wallet(&wallet.wallet_id())
         .unwrap();
 
-    let err = provider_key_candidates(&wallet, &summaries, ProviderKeyKind::Operator, 3)
-        .expect_err("a removed wallet must come back as an error");
+    let err =
+        provider_key_candidates(&wallet, &summaries, ProviderKeyKind::Operator, 3).unwrap_err();
     assert_matches!(err, PlatformWalletError::WalletNotFound(_));
 }
 
@@ -109,8 +109,7 @@ fn unsupported_kinds_zero_counts_and_oversized_counts_are_handled() {
     let summaries = vec![masternode(0x44)];
 
     for kind in [ProviderKeyKind::Owner, ProviderKeyKind::PlatformNode] {
-        let err = provider_key_candidates(&wallet, &summaries, kind, 1)
-            .expect_err("owner / platform-node kinds are refused");
+        let err = provider_key_candidates(&wallet, &summaries, kind, 1).unwrap_err();
         assert_matches!(err, PlatformWalletError::InvalidParameter(_));
     }
 
@@ -123,7 +122,7 @@ fn unsupported_kinds_zero_counts_and_oversized_counts_are_handled() {
         ProviderKeyKind::Operator,
         MAX_PROVIDER_KEY_CANDIDATES + 1,
     )
-    .expect_err("counts above the bound are refused before any allocation");
+    .unwrap_err();
     assert_matches!(err, PlatformWalletError::InvalidParameter(_));
 
     let (basic, legacy) = bls_public_keys(&[7u8; 32]).unwrap();

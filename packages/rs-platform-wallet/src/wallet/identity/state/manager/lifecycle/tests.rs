@@ -232,7 +232,7 @@ fn should_store_a_breadcrumb_only_for_checked_keys_of_unrecorded_origin() {
         .iter()
         .rev()
         .find_map(|store| store.identity_keys.as_ref()?.upserts.get(&(identity_id, 0)))
-        .expect("the ECDSA key is stored with the identity");
+        .unwrap();
     assert_eq!(ecdsa_row.derivation_indices, None);
 }
 

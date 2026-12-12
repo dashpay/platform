@@ -16,13 +16,11 @@ enum SigningGate {
     Removed,
 }
 
-/// The host's signer for a contact request send (and a key limits update, and the
-/// DPNS name writes),
-/// taking the wallet generation's lifecycle gate once a signature returns and
-/// before it can leave: the SDK broadcasts right after signing, so the
-/// broadcast and the send's bookkeeping run under the gate, while the host's
-/// signing prompt does not. A signature made after the wallet was removed, or
-/// re-created under its id, is refused, so nothing is published.
+/// The host's signer for a contact request send (and a key limits update, and the DPNS name
+/// writes), taking the wallet generation's lifecycle gate once a signature returns and before it
+/// can leave: the SDK broadcasts right after signing, so the broadcast and the send's bookkeeping
+/// run under the gate, while the host's signing prompt does not. A signature made after the wallet
+/// was removed, or re-created under its id, is refused, so nothing is published.
 pub(super) struct GatedSigner<'a, S: ?Sized, B: TransactionBroadcaster + ?Sized> {
     signer: &'a S,
     wallet: &'a IdentityWallet<B>,

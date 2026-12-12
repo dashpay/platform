@@ -62,7 +62,7 @@ async fn should_load_an_identity_registered_with_post_quantum_keys_by_index() {
         .load_identity_by_index_from_seed(0, &SEED)
         .await
         .unwrap()
-        .expect("the identity at index 0 is found");
+        .unwrap();
     assert_eq!(loaded.id(), on_chain.id());
 
     let stored = store.take();
@@ -105,7 +105,7 @@ async fn should_still_load_an_identity_registered_with_a_secp256k1_master_key() 
         .load_identity_by_index_from_seed(1, &SEED)
         .await
         .unwrap()
-        .expect("the identity at index 1 is found");
+        .unwrap();
     assert_eq!(loaded.id(), on_chain.id());
 }
 
@@ -338,7 +338,7 @@ async fn should_store_a_newly_loaded_identity_with_its_keys_in_one_changeset() {
         .load_identity_by_index_from_seed(0, &SEED)
         .await
         .unwrap()
-        .expect("the identity at index 0 is found");
+        .unwrap();
 
     let stored = store.take();
     let identity_changesets: Vec<_> = stored

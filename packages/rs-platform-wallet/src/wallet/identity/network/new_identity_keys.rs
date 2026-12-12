@@ -324,12 +324,11 @@ pub async fn new_identity_keys_now(
 
 /// The credits an asset lock funding a new identity must hold when the network runs protocol
 /// version `network_version`: [`NewIdentityKeys::funding_minimum_credits`] of the keys
-/// [`new_identity_keys`] decides there, worked out without a wallet's seed (the keys have the
-/// same types, roles and sizes whatever seed derives them, and the estimate reads nothing else of
-/// them). With `include_dashpay_keys`, the estimate also counts the DashPay pair the hosts
-/// register after those keys: an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security
-/// level, bound to the DashPay contract's `contactRequest` documents. Errors as
-/// [`new_identity_keys`] does.
+/// [`new_identity_keys`] decides there, worked out without a wallet's seed (the keys have the same
+/// types, roles and sizes whatever seed derives them, and the estimate reads nothing else of them).
+/// With `include_dashpay_keys`, the estimate also counts the DashPay pair the hosts register after
+/// those keys: an ENCRYPTION and a DECRYPTION secp256k1 key of MEDIUM security level, bound to the
+/// DashPay contract's `contactRequest` documents. Errors as [`new_identity_keys`] does.
 pub fn new_identity_funding_minimum(
     network: Network,
     include_dashpay_keys: bool,
@@ -440,13 +439,12 @@ impl IdentityWallet {
     /// key without its private key, which is wiped as soon as `persist` returns.
     ///
     /// Before each key the wallet is checked ([`Self::refuse_if_wallet_replaced`]): once it was
-    /// removed, or re-created under its id, since this handle was taken, no further key is
-    /// handed over and [`PlatformWalletError::WalletRemovedBeforeKeysStored`] is returned. The
-    /// wallet's lifecycle gate is held, shared, for the whole loop, so a removal that starts
-    /// while it runs waits for it to end; `persist` must therefore return in bounded time (a
-    /// Keychain or Keystore write). A failure `persist` returns ends the loop with it. Keys
-    /// handed over before a refusal or a failure stay where `persist` put them; the rest are
-    /// wiped.
+    /// removed, or re-created under its id, since this handle was taken, no further key is handed
+    /// over and [`PlatformWalletError::WalletRemovedBeforeKeysStored`] is returned. The wallet's
+    /// lifecycle gate is held, shared, for the whole loop, so a removal that starts while it runs
+    /// waits for it to end; `persist` must therefore return in bounded time (a Keychain or Keystore
+    /// write). A failure `persist` returns ends the loop with it. Keys handed over before a refusal
+    /// or a failure stay where `persist` put them; the rest are wiped.
     ///
     /// `persist` runs on the thread that polls this future, so a host whose store must be
     /// called on its own thread blocks on this future there.

@@ -198,11 +198,9 @@ impl<P> IdentitySyncManager<P>
 where
     P: PlatformWalletPersistence + 'static,
 {
-    /// Construct a new manager. Pass an SDK handle (for token-balance
-    /// fetches) and a persister handle (for `TokenBalanceChangeSet`
-    /// writes). The registry starts empty — call
-    /// [`register_identity`](Self::register_identity) before
-    /// [`start`](Self::start).
+    /// Construct a new manager. Pass an SDK handle (for token-balance fetches) and a persister
+    /// handle (for `TokenBalanceChangeSet` writes). The registry starts empty — call
+    /// [`register_identity`](Self::register_identity) before [`start`](Self::start).
     pub fn new(
         sdk: Arc<dash_sdk::Sdk>,
         persister: Arc<P>,
@@ -261,14 +259,12 @@ where
     /// Replace the watched-token list for an already-registered
     /// identity.
     ///
-    /// If the identity isn't registered, this is a no-op — callers
-    /// must call [`register_identity`](Self::register_identity)
-    /// first. This is the conservative choice: silently promoting an
-    /// unknown identity to a registered one would mask programmer
-    /// errors at the caller (e.g. typoed identity ids that today
-    /// would surface as "balance never updates", with this method
-    /// promoting them they'd surface as "spurious DAPI traffic for an
-    /// identity I never meant to track").
+    /// If the identity isn't registered, this is a no-op — callers must call
+    /// [`register_identity`](Self::register_identity) first. This is the conservative choice:
+    /// silently promoting an unknown identity to a registered one would mask programmer errors at
+    /// the caller (e.g. typoed identity ids that today would surface as "balance never updates",
+    /// with this method promoting them they'd surface as "spurious DAPI traffic for an identity I
+    /// never meant to track").
     pub async fn update_watched_tokens<I>(&self, identity_id: Identifier, token_ids: I)
     where
         I: IntoIterator<Item = Identifier>,
@@ -358,11 +354,10 @@ where
         state.clone()
     }
 
-    /// Best-effort registry depth for the diagnostic snapshot path.
-    /// Returns the number of identities currently registered, or
-    /// `None` if the registry can't be acquired without parking the
-    /// thread (i.e. another writer is in flight). The diagnostic
-    /// surface treats `None` as "0" so the caller never blocks.
+    /// Best-effort registry depth for the diagnostic snapshot path. Returns the number of
+    /// identities currently registered, or `None` if the registry can't be acquired without parking
+    /// the thread (i.e. another writer is in flight). The diagnostic surface treats `None` as "0"
+    /// so the caller never blocks.
     pub fn try_queue_depth(&self) -> Option<usize> {
         self.state.try_read().ok().map(|s| s.len())
     }
@@ -378,9 +373,8 @@ where
         self.sync.cancel_loop();
     }
 
-    /// Cancel the background loop **and wait for any in-flight sync pass
-    /// to fully drain** before returning — a real quiescence barrier,
-    /// unlike cancel-only [`stop`](Self::stop).
+    /// Cancel the background loop **and wait for any in-flight sync pass to fully drain** before
+    /// returning — a real quiescence barrier, unlike cancel-only [`stop`](Self::stop).
     #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
     pub async fn quiesce(&self) -> bool {
         self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await
@@ -443,10 +437,9 @@ where
 
     /// Run one sync pass across every registered identity.
     ///
-    /// If a pass is already in flight, or sync admission is closed,
-    /// returns an empty summary with `sync_unix_seconds == 0` without
-    /// doing any work (re-entrant safe). Per-batch read failures are
-    /// logged and recorded in the summary but never abort the sweep.
+    /// If a pass is already in flight, or sync admission is closed, returns an empty summary with
+    /// `sync_unix_seconds == 0` without doing any work (re-entrant safe). Per-batch read failures
+    /// are logged and recorded in the summary but never abort the sweep.
     pub async fn sync_now(&self) -> IdentitySyncPassSummary {
         match self.try_sync_pass().await {
             SyncAttempt::Ran(summary) => summary,
@@ -482,17 +475,14 @@ where
         SyncAttempt::Ran(summary)
     }
 
-    /// [`sync_now`](Self::sync_now) for a manual caller that has just
-    /// registered identities or tokens and reads the stored balances once it
-    /// returns: it runs a pass of its own, waiting out any pass in flight
-    /// (which may have read the watch list before the registration, and
-    /// whose results may not be stored yet) and retrying when another caller
-    /// takes the slot first. Returns `true` once its own pass ran, and
-    /// `false` without a pass when the quiesce gate closes or when other
-    /// passes keep the slot past [`COORDINATOR_DRAIN_BUDGET`] (a wedged pass
-    /// must not hold the caller, and through the FFI the manager registry,
-    /// indefinitely); the caller then reports that no pass ran. Timer ticks
-    /// keep using `sync_now`, so they never wait.
+    /// [`sync_now`](Self::sync_now) for a manual caller that has just registered identities or
+    /// tokens and reads the stored balances once it returns: it runs a pass of its own, waiting out
+    /// any pass in flight (which may have read the watch list before the registration, and whose
+    /// results may not be stored yet) and retrying when another caller takes the slot first.
+    /// Returns `true` once its own pass ran, and `false` without a pass when the quiesce gate
+    /// closes or when other passes keep the slot past [`COORDINATOR_DRAIN_BUDGET`] (a wedged pass
+    /// must not hold the caller, and through the FFI the manager registry, indefinitely); the
+    /// caller then reports that no pass ran. Timer ticks keep using `sync_now`, so they never wait.
     pub async fn sync_now_after_in_flight(&self) -> bool {
         let deadline = tokio::time::Instant::now() + COORDINATOR_DRAIN_BUDGET;
         loop {
@@ -676,9 +666,8 @@ enum SyncAttempt {
     Closed,
 }
 
-/// `token_ids` with repeats removed, in first-seen order. A balance batch
-/// with a repeated id fails proof verification as a whole, so the watch
-/// list never holds one.
+/// `token_ids` with repeats removed, in first-seen order. A balance batch with a repeated id fails
+/// proof verification as a whole, so the watch list never holds one.
 fn distinct_token_ids<I>(token_ids: I) -> Vec<Identifier>
 where
     I: IntoIterator<Item = Identifier>,

@@ -53,7 +53,7 @@ fn should_take_a_p2pkh_input_for_a_post_quantum_one_when_the_registration_would_
 
     let preferred =
         select_identity_funding_inputs(candidates.clone(), amount, &fee_for_inputs, latest)
-            .expect("the nine largest balances cover it");
+            .unwrap();
     assert_eq!(preferred.len(), 9);
     assert!(preferred.keys().all(PlatformAddress::is_p2pqkh));
     let too_large = create_size(&preferred, &key_types).unwrap();
@@ -104,7 +104,7 @@ fn should_refuse_before_signing_when_no_selection_fits() {
         &key_types,
         latest,
     )
-    .expect_err("ten ML-DSA-65 inputs are needed, and they do not fit");
+    .unwrap_err();
     assert_matches!(&error, PlatformWalletError::AddressOperation(message)
             if message.contains("registration of") && message.contains("65535"));
 }

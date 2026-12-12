@@ -236,7 +236,7 @@ async fn should_persist_explicit_unlock_and_lock_and_spend_the_collateral_only_w
             &signer,
         )
         .await
-        .expect("the unlocked collateral funds the send");
+        .unwrap();
     let inputs: Vec<OutPoint> = finalized
         .transaction()
         .input
@@ -264,7 +264,7 @@ async fn should_persist_explicit_unlock_and_lock_and_spend_the_collateral_only_w
             &signer,
         )
         .await
-        .expect_err("locked again, the collateral cannot fund 6 DASH");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::CorePooledInsufficientFunds { .. },

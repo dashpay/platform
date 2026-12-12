@@ -67,9 +67,8 @@ pub enum TokenHistoryKind {
 pub enum TokenHistoryRole {
     /// The identity whose state transition caused the event, [`TokenHistoryEntry::actor_id`].
     Actor,
-    /// The identity the event names: the recipient of a mint, a transfer or a claim, the
-    /// identity tokens were burned from, the identity frozen, unfrozen or whose frozen funds
-    /// were destroyed.
+    /// The identity the event names: the recipient of a mint, a transfer or a claim, the identity
+    /// tokens were burned from, the identity frozen, unfrozen or whose frozen funds were destroyed.
     Subject,
 }
 
@@ -271,9 +270,8 @@ pub async fn token_emergency_action_history(
     read_history_page(sdk, token_id, kind, Some((ACTION, action)), page).await
 }
 
-/// One page of the updates of one configuration item of the token `token_id`, newest first,
-/// proved. `change_item_type` is the item's number,
-/// [`TokenConfigurationChangeItem::u8_item_index`].
+/// One page of the updates of one configuration item of the token `token_id`, newest first, proved.
+/// `change_item_type` is the item's number, [`TokenConfigurationChangeItem::u8_item_index`].
 ///
 /// Pages as [`token_history_by_date`] does.
 ///

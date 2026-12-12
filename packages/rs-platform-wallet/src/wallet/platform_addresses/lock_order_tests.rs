@@ -337,7 +337,7 @@ async fn should_refuse_a_reload_at_once_while_a_pass_runs_and_take_it_afterwards
         wallet.load_and_apply_persisted(),
     )
     .await
-    .expect("the reload does not wait for the pass")
+    .unwrap()
     .unwrap_err();
     assert!(store.stored_state.lock().unwrap().is_some());
     let refused = refused.downcast::<PlatformWalletError>().unwrap();

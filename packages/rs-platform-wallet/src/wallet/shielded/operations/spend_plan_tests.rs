@@ -61,7 +61,7 @@ async fn should_refuse_an_unshield_to_an_address_type_its_version_lacks_before_s
         None,
     )
     .await
-    .expect_err("protocol version 15 has no P2pqkh addresses");
+    .unwrap_err();
     assert_matches!(&error, PlatformWalletError::ShieldedBuildError(message)
             if message.contains("protocol version 15 does not have"));
     assert_eq!(unspent(&store).await, 0);
@@ -251,11 +251,7 @@ async fn should_run_a_transfer_against_its_plan_or_refuse_it_unbuilt() {
         .save_note(ID, &note(9, 10 * NOTE))
         .unwrap();
     let moved = transfer(plan.digest).await;
-    assert_matches!(
-        moved,
-        Err(PlatformWalletError::ShieldedPlanChanged { .. }),
-        "got {moved:?}"
-    );
+    assert_matches!(moved, Err(PlatformWalletError::ShieldedPlanChanged { .. }));
     assert_eq!(unspent(&store).await, 4);
 }
 
@@ -315,7 +311,7 @@ async fn should_check_the_plan_at_the_spends_captured_protocol_version() {
         captured,
     )
     .await
-    .expect("the plan holds at the captured version");
+    .unwrap();
 
     assert_eq!(fee, plan.fee);
     reservation.cancel().await;
@@ -572,11 +568,7 @@ async fn should_run_a_public_identity_top_up_against_its_plan() {
         .save_note(ID, &note(9, 10 * NOTE))
         .unwrap();
     let moved = top_up(plan.digest).await;
-    assert_matches!(
-        moved,
-        Err(PlatformWalletError::ShieldedPlanChanged { .. }),
-        "got {moved:?}"
-    );
+    assert_matches!(moved, Err(PlatformWalletError::ShieldedPlanChanged { .. }));
     assert_eq!(unspent(&store).await, 4);
 }
 
@@ -1185,8 +1177,7 @@ async fn should_refuse_to_plan_with_a_pinned_sdk_whose_verified_network_version_
     .await;
 
     assert_matches!(&planned, Err(PlatformWalletError::ShieldedBuildError(message))
-            if message.contains("13") && message.contains(&network.to_string()),
-        "got {planned:?}");
+            if message.contains("13") && message.contains(&network.to_string()));
     let _ = std::fs::remove_file(&case.path);
 }
 
@@ -1214,8 +1205,7 @@ async fn should_refuse_to_plan_when_the_verified_network_version_is_unsupported(
                 network,
                 latest_supported,
             }) if *network == unsupported
-                && *latest_supported == PlatformVersion::latest().protocol_version,
-        "got {planned:?}");
+                && *latest_supported == PlatformVersion::latest().protocol_version);
     let _ = std::fs::remove_file(&case.path);
 }
 
@@ -1243,8 +1233,7 @@ async fn should_refuse_to_plan_when_the_network_version_is_verified_during_the_s
         panic!("planning finishes once the store is free");
     };
     assert_matches!(&planned, Err(PlatformWalletError::ShieldedBuildError(message))
-            if message.contains("13") && message.contains(&network.to_string()),
-        "got {planned:?}");
+            if message.contains("13") && message.contains(&network.to_string()));
     let _ = std::fs::remove_file(&case.path);
 }
 

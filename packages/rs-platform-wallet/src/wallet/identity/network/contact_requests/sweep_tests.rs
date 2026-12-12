@@ -989,8 +989,8 @@ fn parse_contact_request_doc_carries_encrypted_account_label() {
         editor_id: None,
     });
 
-    let parsed = DashPayView::<SpvBroadcaster>::parse_contact_request_doc(&doc, sender, recipient)
-        .expect("a complete contactRequest doc must parse");
+    let parsed =
+        DashPayView::<SpvBroadcaster>::parse_contact_request_doc(&doc, sender, recipient).unwrap();
     assert_eq!(parsed.encrypted_account_label, Some(label_ct));
 }
 
@@ -1037,8 +1037,7 @@ fn should_carry_the_encrypted_shielded_address_of_a_contact_request_document() {
         })
     };
     let parse = |doc: &Document| {
-        DashPayView::<SpvBroadcaster>::parse_contact_request_doc(doc, sender, recipient)
-            .expect("a complete contactRequest doc must parse")
+        DashPayView::<SpvBroadcaster>::parse_contact_request_doc(doc, sender, recipient).unwrap()
     };
 
     let field = vec![0x3cu8; 64];
@@ -1177,8 +1176,7 @@ fn should_parse_own_sent_contact_request_whose_bytes_are_not_value_bytes() {
         editor_id: None,
     });
 
-    let parsed = DashPayView::<SpvBroadcaster>::parse_own_sent_contact_request_doc(&doc)
-        .expect("a complete sent contactRequest doc must parse whatever its byte encoding");
+    let parsed = DashPayView::<SpvBroadcaster>::parse_own_sent_contact_request_doc(&doc).unwrap();
     assert_eq!(parsed.sender_id, owner);
     assert_eq!(parsed.recipient_id, recipient);
     assert_eq!(parsed.encrypted_public_key, public_key_ct);

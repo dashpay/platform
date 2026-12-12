@@ -309,7 +309,7 @@ fn should_refuse_two_keys_naming_one_position() {
             None,
             None,
         )
-        .expect_err("a repeated position must be refused");
+        .unwrap_err();
         assert!(
             err.to_string().contains("more than once"),
             "unexpected error: {err}"
@@ -330,7 +330,7 @@ fn should_refuse_a_key_that_is_not_a_position() {
             None,
             None,
         )
-        .expect_err("a key that is not a position must be refused");
+        .unwrap_err();
         assert!(
             err.to_string().contains("is not a contract position"),
             "unexpected error for {key}: {err}"
@@ -418,7 +418,7 @@ async fn should_refuse_a_preview_for_an_identity_that_does_not_own_the_contract(
             None,
         )
         .await
-        .expect_err("a preview by another identity must be refused");
+        .unwrap_err();
 
     assert!(
         err.to_string().contains("cannot update with this identity"),
@@ -463,7 +463,7 @@ async fn should_refuse_a_stale_reviewed_version_through_the_public_update() {
             &available(&[1, 2]),
         )
         .await
-        .expect_err("a stale reviewed version must be refused");
+        .unwrap_err();
 
     assert!(
         err.to_string().contains("not the reviewed version"),
@@ -1211,7 +1211,7 @@ async fn should_build_a_token_only_contract_at_protocol_version_14_without_askin
     let tokens = serde_json::to_string(&json!({
         "0": TokenConfiguration::V0(TokenConfigurationV0::default_most_restrictive()),
     }))
-    .expect("a token configuration serializes");
+    .unwrap();
     assert_eq!(
         wallet.identity().core.sdk.version().protocol_version,
         started_at.protocol_version
@@ -1255,7 +1255,7 @@ async fn should_refuse_a_stale_reviewed_version_before_building_the_draft() {
         )
         .await
         .err()
-        .expect("a stale reviewed version must be refused");
+        .unwrap();
 
     assert!(
         err.to_string().contains("not the reviewed version"),
@@ -1460,8 +1460,7 @@ fn build_config_object_overwrites_caller_supplied_format_version() {
 #[test]
 fn build_config_object_rejects_non_object_json() {
     for bad in [r#"[]"#, r#""x""#, r#"5"#] {
-        let err = build_config_object(Some(bad), PlatformVersion::latest())
-            .expect_err("non-object config_json must be rejected");
+        let err = build_config_object(Some(bad), PlatformVersion::latest()).unwrap_err();
         std::assert_matches!(
             err,
             PlatformWalletError::InvalidIdentityData(_),

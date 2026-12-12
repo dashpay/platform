@@ -32,10 +32,9 @@ pub struct SpvQuorumSource {
 impl SpvQuorumSource {
     /// Create a new SPV quorum source.
     ///
-    /// Only the wallet manager builds one, with its own runtime and its SDK's
-    /// network: the only network that runtime starts a client for, and the
-    /// network the source reports, so a provider of another network refuses
-    /// to read it.
+    /// Only the wallet manager builds one, with its own runtime and its SDK's network: the only
+    /// network that runtime starts a client for, and the network the source reports, so a provider
+    /// of another network refuses to read it.
     ///
     /// # Arguments
     ///

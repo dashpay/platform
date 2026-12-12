@@ -156,7 +156,7 @@ async fn should_work_out_the_size_of_the_transfer_its_signer_will_make() {
         platform_version,
     )
     .unwrap()
-    .expect("every input has a witness of a known size");
+    .unwrap();
 
     let signed = AddressFundsTransferTransition::try_from_inputs_with_signer(
         inputs
@@ -238,7 +238,7 @@ fn should_refuse_a_selection_of_more_post_quantum_inputs_than_a_transition_holds
         &key_types,
         platform_version,
     )
-    .expect("twelve post-quantum inputs and four P2PKH ones fit");
+    .unwrap();
 }
 
 #[test]
@@ -434,7 +434,7 @@ fn should_select_a_smaller_input_when_the_largest_ones_do_not_fit() {
         &key_types,
         platform_version,
     )
-    .expect("twelve post-quantum inputs and the P2PKH one cover it and fit");
+    .unwrap();
 
     assert_eq!(selected.len(), 13);
     assert_eq!(selected.keys().filter(|a| a.is_p2pqkh()).count(), 12);
@@ -458,7 +458,7 @@ fn should_select_a_smaller_input_when_the_largest_ones_do_not_fit() {
         &key_types,
         platform_version,
     )
-    .expect_err("thirteen post-quantum inputs do not fit and twelve do not cover it");
+    .unwrap_err();
     assert!(
         error
             .to_string()
@@ -496,7 +496,7 @@ fn should_leave_out_the_larger_kind_of_input_when_the_other_kind_fits() {
         &key_types,
         platform_version,
     )
-    .expect_err("the SLH-DSA input and eleven ML-DSA-65 ones are too large");
+    .unwrap_err();
 
     let selected = select_auto_inputs_within_limits(
         candidates,
@@ -506,7 +506,7 @@ fn should_leave_out_the_larger_kind_of_input_when_the_other_kind_fits() {
         &key_types,
         platform_version,
     )
-    .expect("the twelve ML-DSA-65 inputs cover it and fit");
+    .unwrap();
     assert_eq!(selected.keys().copied().collect::<Vec<_>>(), ml_dsa);
     assert_eq!(selected.values().sum::<Credits>(), amount);
 }
@@ -550,7 +550,7 @@ fn should_find_a_selection_whose_first_input_can_pay_the_fee() {
         &key_types,
         platform_version,
     )
-    .expect("twelve post-quantum inputs and the two P2PKH ones that can pay fit");
+    .unwrap();
 
     assert_eq!(selected.keys().filter(|a| a.is_p2pqkh()).count(), 12);
     assert!(selected.contains_key(&pays) && selected.contains_key(&small));
@@ -764,7 +764,7 @@ async fn should_select_a_p2pqkh_input_on_an_sdk_that_has_not_learned_the_network
             None,
         )
         .await
-        .expect("the funded address is found and selected");
+        .unwrap();
 
     assert_eq!(selected, BTreeMap::from([(addresses[0], DASH)]));
 }
@@ -773,8 +773,8 @@ async fn should_select_a_p2pqkh_input_on_an_sdk_that_has_not_learned_the_network
 async fn should_look_up_no_p2pqkh_address_where_the_type_does_not_exist() {
     let outputs: BTreeMap<_, _> = [(p2pqkh(0xEE), DASH)].into();
     let fee_strategy = [AddressFundsFeeStrategyStep::ReduceOutput(0)];
-    let older = PlatformVersion::get(POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION - 1)
-        .expect("the version before the addresses");
+    let older =
+        PlatformVersion::get(POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION - 1).unwrap();
     let pinned_older_on_network_at_16 = SdkBuilder::new_mock()
         .with_network(Network::Testnet)
         .with_version(older)
@@ -782,7 +782,7 @@ async fn should_look_up_no_p2pqkh_address_where_the_type_does_not_exist() {
         .unwrap();
     pinned_older_on_network_at_16
         .mock_verified_protocol_version(POST_QUANTUM_PLATFORM_ADDRESSES_INITIAL_PROTOCOL_VERSION)
-        .expect("a mock SDK takes a verified version");
+        .unwrap();
 
     let cases = [
         ("a network at 15", cold_mock_sdk_on_network_at(15), None),

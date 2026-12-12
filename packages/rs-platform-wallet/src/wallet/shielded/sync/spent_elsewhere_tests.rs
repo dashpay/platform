@@ -315,9 +315,7 @@ async fn should_fail_a_pending_spend_saved_while_the_pass_was_downloading() {
         tokio::spawn(async move { scan(&store, paused).await })
     };
 
-    entered_rx
-        .await
-        .expect("the pass read the competing action");
+    entered_rx.await.unwrap();
     save_unconfirmed_spend(
         &mut *store.write().await,
         id,
@@ -678,7 +676,7 @@ async fn should_keep_a_note_another_attempt_reserved_since() {
         );
         store
             .set_pending_spend(id, &rearmed, ANCHOR, OTHER_SPEND, Some(6))
-            .expect("the other attempt takes the reservation");
+            .unwrap();
     }
 
     scan_pool(&store, vec![scanned(taken, cmx(9))]).await;

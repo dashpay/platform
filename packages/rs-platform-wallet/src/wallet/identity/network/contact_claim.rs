@@ -124,10 +124,9 @@ fn apply_detached(
     });
 }
 
-/// `wallet_id`'s wallet in `wm` while it is still `generation`: `None` once
-/// the wallet was removed, or re-created under its id, since. A guard that
-/// releases what one generation took acts only through this, so it never
-/// touches a replacement's state.
+/// `wallet_id`'s wallet in `wm` while it is still `generation`: `None` once the wallet was removed,
+/// or re-created under its id, since. A guard that releases what one generation took acts only
+/// through this, so it never touches a replacement's state.
 pub(super) fn generation_info_mut<'w>(
     wm: &'w mut WalletManager<PlatformWalletInfo>,
     wallet_id: &WalletId,

@@ -294,7 +294,7 @@ async fn should_return_while_waiting_for_the_store_lock_when_cancelled() {
     cancel.cancel();
     let outcome = tokio::time::timeout(std::time::Duration::from_secs(2), pass.as_mut())
         .await
-        .expect("a cancelled pass returns without the guard")
+        .unwrap()
         .unwrap();
     assert_cancelled(outcome);
 

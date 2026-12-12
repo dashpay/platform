@@ -13,9 +13,8 @@ use drive_proof_verifier::types::{
 use crate::events::PlatformEventHandler;
 use crate::wallet::persister::{NoPlatformPersistence, WalletPersister};
 
-/// Counts `on_shielded_sync_completed` dispatches, standing in for the
-/// host's FFI handler, and records how many of them arrived while the
-/// coordinator still held its `is_syncing` slot.
+/// Counts `on_shielded_sync_completed` dispatches, standing in for the host's FFI handler, and
+/// records how many of them arrived while the coordinator still held its `is_syncing` slot.
 struct CompletionCounter {
     completions: AtomicUsize,
     dispatched_with_slot_held: AtomicUsize,
@@ -44,9 +43,8 @@ fn make_manager() -> (Arc<ShieldedSyncManager>, Arc<CompletionCounter>) {
     (parts.manager, parts.counter)
 }
 
-/// Everything a test may need to drive: the manager, its completion
-/// counter, the coordinator slot it shares with the wallet manager,
-/// and the registry that owns its loop thread.
+/// Everything a test may need to drive: the manager, its completion counter, the coordinator slot
+/// it shares with the wallet manager, and the registry that owns its loop thread.
 struct ManagerParts {
     manager: Arc<ShieldedSyncManager>,
     counter: Arc<CompletionCounter>,
@@ -287,7 +285,7 @@ async fn should_quiesce_promptly_when_pass_observes_cancellation() {
 
     let drained = tokio::time::timeout(Duration::from_secs(2), mgr.quiesce())
         .await
-        .expect("quiesce must not wait out the drain budget");
+        .unwrap();
     assert!(drained);
     assert!(!mgr.is_syncing());
     pass.await.unwrap();
@@ -396,10 +394,7 @@ async fn should_skip_sync_now_while_slot_is_held() {
 async fn should_bail_sync_now_while_admission_is_shut() {
     let (mgr, counter) = make_manager();
 
-    let gate_hold = mgr
-        .quiesce_held()
-        .await
-        .expect("an idle coordinator must drain immediately");
+    let gate_hold = mgr.quiesce_held().await.unwrap();
 
     let summary = mgr.sync_now(true).await;
 
@@ -434,10 +429,7 @@ async fn should_time_out_quiesce_and_leave_gate_latched_when_pass_never_drains()
 async fn should_bar_passes_until_the_quiesce_guard_drops() {
     let (mgr, counter) = make_manager();
 
-    let guard = mgr
-        .quiesce_held()
-        .await
-        .expect("an idle coordinator must drain immediately");
+    let guard = mgr.quiesce_held().await.unwrap();
     assert!(mgr.sync_admission_closed());
 
     assert!(mgr.sync_now(true).await.is_empty());
@@ -522,7 +514,7 @@ async fn should_not_stamp_or_dispatch_when_cancelled_pass_is_empty() {
     drop(slot_writer);
     let summary = tokio::time::timeout(Duration::from_secs(5), pass)
         .await
-        .expect("the pass must finish once the slot lock is released");
+        .unwrap();
 
     assert!(summary.is_empty());
     assert_eq!(summary.sync_unix_seconds, 0);

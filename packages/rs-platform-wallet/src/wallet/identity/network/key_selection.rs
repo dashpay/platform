@@ -422,17 +422,15 @@ fn first_signable_key<'a>(
 /// Check a key the caller chose to sign in `scope` against the rules [`usable_signing_key`]
 /// applies, so an explicit choice is refused before anything is built or signed.
 ///
-/// Each refusal is the consensus signature error Platform itself returns for it, checked in
-/// Drive's order: a key type outside `key_types` or [`PLATFORM_SIGNING_KEY_TYPES`], a purpose
-/// outside `purposes`, a security
-/// level outside the batch signature levels (or `security_levels` for non-batches), a disabled
-/// key (identity-signed validation); then the batch operation `security_levels` and contract
-/// bounds that do not cover `scope` (structure validation); then an expired key (fee
-/// validation). A key bound to
-/// a contract group is accepted: only Platform can read the group's memberships. A key
-/// `signer` cannot sign with is refused with the signer-unavailable error. A key with an
-/// expiry is refused with [`dash_sdk::Error::Config`] when the system clock reads before the
-/// Unix epoch, since its expiry cannot be checked.
+/// Each refusal is the consensus signature error Platform itself returns for it, checked in Drive's
+/// order: a key type outside `key_types` or [`PLATFORM_SIGNING_KEY_TYPES`], a purpose outside
+/// `purposes`, a security level outside the batch signature levels (or `security_levels` for
+/// non-batches), a disabled key (identity-signed validation); then the batch operation
+/// `security_levels` and contract bounds that do not cover `scope` (structure validation); then an
+/// expired key (fee validation). A key bound to a contract group is accepted: only Platform can
+/// read the group's memberships. A key `signer` cannot sign with is refused with the
+/// signer-unavailable error. A key with an expiry is refused with [`dash_sdk::Error::Config`] when
+/// the system clock reads before the Unix epoch, since its expiry cannot be checked.
 pub fn check_signing_key(
     key: &IdentityPublicKey,
     signer: &impl Signer<IdentityPublicKey>,

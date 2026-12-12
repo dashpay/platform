@@ -166,7 +166,7 @@ fn resume_recipient_refuses_a_consumed_lock_as_consumed_not_as_a_mismatch() {
         Some(recorded.to_raw_bytes()),
         other,
     )
-    .expect_err("a consumed lock is not resumable");
+    .unwrap_err();
     assert_matches!(error, PlatformWalletError::AssetLockAlreadyConsumed(o) if o == out_point);
     assert_eq!(error.held_asset_lock(), None);
 }
@@ -213,7 +213,7 @@ fn validate_rejects_empty_recipients() {
 #[test]
 fn validate_rejects_multi_recipient_for_now() {
     let v: Vec<(u8, Option<Credits>)> = vec![(1, None), (2, Some(100))];
-    let err = validate_shielded_recipients(&v).expect_err("multi-recipient must reject (TODO)");
+    let err = validate_shielded_recipients(&v).unwrap_err();
     let msg = format!("{err}");
     assert!(
         msg.contains("exactly one recipient"),
@@ -224,8 +224,7 @@ fn validate_rejects_multi_recipient_for_now() {
 #[test]
 fn validate_rejects_explicit_some_for_now() {
     let v: Vec<(u8, Option<Credits>)> = vec![(0, Some(500_000))];
-    let err = validate_shielded_recipients(&v)
-        .expect_err("explicit Some must reject until multi-output is wired");
+    let err = validate_shielded_recipients(&v).unwrap_err();
     let msg = format!("{err}");
     assert!(
         msg.contains("currently ignores explicit recipient credits"),
@@ -236,7 +235,7 @@ fn validate_rejects_explicit_some_for_now() {
 #[test]
 fn validate_accepts_single_none_recipient() {
     let v: Vec<(u8, Option<Credits>)> = vec![(0, None)];
-    validate_shielded_recipients(&v).expect("single recipient with None must pass");
+    validate_shielded_recipients(&v).unwrap();
 }
 
 #[derive(Default)]
@@ -445,7 +444,7 @@ async fn settle_completes_drain_on_exact_outpoint_already_consumed_report() {
             Some(DRAIN_OPERATION_ID),
         )
         .await
-        .expect("an already-consumed drain lock completes the drain");
+        .unwrap();
     assert!(landed.is_none());
     let lock = live_lock(&ctx).await;
     assert_eq!(lock.status, AssetLockStatus::DrainCompleted);
@@ -474,7 +473,7 @@ async fn settle_defers_to_generic_reconciliation_without_operation_id() {
             None,
         )
         .await
-        .expect_err("a generic lock keeps the typed host signal");
+        .unwrap_err();
     assert_matches!(
         error,
         PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point);
@@ -745,7 +744,7 @@ async fn should_release_a_speculative_read_queued_behind_resolution() {
     assert!(speculative.is_none());
     let _write = tokio::time::timeout(Duration::from_secs(5), lock.write())
         .await
-        .expect("a later writer must not starve behind dropped speculation");
+        .unwrap();
 }
 
 #[tokio::test]
@@ -762,7 +761,7 @@ async fn should_return_a_started_speculation_without_waiting_for_it() {
     let (resolved, speculative) = resolve_while_speculating(resolve, speculate).await;
 
     assert!(resolved);
-    let proving = speculative.expect("the started proof is handed back");
+    let proving = speculative.unwrap();
     assert!(!proving.is_finished());
     release_tx.send(()).unwrap();
     assert_eq!(proving.await.unwrap(), Ok(7));
@@ -793,7 +792,7 @@ async fn successful_submit_result_passes_through_without_mutation() {
             None,
         )
         .await
-        .expect("successful submission must pass through");
+        .unwrap();
     assert_eq!(value, 42);
 
     let wm = ctx.wallet_manager.read().await;
@@ -829,7 +828,7 @@ async fn consumed_report_reconciliation_is_funding_role_agnostic() {
                 None,
             )
             .await
-            .expect_err("already-consumed report must stay a typed error");
+            .unwrap_err();
         assert_matches!(
             error,
             PlatformWalletError::AssetLockAlreadyConsumed(actual)
@@ -851,7 +850,7 @@ async fn should_keep_a_consumed_lock_consumed_when_a_late_consumed_report_arrive
     ctx.manager
         .consume_asset_lock(&ctx.out_point)
         .await
-        .expect("the first consumer records its spend");
+        .unwrap();
 
     let error = ctx
         .manager
@@ -862,7 +861,7 @@ async fn should_keep_a_consumed_lock_consumed_when_a_late_consumed_report_arrive
             None,
         )
         .await
-        .expect_err("the late consumer is told the lock is consumed");
+        .unwrap_err();
     assert_matches!(
             error,
             PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point);
@@ -890,7 +889,7 @@ async fn consumed_report_returns_typed_error_and_persists_nonterminal_state() {
             None,
         )
         .await
-        .expect_err("already-consumed report remains a typed host signal");
+        .unwrap_err();
     assert_matches!(
         error,
         PlatformWalletError::AssetLockAlreadyConsumed(actual) if actual == ctx.out_point);
@@ -934,7 +933,7 @@ async fn consumed_report_without_persistence_contract_keeps_pending_state() {
             None,
         )
         .await
-        .expect_err("unsupported persistence must fail before reconciliation");
+        .unwrap_err();
     assert_matches!(error, PlatformWalletError::Persistence(_));
 
     let wm = ctx.wallet_manager.read().await;
@@ -961,7 +960,7 @@ async fn unrelated_or_mismatched_errors_do_not_mutate_asset_lock() {
             .manager
             .reconcile_asset_lock_submit_result::<()>(Err(error), &ctx.out_point, &ctx.proof, None)
             .await
-            .expect_err("submit error must remain an error");
+            .unwrap_err();
         assert_matches!(mapped, PlatformWalletError::Sdk(_));
     }
 
@@ -992,7 +991,7 @@ async fn persistence_failure_rolls_back_consumption_unknown_state() {
             None,
         )
         .await
-        .expect_err("host persistence rejection must surface");
+        .unwrap_err();
     assert_matches!(error, PlatformWalletError::Persistence(_));
 
     let wm = ctx.wallet_manager.read().await;
@@ -1019,7 +1018,7 @@ async fn transient_flush_failure_keeps_buffered_candidate_in_memory() {
             None,
         )
         .await
-        .expect_err("host flush rejection must surface");
+        .unwrap_err();
     assert_matches!(error, PlatformWalletError::Persistence(_));
 
     let wm = ctx.wallet_manager.read().await;
@@ -1048,7 +1047,7 @@ async fn fatal_post_commit_flush_failure_keeps_durable_candidate_in_memory() {
             None,
         )
         .await
-        .expect_err("post-commit flush rejection must surface");
+        .unwrap_err();
     assert_matches!(error, PlatformWalletError::Persistence(_));
 
     let wm = ctx.wallet_manager.read().await;

@@ -13,9 +13,8 @@ use crate::changeset::traits::PlatformWalletPersistence;
 use crate::events::PlatformEventHandler;
 use crate::wallet::platform_wallet::PlatformWalletInfo;
 
-/// Records incoming DashPay payments in response to upstream
-/// `WalletEvent`s. Sent-payment verdicts belong to the wallet-event
-/// adapter — see the module docs.
+/// Records incoming DashPay payments in response to upstream `WalletEvent`s. Sent-payment verdicts
+/// belong to the wallet-event adapter — see the module docs.
 pub(crate) struct DashPayPaymentHandler {
     wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
     persister: Arc<dyn PlatformWalletPersistence>,

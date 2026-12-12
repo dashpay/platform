@@ -68,45 +68,37 @@ pub enum InputSelection {
     ExplicitWithNonces(BTreeMap<PlatformAddress, (AddressNonce, Credits)>),
     /// Automatically select inputs from the account.
     ///
-    /// In a transfer the candidates are the account's `P2pkh` addresses and
-    /// its `P2pqkh` addresses the signer can sign for. A selection whose
-    /// signed transition would be larger than a state transition may be
-    /// (about a dozen `P2pqkh` inputs) is replaced by one that fits when
-    /// there is one, and refused otherwise, as one above the input cap is.
+    /// In a transfer the candidates are the account's `P2pkh` addresses and its `P2pqkh` addresses
+    /// the signer can sign for. A selection whose signed transition would be larger than a state
+    /// transition may be (about a dozen `P2pqkh` inputs) is replaced by one that fits when there is
+    /// one, and refused otherwise, as one above the input cap is.
     ///
-    /// To choose, it asks Platform for the balance of every candidate
-    /// address by name, in a proved query: the unused ones too, of both
-    /// kinds, whether or not they end up as inputs. The node asked learns
-    /// that those addresses belong together. A caller that wants to name
-    /// only the addresses it spends from uses [`Self::Explicit`].
+    /// To choose, it asks Platform for the balance of every candidate address by name, in a proved
+    /// query: the unused ones too, of both kinds, whether or not they end up as inputs. The node
+    /// asked learns that those addresses belong together. A caller that wants to name only the
+    /// addresses it spends from uses [`Self::Explicit`].
     ///
-    /// Candidates are ordered balance-descending, filtered to balances
-    /// `≥ min_input_amount`, and addresses that also appear as outputs
-    /// are excluded (DPP rejects same-address input+output). Supported
-    /// fee strategies: `[DeductFromInput(0)]` (fee comes out of the
-    /// lex-smallest input's remaining balance) and `[ReduceOutput(0)]`
-    /// (fee absorbed at chain time from the lex-smallest output);
-    /// other shapes must use [`Self::Explicit`].
+    /// Candidates are ordered balance-descending, filtered to balances `≥ min_input_amount`, and
+    /// addresses that also appear as outputs are excluded (DPP rejects same-address input+output).
+    /// Supported fee strategies: `[DeductFromInput(0)]` (fee comes out of the lex-smallest input's
+    /// remaining balance) and `[ReduceOutput(0)]` (fee absorbed at chain time from the lex-smallest
+    /// output); other shapes must use [`Self::Explicit`].
     ///
     /// # Errors
     ///
     /// Typed variants surface diagnosable failure shapes:
-    /// [`PlatformWalletError::OnlyOutputAddressesFunded`] when every
-    /// funded address is also a destination,
-    /// [`PlatformWalletError::OnlyDustInputs`] when every funded balance
-    /// is below `min_input_amount`, and the generic
-    /// [`PlatformWalletError::AddressOperation`] otherwise.
+    /// [`PlatformWalletError::OnlyOutputAddressesFunded`] when every funded address is also a
+    /// destination, [`PlatformWalletError::OnlyDustInputs`] when every funded balance is below
+    /// `min_input_amount`, and the generic [`PlatformWalletError::AddressOperation`] otherwise.
     Auto,
-    /// Withdraw exactly this many credits, with the wallet choosing the
-    /// input addresses. Withdrawal only: a transfer's amount is the sum of
-    /// its outputs, so [`PlatformAddressWallet::transfer`] refuses this
-    /// variant with [`PlatformWalletError::InvalidParameter`].
+    /// Withdraw exactly this many credits, with the wallet choosing the input addresses. Withdrawal
+    /// only: a transfer's amount is the sum of its outputs, so [`PlatformAddressWallet::transfer`]
+    /// refuses this variant with [`PlatformWalletError::InvalidParameter`].
     ///
-    /// The amount is what leaves Platform (the sum of the inputs), the same
-    /// figure [`WithdrawalPlan::net_withdrawable`] reports. Addresses below
-    /// `min_input_amount` are skipped, the rest are taken largest first until
-    /// they cover the amount plus the transition fee, and the fee is paid
-    /// from what stays on the largest address.
+    /// The amount is what leaves Platform (the sum of the inputs), the same figure
+    /// [`WithdrawalPlan::net_withdrawable`] reports. Addresses below `min_input_amount` are
+    /// skipped, the rest are taken largest first until they cover the amount plus the transition
+    /// fee, and the fee is paid from what stays on the largest address.
     ///
     /// # Errors
     ///

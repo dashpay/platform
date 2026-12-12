@@ -51,13 +51,11 @@ pub fn wallet_drain_marker_decision(
 /// The state a host reports for an operation while one of its own drain
 /// calls for the same id may not have reached the wallet yet.
 ///
-/// The wallet answers `NotSent` for an id it has never seen, and a host's
-/// call sits between its wrapper and the wallet's operation registry while it
-/// waits for a thread. A status read in that window (`host_call_active`)
-/// would report "never sent" for a drain that is about to dispatch, so
-/// `NotSent` is reported as `Pending` there. Once the wallet has seen the
-/// operation its answer stands: `Pending` and `Completed` pass through, and
-/// so does every state when no call is active.
+/// The wallet answers `NotSent` for an id it has never seen, and a host's call sits between its
+/// wrapper and the wallet's operation registry while it waits for a thread. A status read in that
+/// window (`host_call_active`) would report "never sent" for a drain that is about to dispatch, so
+/// `NotSent` is reported as `Pending` there. Once the wallet has seen the operation its answer
+/// stands: `Pending` and `Completed` pass through, and so does every state when no call is active.
 pub fn wallet_drain_status_during_host_call(
     reported: AssetLockOperationState,
     host_call_active: bool,
@@ -82,12 +80,11 @@ pub enum WalletDrainRecoveryAction {
 
 /// What a host offers for a stored operation id.
 ///
-/// A running attempt wins. Otherwise only a `Pending` report that named an
-/// asset lock allows a spend, and that spend is a resume of that exact
-/// outpoint, which can never build a second lock. Every other case (no read
-/// yet, a failed read, `Pending` without a lock, `NotSent`, `Completed`) can
-/// only read the status again: the drain is never called again for a stored
-/// id, because a repeated call could build a lock while the state is `NotSent`.
+/// A running attempt wins. Otherwise only a `Pending` report that named an asset lock allows a
+/// spend, and that spend is a resume of that exact outpoint, which can never build a second lock.
+/// Every other case (no read yet, a failed read, `Pending` without a lock, `NotSent`, `Completed`)
+/// can only read the status again: the drain is never called again for a stored id, because a
+/// repeated call could build a lock while the state is `NotSent`.
 pub fn wallet_drain_recovery_action(
     attempt_in_flight: bool,
     last_read: Option<WalletDrainStatusRead>,

@@ -366,8 +366,7 @@ async fn should_refuse_a_deposit_before_token_pools_are_active() {
         PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
             required: TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
             ..
-        }),
-        "got {error:?}"
+        })
     );
 }
 
@@ -382,18 +381,13 @@ async fn should_refuse_a_token_without_a_pool_without_watching_it() {
     )
     .await;
     let error = refused_deposit(&no_pool, &store).await;
-    assert_matches!(
-        error,
-        PlatformWalletError::TokenShieldedPoolDisabled { .. },
-        "got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::TokenShieldedPoolDisabled { .. });
 
     let unreadable = sdk_with(PlatformVersion::latest(), None, Some(u64::MAX), Some(3)).await;
     let error = refused_deposit(&unreadable, &store).await;
     assert_matches!(
         error,
-        PlatformWalletError::TokenConfigurationUnavailable { .. },
-        "got {error:?}"
+        PlatformWalletError::TokenConfigurationUnavailable { .. }
     );
 
     let watched: i64 = on(&store, |conn| {
@@ -425,13 +419,11 @@ async fn should_refuse_an_identity_short_of_the_floor_or_without_a_balance() {
     assert_matches!(
             error,
             PlatformWalletError::InsufficientIdentityCredits { required, available, .. }
-                if required == floor && available == floor - 1,
-        "got {error:?}");
+                if required == floor && available == floor - 1);
 
     let no_balance = sdk_with(version, Some(token_contract(true)), None, Some(3)).await;
     let error = refused_deposit(&no_balance, &store).await;
-    assert_matches!(error, PlatformWalletError::IdentityBalanceUnavailable(id) if id == IDENTITY,
-        "got {error:?}");
+    assert_matches!(error, PlatformWalletError::IdentityBalanceUnavailable(id) if id == IDENTITY);
 }
 
 #[tokio::test]
@@ -477,14 +469,13 @@ async fn should_hold_a_purchase_to_its_agreed_price_on_top_of_the_floor() {
     assert_matches!(
             error,
             PlatformWalletError::InsufficientIdentityCredits { required: asked, available, .. }
-                if asked == required && available == required - 1,
-        "got {error:?}");
+                if asked == required && available == required - 1);
     assert!(recorded_nonces(&store, depositor()).await.is_empty());
 
     let enough = sdk_with(version, Some(token_contract(true)), Some(required), Some(3)).await;
     let nonce = prepare_deposit(&enough, &store, &depositor(), AGREED_PRICE, any_pool_token)
         .await
-        .expect("the price and the floor are held");
+        .unwrap();
     assert_eq!(nonce, 4);
 }
 
@@ -521,14 +512,13 @@ async fn should_refuse_a_purchase_one_credit_short_of_its_agreed_price_before_pr
 
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_matches!(
-            &error,
-            PlatformWalletError::RefusedBeforeDispatch { source }
-                if matches!(
-                    **source,
-                    PlatformWalletError::InsufficientIdentityCredits { required: asked, available, .. }
-                        if asked == required && available == required - 1
-                ),
-        "got {error:?}");
+    &error,
+    PlatformWalletError::RefusedBeforeDispatch { source }
+        if matches!(
+            **source,
+            PlatformWalletError::InsufficientIdentityCredits { required: asked, available, .. }
+                if asked == required && available == required - 1
+        ));
     assert!(recorded_nonces(&store, depositor()).await.is_empty());
 }
 
@@ -634,7 +624,7 @@ async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
     let unused = sdk_with(version, Some(token_contract(true)), Some(floor), Some(6)).await;
     let nonce = prepare_deposit(&unused, &store, &depositor, 0, any_pool_token)
         .await
-        .expect("the earlier deposit may still execute");
+        .unwrap();
     assert_eq!(nonce, 7);
 
     let used = sdk_with(version, Some(token_contract(true)), Some(floor), Some(7)).await;
@@ -642,8 +632,7 @@ async fn should_build_on_the_open_nonce_then_refuse_once_it_is_used() {
     assert_matches!(
             error,
             PlatformWalletError::ShieldedIdentityDebitPending { identity_id }
-                if identity_id == IDENTITY,
-        "got {error:?}");
+                if identity_id == IDENTITY);
     let pending = on(&store, |conn| pending_deposits(conn, &depositor)).await;
     assert_eq!(
         pending.consumed_heights,
@@ -719,11 +708,7 @@ async fn should_take_back_the_record_of_a_deposit_that_was_never_delivered() {
     .await
     .unwrap_err();
 
-    assert_matches!(
-        error,
-        PlatformWalletError::ShieldedBroadcastFailed(_),
-        "got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::ShieldedBroadcastFailed(_));
     assert!(recorded_nonces(&store, depositor).await.is_empty());
 }
 
@@ -750,8 +735,7 @@ async fn should_keep_the_record_of_a_deposit_whose_outcome_is_unknown() {
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: TOKEN_SHIELD_OPERATION,
             ..
-        },
-        "got {error:?}"
+        }
     );
     assert_eq!(recorded_nonces(&store, depositor).await, vec![7]);
 }
@@ -780,8 +764,7 @@ async fn should_record_a_purchase_by_its_note_commitment_while_its_outcome_is_un
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: TOKEN_PURCHASE_TO_POOL_OPERATION,
             ..
-        },
-        "got {error:?}"
+        }
     );
     assert_eq!(recorded_nonces(&store, depositor).await, vec![9]);
     let pending = on(&store, |conn| pending_deposits(conn, &depositor)).await;
@@ -812,8 +795,7 @@ fn should_take_only_the_pool_of_the_bought_token_as_a_purchase_proof() {
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: TOKEN_PURCHASE_TO_POOL_OPERATION,
                 ..
-            },
-            "got {error:?}"
+            }
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     }
@@ -850,8 +832,7 @@ fn should_let_only_an_identity_the_minting_rule_authorizes_alone_mint_into_the_p
         None,
         true,
     );
-    ensure_identity_may_mint_to_pool(&sole_power, &depositor)
-        .expect("the identity's own power completes the group's action");
+    ensure_identity_may_mint_to_pool(&sole_power, &depositor).unwrap();
 
     for (case, contract) in [
         (
@@ -929,8 +910,7 @@ fn should_refuse_a_mint_into_the_pool_of_a_token_with_a_fixed_mint_destination()
     assert_matches!(
             error,
             PlatformWalletError::TokenMintToPoolNotPermitted { reason, .. }
-                if reason.contains("fixed destination"),
-        "got {error:?}");
+                if reason.contains("fixed destination"));
 }
 
 #[tokio::test]
@@ -953,13 +933,12 @@ async fn should_refuse_a_mint_the_identity_may_not_make_before_watching_or_provi
         &UnreachableProver,
     )
     .await
-    .expect_err("the most restrictive token lets nobody mint");
+    .unwrap_err();
 
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_matches!(
         error,
-        PlatformWalletError::TokenMintToPoolNotPermitted { .. },
-        "got {error:?}"
+        PlatformWalletError::TokenMintToPoolNotPermitted { .. }
     );
     assert!(recorded_nonces(&store, depositor()).await.is_empty());
     let watched: i64 = on(&store, |conn| {
@@ -1006,14 +985,13 @@ async fn should_hold_an_authorized_mint_to_the_fee_floor_alone() {
     .unwrap_err();
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_matches!(
-            &error,
-            PlatformWalletError::RefusedBeforeDispatch { source }
-                if matches!(
-                    **source,
-                    PlatformWalletError::InsufficientIdentityCredits { required, available, .. }
-                        if required == floor && available == floor - 1
-                ),
-        "got {error:?}");
+    &error,
+    PlatformWalletError::RefusedBeforeDispatch { source }
+        if matches!(
+            **source,
+            PlatformWalletError::InsufficientIdentityCredits { required, available, .. }
+                if required == floor && available == floor - 1
+        ));
     assert!(recorded_nonces(&store, depositor).await.is_empty());
 
     let enough = sdk_with(version, Some(mintable()), Some(floor), Some(3)).await;
@@ -1021,7 +999,7 @@ async fn should_hold_an_authorized_mint_to_the_fee_floor_alone() {
         ensure_identity_may_mint_to_pool(contract, &depositor)
     })
     .await
-    .expect("authorized and holding the floor");
+    .unwrap();
     assert_eq!(nonce, 4);
 }
 
@@ -1049,8 +1027,7 @@ async fn should_record_a_mint_by_its_note_commitment_while_its_outcome_is_unknow
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: TOKEN_MINT_TO_POOL_OPERATION,
             ..
-        },
-        "got {error:?}"
+        }
     );
     assert_eq!(recorded_nonces(&store, depositor).await, vec![9]);
 
@@ -1084,8 +1061,7 @@ fn should_take_only_the_pool_of_the_minted_token_as_a_mint_proof() {
             PlatformWalletError::ShieldedSpendUnconfirmed {
                 operation: TOKEN_MINT_TO_POOL_OPERATION,
                 ..
-            },
-            "got {error:?}"
+            }
         );
         assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
     }

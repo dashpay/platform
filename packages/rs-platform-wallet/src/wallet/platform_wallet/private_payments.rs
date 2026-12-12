@@ -140,18 +140,15 @@ impl PlatformWallet {
             .await
     }
 
-    /// Restore, at startup, the pending DashPay private contact requests
-    /// whose payment is unconfirmed since before a restart, from the signed
-    /// transitions `coordinator`'s store keeps for this wallet's unconfirmed
-    /// spends: until a private sync reads each back, no other request to its
-    /// recipient is sent, privately or publicly. `crypto` opens the entries.
-    /// Returns the (sender, recipient) pairs restored. A private send runs
-    /// the same check right before it pays, so without this call a second
-    /// private request is still held; this call holds public ones too. A
-    /// payment saved with its request needs no call: binding restores it
-    /// ([`Self::restore_private_contact_payments`]). This call stays for
-    /// records saved before that, and for an identity added after the bind.
-    /// See
+    /// Restore, at startup, the pending DashPay private contact requests whose payment is
+    /// unconfirmed since before a restart, from the signed transitions `coordinator`'s store keeps
+    /// for this wallet's unconfirmed spends: until a private sync reads each back, no other request
+    /// to its recipient is sent, privately or publicly. `crypto` opens the entries. Returns the
+    /// (sender, recipient) pairs restored. A private send runs the same check right before it pays,
+    /// so without this call a second private request is still held; this call holds public ones
+    /// too. A payment saved with its request needs no call: binding restores it
+    /// ([`Self::restore_private_contact_payments`]). This call stays for records saved before that,
+    /// and for an identity added after the bind. See
     /// [`DashPayView::restore_pending_private_contact_requests`](crate::DashPayView::restore_pending_private_contact_requests)
     /// for what it does not cover.
 
@@ -172,14 +169,12 @@ impl PlatformWallet {
             .await
     }
 
-    /// Restore the reservations of this wallet's private contact request
-    /// payments that may still execute, from the shielded store's private
-    /// payment journal (sender, recipient, account reference and entry
-    /// commitment of each, saved durably before it could reach the network),
-    /// and release the holds a load set: no keys open anything. Run when the
-    /// wallet binds to the coordinator, so restored reservations hold every
-    /// public and private send from then on. Returns the (sender, recipient)
-    /// pairs restored.
+    /// Restore the reservations of this wallet's private contact request payments that may still
+    /// execute, from the shielded store's private payment journal (sender, recipient, account
+    /// reference and entry commitment of each, saved durably before it could reach the network),
+    /// and release the holds a load set: no keys open anything. Run when the wallet binds to the
+    /// coordinator, so restored reservations hold every public and private send from then on.
+    /// Returns the (sender, recipient) pairs restored.
 
     pub async fn restore_private_contact_payments(
         &self,
@@ -255,57 +250,47 @@ impl PlatformWallet {
         ))
     }
 
-    /// Append the sealed private contact request `entry`, from
-    /// `sender_identity_id` to `recipient_identity_id`, to DashPay's store,
-    /// paying from `account`'s notes, and return the metadata of the proof
-    /// that it was appended.
+    /// Append the sealed private contact request `entry`, from `sender_identity_id` to
+    /// `recipient_identity_id`, to DashPay's store, paying from `account`'s notes, and return the
+    /// metadata of the proof that it was appended.
     ///
-    /// A request between the same pair whose payment is unconfirmed since
-    /// before a restart may still execute: then nothing is paid, and the
-    /// recipient stays reserved for that request
+    /// A request between the same pair whose payment is unconfirmed since before a restart may
+    /// still execute: then nothing is paid, and the recipient stays reserved for that request
     /// ([`PlatformWalletError::PrivateContactRequestPending`]).
     ///
-    /// Admitted from the liveness check until the spend returns
-    /// ([`Self::admit_shielded_payment`]), so a removal waits for it and a
-    /// Clear is refused meanwhile: the journal record, the reserved notes and
-    /// the saved transition are not purged under a payment that goes on to
-    /// broadcast. A wallet removed or re-created since this handle was taken
-    /// is refused with [`PlatformWalletError::WalletRemovedBeforeSend`], and
-    /// one whose keys are not bound on `coordinator`, or were bound before
-    /// its last Clear, with [`PlatformWalletError::ShieldedNotBound`], with
-    /// nothing restored, recorded or paid.
+    /// Admitted from the liveness check until the spend returns ([`Self::admit_shielded_payment`]),
+    /// so a removal waits for it and a Clear is refused meanwhile: the journal record, the reserved
+    /// notes and the saved transition are not purged under a payment that goes on to broadcast. A
+    /// wallet removed or re-created since this handle was taken is refused with
+    /// [`PlatformWalletError::WalletRemovedBeforeSend`], and one whose keys are not bound on
+    /// `coordinator`, or were bound before its last Clear, with
+    /// [`PlatformWalletError::ShieldedNotBound`], with nothing restored, recorded or paid.
     ///
     /// # Lock ordering
     ///
     /// This runs as the `pay` callback of the DashPay send
-    /// (`DashPayView::send_private_contact_request` and the two accepts),
-    /// after the host's signature and seal have returned. It takes, in a
-    /// bind's order, the lifecycle gate, then the coordinator's operation
-    /// admission, and only then the shielded store and the wallet manager
-    /// lock. Neither `shielded_config_lock` nor `shield_guard` is taken, so
-    /// it waits for no bind, and for no asset-lock funding a bind may be
-    /// queued behind.
+    /// (`DashPayView::send_private_contact_request` and the two accepts), after the host's
+    /// signature and seal have returned. It takes, in a bind's order, the lifecycle gate, then the
+    /// coordinator's operation admission, and only then the shielded store and the wallet manager
+    /// lock. Neither `shielded_config_lock` nor `shield_guard` is taken, so it waits for no bind,
+    /// and for no asset-lock funding a bind may be queued behind.
     ///
-    /// That order holds only because the send calls `pay` holding none of
-    /// them: its own sections under the gate (the settling of an unconfirmed
-    /// public request) and under the wallet manager lock (the reservation,
-    /// the commitment note, the marker store) have all ended by then, and it
-    /// never takes the admission. A send changed to hold the gate across
-    /// `pay` would take it here a second time, which a removal queued in
-    /// between deadlocks (the gate is write-preferring and not reentrant);
-    /// one changed to hold the wallet manager lock or the store across `pay`
-    /// would reverse a bind's order.
+    /// That order holds only because the send calls `pay` holding none of them: its own sections
+    /// under the gate (the settling of an unconfirmed public request) and under the wallet manager
+    /// lock (the reservation, the commitment note, the marker store) have all ended by then, and it
+    /// never takes the admission. A send changed to hold the gate across `pay` would take it here a
+    /// second time, which a removal queued in between deadlocks (the gate is write-preferring and
+    /// not reentrant); one changed to hold the wallet manager lock or the store across `pay` would
+    /// reverse a bind's order.
     ///
-    /// A Clear never waits for the admission (it is refused at once while
-    /// any operation holds it), so nothing queues behind it and this payment
-    /// cannot be held up by a Clear waiting for another operation. A payment
-    /// that arrives while a Clear runs waits here for that Clear, holding
-    /// the gate only, which a Clear does not take.
+    /// A Clear never waits for the admission (it is refused at once while any operation holds it),
+    /// so nothing queues behind it and this payment cannot be held up by a Clear waiting for
+    /// another operation. A payment that arrives while a Clear runs waits here for that Clear,
+    /// holding the gate only, which a Clear does not take.
     ///
-    /// `started` is marked right before the transition may reach the
-    /// network, after the restore check and the proof: until then a send
-    /// dropped releases its reservation. Both admission refusals come before
-    /// it is marked.
+    /// `started` is marked right before the transition may reach the network, after the restore
+    /// check and the proof: until then a send dropped releases its reservation. Both admission
+    /// refusals come before it is marked.
 
     #[allow(clippy::too_many_arguments)]
     pub(super) async fn pay_private_contact_request<P>(
@@ -382,30 +367,24 @@ impl PlatformWallet {
         .await
     }
 
-    /// Create `new`, an entry of any private document type, from one of this
-    /// wallet's identities, paying for it from `account`'s shielded notes
-    /// (`PrivateDocumentCreateFromShieldedPool`, type 29): nothing on chain
-    /// names the sender or the recipient. The entry is sealed by `crypto`,
-    /// which keeps the sender's encryption key
-    /// ([`IdentityWallet::seal_private_document_entry`], which says what is
-    /// refused before anything is paid), then appended as a DashPay private
-    /// contact request is paid for: notes reserved, the transition saved for
-    /// a redrive before it is broadcast, and the spend settled by its proved
-    /// result. `seed` supplies the transient spend authority (see
-    /// [`shielded_transfer_to`](Self::shielded_transfer_to)).
+    /// Create `new`, an entry of any private document type, from one of this wallet's identities,
+    /// paying for it from `account`'s shielded notes (`PrivateDocumentCreateFromShieldedPool`, type
+    /// 29): nothing on chain names the sender or the recipient. The entry is sealed by `crypto`,
+    /// which keeps the sender's encryption key ([`IdentityWallet::seal_private_document_entry`],
+    /// which says what is refused before anything is paid), then appended as a DashPay private
+    /// contact request is paid for: notes reserved, the transition saved for a redrive before it is
+    /// broadcast, and the spend settled by its proved result. `seed` supplies the transient spend
+    /// authority (see [`shielded_transfer_to`](Self::shielded_transfer_to)).
     ///
-    /// Admitted from the liveness check until the spend returns
-    /// ([`Self::admit_shielded_payment`]), so a removal waits for it and a
-    /// Clear is refused meanwhile. A wallet removed or re-created since this
-    /// handle was taken is refused with
-    /// [`PlatformWalletError::WalletRemovedBeforeSend`], and one whose keys
-    /// are not bound on `coordinator`, or were bound before its last Clear,
-    /// with [`PlatformWalletError::ShieldedNotBound`], with nothing recorded
-    /// or paid. The entry is sealed first, with nothing held, so `crypto`
-    /// (the host's key resolution) holds back neither a removal nor a Clear.
-    /// The call takes the wallet generation's lifecycle gate and
-    /// `coordinator`'s operation admission itself, so a caller must hold
-    /// neither.
+    /// Admitted from the liveness check until the spend returns ([`Self::admit_shielded_payment`]),
+    /// so a removal waits for it and a Clear is refused meanwhile. A wallet removed or re-created
+    /// since this handle was taken is refused with
+    /// [`PlatformWalletError::WalletRemovedBeforeSend`], and one whose keys are not bound on
+    /// `coordinator`, or were bound before its last Clear, with
+    /// [`PlatformWalletError::ShieldedNotBound`], with nothing recorded or paid. The entry is
+    /// sealed first, with nothing held, so `crypto` (the host's key resolution) holds back neither
+    /// a removal nor a Clear. The call takes the wallet generation's lifecycle gate and
+    /// `coordinator`'s operation admission itself, so a caller must hold neither.
 
     pub async fn create_private_document_entry<C, P>(
         &self,

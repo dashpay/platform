@@ -144,10 +144,9 @@ fn group_action_params(token_event: TokenEvent) -> GroupActionParams {
     }
 }
 
-/// Fetch group-action proposals on `(contract_id, group_position)`
-/// filtered by `status`. Returns flat [`GroupActionEntry`] rows
-/// rather than rs-sdk's nested `IndexMap<Identifier, Option<GroupAction>>`
-/// so the FFI shim doesn't need to special-case the `None`
+/// Fetch group-action proposals on `(contract_id, group_position)` filtered by `status`. Returns
+/// flat [`GroupActionEntry`] rows rather than rs-sdk's nested `IndexMap<Identifier,
+/// Option<GroupAction>>` so the FFI shim doesn't need to special-case the `None`
 /// (proof-says-it-existed-but-deleted) case for every field.
 pub async fn pending_group_actions_external(
     sdk: &dash_sdk::Sdk,

@@ -86,7 +86,7 @@ async fn signature_verifies_for_the_signing_address() {
     let signature = core
         .sign_message(&address.to_string(), MESSAGE, &signer)
         .await
-        .expect("a derived receive address of this wallet must be signable");
+        .unwrap();
 
     assert!(
         verifies_for(&signature, &address),
@@ -155,13 +155,11 @@ async fn wrong_network_address_is_rejected() {
     }
 }
 
-/// A hardware-style backend that can only sign whole transactions it
-/// re-hashes and displays, and never a host-computed digest. `sign_ecdsa`
-/// panics rather than returning an error: the `Signer` contract makes an
-/// unadvertised method undefined to call, so reaching it at all is the bug
-/// this fixture exists to catch. A backend that instead blind-signed would
-/// silently defeat the policy it advertises, which no `Result` could
-/// express.
+/// A hardware-style backend that can only sign whole transactions it re-hashes and displays, and
+/// never a host-computed digest. `sign_ecdsa` panics rather than returning an error: the `Signer`
+/// contract makes an unadvertised method undefined to call, so reaching it at all is the bug this
+/// fixture exists to catch. A backend that instead blind-signed would silently defeat the policy it
+/// advertises, which no `Result` could express.
 struct TransactionOnlySigner;
 
 #[async_trait::async_trait]
@@ -188,10 +186,9 @@ impl Signer for TransactionOnlySigner {
     }
 }
 
-/// A digest-capable backend that fails every signature the way a Keystore
-/// or Keychain reports a missing key: its `Display` begins with the
-/// reserved key-unavailable marker at position 0, exactly as
-/// `MnemonicResolverCoreSigner::NotFound` renders in production.
+/// A digest-capable backend that fails every signature the way a Keystore or Keychain reports a
+/// missing key: its `Display` begins with the reserved key-unavailable marker at position 0,
+/// exactly as `MnemonicResolverCoreSigner::NotFound` renders in production.
 struct KeyUnavailableSigner;
 
 #[async_trait::async_trait]
@@ -235,9 +232,8 @@ async fn signer_key_unavailable_is_typed_during_message_signing() {
     }
 }
 
-/// A digest-capable backend whose failure merely MENTIONS the reserved
-/// marker after position 0 — the shape a foreign signer produces when its
-/// human-readable text quotes another error.
+/// A digest-capable backend whose failure merely MENTIONS the reserved marker after position 0 —
+/// the shape a foreign signer produces when its human-readable text quotes another error.
 struct MidStringMarkerSigner;
 
 #[async_trait::async_trait]

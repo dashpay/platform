@@ -14,18 +14,15 @@ pub struct ShieldedChangeSet {
     /// Notes discovered (or re-saved with updated state) per
     /// subwallet.
     ///
-    /// A saved row never clears a spent flag: the persister keeps
-    /// `is_spent` once a row has it, whatever a later row says. A sync
-    /// pass can deliver a note unspent after a concurrent send's round
-    /// already marked it, and the store itself never un-spends a note,
-    /// so overwriting the flag would leave the durable row behind the
-    /// store. A confirmed spend's round saves the note itself marked
-    /// spent, so this holds even when it reaches the host before the
-    /// pass's receipt does.
+    /// A saved row never clears a spent flag: the persister keeps `is_spent` once a row has it,
+    /// whatever a later row says. A sync pass can deliver a note unspent after a concurrent send's
+    /// round already marked it, and the store itself never un-spends a note, so overwriting the
+    /// flag would leave the durable row behind the store. A confirmed spend's round saves the note
+    /// itself marked spent, so this holds even when it reaches the host before the pass's receipt
+    /// does.
     pub notes_saved: BTreeMap<SubwalletId, Vec<ShieldedNote>>,
-    /// Nullifiers freshly observed as spent on-chain, keyed by
-    /// the subwallet that owns the corresponding note. The
-    /// persister flips that note's `is_spent` row to true.
+    /// Nullifiers freshly observed as spent on-chain, keyed by the subwallet that owns the
+    /// corresponding note. The persister flips that note's `is_spent` row to true.
     pub nullifiers_spent: BTreeMap<SubwalletId, Vec<[u8; 32]>>,
     /// Outgoing (sent) notes recovered via OVK during the scan, per
     /// subwallet.
@@ -35,12 +32,10 @@ pub struct ShieldedChangeSet {
     pub synced_indices: BTreeMap<SubwalletId, u64>,
     /// Derived activity-log entries to persist, per subwallet.
     pub activity_entries: BTreeMap<SubwalletId, Vec<ShieldedActivityEntry>>,
-    /// Per-subwallet Orchard viewing keys to persist, as the raw
-    /// 96-byte FVK encoding (stored as `Vec<u8>` — serde-derive only
-    /// covers arrays ≤ 32). Emitted once per seed-backed
-    /// `bind_shielded` so later launches can rebind viewing-grade
-    /// state without resolving the mnemonic. Last write wins on
-    /// merge (the FVK for a `(wallet, account, network)` never
+    /// Per-subwallet Orchard viewing keys to persist, as the raw 96-byte FVK encoding (stored as
+    /// `Vec<u8>` — serde-derive only covers arrays ≤ 32). Emitted once per seed-backed
+    /// `bind_shielded` so later launches can rebind viewing-grade state without resolving the
+    /// mnemonic. Last write wins on merge (the FVK for a `(wallet, account, network)` never
     /// legitimately changes).
     pub viewing_keys: BTreeMap<SubwalletId, Vec<u8>>,
 }
@@ -108,15 +103,12 @@ impl ShieldedChangeSet {
         viewing_keys.retain(|id, _| keep(id));
     }
 
-    /// Split a consolidated shielded changeset into one
-    /// `ShieldedChangeSet` per `WalletId`. Used by the
-    /// network-scoped coordinator's sync path: the free
-    /// function `sync_notes_across` builds a single
-    /// `ShieldedChangeSet` spanning every touched subwallet
-    /// (saves, spends, and synced indices); the caller splits it
-    /// here so each per-wallet `WalletPersister.store(...)` only
-    /// sees its own `wallet_id`'s deltas. Empty per-wallet entries
-    /// are skipped so callers don't queue no-op changesets.
+    /// Split a consolidated shielded changeset into one `ShieldedChangeSet` per `WalletId`. Used by
+    /// the network-scoped coordinator's sync path: the free function `sync_notes_across` builds a
+    /// single `ShieldedChangeSet` spanning every touched subwallet (saves, spends, and synced
+    /// indices); the caller splits it here so each per-wallet `WalletPersister.store(...)` only
+    /// sees its own `wallet_id`'s deltas. Empty per-wallet entries are skipped so callers don't
+    /// queue no-op changesets.
     pub fn split_by_wallet_id(
         self,
     ) -> BTreeMap<crate::wallet::platform_wallet::WalletId, ShieldedChangeSet> {

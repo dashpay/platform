@@ -502,51 +502,39 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// - **`InstantSendLocked` / `ChainLocked`**: uses the existing proof
     ///   (upgrading a stale IS-lock to a ChainLock proof if necessary).
     ///
-    /// After obtaining the proof, advances the tracked lock status and
-    /// re-derives the one-time credit-output derivation path from the
-    /// wallet's funding-account address pool.
+    /// After obtaining the proof, advances the tracked lock status and re-derives the one-time
+    /// credit-output derivation path from the wallet's funding-account address pool.
     ///
-    /// Returns `(proof, derivation_path)` ready for use in identity
-    /// registration or top-up via the `_with_signer` SDK methods. The
-    /// caller passes `derivation_path` to the same signer used for the
-    /// build phase when the credit output is later consumed on Platform.
+    /// Returns `(proof, derivation_path)` ready for use in identity registration or top-up via the
+    /// `_with_signer` SDK methods. The caller passes `derivation_path` to the same signer used for
+    /// the build phase when the credit output is later consumed on Platform.
     ///
-    /// Before either broadcasting arm touches the transport, the local
-    /// record is probed once under a zero bound: a row that already holds
-    /// finality — the ordinary state after a send whose proof arrived with
-    /// no waiter active — completes offline, sending nothing and waiting for
-    /// nothing. Only a row that still needs a send gives the broadcaster's
-    /// transport a bounded chance to come up (see
-    /// [`await_broadcast_ready`](Self::await_broadcast_ready)), so a resume
-    /// driven by the app-launch catch-up doesn't spend its one send on an
-    /// SPV client that has not started yet. `InstantSendLocked` /
-    /// `ChainLocked` / `RecoveredFromChain` broadcast nothing at all and
-    /// never wait for the transport.
+    /// Before either broadcasting arm touches the transport, the local record is probed once under
+    /// a zero bound: a row that already holds finality — the ordinary state after a send whose
+    /// proof arrived with no waiter active — completes offline, sending nothing and waiting for
+    /// nothing. Only a row that still needs a send gives the broadcaster's transport a bounded
+    /// chance to come up (see [`await_broadcast_ready`](Self::await_broadcast_ready)), so a resume
+    /// driven by the app-launch catch-up doesn't spend its one send on an SPV client that has not
+    /// started yet. `InstantSendLocked` / `ChainLocked` / `RecoveredFromChain` broadcast nothing at
+    /// all and never wait for the transport.
     ///
-    /// `timeout` is `Option<Duration>` and is only consulted when the lock
-    /// still needs a proof: `Built` / `Broadcast` rows that the local probe
-    /// did not settle, and the defensive fallback for a `RecoveredFromChain`
-    /// row whose persisted proof was lost. Everywhere else — including a
-    /// `RecoveredFromChain` row that still carries its proof, which is what
-    /// reconstruction assigns that status with — the proof already exists
-    /// and no wait happens, so the value is moot.
+    /// `timeout` is `Option<Duration>` and is only consulted when the lock still needs a proof:
+    /// `Built` / `Broadcast` rows that the local probe did not settle, and the defensive fallback
+    /// for a `RecoveredFromChain` row whose persisted proof was lost. Everywhere else — including a
+    /// `RecoveredFromChain` row that still carries its proof, which is what reconstruction assigns
+    /// that status with — the proof already exists and no wait happens, so the value is moot.
     ///
-    /// `None` does not request an unbounded wait — it declines to name a
-    /// bound, and every proof-waiting path then substitutes
-    /// [`UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`]. No evidence a resume can
-    /// gather rules out a wait that can never end: even a re-broadcast the
-    /// broadcaster positively accepted only establishes that the
-    /// transaction reached the network, and a sibling spending the same
-    /// outpoint may confirm the instant afterwards, at which point no
-    /// proof for this transaction can ever arrive. The wait itself cannot
-    /// see that happen — it wakes on lock events and re-reads the tracked
-    /// funding transaction only — so an unbounded one is a `Notify` loop
-    /// with no terminating event, which under the FFI's
-    /// `runtime().block_on(...)` pins a host thread permanently rather
-    /// than merely delaying an answer. Expiry leaves the tracked row
-    /// untouched, so the next resume picks up a proof that arrives later
-    /// straight from the record; on the `Built` and `Broadcast` arms it is
-    /// reported as
+    /// `None` does not request an unbounded wait — it declines to name a bound, and every
+    /// proof-waiting path then substitutes [`UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`]. No evidence a
+    /// resume can gather rules out a wait that can never end: even a re-broadcast the broadcaster
+    /// positively accepted only establishes that the transaction reached the network, and a sibling
+    /// spending the same outpoint may confirm the instant afterwards, at which point no proof for
+    /// this transaction can ever arrive. The wait itself cannot see that happen — it wakes on lock
+    /// events and re-reads the tracked funding transaction only — so an unbounded one is a `Notify`
+    /// loop with no terminating event, which under the FFI's `runtime().block_on(...)` pins a host
+    /// thread permanently rather than merely delaying an answer. Expiry leaves the tracked row
+    /// untouched, so the next resume picks up a proof that arrives later straight from the record;
+    /// on the `Built` and `Broadcast` arms it is reported as
     /// [`PlatformWalletError::TransactionBroadcastUnconfirmed`].
     ///
     /// A `Built` / `Broadcast` lock is screened by
@@ -581,10 +569,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// unilaterally on this evidence. The screen is one-sided — read its
     /// docs before treating a clean pass as evidence the lock is alive.
     ///
-    /// A `Built` / `Broadcast` resume whose bounded transport wait expires
-    /// still makes its one attempt and reports what it drew — but if the
-    /// row still needs a send afterwards, a retry is deferred until the
-    /// transport comes up, off this thread. See
+    /// A `Built` / `Broadcast` resume whose bounded transport wait expires still makes its one
+    /// attempt and reports what it drew — but if the row still needs a send afterwards, a retry is
+    /// deferred until the transport comes up, off this thread. See
     /// [`resume_when_transport_ready`](Self::resume_when_transport_ready).
     ///
     /// Whatever ends a resume, an error that leaves the lock tracked and

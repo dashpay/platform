@@ -134,11 +134,10 @@ impl DpnsSyncManager {
         self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await
     }
 
-    /// [`quiesce`](Self::quiesce) with an explicit drain budget. On
-    /// timeout the admission gate is left closed and the caller must
-    /// fail closed. A later successful `quiesce` reopens the gate, as
-    /// does [`start`](Self::start), the running loop, or a one-shot
-    /// `sync_now`, once the wedged pass has released `is_syncing`.
+    /// [`quiesce`](Self::quiesce) with an explicit drain budget. On timeout the admission gate is
+    /// left closed and the caller must fail closed. A later successful `quiesce` reopens the gate,
+    /// as does [`start`](Self::start), the running loop, or a one-shot `sync_now`, once the wedged
+    /// pass has released `is_syncing`.
     pub(crate) async fn quiesce_within(&self, budget: Duration) -> bool {
         self.quiesce_held_within(budget).await.is_some()
     }
@@ -169,11 +168,9 @@ impl DpnsSyncManager {
 
     /// Run one marketplace sync pass across every registered wallet.
     ///
-    /// If a pass is already in flight, returns an empty summary and
-    /// skips — the caller can inspect [`Self::is_syncing`] to
-    /// distinguish. Per-wallet errors are logged and recorded in the
-    /// summary but never abort the sweep. Dispatches the completion
-    /// event before returning.
+    /// If a pass is already in flight, returns an empty summary and skips — the caller can inspect
+    /// [`Self::is_syncing`] to distinguish. Per-wallet errors are logged and recorded in the
+    /// summary but never abort the sweep. Dispatches the completion event before returning.
     pub async fn sync_now(&self) -> DpnsSyncPassSummary {
         let Admission::Admitted(_permit) = self.sync.admit_sweep() else {
             return DpnsSyncPassSummary::default();

@@ -7,9 +7,8 @@ use crate::wallet::platform_addresses::{P2pqkhAddressBook, PerWalletPlatformAddr
 pub struct PlatformAddressSyncStartState {
     /// Per-account committed state to restore for one wallet.
     pub per_account: PerWalletPlatformAddressState,
-    /// The wallet's `P2pqkh` addresses and their proven states. Empty from a
-    /// store that keeps none: the wallet then derives them again when it is
-    /// handed its seed.
+    /// The wallet's `P2pqkh` addresses and their proven states. Empty from a store that keeps none:
+    /// the wallet then derives them again when it is handed its seed.
     pub p2pqkh: P2pqkhAddressBook,
     /// The height the wallet's next sync pass catches up from.
     pub sync_height: u64,

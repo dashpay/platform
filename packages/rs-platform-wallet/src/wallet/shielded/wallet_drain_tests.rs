@@ -288,9 +288,8 @@ async fn signed_wallet_fixture(
     signed_wallet_fixture_with(lock, keys, false).await
 }
 
-/// An SPV channel that accepts every broadcast and records the transaction
-/// as InstantSend-locked in the persistence backend, so a fresh lock is
-/// broadcast and gets its proof without a network.
+/// An SPV channel that accepts every broadcast and records the transaction as InstantSend-locked in
+/// the persistence backend, so a fresh lock is broadcast and gets its proof without a network.
 struct InstantSendingSpv {
     persistence: Arc<RecoveryPersistence>,
 }
@@ -1060,7 +1059,7 @@ async fn should_report_a_fresh_shield_lock_to_the_caller() {
             Some(&observer),
         )
         .await
-        .expect_err("a lock the SPV client refuses to send must fail the call");
+        .unwrap_err();
 
     let seen = seen.into_inner().unwrap();
     assert_eq!(seen.len(), 1);
@@ -1456,7 +1455,7 @@ async fn should_hold_a_fresh_shield_lock_whose_first_proof_fails() {
         .await
         .into_iter()
         .find(|tracked| tracked.out_point == seen[0])
-        .expect("the held lock stays tracked for the resume");
+        .unwrap();
     assert!(
         !matches!(tracked.status, AssetLockStatus::Consumed),
         "{:?}",
@@ -1511,7 +1510,7 @@ async fn should_report_a_wallet_drain_lock_to_the_caller() {
             Some(&observer),
         )
         .await
-        .expect_err("a lock the SPV client refuses to send must fail the call");
+        .unwrap_err();
 
     assert_eq!(seen.into_inner().unwrap().len(), 1);
     let snapshot = operation.snapshot();
@@ -1702,7 +1701,7 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
                 Some(&observer),
             )
             .await
-            .expect_err("a lock the SPV client refuses to send must fail the call");
+            .unwrap_err();
         let seen = seen.into_inner().unwrap();
         assert_eq!(seen.len(), 1);
         let stored = persistence
@@ -1711,7 +1710,7 @@ async fn should_record_the_recipient_with_the_lock_before_dispatch() {
             .unwrap()
             .get(&seen[0])
             .cloned()
-            .expect("the built lock's row was committed before the broadcast");
+            .unwrap();
         assert_eq!(
             stored.shielded_recipient,
             Some(recipient.to_raw_bytes()),
@@ -1911,7 +1910,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
                 Some(&observer),
             )
             .await
-            .expect_err("a batch no proof can carry is refused");
+            .unwrap_err();
         assert_matches!(error.dispatched_source(), PlatformWalletError::ShieldedBuildError(m) if m.contains("17 actions"),
             "{label}: got {error:?}");
         assert_eq!(error.payment_delivery(), expected_delivery, "{label}");
@@ -1942,7 +1941,7 @@ async fn should_refuse_a_batch_no_proof_can_carry_before_any_core_funding() {
     wallet
         .shielded_wallet_drain_preview(0, dummy_outputs - 1)
         .await
-        .expect("sixteen actions fit one transition");
+        .unwrap();
 }
 
 #[tokio::test]

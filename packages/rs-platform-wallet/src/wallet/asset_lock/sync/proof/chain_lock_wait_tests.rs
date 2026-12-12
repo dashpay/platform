@@ -654,10 +654,7 @@ mod chain_lock_fallback_submit {
         let chain_proof = chain_proof_at(&ctx, 140);
         assert_eq!(calls[0].0, chain_proof);
         assert_eq!(calls[1].0, chain_proof);
-        let error = result
-            .unwrap()
-            .0
-            .expect_err("the re-signed attempt is refused");
+        let error = result.unwrap().0.unwrap_err();
         assert!(error.is_state_transition_result_unconfirmed(), "{error:?}");
         assert_eq!(held_lock(error, &calls), None);
     }
@@ -708,7 +705,7 @@ async fn should_resolve_the_chain_lock_wait_from_the_tracked_rows_chain_proof() 
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(600)))
         .await
-        .expect("the row's chain proof resolves the wait");
+        .unwrap();
     assert_eq!(chain_proof_height(proof), 120);
 }
 
@@ -721,7 +718,7 @@ async fn instant_send_record_without_a_locator_cannot_resolve() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(600)))
         .await
-        .expect_err("nothing can place the transaction");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::FinalityTimeout(op) if op == ctx.out_point);
 }
 
@@ -765,7 +762,7 @@ async fn mismatched_header_is_not_trusted_until_a_later_lookup_matches() {
             .upgrade_to_chain_lock_proof(&ctx.out_point, None),
     )
     .await
-    .expect("the retry tick re-runs the lookup")
+    .unwrap()
     .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
     assert_eq!(locator.calls(), 2);
@@ -793,7 +790,7 @@ async fn located_height_above_wallet_chain_lock_waits_then_builds() {
     ctx.notify.notify_waiters();
     let proof = tokio::time::timeout(Duration::from_secs(3600), wait)
         .await
-        .expect("resolves once the ChainLock covers the block")
+        .unwrap()
         .unwrap()
         .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
@@ -815,7 +812,7 @@ async fn network_mismatch_refuses_lookup_path() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(600)))
         .await
-        .expect_err("a ChainLock from another network must not back the proof");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
 }
 
@@ -892,7 +889,7 @@ async fn record_with_a_height_never_triggers_a_lookup() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(300)))
         .await
-        .expect_err("the wallet's ChainLock never reaches the block");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(locator.calls(), 0);
 }
@@ -921,7 +918,7 @@ async fn stalled_lookup_does_not_extend_a_bounded_wait() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(20)))
         .await
-        .expect_err("nothing can place the transaction");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert!(
         started.elapsed() <= Duration::from_secs(20),
@@ -945,7 +942,7 @@ async fn lookup_attempt_is_capped_by_the_remaining_deadline() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(5)))
         .await
-        .expect_err("nothing can place the transaction");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(started.elapsed(), Duration::from_secs(5));
 }
@@ -1005,7 +1002,7 @@ async fn timed_out_lookup_is_recorded_as_unavailable_and_throttled() {
             .upgrade_to_chain_lock_proof(&ctx.out_point, None),
     )
     .await
-    .expect("the second lookup resolves the wait")
+    .unwrap()
     .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
 
@@ -1035,7 +1032,7 @@ async fn not_included_answer_keeps_waiting_until_a_verified_placement() {
             .upgrade_to_chain_lock_proof(&ctx.out_point, None),
     )
     .await
-    .expect("the verified placement resolves the wait")
+    .unwrap()
     .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
     assert_eq!(locator.calls(), 2);
@@ -1059,7 +1056,7 @@ async fn unverifiable_block_is_never_a_proof_height() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
-        .expect_err("an unverified block must not produce a proof");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
 }
 
@@ -1097,7 +1094,7 @@ async fn stale_placement_is_rejected_after_the_header_at_its_height_changes() {
         .await
         .unwrap()
         .unwrap()
-        .expect_err("a placement in a block the headers no longer hold is refused");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert!(locator.calls() >= 2, "calls = {}", locator.calls());
 }
@@ -1140,7 +1137,7 @@ async fn reverified_placement_after_a_header_change_resolves() {
 
     let proof = tokio::time::timeout(Duration::from_secs(60), wait)
         .await
-        .expect("resolves on the re-verified placement")
+        .unwrap()
         .unwrap()
         .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
@@ -1230,7 +1227,7 @@ async fn stalled_header_read_keeps_the_placement_and_resolves_when_headers_answe
 
     let proof = tokio::time::timeout(Duration::from_secs(600), wait)
         .await
-        .expect("the next header read resolves the wait")
+        .unwrap()
         .unwrap()
         .unwrap();
     assert_eq!(chain_proof_height(proof), 100);
@@ -1506,7 +1503,7 @@ async fn is_timeout_fallback_persists_the_rebuilt_chain_proof_before_deriving_th
             .resolve_chain_proof_after_is_timeout(&ctx.out_point, None),
     )
     .await
-    .expect("the persisted proof short-circuits the resume's proof wait")
+    .unwrap()
     .unwrap();
     assert_eq!(chain_proof_height(proof), 140);
 
@@ -1584,7 +1581,7 @@ async fn should_hand_a_cleared_row_to_the_chain_lock_fallback_while_the_chain_lo
             .resolve_chain_proof_after_is_timeout(&out_point, None),
     )
     .await
-    .expect("the ChainLock wait resolves once the ChainLock covers the block")
+    .unwrap()
     .unwrap();
     assert_eq!(chain_proof_height(proof), 140);
 
@@ -1693,7 +1690,7 @@ async fn should_rebuild_a_recovered_rows_rejected_proof_through_the_lookup() {
     )
     .await
     .unwrap()
-    .expect("the lookup places the transaction");
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 140);
 
     let row = ok_tracked_row(&ctx).await;
@@ -1724,7 +1721,7 @@ async fn should_resume_a_cleared_recovered_row_with_an_instant_send_record_on_a_
     )
     .await
     .unwrap()
-    .expect("the lookup places the transaction");
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 140);
 
     let row = ok_tracked_row(&ctx).await;
@@ -1807,7 +1804,7 @@ async fn should_complete_a_cleared_row_through_the_lookup_on_the_generic_resume(
         )
         .await
         .unwrap()
-        .expect("the lookup places the transaction");
+        .unwrap();
         assert_eq!(chain_proof_height(proof), 140, "timeout {timeout:?}");
 
         let row = ok_tracked_row(&ctx).await;
@@ -1825,7 +1822,7 @@ async fn should_not_look_up_a_cleared_row_on_a_zero_bound_resume() {
         .manager
         .resume_asset_lock(&ctx.out_point, Some(Duration::ZERO))
         .await
-        .expect_err("no record and no lookup support a proof");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(locator.calls(), 0);
     assert_eq!(
@@ -1867,7 +1864,7 @@ async fn should_complete_a_proofless_recovered_row_without_a_record_through_the_
     )
     .await
     .unwrap()
-    .expect("the lookup places the transaction");
+    .unwrap();
     assert_eq!(chain_proof_height(proof), 140);
 
     let row = ok_tracked_row(&ctx).await;
@@ -1905,7 +1902,7 @@ async fn should_build_the_proof_once_the_chain_lock_reaches_a_placement_when_no_
     set_ok_wallet_chain_lock(&ctx, 150).await;
     let proof = tokio::time::timeout(Duration::from_secs(3600), wait)
         .await
-        .expect("resolves on the retry tick once the ChainLock covers the block")
+        .unwrap()
         .unwrap()
         .unwrap();
     assert_eq!(chain_proof_height(proof), 140);
@@ -1928,7 +1925,7 @@ async fn wait_for_proof_does_not_build_a_chain_proof_from_a_contradicted_record(
         .manager
         .wait_for_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
-        .expect_err("the record's block is not the one the headers hold");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
 }
 
@@ -1995,7 +1992,7 @@ async fn unreadable_header_does_not_accept_an_in_block_record() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(Duration::from_secs(90)))
         .await
-        .expect_err("an unread header establishes nothing");
+        .unwrap_err();
     assert_matches!(err, PlatformWalletError::FinalityTimeout(_));
     assert_eq!(locator.calls(), 0);
 }
@@ -2025,7 +2022,7 @@ async fn unreadable_header_keeps_the_placement_and_resolves_when_readable() {
     locator.set_header(100, hash(7));
     let proof = tokio::time::timeout(Duration::from_secs(600), wait)
         .await
-        .expect("the readable header resolves the wait")
+        .unwrap()
         .unwrap()
         .unwrap();
     assert_eq!(chain_proof_height(proof), 100);

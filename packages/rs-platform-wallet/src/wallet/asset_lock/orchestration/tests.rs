@@ -85,7 +85,7 @@ async fn should_ask_the_network_for_a_post_quantum_address_from_an_sdk_pinned_ab
         let (refused, asked) = decide_at(latest, &[&address], Ok(from - 1)).await;
 
         assert!(asked, "{address}: the network is asked");
-        let refused = refused.expect_err("the network does not have the type yet");
+        let refused = refused.unwrap_err();
         match consensus_refusal(&refused) {
             ConsensusError::BasicError(BasicError::StateTransitionNotActiveError(error)) => {
                 assert_eq!(error.current_protocol_version(), from - 1);
@@ -123,7 +123,7 @@ async fn should_refuse_by_a_fresh_answer_showing_16_while_a_probe_hold_covers_15
             ConsensusError::BasicError(BasicError::DeprecatedPlatformAddressTypeError(error))
                 if error.address() == &p2pkh);
     let (admitted, _) = decide_at_14(&[&p2pkh], Ok(15)).await;
-    admitted.expect("a fresh answer showing 15 admits it");
+    admitted.unwrap();
 }
 
 #[tokio::test]
@@ -522,7 +522,7 @@ async fn should_give_the_amount_of_a_lock_only_while_a_resume_would_relay_it_unp
                 .accounts
                 .standard_bip44_accounts
                 .get_mut(&ChildIndex::ZERO)
-                .expect("funded fixture has BIP44 account 0")
+                .unwrap()
                 .transactions_mut()
                 .insert(ctx.out_point.txid, record);
             let lock = info.tracked_asset_locks.get_mut(&ctx.out_point).unwrap();
@@ -620,7 +620,7 @@ async fn should_refuse_a_fresh_lock_for_a_post_quantum_address_from_a_pinned_sdk
             .await;
 
         if network == 15 {
-            let refused = result.expect_err("the network does not have the type yet");
+            let refused = result.unwrap_err();
             assert_eq!(refused.payment_delivery(), PaymentDelivery::NotSent);
             assert_matches!(
                     consensus_refusal(&refused),
@@ -633,11 +633,9 @@ async fn should_refuse_a_fresh_lock_for_a_post_quantum_address_from_a_pinned_sdk
     }
 }
 
-/// Shared fixture: a funded wallet with ONE tracked, IS-locked asset
-/// lock whose effective proof is an Instant proof — the shape that
-/// routes `reconcile_asset_lock_submit_result` through the
-/// `upgrade_to_chain_lock_proof` promotion (a Chain proof would
-/// short-circuit past it).
+/// Shared fixture: a funded wallet with ONE tracked, IS-locked asset lock whose effective proof is
+/// an Instant proof — the shape that routes `reconcile_asset_lock_submit_result` through the
+/// `upgrade_to_chain_lock_proof` promotion (a Chain proof would short-circuit past it).
 struct InstantReconciliationContext {
     manager: AssetLockManager<AlwaysRejectedBroadcaster>,
     wallet_manager: Arc<tokio::sync::RwLock<key_wallet_manager::WalletManager<PlatformWalletInfo>>>,
@@ -880,7 +878,7 @@ async fn should_name_no_lock_after_platform_evidence_of_a_spend() {
             None,
         )
         .await
-        .expect_err("the consumption-unknown status cannot be recorded");
+        .unwrap_err();
     assert_matches!(
         unrecorded.dispatched_source(),
         PlatformWalletError::Persistence(_)
@@ -970,7 +968,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
             .accounts
             .standard_bip44_accounts
             .get_mut(&ChildIndex::ZERO)
-            .expect("funded fixture has BIP44 account 0")
+            .unwrap()
             .transactions_mut()
             .insert(ctx.out_point.txid, record);
     }
@@ -979,7 +977,7 @@ async fn already_consumed_reconciliation_terminates_without_a_chainlock() {
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
-        .expect_err("no ChainLock ever arrives: the promotion must fail");
+        .unwrap_err();
     assert_matches!(
             promotion_err,
             PlatformWalletError::FinalityTimeout(actual) if actual == ctx.out_point,
@@ -996,7 +994,7 @@ async fn already_consumed_reconciliation_downgrades_non_timeout_promotion_failur
         .manager
         .upgrade_to_chain_lock_proof(&ctx.out_point, Some(RECONCILIATION_CHAIN_LOCK_TIMEOUT))
         .await
-        .expect_err("record lookup failed: the promotion must fail");
+        .unwrap_err();
     assert_matches!(
         promotion_err,
         PlatformWalletError::AssetLockProofWait(_),

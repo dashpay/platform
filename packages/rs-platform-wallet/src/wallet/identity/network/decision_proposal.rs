@@ -54,16 +54,14 @@ impl IdentityWallet {
     /// Give the decision proposal `proposal_id` of `owner_identity_id`
     /// the new text `edit` sets, and return it as Platform stored it.
     ///
-    /// Reads the proposal once, applies the edit with rs-sdk's
-    /// `build_decision_proposal_edit` (which refuses an edit that changes
-    /// nothing and moves to the revision after the one read) and puts
-    /// that document as a replace, signed and kept like
-    /// [`Self::create_decision_proposal_with_signer`]. The put carries the
-    /// revision after the one read: if another edit lands in between,
-    /// Platform refuses this one (`InvalidDocumentRevisionError`, 40106)
-    /// rather than overwrite it, and the caller reads the proposal again.
-    /// Platform also refuses an edit more than a day after the proposal
-    /// was created (or a fifth of the time it runs, if that is shorter).
+    /// Reads the proposal once, applies the edit with rs-sdk's `build_decision_proposal_edit`
+    /// (which refuses an edit that changes nothing and moves to the revision after the one read)
+    /// and puts that document as a replace, signed and kept like
+    /// [`Self::create_decision_proposal_with_signer`]. The put carries the revision after the one
+    /// read: if another edit lands in between, Platform refuses this one
+    /// (`InvalidDocumentRevisionError`, 40106) rather than overwrite it, and the caller reads the
+    /// proposal again. Platform also refuses an edit more than a day after the proposal was created
+    /// (or a fifth of the time it runs, if that is shorter).
     ///
     /// # Errors
     /// * [`PlatformWalletError::DecisionProposalNotFound`] when there is

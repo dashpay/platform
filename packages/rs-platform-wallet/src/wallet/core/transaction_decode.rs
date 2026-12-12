@@ -16,10 +16,9 @@ pub struct DecodedTransaction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DecodedTxInput {
     pub previous_output: OutPoint,
-    /// The sender a P2PKH-shaped scriptSig claims, from
-    /// [`dashcore::TxIn::claimed_p2pkh_address`]. Nothing verifies it, so use it
-    /// for display or as a matching hint only, never for authentication. The
-    /// per-output `(address, value)` pair is the attacker-resistant primitive.
+    /// The sender a P2PKH-shaped scriptSig claims, from [`dashcore::TxIn::claimed_p2pkh_address`].
+    /// Nothing verifies it, so use it for display or as a matching hint only, never for
+    /// authentication. The per-output `(address, value)` pair is the attacker-resistant primitive.
     pub sender_address: Option<Address>,
 }
 

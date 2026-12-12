@@ -312,8 +312,7 @@ async fn should_refuse_a_spend_before_token_pools_are_active() {
         PlatformWalletError::Sdk(dash_sdk::Error::ProtocolVersionNotActive {
             required: TOKEN_SHIELDED_POOL_INITIAL_PROTOCOL_VERSION,
             ..
-        }),
-        "got {error:?}"
+        })
     );
     assert_eq!(held_notes(&store).await, 0);
 }
@@ -325,11 +324,7 @@ async fn should_refuse_a_zero_amount_and_a_token_without_a_pool_holding_nothing(
 
     let sdk = sdk_with(PlatformVersion::latest(), serving(u64::MAX)).await;
     let error = refused_spend(&sdk, &store, 0).await;
-    assert_matches!(
-        error,
-        PlatformWalletError::ShieldedBuildError(_),
-        "got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::ShieldedBuildError(_));
 
     let no_pool = sdk_with(
         PlatformVersion::latest(),
@@ -340,11 +335,7 @@ async fn should_refuse_a_zero_amount_and_a_token_without_a_pool_holding_nothing(
     )
     .await;
     let error = refused_spend(&no_pool, &store, 5).await;
-    assert_matches!(
-        error,
-        PlatformWalletError::TokenShieldedPoolDisabled { .. },
-        "got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::TokenShieldedPoolDisabled { .. });
     assert_eq!(held_notes(&store).await, 0);
 }
 
@@ -362,8 +353,7 @@ async fn should_refuse_an_amount_the_free_notes_do_not_cover_holding_nothing() {
             available: 15,
             required: 16,
             ..
-        },
-        "got {error:?}"
+        }
     );
     assert_eq!(held_notes(&store).await, 0);
 }
@@ -382,8 +372,7 @@ async fn should_refuse_a_spend_needing_more_notes_than_one_batch_carries() {
     assert_matches!(
             error,
             PlatformWalletError::ShieldedTooManyNotes { required_notes, max_notes }
-                if required_notes == limit + 1 && max_notes == limit,
-        "got {error:?}");
+                if required_notes == limit + 1 && max_notes == limit);
     assert_eq!(held_notes(&store).await, 0);
 }
 
@@ -400,8 +389,7 @@ async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_releas
     assert_matches!(
             error,
             PlatformWalletError::InsufficientIdentityCredits { required, available, .. }
-                if required == floor(2) && available == floor(2) - 1,
-        "got {error:?}");
+                if required == floor(2) && available == floor(2) - 1);
     assert_eq!(held_notes(&store).await, 0);
 
     let store = TestTables::new();
@@ -411,8 +399,7 @@ async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_releas
     assert_matches!(
             error,
             PlatformWalletError::InsufficientIdentityCredits { required, .. }
-                if required == floor(3),
-        "got {error:?}");
+                if required == floor(3));
     assert_eq!(held_notes(&store).await, 0);
 
     let store = TestTables::new();
@@ -427,11 +414,7 @@ async fn should_ask_for_the_credits_of_a_bundle_of_the_reserved_notes_and_releas
     )
     .await;
     let error = refused_spend(&none, &store, 10).await;
-    assert_matches!(
-        error,
-        PlatformWalletError::IdentityBalanceUnavailable(_),
-        "got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::IdentityBalanceUnavailable(_));
     assert_eq!(held_notes(&store).await, 0);
 }
 
@@ -444,11 +427,7 @@ async fn should_release_the_notes_when_the_pool_does_not_record_their_root() {
 
     let error = refused_spend(&sdk, &store, 10).await;
 
-    assert_matches!(
-        error,
-        PlatformWalletError::ShieldedNoRecordedAnchor(_),
-        "got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::ShieldedNoRecordedAnchor(_));
     assert_eq!(held_notes(&store).await, 0);
     assert!(records(&store).await.is_empty());
     let watched: i64 = on(&store, |conn| {
@@ -480,11 +459,7 @@ async fn should_take_back_the_record_and_the_notes_of_a_spend_that_was_never_del
     .await
     .unwrap_err();
 
-    assert_matches!(
-        error,
-        PlatformWalletError::ShieldedBroadcastFailed(_),
-        "got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::ShieldedBroadcastFailed(_));
     assert!(records(&store).await.is_empty());
     assert_eq!(held_notes(&store).await, 0);
 }
@@ -513,8 +488,7 @@ async fn should_keep_the_record_and_the_notes_of_a_spend_whose_outcome_is_unknow
         PlatformWalletError::ShieldedSpendUnconfirmed {
             operation: TOKEN_TRANSFER_OPERATION,
             ..
-        },
-        "got {error:?}"
+        }
     );
     let kept = records(&store).await;
     assert_eq!(kept.len(), 1);
@@ -1036,8 +1010,7 @@ async fn should_refuse_an_unshield_the_notes_do_not_cover_before_anything_is_pro
 
     assert_matches!(
         error,
-        PlatformWalletError::TokenShieldedInsufficientBalance { .. },
-        "got {error:?}"
+        PlatformWalletError::TokenShieldedInsufficientBalance { .. }
     );
 }
 
@@ -1049,11 +1022,7 @@ async fn should_refuse_an_unshield_above_the_most_one_transition_moves_out_of_a_
 
     let error = refused_unshield(&sdk, &store, MAX_DISTRIBUTION_PARAM + 1).await;
 
-    assert_matches!(
-        error,
-        PlatformWalletError::InvalidParameter(_),
-        "got {error:?}"
-    );
+    assert_matches!(error, PlatformWalletError::InvalidParameter(_));
 }
 
 #[test]

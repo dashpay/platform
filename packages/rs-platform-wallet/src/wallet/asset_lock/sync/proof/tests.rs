@@ -23,12 +23,11 @@ fn funding_tx_record_finds_coinjoin_only_record() {
     let txid = record.txid;
     ctx.managed_wallet
         .first_coinjoin_managed_account_mut()
-        .expect("default wallet has CoinJoin account 0")
+        .unwrap()
         .transactions_mut()
         .insert(txid, record);
 
-    let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid)
-        .expect("CoinJoin-family record must be found by the shared lookup");
+    let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid).unwrap();
     assert_eq!(found.txid, txid);
 
     assert!(funding_tx_record(&ctx.managed_wallet.accounts, 0, &Txid::from([0x01; 32])).is_none());
@@ -44,12 +43,11 @@ fn funding_tx_record_finds_bip44_record() {
         .accounts
         .standard_bip44_accounts
         .get_mut(&ChildIndex::ZERO)
-        .expect("default wallet has BIP44 account 0")
+        .unwrap()
         .transactions_mut()
         .insert(txid, record);
 
-    let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid)
-        .expect("BIP44-family record must be found by the shared lookup");
+    let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid).unwrap();
     assert_eq!(found.txid, txid);
 }
 
@@ -64,19 +62,18 @@ fn should_take_the_instant_send_lock_from_any_account_holding_the_txid() {
         .accounts
         .standard_bip44_accounts
         .get_mut(&ChildIndex::ZERO)
-        .expect("default wallet has BIP44 account 0")
+        .unwrap()
         .transactions_mut()
         .insert(txid, record);
     ctx.managed_wallet
         .accounts
         .asset_lock_shielded_address_topup
         .as_mut()
-        .expect("default wallet has the shielded top-up account")
+        .unwrap()
         .transactions_mut()
         .insert(txid, locked);
 
-    let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid)
-        .expect("BIP44-family record must be found by the shared lookup");
+    let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid).unwrap();
     std::assert_matches!(
         found.context,
         TransactionContext::InstantSend(_),
@@ -92,12 +89,11 @@ fn funding_tx_record_finds_bip32_only_record() {
     let txid = record.txid;
     ctx.managed_wallet
         .first_bip32_managed_account_mut()
-        .expect("default wallet has BIP32 account 0")
+        .unwrap()
         .transactions_mut()
         .insert(txid, record);
 
-    let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid)
-        .expect("BIP32-family record must be found by the shared lookup");
+    let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid).unwrap();
     assert_eq!(found.txid, txid);
 
     assert!(funding_tx_record(&ctx.managed_wallet.accounts, 0, &Txid::from([0x02; 32])).is_none());
@@ -148,12 +144,10 @@ fn funding_tx_record_finds_dashpay_receival_record_across_indices() {
             account,
         );
 
-    let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid)
-        .expect("DashPay receival record must be found regardless of account_index");
+    let found = funding_tx_record(&ctx.managed_wallet.accounts, 0, &txid).unwrap();
     assert_eq!(found.txid, txid);
 
-    let found_any_index = funding_tx_record(&ctx.managed_wallet.accounts, 9, &txid)
-        .expect("DashPay lookup is index-independent");
+    let found_any_index = funding_tx_record(&ctx.managed_wallet.accounts, 9, &txid).unwrap();
     assert_eq!(found_any_index.txid, txid);
 
     assert!(funding_tx_record(&ctx.managed_wallet.accounts, 0, &Txid::from([0x03; 32])).is_none());
@@ -260,9 +254,8 @@ fn record_with_txid(seed: u8) -> TransactionRecord {
     )
 }
 
-/// Test persister that answers `get_core_tx_record` from a
-/// configurable in-memory map. `store` records each changeset in
-/// `stored`; `flush` is a no-op and `load` returns the default state.
+/// Test persister that answers `get_core_tx_record` from a configurable in-memory map. `store`
+/// records each changeset in `stored`; `flush` is a no-op and `load` returns the default state.
 pub(super) struct FakeRecordStore {
     records: Mutex<HashMap<Txid, TransactionRecord>>,
     pub(super) stored: Mutex<Vec<PlatformWalletChangeSet>>,

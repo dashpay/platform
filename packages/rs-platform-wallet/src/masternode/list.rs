@@ -13,20 +13,18 @@ use super::locator::MasternodeKeyReference;
 /// What the deterministic masternode list knows about one masternode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MasternodeListSummary {
-    /// proTxHash in **wire order** — the same orientation as
-    /// `MasternodeRecord::pro_tx_hash` and `MasternodeEntryFFI.pro_tx_hash`
-    /// (a `Txid`'s bytes; explorers, Tenderdash and Platform identity ids
-    /// show the reversal).
+    /// proTxHash in **wire order** — the same orientation as `MasternodeRecord::pro_tx_hash` and
+    /// `MasternodeEntryFFI.pro_tx_hash` (a `Txid`'s bytes; explorers, Tenderdash and Platform
+    /// identity ids show the reversal).
     pub pro_tx_hash: [u8; 32],
     /// Primary routable Core P2P endpoint. `None` for Tor / I2P / CJDNS /
     /// domain-only entries, which have no `SocketAddr` form.
     pub service_address: Option<SocketAddr>,
-    /// EVERY advertised endpoint with a socket form — the primary plus, for
-    /// a v3 extended entry, the rest of its endpoint map across all
-    /// purposes. Core registers each of them as a unique property of the
-    /// masternode (`bad-protx-dup-netinfo-entry`), so uniqueness preflights
-    /// must compare against all of these, never just `service_address`.
-    /// Defaults to the primary alone on pre-field snapshots.
+    /// EVERY advertised endpoint with a socket form — the primary plus, for a v3 extended entry,
+    /// the rest of its endpoint map across all purposes. Core registers each of them as a unique
+    /// property of the masternode (`bad-protx-dup-netinfo-entry`), so uniqueness preflights must
+    /// compare against all of these, never just `service_address`. Defaults to the primary alone on
+    /// pre-field snapshots.
     pub service_addresses: Vec<SocketAddr>,
     /// Platform HTTP (DAPI gRPC) port — evonodes only.
     pub platform_http_port: Option<u16>,
@@ -42,17 +40,15 @@ pub struct MasternodeListSummary {
     pub is_valid: bool,
     /// High-performance (evonode) entry.
     pub is_evonode: bool,
-    /// The entry advertises v3 extended network info (an `ExtNetInfo`
-    /// endpoint map) rather than a single legacy address —
-    /// `service_address` is then only its primary endpoint, and the map
+    /// The entry advertises v3 extended network info (an `ExtNetInfo` endpoint map) rather than a
+    /// single legacy address — `service_address` is then only its primary endpoint, and the map
     /// itself is only on the raw list entry.
     pub has_extended_net_info: bool,
-    /// The entry is version 1 (pre-v19), so `operator_public_key` uses the
-    /// LEGACY BLS serialization. A kept operator key re-entering a
-    /// version-2 payload must then be reserialized to the basic scheme —
-    /// the two serializations of one point differ only in flag bits, so
-    /// this cannot be inferred from the bytes. Defaults to `false` on
-    /// pre-field snapshots; the registrar path reads only live summaries.
+    /// The entry is version 1 (pre-v19), so `operator_public_key` uses the LEGACY BLS
+    /// serialization. A kept operator key re-entering a version-2 payload must then be reserialized
+    /// to the basic scheme — the two serializations of one point differ only in flag bits, so this
+    /// cannot be inferred from the bytes. Defaults to `false` on pre-field snapshots; the registrar
+    /// path reads only live summaries.
     pub operator_key_is_legacy: bool,
 }
 
@@ -148,10 +144,9 @@ impl CurrentMasternodeList {
     }
 }
 
-/// Every endpoint of `net_info` with a socket form, across all purposes —
-/// the shape Core's unique-property index holds them in (each entry of an
-/// extended map is registered individually). Tor / I2P / CJDNS / domain
-/// entries have no `SocketAddr` form and are skipped; a caller-supplied
+/// Every endpoint of `net_info` with a socket form, across all purposes — the shape Core's
+/// unique-property index holds them in (each entry of an extended map is registered individually).
+/// Tor / I2P / CJDNS / domain entries have no `SocketAddr` form and are skipped; a caller-supplied
 /// `ip:port` value can never collide with them anyway.
 pub(crate) fn all_socket_addresses(net_info: &MasternodeNetInfo) -> Vec<SocketAddr> {
     match net_info {
@@ -192,9 +187,8 @@ pub(crate) fn socket_address(entry: &NetInfoEntry) -> Option<SocketAddr> {
     }
 }
 
-/// One way of asking the list for a masternode. Every variant is matched
-/// against the list's own fields — nothing here needs the wallet or the
-/// network.
+/// One way of asking the list for a masternode. Every variant is matched against the list's own
+/// fields — nothing here needs the wallet or the network.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MasternodeListQuery {
     /// proTxHash in wire order.
@@ -204,9 +198,8 @@ pub enum MasternodeListQuery {
     ServiceAddress { ip: IpAddr, port: Option<u16> },
     /// hash160 of a voting public key.
     VotingKeyId([u8; 20]),
-    /// Operator BLS public key, in whichever serialization the caller
-    /// has — callers that derive from a secret should query both the basic
-    /// and the legacy form.
+    /// Operator BLS public key, in whichever serialization the caller has — callers that derive
+    /// from a secret should query both the basic and the legacy form.
     OperatorPublicKey([u8; 48]),
     /// Tenderdash node id (`SHA256(ed25519 pk)[..20]`).
     PlatformNodeId([u8; 20]),

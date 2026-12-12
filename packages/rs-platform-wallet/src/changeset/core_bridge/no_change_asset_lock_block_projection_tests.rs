@@ -272,7 +272,7 @@ async fn should_not_fold_a_held_contact_watch_only_slice() {
     assert!(is_contact_watch_only(&watch_only));
     lock.managed_wallet
         .first_coinjoin_managed_account_mut()
-        .expect("default wallet has CoinJoin account 0")
+        .unwrap()
         .transactions_mut()
         .insert(lock.txid, watch_only);
 

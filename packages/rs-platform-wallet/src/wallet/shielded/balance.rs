@@ -57,12 +57,11 @@ pub struct ShieldedOrdinaryBalance {
 }
 
 impl ShieldedLocalBalanceSnapshot {
-    /// The wallet's shielded balance: the spendable credits of its ordinary
-    /// accounts, and whether each of their ledgers is established. Identity
-    /// accounts ([`is_shielded_identity_account`]) are bound and scanned with
-    /// the wallet, but an ordinary send cannot spend their notes, so they are
-    /// left out. A host shows this and does not add up accounts or notes
-    /// itself. Rejects a total that does not fit in `u64`.
+    /// The wallet's shielded balance: the spendable credits of its ordinary accounts, and whether
+    /// each of their ledgers is established. Identity accounts ([`is_shielded_identity_account`])
+    /// are bound and scanned with the wallet, but an ordinary send cannot spend their notes, so
+    /// they are left out. A host shows this and does not add up accounts or notes itself. Rejects a
+    /// total that does not fit in `u64`.
     pub fn ordinary_balance(&self) -> Result<ShieldedOrdinaryBalance, PlatformWalletError> {
         self.accounts
             .iter()
@@ -94,12 +93,11 @@ impl ShieldedLocalBalanceSnapshot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ShieldedLocalBalanceState {
     Unbound,
-    /// Binding registered the keys, but neither host restoration nor completed
-    /// in-session scans establish the ledger for every account. The balance
-    /// emitter also delivers it for a ledger it could not read (one account's
-    /// stored notes past `u64`): that ledger is not established either.
-    /// `NetworkShieldedCoordinator::local_balance_snapshot` itself returns the
-    /// read error in that case.
+    /// Binding registered the keys, but neither host restoration nor completed in-session scans
+    /// establish the ledger for every account. The balance emitter also delivers it for a ledger it
+    /// could not read (one account's stored notes past `u64`): that ledger is not established
+    /// either. `NetworkShieldedCoordinator::local_balance_snapshot` itself returns the read error
+    /// in that case.
     RestoreIncomplete,
     Ready(ShieldedLocalBalanceSnapshot),
 }

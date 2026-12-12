@@ -39,34 +39,29 @@ pub(crate) const RECONCILIATION_CHAIN_LOCK_TIMEOUT: Duration = Duration::from_se
 
 pub(crate) const UNCONFIRMED_BROADCAST_PROOF_TIMEOUT: Duration = Duration::from_secs(180);
 
-/// How to source the asset lock funding for an asset-lock-funded
-/// Platform operation (identity registration, identity top-up,
-/// platform-address funding).
+/// How to source the asset lock funding for an asset-lock-funded Platform operation (identity
+/// registration, identity top-up, platform-address funding).
 #[derive(Debug, Clone)]
 pub enum AssetLockFunding {
     /// Build an asset lock from wallet UTXOs for the given amount.
     ///
-    /// The caller passes the `AssetLockFundingType` into the resolver
-    /// to select which BIP44 derivation family is used for the
-    /// credit-output key:
+    /// The caller passes the `AssetLockFundingType` into the resolver to select which BIP44
+    /// derivation family is used for the credit-output key:
     ///
     /// - `IdentityRegistration` — for identity register flows
     /// - `IdentityTopUp` — for identity top-up flows
     /// - `AssetLockAddressTopUp` — for platform-address funding flows
     /// - others — see [`AssetLockFundingType`]
     ///
-    /// Funding is POOLED across `ASSET_LOCK_FUNDING_SOURCES`: coin
-    /// selection draws from the union of the BIP44 and BIP32 accounts at
-    /// `account_index` and every DashPay contact-receiving account, so
-    /// the lock does not need its whole amount sitting in one account.
-    /// Change returns to BIP44, the first source. Sources this wallet has
-    /// nothing for are skipped.
+    /// Funding is POOLED across `ASSET_LOCK_FUNDING_SOURCES`: coin selection draws from the union
+    /// of the BIP44 and BIP32 accounts at `account_index` and every DashPay contact-receiving
+    /// account, so the lock does not need its whole amount sitting in one account. Change returns
+    /// to BIP44, the first source. Sources this wallet has nothing for are skipped.
     ///
-    /// CoinJoin is deliberately not in that set — spending mixed outputs
-    /// alongside transparent ones links them and undoes the mixing — so
-    /// CoinJoin funding still exists solely as the whole-balance
-    /// [`AssetLockFunding::DrainAccountBalance`] form (those accounts
-    /// also have no change semantics).
+    /// CoinJoin is deliberately not in that set — spending mixed outputs alongside transparent ones
+    /// links them and undoes the mixing — so CoinJoin funding still exists solely as the
+    /// whole-balance [`AssetLockFunding::DrainAccountBalance`] form (those accounts also have no
+    /// change semantics).
     FromWalletBalance {
         amount_duffs: u64,
         account_index: u32,
@@ -85,11 +80,10 @@ pub enum AssetLockFunding {
     /// every final UTXO of `account` is consumed and the lock value is
     /// `Σ inputs − fee`, computed by the key-wallet builder.
     ///
-    /// This is the CoinJoin → Shielded path: mixed coins fund the asset
-    /// lock directly (CoinJoin funding is drain-only — those accounts have
-    /// no change semantics), so they never hop through a transparent BIP44
-    /// address. A `Bip44` account is also accepted for a whole-balance
-    /// BIP44 lock.
+    /// This is the CoinJoin → Shielded path: mixed coins fund the asset lock directly (CoinJoin
+    /// funding is drain-only — those accounts have no change semantics), so they never hop through
+    /// a transparent BIP44 address. A `Bip44` account is also accepted for a whole-balance BIP44
+    /// lock.
     DrainAccountBalance {
         account:
             key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingAccount,
@@ -99,23 +93,18 @@ pub enum AssetLockFunding {
     /// Resume from a tracked asset lock identified by its outpoint
     /// (txid + output index).
     ///
-    /// The asset lock must already be tracked by the
-    /// [`AssetLockManager`]. The manager resumes from whatever stage
-    /// the lock is at (built, broadcast, IS-locked, or chain-locked)
-    /// and re-derives the credit-output derivation path; the
-    /// signer-driven submission path then passes that path back to
-    /// the same signer when constructing the consuming state
-    /// transition.
+    /// The asset lock must already be tracked by the [`AssetLockManager`]. The manager resumes from
+    /// whatever stage the lock is at (built, broadcast, IS-locked, or chain-locked) and re-derives
+    /// the credit-output derivation path; the signer-driven submission path then passes that path
+    /// back to the same signer when constructing the consuming state transition.
     FromExistingAssetLock {
         out_point: OutPoint,
-        /// Explicit authorization to consume an
-        /// [`AssetLockFundingType::IdentityInvitation`]-typed lock — a
-        /// DashPay invitation **bearer voucher** whose key was exported
-        /// into a shared link. Only the invitation reclaim flow sets this;
-        /// every generic resume/top-up path leaves it `false` and is
-        /// refused invitation locks by the resolver, so a voucher can
-        /// never be silently consumed into an unrelated local identity
-        /// (which would invalidate the invitee's already-shared claim).
+        /// Explicit authorization to consume an [`AssetLockFundingType::IdentityInvitation`]-typed
+        /// lock — a DashPay invitation **bearer voucher** whose key was exported into a shared
+        /// link. Only the invitation reclaim flow sets this; every generic resume/top-up path
+        /// leaves it `false` and is refused invitation locks by the resolver, so a voucher can
+        /// never be silently consumed into an unrelated local identity (which would invalidate the
+        /// invitee's already-shared claim).
         consume_invitation_voucher: bool,
     },
 }
@@ -138,11 +127,10 @@ impl AssetLockFunding {
     }
 }
 
-/// Crate-private authority a caller holds over a tracked lock whose funding
-/// role differs from the operation about to consume it. Not part of
-/// [`AssetLockFunding`] so the public enum and every FFI/JNI caller keep their
-/// shape; only crate entry points that opt in by function name pass anything
-/// but [`ExistingLockAuthority::RoleMatch`].
+/// Crate-private authority a caller holds over a tracked lock whose funding role differs from the
+/// operation about to consume it. Not part of [`AssetLockFunding`] so the public enum and every
+/// FFI/JNI caller keep their shape; only crate entry points that opt in by function name pass
+/// anything but [`ExistingLockAuthority::RoleMatch`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum ExistingLockAuthority {
     /// The tracked role must satisfy `validate_existing_asset_lock_role`
@@ -162,16 +150,14 @@ pub(crate) struct ResolvedFunding {
     pub(crate) tracked_out_point: Option<OutPoint>,
 }
 
-/// Outcome of [`AssetLockManager::resolve_funding_with_is_timeout_fallback`]:
-/// either a fully-resolved funding triple, or an IS-timeout that the
-/// caller can convert to a ChainLock retry using the recovered
-/// outpoint.
+/// Outcome of [`AssetLockManager::resolve_funding_with_is_timeout_fallback`]: either a
+/// fully-resolved funding triple, or an IS-timeout that the caller can convert to a ChainLock retry
+/// using the recovered outpoint.
 pub(crate) enum FundingResolution {
     Resolved(ResolvedFunding),
-    /// IS-lock didn't propagate within the asset-lock manager's wait
-    /// window. The outpoint of the tracked-but-unproven lock is
-    /// surfaced so the caller can drive an `upgrade_to_chain_lock_proof`
-    /// retry without re-walking the tracked-asset-lock map.
+    /// IS-lock didn't propagate within the asset-lock manager's wait window. The outpoint of the
+    /// tracked-but-unproven lock is surfaced so the caller can drive an
+    /// `upgrade_to_chain_lock_proof` retry without re-walking the tracked-asset-lock map.
     IsTimeout {
         out_point: OutPoint,
     },
@@ -614,12 +600,11 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         }
     }
 
-    /// The class of an error that ended an asset-lock-funded operation after
-    /// its lock at `out_point` was broadcast or resumed: never `NotSent`.
-    /// A refusal that proves nothing reached Platform names the lock as held
-    /// while it is resumable (see [`hold_resumable_lock`]); otherwise
-    /// (a `MaybeSent` error, or the lock consumed, consumption-unknown, gone,
-    /// or no outpoint known) the error is `MaybeSent` and names no lock.
+    /// The class of an error that ended an asset-lock-funded operation after its lock at
+    /// `out_point` was broadcast or resumed: never `NotSent`. A refusal that proves nothing reached
+    /// Platform names the lock as held while it is resumable (see [`hold_resumable_lock`]);
+    /// otherwise (a `MaybeSent` error, or the lock consumed, consumption-unknown, gone, or no
+    /// outpoint known) the error is `MaybeSent` and names no lock.
     pub(crate) async fn funded_lock_error(
         &self,
         error: PlatformWalletError,
@@ -632,20 +617,18 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         hold_resumable_lock(error, resumable).after_dispatch()
     }
 
-    /// The error of a call that built or resumed the lock at `out_point` but
-    /// could not hand its result back (the proof did not encode, the
-    /// derivation path held an interior NUL), classed as
-    /// [`Self::funded_lock_error`] classes it: `MaybeSent`, naming no lock (the
-    /// host finds it in the tracked asset-lock list).
+    /// The error of a call that built or resumed the lock at `out_point` but could not hand its
+    /// result back (the proof did not encode, the derivation path held an interior NUL), classed as
+    /// [`Self::funded_lock_error`] classes it: `MaybeSent`, naming no lock (the host finds it in
+    /// the tracked asset-lock list).
     pub async fn handoff_failure(&self, out_point: OutPoint) -> PlatformWalletError {
         self.funded_lock_error(handoff_failure_source(), Some(out_point))
             .await
     }
 
-    /// The resume's form of [`Self::funded_lock_error`]: a lock the failed
-    /// resume leaves resumable is named as held for a refusal that proves
-    /// nothing reached Platform, and every other error keeps its class (a
-    /// resume refused at its entry, the lock not tracked for one, dispatched
+    /// The resume's form of [`Self::funded_lock_error`]: a lock the failed resume leaves resumable
+    /// is named as held for a refusal that proves nothing reached Platform, and every other error
+    /// keeps its class (a resume refused at its entry, the lock not tracked for one, dispatched
     /// nothing), never naming a lock that is not resumable.
     pub(crate) async fn resume_error(
         &self,
@@ -1044,11 +1027,10 @@ fn authorized_invitation_reclaim(
         )
 }
 
-/// Authorize a tracked one-shot output for the operation that is about to
-/// consume it. Identity registration and bound top-up paths must match their
-/// identity index; an unbound top-up is deliberately eligible for any target.
-/// Invitation vouchers never pass this generic validator—the explicit reclaim
-/// authorization above is the only bypass.
+/// Authorize a tracked one-shot output for the operation that is about to consume it. Identity
+/// registration and bound top-up paths must match their identity index; an unbound top-up is
+/// deliberately eligible for any target. Invitation vouchers never pass this generic validator—the
+/// explicit reclaim authorization above is the only bypass.
 fn validate_existing_asset_lock_role(
     out_point: OutPoint,
     expected_funding_type: AssetLockFundingType,

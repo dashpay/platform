@@ -80,8 +80,8 @@ fn master_signer() -> KeyIdSigner {
 
 #[test]
 fn should_report_the_limits_a_key_carries_and_the_signing_key_when_no_change_is_asked() {
-    let preview = preview_key_limits_update(&identity(), 2, None, None, None, &master_signer())
-        .expect("expected a budgeted key to be raisable");
+    let preview =
+        preview_key_limits_update(&identity(), 2, None, None, None, &master_signer()).unwrap();
     assert_eq!(
         preview,
         IdentityKeyLimitsUpdatePreview {
@@ -95,8 +95,8 @@ fn should_report_the_limits_a_key_carries_and_the_signing_key_when_no_change_is_
         }
     );
 
-    let preview = preview_key_limits_update(&identity(), 3, None, None, None, &master_signer())
-        .expect("expected an expiring key to be raisable");
+    let preview =
+        preview_key_limits_update(&identity(), 3, None, None, None, &master_signer()).unwrap();
     assert_eq!(preview.current_total_budget, None);
     assert_eq!(preview.current_expires_at, Some(EXPIRES_AT));
 }
@@ -198,7 +198,7 @@ fn should_submit_only_the_limits_and_signing_key_that_were_reviewed() {
         Some(&reviewed),
         &master_signer(),
     )
-    .expect("expected the reviewed preview to be submitted");
+    .unwrap();
     assert_eq!(submitted, reviewed);
 
     let mut moved = identity();

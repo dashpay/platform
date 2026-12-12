@@ -132,7 +132,7 @@ async fn should_report_a_masternode_withdrawal_failed_only_when_nothing_was_sent
         },
     )
     .await;
-    let error = settled.expect_err("a withdrawal never sent must fail");
+    let error = settled.unwrap_err();
     assert_eq!(
         error.payment_delivery(),
         crate::error::PaymentDelivery::NotSent,
@@ -273,7 +273,7 @@ async fn should_report_a_withdrawal_refused_before_its_broadcast_as_not_sent() {
             })),
         )
         .await
-        .expect("set the identity fetch expectation");
+        .unwrap();
 
     let error = execute_masternode_withdrawal(
         &sdk,
@@ -308,8 +308,7 @@ async fn signature_verifies_against_the_identity_key_hash() {
     let signature = adapter.sign(&key, data).await.unwrap();
     assert_eq!(signature.len(), 65);
     let digest = sha256d::Hash::hash(data).to_byte_array();
-    dashcore::signer::verify_hash_signature(&digest, signature.as_slice(), &hash)
-        .expect("recoverable signature matches the identity key hash");
+    dashcore::signer::verify_hash_signature(&digest, signature.as_slice(), &hash).unwrap();
 }
 
 #[tokio::test]

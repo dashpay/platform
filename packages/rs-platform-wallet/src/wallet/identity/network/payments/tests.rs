@@ -349,11 +349,9 @@ impl PlatformWalletPersistence for RecordingPersister {
     noop_persistence!(load);
 }
 
-/// Persister that answers `get_core_tx_record` from a configurable
-/// in-memory map, so a test can stage the persisted core transaction
-/// state the sent-payment reconcile reads. `store`/`flush` are no-ops
-/// (unless a store-failure budget is armed); `load` returns the
-/// default state.
+/// Persister that answers `get_core_tx_record` from a configurable in-memory map, so a test can
+/// stage the persisted core transaction state the sent-payment reconcile reads. `store`/`flush` are
+/// no-ops (unless a store-failure budget is armed); `load` returns the default state.
 #[derive(Default)]
 struct RecordStorePersister {
     records: Mutex<
@@ -454,11 +452,10 @@ impl PlatformWalletPersistence for RecordStorePersister {
     }
 }
 
-/// Seed-backed [`key_wallet::signer::Signer`] for the send-path tests.
-/// Derives every key from the test seed, so it is a faithful stand-in for
-/// the Keychain signer — but the send-payment tests fail before any input
-/// is signed (no external account / no spendable UTXOs), so in practice
-/// only the type bound matters here.
+/// Seed-backed [`key_wallet::signer::Signer`] for the send-path tests. Derives every key from the
+/// test seed, so it is a faithful stand-in for the Keychain signer — but the send-payment tests
+/// fail before any input is signed (no external account / no spendable UTXOs), so in practice only
+/// the type bound matters here.
 struct SeedSigner {
     wallet: key_wallet::wallet::Wallet,
 }
@@ -841,9 +838,7 @@ fn tx_record_with_outputs(
 async fn should_backfill_sent_only_contact_after_historical_scan() {
     use crate::wallet::identity::ContactRequest;
 
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
     let iw = wallet.identity();
     let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
@@ -864,7 +859,7 @@ async fn should_backfill_sent_only_contact_after_historical_scan() {
     iw.dashpay()
         .register_contact_account(&owner, &contact, 0, test_receiving_xpub(&owner, &contact))
         .await
-        .expect("register receiving account after historical scan");
+        .unwrap();
     mark_sent_sweep_completed(&manager, wallet_id, owner).await;
     iw.dashpay().reconcile_dashpay_rescan().await.unwrap();
     let wm = iw.core.wallet_manager.read().await;
@@ -883,9 +878,7 @@ async fn should_backfill_sent_only_contact_after_historical_scan() {
 
 #[tokio::test]
 async fn register_contact_account_persists_account_registration() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
 
     {
         let wallet = manager.registered_wallet(&wallet_id).await;
@@ -1057,9 +1050,7 @@ async fn should_preserve_deeper_scan_and_fall_back_when_request_checkpoint_unkno
 
 #[tokio::test]
 async fn reconcile_records_received_payments_from_receival_utxos() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
 
     {
         let wallet = manager.registered_wallet(&wallet_id).await;
@@ -1092,11 +1083,7 @@ async fn reconcile_records_received_payments_from_receival_utxos() {
         let wm = iw.core.wallet_manager.read().await;
         let info = wm.info(&wallet_id);
         let managed = info.managed(&owner);
-        let entry = managed
-            .dashpay()
-            .payments
-            .get(&txid)
-            .expect("Received entry recorded under the UTXO's txid");
+        let entry = managed.dashpay().payments.get(&txid).unwrap();
         assert_eq!(entry.counterparty_id, contact);
         assert_eq!(entry.amount_duffs, 1_000_000);
         assert_eq!(
@@ -1111,9 +1098,7 @@ async fn reconcile_records_received_payments_from_receival_utxos() {
 
 #[tokio::test]
 async fn reconcile_does_not_clobber_existing_entry_for_same_txid() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
 
     {
         let wallet = manager.registered_wallet(&wallet_id).await;
@@ -1168,9 +1153,7 @@ async fn reconcile_does_not_clobber_existing_entry_for_same_txid() {
 async fn record_received_payment_totals_dedups_by_txid() {
     use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentEntry};
 
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
 
     let wallet = manager.registered_wallet(&wallet_id).await;
     let iw = wallet.identity();
@@ -1291,9 +1274,7 @@ async fn ignore_propagates_persist_failure() {
 
 #[tokio::test]
 async fn rescan_lowers_synced_height_to_outgoing_request_height_then_is_idempotent() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
     let iw = wallet.identity();
     let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
@@ -1362,9 +1343,7 @@ async fn seed_owner_requests(
 
 #[tokio::test]
 async fn should_cover_restored_sent_only_account_in_rescan() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     seed_owner_requests(
         &manager,
         &persister,
@@ -1387,7 +1366,7 @@ async fn should_cover_restored_sent_only_account_in_rescan() {
     iw.dashpay()
         .register_contact_account(&owner, &contact, 0, test_receiving_xpub(&owner, &contact))
         .await
-        .expect("register sent-only receival account");
+        .unwrap();
 
     {
         let mut wm = iw.core.wallet_manager.write().await;
@@ -1421,9 +1400,7 @@ async fn should_cover_restored_sent_only_account_in_rescan() {
 
 #[tokio::test]
 async fn should_not_rewind_again_after_fresh_send_is_reconciled() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     seed_owner_requests(
         &manager,
         &persister,
@@ -1459,9 +1436,7 @@ async fn should_not_rewind_again_after_fresh_send_is_reconciled() {
 
 #[tokio::test]
 async fn should_defer_rescan_until_sent_sweep_completes_then_rewind_to_earliest_height() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     let older = ContactRequest::new(owner, contact, 0, 0, 100, vec![0; 96], 100, 1);
     let newer = ContactRequest::new(owner, contact, 0, 0, 101, vec![0; 96], 500, 2);
     establish_receival_contact_unswept(&manager, &persister, wallet_id, owner, contact, 500, 500)
@@ -1505,9 +1480,7 @@ async fn should_defer_rescan_until_sent_sweep_completes_then_rewind_to_earliest_
 
 #[tokio::test]
 async fn should_not_rewind_again_when_established_contact_is_replayed_after_reconcile() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     let outgoing = ContactRequest::new(owner, contact, 0, 0, 0, vec![0; 96], 100, 0);
     let incoming = ContactRequest::new(contact, owner, 0, 0, 0, vec![0; 96], 100, 0);
     seed_owner_requests(
@@ -1543,7 +1516,7 @@ async fn should_not_rewind_again_when_established_contact_is_replayed_after_reco
             ..Default::default()
         })
         .await
-        .expect("replay persisted established contact");
+        .unwrap();
 
     set_synced_height(&manager, wallet_id, 500).await;
     assert_eq!(rescan(&wallet).await, None);
@@ -1552,9 +1525,7 @@ async fn should_not_rewind_again_when_established_contact_is_replayed_after_reco
 
 #[tokio::test]
 async fn should_ignore_contact_request_in_receiving_checkpoint() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     let rotated = 1 << ACCOUNT_REFERENCE_VERSION_SHIFT;
     seed_owner_requests(
         &manager,
@@ -1729,9 +1700,7 @@ async fn synced_height(
 
 #[tokio::test]
 async fn rescan_does_not_redundantly_rewind_a_forward_covered_contact() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
 
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 500, 500).await;
     set_synced_height(&manager, wallet_id, 450).await;
@@ -1828,9 +1797,7 @@ async fn should_rewind_to_min_checkpoint_across_owner_identities_sharing_a_walle
 
 #[tokio::test]
 async fn rescan_is_a_noop_when_synced_height_is_zero() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
 
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 100, 100).await;
     set_synced_height(&manager, wallet_id, 0).await;
@@ -1845,10 +1812,9 @@ async fn rescan_is_a_noop_when_synced_height_is_zero() {
         .covers(&owner, &contact, 0, 100));
 }
 
-/// The persisted half of the rescan guard, captured from a live manager
-/// the way a host stores it: the wallet, its managed info (accounts and
-/// cursor), its identities with the in-memory marks cleared, and the
-/// backfill record from the last round the manager stored.
+/// The persisted half of the rescan guard, captured from a live manager the way a host stores it:
+/// the wallet, its managed info (accounts and cursor), its identities with the in-memory marks
+/// cleared, and the backfill record from the last round the manager stored.
 struct ReloadPersister {
     wallet: key_wallet::Wallet,
     managed: key_wallet::wallet::ManagedWalletInfo,
@@ -1969,9 +1935,7 @@ fn last_stored_record(
 
 #[tokio::test]
 async fn should_cover_unswept_contact_from_initial_scan_floor() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     establish_receival_contact_unswept(&manager, &persister, wallet_id, owner, contact, 500, 500)
         .await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -1997,9 +1961,7 @@ async fn should_cover_unswept_contact_from_initial_scan_floor() {
 
 #[tokio::test]
 async fn should_resume_sent_only_backfill_after_restart() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     seed_owner_requests(
         &manager,
         &persister,
@@ -2051,9 +2013,7 @@ async fn should_resume_sent_only_backfill_after_restart() {
 
 #[tokio::test]
 async fn rescan_resumes_from_the_persisted_cursor_after_a_reload_instead_of_rewinding_again() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 100, 100).await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     persister.stores.lock().unwrap().clear();
@@ -2063,7 +2023,7 @@ async fn rescan_resumes_from_the_persisted_cursor_after_a_reload_instead_of_rewi
 
     {
         let stores = persister.stores.lock().unwrap();
-        let round = last_stored_record(&stores).expect("the rewind must persist its record");
+        let round = last_stored_record(&stores).unwrap();
         assert_eq!(
             round.core.as_ref().and_then(|core| core.synced_height),
             Some(100)
@@ -2135,9 +2095,7 @@ async fn rescan_resumes_from_the_persisted_cursor_after_a_reload_instead_of_rewi
 async fn rescan_reload_rewinds_for_a_contact_whose_checkpoint_dropped_below_its_covered_height() {
     use crate::wallet::identity::{ContactRequest, EstablishedContact};
 
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 100, 100).await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -2182,7 +2140,7 @@ async fn rescan_reload_rewinds_for_a_contact_whose_checkpoint_dropped_below_its_
         (50, 1_000)
     );
     let stores = restarted_persister.stores.lock().unwrap();
-    let round = last_stored_record(&stores).expect("the deeper rewind persists its record");
+    let round = last_stored_record(&stores).unwrap();
     assert_eq!(
         round.core.as_ref().and_then(|core| core.synced_height),
         Some(50)
@@ -2240,9 +2198,7 @@ async fn rescan_reload_rearms_a_receival_contact_the_record_never_listed() {
 
 #[tokio::test]
 async fn a_second_receival_account_for_a_covered_pair_is_rewound_not_inherited() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 100, 100).await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -2290,9 +2246,7 @@ fn encrypted_contact_xpub(
 async fn external_account_registration_leaves_the_scan_cursor_untouched() {
     use crate::wallet::identity::{ContactRequest, EstablishedContact};
 
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     let wallet = manager.registered_wallet(&wallet_id).await;
     let iw = wallet.identity();
     let p = WalletPersister::new(wallet_id, Arc::clone(&persister) as _);
@@ -2540,10 +2494,7 @@ async fn late_discovered_contacts_rewind_once_and_a_mid_climb_kill_resumes_from_
             lowering.core.as_ref().and_then(|core| core.synced_height),
             Some(1_226_329)
         );
-        let record = lowering
-            .dashpay_backfill
-            .as_ref()
-            .expect("the lowering round carries the record");
+        let record = lowering.dashpay_backfill.as_ref().unwrap();
         assert_eq!((record.floor, record.rewound_from), (1_226_329, 1_560_731));
         let last = last_stored_record(&stores)
             .unwrap()
@@ -2608,9 +2559,7 @@ async fn an_account_add_rewind_is_owed_to_the_next_record_round() {
     use key_wallet::account::{AccountType, StandardAccountType};
     use key_wallet::wallet::managed_wallet_info::managed_account_operations::ManagedAccountOperations;
 
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     {
         let mut wm = manager.wallet_manager.write().await;
@@ -2756,10 +2705,7 @@ async fn recreating_a_persisted_wallet_owes_its_lower_cursor_to_the_host() {
     assert_eq!(rescan(&recreated).await, None);
     let stores = host.stores.lock().unwrap();
     let round = last_stored_record(&stores).unwrap();
-    let core = round
-        .core
-        .as_ref()
-        .expect("the owed reset rides the record round");
+    let core = round.core.as_ref().unwrap();
     assert_eq!(core.synced_height, Some(100));
     assert!(core.synced_height_is_rewind);
     assert_eq!(
@@ -3026,9 +2972,8 @@ async fn loading_a_wallet_replaces_coverage_a_predecessor_stored_after_the_snaps
     .await;
 }
 
-/// A host whose first `load` returns a stale snapshot and every later
-/// one the current state: what a loader sees when a same-id predecessor
-/// changed the host after the loader read its start state.
+/// A host whose first `load` returns a stale snapshot and every later one the current state: what a
+/// loader sees when a same-id predecessor changed the host after the loader read its start state.
 struct SequencedHost {
     stale: ReloadPersister,
     current: ReloadPersister,
@@ -3448,7 +3393,7 @@ async fn a_superseded_outbound_registration_writes_nothing_and_the_marker_stays_
             .contacts
             .as_ref()
             .and_then(|contacts| contacts.established.values().next())
-            .expect("the marker rides the account's round");
+            .unwrap();
         assert_eq!(bound.external_account_reference, Some(8));
     }
     let b_xpub = {
@@ -4294,10 +4239,7 @@ async fn loading_a_covering_record_below_the_hosts_cursor_writes_the_loaded_curs
         let stores = host.stores.lock().unwrap();
         let (_, first) = stores.first().unwrap();
         assert_eq!(first.dashpay_backfill.as_ref(), Some(&record));
-        let core = first
-            .core
-            .as_ref()
-            .expect("the loaded cursor rides the replacement round");
+        let core = first.core.as_ref().unwrap();
         assert_eq!(core.synced_height, Some(800));
         assert!(core.synced_height_is_rewind);
     }
@@ -4439,9 +4381,7 @@ async fn loading_a_wallet_owes_a_loaded_cursor_below_the_one_a_predecessor_left(
 
 #[tokio::test]
 async fn coverage_for_a_removed_receival_account_is_pruned_and_stored() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 100, 100).await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -4469,9 +4409,7 @@ async fn coverage_for_a_removed_receival_account_is_pruned_and_stored() {
 
 #[tokio::test]
 async fn receival_registration_invalidates_in_flight_scans() {
-    let (manager, _persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, _persister, wallet_id, owner, contact) = payment_pair().await;
     let generation = |wm: &key_wallet_manager::WalletManager<
         crate::wallet::platform_wallet::PlatformWalletInfo,
     >| { WalletInfoInterface::account_generation(wm.info(&wallet_id)) };
@@ -4597,9 +4535,7 @@ async fn a_failed_record_round_is_retried_with_the_cursor_it_owed() {
 async fn a_marked_contact_whose_checkpoint_dropped_is_rewound_not_recorded_lower() {
     use crate::wallet::identity::{ContactRequest, EstablishedContact};
 
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 100, 100).await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -4618,7 +4554,7 @@ async fn a_marked_contact_whose_checkpoint_dropped_is_rewound_not_recorded_lower
     assert_eq!(rescan(&wallet).await, Some(50));
     assert_eq!(synced_height(&manager, wallet_id).await, 50);
     let stores = persister.stores.lock().unwrap();
-    let round = last_stored_record(&stores).expect("the deeper rewind stores its record");
+    let round = last_stored_record(&stores).unwrap();
     assert_eq!(
         round.core.as_ref().and_then(|core| core.synced_height),
         Some(50)
@@ -4630,9 +4566,7 @@ async fn a_marked_contact_whose_checkpoint_dropped_is_rewound_not_recorded_lower
 
 #[tokio::test]
 async fn a_latched_persistence_fault_keeps_the_record_off_disk() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 100, 100).await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -4675,9 +4609,7 @@ async fn a_latched_persistence_fault_keeps_the_record_off_disk() {
 
 #[tokio::test]
 async fn a_permanently_refused_record_is_kept_for_the_session_without_rewinding_again() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 100, 100).await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     persister.stores.lock().unwrap().clear();
@@ -4723,9 +4655,7 @@ async fn a_permanently_refused_record_is_kept_for_the_session_without_rewinding_
 
 #[tokio::test]
 async fn a_rewind_above_the_hosts_cursor_writes_no_cursor() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 800, 800).await;
     set_synced_height(&manager, wallet_id, 100).await;
     {
@@ -4765,9 +4695,7 @@ async fn a_rewind_above_the_hosts_cursor_writes_no_cursor() {
 
 #[tokio::test]
 async fn a_manual_rescan_reset_rides_the_next_record_round() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     {
         let manager = Arc::clone(&manager);
@@ -4828,9 +4756,7 @@ async fn reset_then_climb(
 
 #[tokio::test]
 async fn an_owed_cursor_the_host_has_climbed_past_is_dropped_not_written() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     reset_then_climb(&manager, wallet_id, 100, 1_000, 1).await;
     assert_eq!(rewind_epoch(&manager, wallet_id).await, 1);
@@ -4859,9 +4785,7 @@ async fn an_owed_cursor_the_host_has_climbed_past_is_dropped_not_written() {
 
 #[tokio::test]
 async fn an_owed_cursor_is_still_paid_when_the_host_only_advanced_before_the_reset() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     set_synced_height(&manager, wallet_id, 1_000).await;
     reset_then_climb(&manager, wallet_id, 100, 100, 0).await;
     manager
@@ -4885,9 +4809,7 @@ async fn an_owed_cursor_is_still_paid_when_the_host_only_advanced_before_the_res
 
 #[tokio::test]
 async fn should_rescan_a_new_contacts_blocks_after_a_restart_that_follows_a_chain_truncation() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     follow_fork_after_the_host_accepted(&manager, wallet_id, 1_000, 999).await;
     assert_eq!(synced_height(&manager, wallet_id).await, 999);
 
@@ -4897,9 +4819,7 @@ async fn should_rescan_a_new_contacts_blocks_after_a_restart_that_follows_a_chai
     assert_eq!(rescan(&wallet).await, None);
     let round = {
         let stores = persister.stores.lock().unwrap();
-        last_stored_record(&stores)
-            .expect("the contact's coverage is stored")
-            .clone()
+        last_stored_record(&stores).unwrap().clone()
     };
     let record = round.dashpay_backfill.clone().unwrap();
     assert_eq!(record.covered_from(&owner, &contact, 0), Some(999));
@@ -4916,19 +4836,14 @@ async fn should_rescan_a_new_contacts_blocks_after_a_restart_that_follows_a_chai
         .unwrap();
     assert_eq!(synced_height_of(&restarted, wallet_id).await, 999);
 
-    let core = round
-        .core
-        .as_ref()
-        .expect("the truncated cursor rides the round that stores the coverage");
+    let core = round.core.as_ref().unwrap();
     assert_eq!(core.synced_height, Some(999));
     assert!(core.synced_height_is_rewind);
 }
 
 #[tokio::test]
 async fn a_chain_truncation_alone_is_owed_to_the_next_record_round() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     set_synced_height(&manager, wallet_id, 400).await;
     establish_receival_contact(&manager, &persister, wallet_id, owner, contact, 500, 500).await;
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -4939,7 +4854,7 @@ async fn a_chain_truncation_alone_is_owed_to_the_next_record_round() {
 
     assert_eq!(dashpay.reconcile_dashpay_rescan().await.unwrap(), None);
     let stores = persister.stores.lock().unwrap();
-    let round = last_stored_record(&stores).expect("the owed cursor alone runs a round");
+    let round = last_stored_record(&stores).unwrap();
     let core = round.core.as_ref().unwrap();
     assert_eq!(core.synced_height, Some(999));
     assert!(core.synced_height_is_rewind);
@@ -4955,9 +4870,7 @@ async fn a_chain_truncation_alone_is_owed_to_the_next_record_round() {
 
 #[tokio::test]
 async fn a_new_branch_advance_the_host_accepted_pays_a_chain_truncations_debt() {
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     follow_fork_after_the_host_accepted(&manager, wallet_id, 1_000, 999).await;
     let epoch = rewind_epoch(&manager, wallet_id).await;
     {
@@ -5032,9 +4945,7 @@ async fn confirm_flips_sent_payment_pending_to_confirmed() {
         PaymentDirection, PaymentEntry, PaymentStatus,
     };
 
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     let txid = "a".repeat(64);
 
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -5101,9 +5012,7 @@ async fn block_processed_confirms_sent_payment() {
 
     use crate::wallet::identity::types::dashpay::payment::{PaymentEntry, PaymentStatus};
 
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
 
     let wallet = manager.registered_wallet(&wallet_id).await;
     let iw = wallet.identity();
@@ -5198,7 +5107,7 @@ async fn block_processed_confirms_sent_payment() {
             .payments
             .get(txid)
             .cloned()
-            .expect("entry present under the sent txid")
+            .unwrap()
     }
 
     let entry = read_status(iw, &wallet_id, &owner, &txid.to_string()).await;
@@ -5281,9 +5190,7 @@ async fn block_processed_confirms_sent_payment() {
 async fn instant_send_lock_confirms_sent_payment() {
     use crate::wallet::identity::types::dashpay::payment::{PaymentEntry, PaymentStatus};
 
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
     let txid = dashcore::Txid::from([0x5f; 32]);
 
     let wallet = manager.registered_wallet(&wallet_id).await;
@@ -5321,7 +5228,7 @@ async fn instant_send_lock_confirms_sent_payment() {
         .payments
         .get(&txid.to_string())
         .cloned()
-        .expect("entry present under the sent txid");
+        .unwrap();
     assert_eq!(entry.status, PaymentStatus::Confirmed);
 }
 
@@ -5335,9 +5242,7 @@ async fn instant_send_context_record_confirms_sent_payment() {
 
     use crate::wallet::identity::types::dashpay::payment::{PaymentEntry, PaymentStatus};
 
-    let (manager, persister, wallet_id) = make_wallet().await;
-    let owner = identifier(0xAA);
-    let contact = identifier(0xBB);
+    let (manager, persister, wallet_id, owner, contact) = payment_pair().await;
 
     let wallet = manager.registered_wallet(&wallet_id).await;
     let iw = wallet.identity();
@@ -5523,11 +5428,7 @@ async fn reconcile_sent_payments_confirms_from_persisted_record() {
     );
 
     *persister.read_error_kind.lock().unwrap() = Some(PersistenceErrorKind::Fatal);
-    let err = iw
-        .dashpay()
-        .reconcile_sent_payments()
-        .await
-        .expect_err("permanent read failure must abort the reconcile sweep");
+    let err = iw.dashpay().reconcile_sent_payments().await.unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::PersisterLoad(ref source) if !source.is_transient());
@@ -5605,7 +5506,7 @@ async fn reconcile_sent_payments_from_tx_history_surfaces_permanent_read_failure
         .dashpay()
         .reconcile_sent_payments_from_tx_history()
         .await
-        .expect_err("a permanent read failure must surface, not loop forever");
+        .unwrap_err();
     assert_matches!(
             err,
             PlatformWalletError::PersisterLoad(ref source) if !source.is_transient(),
@@ -5655,7 +5556,7 @@ async fn reconcile_sent_payments_from_tx_history_reconstructs_around_an_unreadab
         .dashpay()
         .reconcile_sent_payments_from_tx_history()
         .await
-        .expect_err("a permanent read failure must still be reported");
+        .unwrap_err();
     assert_matches!(
             err,
             PlatformWalletError::PersisterLoad(ref source) if !source.is_transient(),
@@ -6163,15 +6064,13 @@ async fn reconcile_sent_payments_from_tx_history_finds_payments_past_initial_gap
             .managed_account_type()
             .address_pools();
         let pool = (*pools.first().unwrap()).clone();
-        let near_index = pool
-            .highest_generated()
-            .expect("resident pool has a generated window");
+        let near_index = pool.highest_generated().unwrap();
         let far_index = near_index + pool.gap_limit();
         let mut extended = pool;
         let key_source = KeySource::Public(test_receiving_xpub(&history.owner, &history.contact));
         extended
             .generate_addresses(extended.gap_limit() + 1, &key_source)
-            .expect("extend clone past the resident window");
+            .unwrap();
         (
             extended.addresses()[&near_index].address.clone(),
             extended.addresses()[&far_index].address.clone(),
@@ -6364,7 +6263,7 @@ async fn register_external_with_precomputed_shared_key_builds_account() {
             zeroize::Zeroizing::new(shared_key),
         )
         .await
-        .expect("register external with a signer-derived shared key");
+        .unwrap();
     assert_eq!(
         registration,
         crate::wallet::identity::network::contacts::ExternalAccountRegistration::Built
@@ -6464,7 +6363,7 @@ async fn should_not_rewind_or_invalidate_scan_when_contact_rotation_rebuilds_ext
             zeroize::Zeroizing::new(rebuild_key),
         )
         .await
-        .expect("rebuild external account after rotation");
+        .unwrap();
     assert_eq!(
         registration,
         crate::wallet::identity::network::contacts::ExternalAccountRegistration::Built
@@ -6836,7 +6735,7 @@ async fn should_store_the_shielded_address_in_the_round_that_stores_the_account(
             .contacts
             .as_ref()
             .and_then(|contacts| contacts.established.values().next())
-            .expect("the contact rides the account's round");
+            .unwrap();
         assert_eq!(stored.contact_shielded_address, Some(address));
     }
     assert_eq!(
@@ -6906,7 +6805,7 @@ async fn register_contact_account_with_precomputed_xpub_builds_account() {
     iw.dashpay()
         .register_contact_account(&owner, &contact, 0, supplied_xpub)
         .await
-        .expect("register receiving account with a precomputed xpub");
+        .unwrap();
 
     let wm = iw.core.wallet_manager.read().await;
     let info = wm.info(&wallet_id);
@@ -7109,7 +7008,7 @@ async fn unaccepted_recipient_purpose_never_fetches_and_stays_recoverable() {
             )),
         )
         .await
-        .expect("set the contact-identity fetch expectation");
+        .unwrap();
     let sdk = Arc::new(sdk);
 
     let persister = Arc::new(RecordingPersister::default());
@@ -7302,7 +7201,7 @@ async fn legacy_key_id_and_purpose_survive_the_whole_external_build() {
         .dashpay()
         .register_external_contact_account(&owner_id, &bare_identity([0xBB; 32]), &encrypted, ours)
         .await
-        .expect("a legacy-key-id payload must build the external account");
+        .unwrap();
     assert_eq!(
         registration,
         crate::wallet::identity::network::contacts::ExternalAccountRegistration::Built
@@ -7351,7 +7250,7 @@ async fn sender_only_legacy_shape_is_not_charged_for_a_decrypt_failure() {
     sdk.mock()
         .expect_fetch::<Identity, Identifier>(contact, Some(contact_identity))
         .await
-        .expect("set the contact-identity fetch expectation");
+        .unwrap();
     let sdk = Arc::new(sdk);
 
     let persister = Arc::new(RecordingPersister::default());
@@ -7546,7 +7445,7 @@ async fn contact_info_decrypt_drain_rejects_non_owned_identity() {
         .dashpay()
         .drain_contact_info_decrypt(&not_ours, &provider)
         .await
-        .expect_err("a non-owned identity must be rejected");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::InvalidIdentityData(_),
@@ -7696,7 +7595,7 @@ async fn reserve_payment_address_survives_concurrent_core_rejection() {
         tokio::join!(send, reserve)
     })
     .await
-    .expect("reservation must not wait for the network broadcast");
+    .unwrap();
     assert_matches!(
         send_result,
         Err(PlatformWalletError::TransactionBroadcast(_))
@@ -7801,12 +7700,10 @@ async fn should_not_hand_out_a_payment_address_whose_reservation_another_flush_d
         .any(|info| info.address == next && info.is_used()));
 }
 
-/// Persister that parks the FIRST external-pool store inside `store`,
-/// after the caller has captured its whole-pool snapshot, until the
-/// test releases it. Every store is recorded in arrival order so the
-/// test can assert which snapshot reached the host last. Both waits
-/// are bounded so a regression fails the test instead of wedging the
-/// runtime on a worker thread parked inside a sync store.
+/// Persister that parks the FIRST external-pool store inside `store`, after the caller has captured
+/// its whole-pool snapshot, until the test releases it. Every store is recorded in arrival order so
+/// the test can assert which snapshot reached the host last. Both waits are bounded so a regression
+/// fails the test instead of wedging the runtime on a worker thread parked inside a sync store.
 struct PausingPoolPersister {
     stores: Mutex<Vec<PlatformWalletChangeSet>>,
     parked_once: std::sync::atomic::AtomicBool,
@@ -8066,7 +7963,7 @@ async fn send_payment_passes_external_lookup_once_account_built() {
         .dashpay()
         .send_payment(&owner_id, &contact_id, 10_000, None, &signer, &provider)
         .await
-        .expect_err("seedless test wallet has no UTXOs, so the build must fail");
+        .unwrap_err();
 
     if let PlatformWalletError::InvalidIdentityData(msg) = &err {
         assert!(
@@ -8198,10 +8095,7 @@ async fn send_payment_failed_build_returns_the_address_to_the_pool() {
         iw.dashpay()
             .send_payment(&owner_id, &contact_id, 10_000, None, &signer, &provider)
             .await
-            .expect_err(
-                "seedless test wallet has no UTXOs, so the build must fail \
-                 (attempt {attempt})",
-            );
+            .unwrap_err();
         let _ = attempt;
     }
 
@@ -8246,7 +8140,7 @@ async fn rejected_broadcast_releases_every_pooled_funding_account() {
         .dashpay()
         .send_payment(&owner_id, &contact_id, 80_000, None, &signer, &provider)
         .await
-        .expect_err("the rejecting broadcaster must fail the send");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::TransactionBroadcast(_),
@@ -8258,10 +8152,7 @@ async fn rejected_broadcast_releases_every_pooled_funding_account() {
         .dashpay()
         .send_payment(&owner_id, &contact_id, 80_000, None, &signer, &provider)
         .await
-        .expect(
-            "an immediate retry must reselect every pooled input — a reservation left \
-             on the contact-receiving account strands funds until the TTL backstop",
-        );
+        .unwrap();
 }
 
 #[tokio::test]
@@ -8283,7 +8174,7 @@ async fn send_payment_rejected_broadcast_returns_the_address_to_the_pool() {
             &sender.provider,
         )
         .await
-        .expect_err("the rejecting broadcaster must fail the send");
+        .unwrap_err();
     assert_matches!(
         err,
         PlatformWalletError::TransactionBroadcast(_),
@@ -8316,7 +8207,7 @@ async fn send_payment_rejected_broadcast_returns_the_address_to_the_pool() {
                 AccountType::DashpayExternalAccount { .. }
             )
         })
-        .expect("the send must have persisted external-account pool snapshots");
+        .unwrap();
     assert!(last_external_pool_snapshot
         .addresses
         .iter()
@@ -8419,7 +8310,7 @@ async fn send_payment_persists_external_pool_used_flip_after_releasing_lock() {
         .dashpay()
         .send_payment(&owner_id, &contact_id, 50_000, None, &signer, &provider)
         .await
-        .expect("funded + signable send must succeed through the accepting broadcaster");
+        .unwrap();
 
     let observed = *probe.external_pool_store_unlocked.lock().unwrap();
     assert_eq!(
@@ -8430,14 +8321,12 @@ async fn send_payment_persists_external_pool_used_flip_after_releasing_lock() {
     );
 }
 
-/// Broadcaster stub that accepts every transaction, so a send-path test
-/// can reach `send_payment`'s return value. The production `identity()`
-/// pins [`SpvBroadcaster`], whose runtime is never started in tests
-/// (`broadcast` returns `Rejected { "SPV client not started" }`); the
-/// `IdentityWallet<B>` broadcaster generic is the sanctioned injection
-/// seam, exercised here with the same-crate `pub(crate)` fields. The
-/// build + sign + fee computation all run for real — only the network
-/// transport is stubbed.
+/// Broadcaster stub that accepts every transaction, so a send-path test can reach `send_payment`'s
+/// return value. The production `identity()` pins [`SpvBroadcaster`], whose runtime is never
+/// started in tests (`broadcast` returns `Rejected { "SPV client not started" }`); the
+/// `IdentityWallet<B>` broadcaster generic is the sanctioned injection seam, exercised here with
+/// the same-crate `pub(crate)` fields. The build + sign + fee computation all run for real — only
+/// the network transport is stubbed.
 struct AcceptingBroadcaster;
 
 #[async_trait::async_trait]
@@ -8656,10 +8545,9 @@ fn with_gated_rejecting_broadcaster(
     with_identity_broadcaster(real, GatedRejectingBroadcaster { entered, release })
 }
 
-/// Broadcaster stub that PARKS inside `broadcast` — the production
-/// suspension the in-broadcast fence exists to cover. It signals `entered`
-/// once it has the transaction (guard already dropped, nothing submitted)
-/// and waits on `release` before returning.
+/// Broadcaster stub that PARKS inside `broadcast` — the production suspension the in-broadcast
+/// fence exists to cover. It signals `entered` once it has the transaction (guard already dropped,
+/// nothing submitted) and waits on `release` before returning.
 struct GatedBroadcaster {
     entered: Arc<tokio::sync::Barrier>,
     release: Arc<tokio::sync::Barrier>,
@@ -8691,9 +8579,8 @@ fn with_accepting_broadcaster(
     with_identity_broadcaster(real, AcceptingBroadcaster)
 }
 
-/// Broadcaster stub that definitively rejects every transaction, for the
-/// rejected-broadcast cleanup paths. Build + sign run for real; only the
-/// network says no.
+/// Broadcaster stub that definitively rejects every transaction, for the rejected-broadcast cleanup
+/// paths. Build + sign run for real; only the network says no.
 struct RejectingBroadcaster;
 
 #[async_trait::async_trait]
@@ -8833,7 +8720,7 @@ async fn send_payment_reports_exact_fee_folding_dropped_dust_change() {
         .dashpay()
         .send_payment(&owner_id, &contact_id, amount, None, &signer, &provider)
         .await
-        .expect("funded + signable send must succeed through the accepting broadcaster");
+        .unwrap();
 
     assert_eq!(fee, funded - amount);
     assert_eq!(entry.amount_duffs, amount);
@@ -8884,7 +8771,7 @@ async fn should_report_funds_awaiting_finality_for_a_contact_payment_over_waitin
     iw.dashpay()
         .send_payment(&owner_id, &contact_id, 100_000, None, &signer, &provider)
         .await
-        .expect("an InstantSend-locked coin funds the payment");
+        .unwrap();
 }
 
 #[tokio::test]
@@ -8905,7 +8792,7 @@ async fn send_payment_reports_size_fee_when_change_is_emitted() {
         .dashpay()
         .send_payment(&owner_id, &contact_id, amount, None, &signer, &provider)
         .await
-        .expect("funded + signable send must succeed through the accepting broadcaster");
+        .unwrap();
 
     assert!(
         fee < funded - amount,
@@ -9074,10 +8961,7 @@ async fn should_send_the_transaction_whose_fee_the_prepared_payment_showed() {
     let core = core_with(sender.wallet.core(), AcceptingBroadcaster);
 
     sender.persister.stores.lock().unwrap().clear();
-    let prepared = sender
-        .prepare(&core, 50_000)
-        .await
-        .expect("a funded wallet prepares the payment");
+    let prepared = sender.prepare(&core, 50_000).await.unwrap();
     let fee = prepared.fee_duffs();
     let prepared_txid = prepared.txid();
     assert!(fee > 0);
@@ -9085,11 +8969,7 @@ async fn should_send_the_transaction_whose_fee_the_prepared_payment_showed() {
     assert_eq!(sender.stored_snapshots(), 0);
     assert!(sender.used_indices().await.is_empty());
 
-    let (txid, entry, sent_fee) = iw
-        .dashpay()
-        .send_prepared_payment(prepared)
-        .await
-        .expect("the accepting broadcaster takes it");
+    let (txid, entry, sent_fee) = iw.dashpay().send_prepared_payment(prepared).await.unwrap();
     assert_eq!(txid, prepared_txid);
     assert_eq!(sent_fee, fee);
     assert_eq!(entry.amount_duffs, 50_000);
@@ -9121,10 +9001,7 @@ async fn should_free_inputs_and_persist_nothing_when_a_prepared_payment_is_aband
     assert!(sender.used_indices().await.is_empty());
     assert_eq!(sender.stored_snapshots(), 0);
 
-    let again = sender
-        .prepare(&core, 100_000)
-        .await
-        .expect("abandon released the reservation");
+    let again = sender.prepare(&core, 100_000).await.unwrap();
     assert_eq!(payment_script(again.transaction(), 100_000), first_output);
     iw.dashpay().abandon_prepared_payment(again).await;
 }
@@ -9148,16 +9025,8 @@ async fn should_refuse_a_second_payment_prepared_to_the_same_address() {
         payment_script(third.transaction(), 30_000)
     );
     iw.dashpay().send_prepared_payment(second).await.unwrap();
-    let err = iw
-        .dashpay()
-        .send_prepared_payment(third)
-        .await
-        .expect_err("the address the second payment took must not be paid again");
-    assert_matches!(
-        err,
-        PlatformWalletError::PreparedPaymentAddressTaken(_),
-        "got {err:?}"
-    );
+    let err = iw.dashpay().send_prepared_payment(third).await.unwrap_err();
+    assert_matches!(err, PlatformWalletError::PreparedPaymentAddressTaken(_));
     assert_eq!(sender.used_indices().await.len(), 2);
     let retry = sender.prepare(&core, 30_000).await.unwrap();
     iw.dashpay().abandon_prepared_payment(retry).await;
@@ -9191,18 +9060,11 @@ async fn should_keep_an_address_paid_meanwhile_used_after_its_record_is_evicted(
         .dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("a second payment to an address already paid must not go out");
-    assert_matches!(
-        err,
-        PlatformWalletError::PreparedPaymentAddressTaken(_),
-        "got {err:?}"
-    );
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::PreparedPaymentAddressTaken(_));
     assert_eq!(sender.used_indices().await, vec![0]);
 
-    let prepared = sender
-        .prepare(&core, 50_000)
-        .await
-        .expect("the refused send released its inputs");
+    let prepared = sender.prepare(&core, 50_000).await.unwrap();
     let paid_next = address_of(&prepared);
     assert_ne!(paid_next, paid);
     observe_foreign_payment_then_evict(
@@ -9251,12 +9113,8 @@ async fn should_refuse_and_mark_an_available_address_a_record_pays() {
         .dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("an address a record pays must not be paid again");
-    assert_matches!(
-        err,
-        PlatformWalletError::PreparedPaymentAddressTaken(_),
-        "got {err:?}"
-    );
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::PreparedPaymentAddressTaken(_));
     assert_eq!(sender.used_indices().await, vec![0]);
     let next = sender.prepare(&core, 50_000).await.unwrap();
     assert_ne!(payment_script(next.transaction(), 50_000), paid_script);
@@ -9276,20 +9134,13 @@ async fn should_return_inputs_and_address_when_a_prepared_payment_is_rejected() 
         .dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("the rejecting broadcaster fails the send");
-    assert_matches!(
-        err,
-        PlatformWalletError::TransactionBroadcast(_),
-        "got {err:?}"
-    );
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::TransactionBroadcast(_));
     assert!(sender.used_indices().await.is_empty());
     assert_eq!(sender.stored_snapshots(), 2);
 
     let accepting = core_with(sender.wallet.core(), AcceptingBroadcaster);
-    let retry = sender
-        .prepare(&accepting, 100_000)
-        .await
-        .expect("the rejection released the only coin");
+    let retry = sender.prepare(&accepting, 100_000).await.unwrap();
     assert_eq!(
         payment_script(retry.transaction(), 100_000),
         rejected_output
@@ -9309,12 +9160,8 @@ async fn should_keep_address_and_inputs_when_a_prepared_payment_maybe_sent() {
         .dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("an unknown outcome is not a success");
-    assert_matches!(
-        err,
-        PlatformWalletError::TransactionBroadcastUnconfirmed(_),
-        "got {err:?}"
-    );
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::TransactionBroadcastUnconfirmed(_));
     assert_eq!(sender.used_indices().await, vec![0]);
     assert_eq!(sender.stored_snapshots(), 2);
     let accepting = core_with(sender.wallet.core(), AcceptingBroadcaster);
@@ -9341,14 +9188,11 @@ async fn should_return_the_address_when_a_prepared_reservation_cannot_be_stored(
         .dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("an unstored reservation must not be broadcast");
+        .unwrap_err();
     *sender.persister.fail_stores.lock().unwrap() = false;
-    assert_matches!(err, PlatformWalletError::PersisterStore(_), "got {err:?}");
+    assert_matches!(err, PlatformWalletError::PersisterStore(_));
     assert!(sender.used_indices().await.is_empty());
-    let retry = sender
-        .prepare(&core, 100_000)
-        .await
-        .expect("the failed send released the only coin");
+    let retry = sender.prepare(&core, 100_000).await.unwrap();
     assert_eq!(payment_script(retry.transaction(), 100_000), first_output);
     iw.dashpay().abandon_prepared_payment(retry).await;
 }
@@ -9373,15 +9217,12 @@ async fn should_refuse_a_stale_prepared_payment_before_the_mark() {
         .dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("an aged reservation must not be broadcast");
-    assert_matches!(err, PlatformWalletError::StaleReservation, "got {err:?}");
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::StaleReservation);
     assert!(sender.used_indices().await.is_empty());
     assert_eq!(sender.stored_snapshots(), 0);
     let accepting = core_with(sender.wallet.core(), AcceptingBroadcaster);
-    let again = sender
-        .prepare(&accepting, 100_000)
-        .await
-        .expect("the refusal released the coin for a fresh prepare");
+    let again = sender.prepare(&accepting, 100_000).await.unwrap();
     iw.dashpay().abandon_prepared_payment(again).await;
 }
 
@@ -9417,9 +9258,8 @@ impl TransactionBroadcaster for ForeignPaymentThenRejectBroadcaster {
     }
 }
 
-/// Accepts every transaction, recording what was durable when it ran: the
-/// flush count and whether the last stored contact pool had the payment's
-/// address reserved.
+/// Accepts every transaction, recording what was durable when it ran: the flush count and whether
+/// the last stored contact pool had the payment's address reserved.
 struct DurabilityProbeBroadcaster {
     persister: Arc<RecordingPersister>,
     seen: Mutex<Option<(usize, bool)>>,
@@ -9505,19 +9345,15 @@ async fn should_send_nothing_when_a_prepared_reservation_cannot_be_flushed() {
         .dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("an unflushed reservation must not be broadcast");
+        .unwrap_err();
     *sender.persister.fail_flushes.lock().unwrap() = false;
     assert_matches!(
             &err,
             PlatformWalletError::PersisterFlush(source)
-                if source.kind() == Some(PersistenceErrorKind::Transient),
-        "got {err:?}");
+                if source.kind() == Some(PersistenceErrorKind::Transient));
     assert!(probe.seen.lock().unwrap().is_none());
     assert!(sender.used_indices().await.is_empty());
-    let retry = sender
-        .prepare(&core, 100_000)
-        .await
-        .expect("the failed send released the only coin");
+    let retry = sender.prepare(&core, 100_000).await.unwrap();
     assert_eq!(payment_script(retry.transaction(), 100_000), first_output);
     iw.dashpay().abandon_prepared_payment(retry).await;
 }
@@ -9540,24 +9376,17 @@ async fn should_send_nothing_when_another_flush_dropped_a_prepared_reservation()
         .dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("a reservation another flush dropped must not be broadcast");
+        .unwrap_err();
     assert_matches!(
             &err,
             PlatformWalletError::PersisterFlush(source)
-                if source.kind() == Some(PersistenceErrorKind::Fatal),
-        "got {err:?}");
+                if source.kind() == Some(PersistenceErrorKind::Fatal));
     assert!(sender.persister.overtaken_by.lock().unwrap().is_none());
     assert!(probe.seen.lock().unwrap().is_none());
     assert!(sender.used_indices().await.is_empty());
-    let retry = sender
-        .prepare(&core, 100_000)
-        .await
-        .expect("the failed send released the only coin");
+    let retry = sender.prepare(&core, 100_000).await.unwrap();
     assert_eq!(payment_script(retry.transaction(), 100_000), first_output);
-    iw.dashpay()
-        .send_prepared_payment(retry)
-        .await
-        .expect("the retry's reservation is durable");
+    iw.dashpay().send_prepared_payment(retry).await.unwrap();
     assert!(probe
         .seen
         .lock()
@@ -9586,23 +9415,16 @@ async fn should_send_nothing_when_another_flush_took_a_prepared_reservation_and_
         .dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("a reservation another flush holds must not be broadcast");
+        .unwrap_err();
     assert_matches!(
             &err,
             PlatformWalletError::PersisterFlush(source)
-                if source.kind() == Some(PersistenceErrorKind::Transient),
-        "got {err:?}");
+                if source.kind() == Some(PersistenceErrorKind::Transient));
     assert!(sender.persister.overtaken_by.lock().unwrap().is_none());
     assert!(probe.seen.lock().unwrap().is_none());
     assert!(sender.used_indices().await.is_empty());
-    let retry = sender
-        .prepare(&core, 100_000)
-        .await
-        .expect("the failed send released the only coin");
-    iw.dashpay()
-        .send_prepared_payment(retry)
-        .await
-        .expect("the retry's reservation is durable");
+    let retry = sender.prepare(&core, 100_000).await.unwrap();
+    iw.dashpay().send_prepared_payment(retry).await.unwrap();
     assert!(probe
         .seen
         .lock()
@@ -9634,12 +9456,11 @@ async fn should_send_nothing_when_another_flush_dropped_a_send_s_reservation() {
             &sender.provider,
         )
         .await
-        .expect_err("a reservation another flush dropped must not be broadcast");
+        .unwrap_err();
     assert_matches!(
             &err,
             PlatformWalletError::PersisterFlush(source)
-                if source.kind() == Some(PersistenceErrorKind::Fatal),
-        "got {err:?}");
+                if source.kind() == Some(PersistenceErrorKind::Fatal));
     assert!(sender.persister.overtaken_by.lock().unwrap().is_none());
     assert!(sending.core.broadcaster.seen.lock().unwrap().is_none());
     assert!(sender.used_indices().await.is_empty());
@@ -9654,7 +9475,7 @@ async fn should_send_nothing_when_another_flush_dropped_a_send_s_reservation() {
             &sender.provider,
         )
         .await
-        .expect("the failed send released the only coin");
+        .unwrap();
     assert!(sending
         .core
         .broadcaster
@@ -9734,12 +9555,8 @@ async fn should_refuse_a_removed_wallets_prepared_payment_before_the_network() {
         .test_dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("a removed wallet's payment is not sent");
-    assert_matches!(
-        err,
-        PlatformWalletError::WalletRemovedBeforeSend(_),
-        "got {err:?}"
-    );
+        .unwrap_err();
+    assert_matches!(err, PlatformWalletError::WalletRemovedBeforeSend(_));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -9840,11 +9657,7 @@ async fn should_keep_an_address_paid_during_a_prepared_send_after_a_rejection() 
         .send_prepared_payment(prepared)
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::TransactionBroadcast(_),
-        "got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::TransactionBroadcast(_));
     assert_eq!(sender.used_indices().await, vec![0]);
     let stored_used = sender
         .persister
@@ -9866,10 +9679,7 @@ async fn should_keep_an_address_paid_during_a_prepared_send_after_a_rejection() 
             })
         });
     assert!(stored_used);
-    let next = sender
-        .prepare(&accepting, 50_000)
-        .await
-        .expect("the rejection released the inputs");
+    let next = sender.prepare(&accepting, 50_000).await.unwrap();
     assert_ne!(
         payment_script(next.transaction(), 50_000),
         address.script_pubkey()
@@ -9907,11 +9717,7 @@ async fn should_keep_an_address_paid_during_send_payment_after_a_rejection() {
         )
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::TransactionBroadcast(_),
-        "got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::TransactionBroadcast(_));
     assert_eq!(sender.used_indices().await, vec![0]);
     let stored_used = sender
         .persister
@@ -9933,10 +9739,7 @@ async fn should_keep_an_address_paid_during_send_payment_after_a_rejection() {
             })
         });
     assert!(stored_used);
-    let next = sender
-        .prepare(&accepting, 50_000)
-        .await
-        .expect("the rejection released the inputs");
+    let next = sender.prepare(&accepting, 50_000).await.unwrap();
     assert_ne!(
         payment_script(next.transaction(), 50_000),
         address.script_pubkey()
@@ -10009,9 +9812,9 @@ async fn should_release_inputs_and_address_when_send_payment_cannot_store_its_re
             &sender.provider,
         )
         .await
-        .expect_err("an unstored reservation must not be broadcast");
+        .unwrap_err();
     *sender.persister.fail_stores.lock().unwrap() = false;
-    assert_matches!(err, PlatformWalletError::PersisterStore(_), "got {err:?}");
+    assert_matches!(err, PlatformWalletError::PersisterStore(_));
     assert_eq!(
         next_send_address(iw, &accepting, sender.owner_id, sender.contact_id).await,
         address
@@ -10028,7 +9831,7 @@ async fn should_release_inputs_and_address_when_send_payment_cannot_store_its_re
             &sender.provider,
         )
         .await
-        .expect("the failed send released the only coin");
+        .unwrap();
     assert_eq!(sender.used_indices().await, vec![0]);
 }
 
@@ -10263,12 +10066,8 @@ async fn should_fail_the_prepare_when_an_address_found_paid_cannot_be_stored() {
     .await;
 
     *sender.persister.fail_stores.lock().unwrap() = true;
-    let err = sender
-        .prepare(&accepting, 50_000)
-        .await
-        .err()
-        .expect("the evidence store fails the prepare");
-    assert_matches!(err, PlatformWalletError::PersisterStore(_), "got {err:?}");
+    let err = sender.prepare(&accepting, 50_000).await.err().unwrap();
+    assert_matches!(err, PlatformWalletError::PersisterStore(_));
     *sender.persister.fail_stores.lock().unwrap() = false;
     let full = sender.prepare(&accepting, 100_000).await.unwrap();
     iw.dashpay().abandon_prepared_payment(full).await;
@@ -10291,7 +10090,7 @@ async fn should_return_the_txid_when_send_payment_cannot_store_its_record() {
             &sender.provider,
         )
         .await
-        .expect("a broadcast payment is reported sent");
+        .unwrap();
     assert_eq!(entry.amount_duffs, 50_000);
 }
 
@@ -10369,7 +10168,7 @@ async fn should_report_a_failed_store_of_an_address_found_paid_in_send_payment()
         .await
         .unwrap_err();
     *sender.persister.fail_stores.lock().unwrap() = false;
-    assert_matches!(err, PlatformWalletError::PersisterStore(_), "got {err:?}");
+    assert_matches!(err, PlatformWalletError::PersisterStore(_));
     assert_eq!(sender.used_indices().await, vec![0]);
 }
 
@@ -10398,14 +10197,11 @@ async fn should_report_a_failed_store_when_a_prepared_payment_is_refused_on_a_pa
         .dashpay()
         .send_prepared_payment(prepared)
         .await
-        .expect_err("a paid address must not be paid again");
+        .unwrap_err();
     *sender.persister.fail_stores.lock().unwrap() = false;
-    assert_matches!(err, PlatformWalletError::PersisterStore(_), "got {err:?}");
+    assert_matches!(err, PlatformWalletError::PersisterStore(_));
     assert_eq!(sender.used_indices().await, vec![0]);
-    let retry = sender
-        .prepare(&core, 100_000)
-        .await
-        .expect("the refused send released the only coin");
+    let retry = sender.prepare(&core, 100_000).await.unwrap();
     iw.dashpay().abandon_prepared_payment(retry).await;
 }
 

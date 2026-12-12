@@ -47,9 +47,8 @@ pub(crate) fn shield_from_asset_lock_num_actions(dummy_outputs: usize) -> usize 
 /// Refuse a `ShieldFromAssetLock` batch of `num_actions` that no proof can carry: above
 /// [`max_shielded_actions_per_transition`] even the ChainLock proof's transition exceeds
 /// `max_state_transition_size`, or, from protocol version 16, the bundle exceeds
-/// `max_shielded_transition_actions`. The batch is never shrunk to fit (that would change the
-/// fee and the payout); it is refused before any Core funds are committed or any proof is
-/// awaited.
+/// `max_shielded_transition_actions`. The batch is never shrunk to fit (that would change the fee
+/// and the payout); it is refused before any Core funds are committed or any proof is awaited.
 pub(crate) fn ensure_shield_batch_fits(
     num_actions: usize,
     platform_version: &dpp::version::PlatformVersion,
@@ -104,10 +103,9 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
 }
 
 impl PlatformWallet {
-    /// Fund the shielded pool from a Core L1 asset lock, with the
-    /// asset-lock proof signed by an external
-    /// `key_wallet::signer::Signer` (atomic derive + sign + zeroise
-    /// inside the signer's trust boundary).
+    /// Fund the shielded pool from a Core L1 asset lock, with the asset-lock proof signed by an
+    /// external `key_wallet::signer::Signer` (atomic derive + sign + zeroise inside the signer's
+    /// trust boundary).
     ///
     /// # Arguments
     ///
@@ -970,14 +968,12 @@ async fn join_proof(
     }
 }
 
-/// Wait for the bundle proof that precedes this call's first submit.
-/// Proving is local and signs or sends nothing. For a lock this call built
-/// (`fresh_lock`), nothing has ever been submitted for it, so the failure is
-/// a refusal before dispatch: the funded-lock seam then names the lock as
-/// held while it is resumable. A resumed lock may already have been
-/// submitted by an earlier call whose outcome was never confirmed, so its
-/// failure keeps `MaybeSent`. A re-proof inside the submit closure never
-/// uses this, as an earlier attempt of this call may have been dispatched.
+/// Wait for the bundle proof that precedes this call's first submit. Proving is local and signs or
+/// sends nothing. For a lock this call built (`fresh_lock`), nothing has ever been submitted for
+/// it, so the failure is a refusal before dispatch: the funded-lock seam then names the lock as
+/// held while it is resumable. A resumed lock may already have been submitted by an earlier call
+/// whose outcome was never confirmed, so its failure keeps `MaybeSent`. A re-proof inside the
+/// submit closure never uses this, as an earlier attempt of this call may have been dispatched.
 async fn join_initial_proof(
     proving: AbortOnDropHandle<Result<ProvedShieldFromAssetLockBundle, ProtocolError>>,
     fresh_lock: bool,

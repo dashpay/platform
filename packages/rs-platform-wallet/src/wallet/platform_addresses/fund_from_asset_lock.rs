@@ -31,14 +31,11 @@ impl PlatformAddressWallet {
     /// Fund platform addresses from a Core L1 asset lock, with the
     /// asset-lock proof signed by an external `key_wallet::signer::Signer`.
     ///
-    /// This is the orchestrated entry point: it covers the full
-    /// build → broadcast → wait-for-IS-or-CL → submit-with-CL-retry →
-    /// IS→CL-fallback → consume pipeline. The host never sees the
-    /// asset-lock private key — both Core-side derivation (inside the
-    /// asset-lock manager) and ST-side signing
-    /// (`StateTransition::sign_with_core_signer`) go through
-    /// `asset_lock_signer`, which atomically derives + signs +
-    /// zeroises inside its trust boundary.
+    /// This is the orchestrated entry point: it covers the full build → broadcast →
+    /// wait-for-IS-or-CL → submit-with-CL-retry → IS→CL-fallback → consume pipeline. The host never
+    /// sees the asset-lock private key — both Core-side derivation (inside the asset-lock manager)
+    /// and ST-side signing (`StateTransition::sign_with_core_signer`) go through
+    /// `asset_lock_signer`, which atomically derives + signs + zeroises inside its trust boundary.
     ///
     /// # Arguments
     ///
@@ -126,12 +123,10 @@ impl PlatformAddressWallet {
     ///   IS-rejection path: one for the IS proof, one for the
     ///   upgraded CL proof.
     ///
-    /// Happy-path wall time on a healthy testnet is single-digit
-    /// seconds (IS-lock typically arrives within 3s of broadcast,
-    /// CL-height retry never fires). The unbounded wait only bites when
-    /// InstantSend never propagates and the caller must wait out the
-    /// slower ChainLock. Callers run this off the main thread and never
-    /// cancel it (see the Cancellation note below).
+    /// Happy-path wall time on a healthy testnet is single-digit seconds (IS-lock typically arrives
+    /// within 3s of broadcast, CL-height retry never fires). The unbounded wait only bites when
+    /// InstantSend never propagates and the caller must wait out the slower ChainLock. Callers run
+    /// this off the main thread and never cancel it (see the Cancellation note below).
     ///
     /// # Cancellation
     ///
@@ -151,12 +146,10 @@ impl PlatformAddressWallet {
     ///   either `consume_asset_lock` completes or the next resume
     ///   advances it.
     ///
-    /// The Swift `AddressFundFromAssetLockController.task` field deliberately
-    /// does not call `.cancel()` to avoid these partial-state
-    /// outcomes — the FFI call always runs to completion. UI
-    /// dismissal hides the progress view without aborting the
-    /// work; resume picks the lock back up via
-    /// `FromExistingAssetLock`.
+    /// The Swift `AddressFundFromAssetLockController.task` field deliberately does not call
+    /// `.cancel()` to avoid these partial-state outcomes — the FFI call always runs to completion.
+    /// UI dismissal hides the progress view without aborting the work; resume picks the lock back
+    /// up via `FromExistingAssetLock`.
     #[allow(clippy::too_many_arguments)]
     pub async fn fund_from_asset_lock<S, AS>(
         &self,
@@ -187,16 +180,14 @@ impl PlatformAddressWallet {
         .await
     }
 
-    /// Fund a THIRD PARTY's platform address from a Core L1 asset
-    /// lock, with the sender's own address absorbing the remainder
-    /// (change) and the fee.
+    /// Fund a THIRD PARTY's platform address from a Core L1 asset lock, with the sender's own
+    /// address absorbing the remainder (change) and the fee.
     ///
-    /// Sibling to [`PlatformAddressWallet::fund_from_asset_lock`]:
-    /// identical pipeline, identical bookkeeping — the ONLY behavioural
-    /// delta is the recipient pre-flight. The one signature difference
-    /// is that this entry point omits the vestigial `_fee_strategy`
-    /// argument: it is new here, so it has no source-compatibility debt
-    /// to carry (see that method's `_fee_strategy` note).
+    /// Sibling to [`PlatformAddressWallet::fund_from_asset_lock`]: identical pipeline, identical
+    /// bookkeeping — the ONLY behavioural delta is the recipient pre-flight. The one signature
+    /// difference is that this entry point omits the vestigial `_fee_strategy` argument: it is new
+    /// here, so it has no source-compatibility debt to carry (see that method's `_fee_strategy`
+    /// note).
     ///
     /// | | `fund_from_asset_lock` | `fund_from_asset_lock_external` |
     /// |---|---|---|
@@ -204,35 +195,28 @@ impl PlatformAddressWallet {
     /// | remainder output (`None`) | must belong to `platform_account_index` | must belong to `platform_account_index` |
     /// | address type | P2PKH or P2PQKH | P2PKH or P2PQKH |
     ///
-    /// Why this is a separate entry point rather than a relaxation of
-    /// the existing one: for every current caller, a typo'd recipient
-    /// address is caught today by the membership check. Relaxing that
-    /// check in place would silently convert "typo'd address → typed
-    /// error before anything is broadcast" into "typo'd address →
-    /// asset-lock credits irrecoverably delivered to a stranger". Opting
-    /// in by function name keeps that failure mode confined to callers
-    /// that actually mean to pay someone else.
+    /// Why this is a separate entry point rather than a relaxation of the existing one: for every
+    /// current caller, a typo'd recipient address is caught today by the membership check. Relaxing
+    /// that check in place would silently convert "typo'd address → typed error before anything is
+    /// broadcast" into "typo'd address → asset-lock credits irrecoverably delivered to a stranger".
+    /// Opting in by function name keeps that failure mode confined to callers that actually mean to
+    /// pay someone else.
     ///
-    /// Why the remainder must still be owned: the asset lock is
-    /// consumed in full, so the `None` bucket receives everything left
-    /// after the explicit outputs and fees — i.e. the change. Sending
-    /// change to a stranger is never the intent, and a caller bug that
-    /// mixed up which entry was the remainder would leak the entire
-    /// lock value rather than the intended payment. Consensus does not
-    /// care (it never validates output ownership — see
-    /// `test_external_recipient_asset_lock_funding_is_consensus_valid`
-    /// in rs-drive-abci), so this is purely a wallet-level safety rail.
+    /// Why the remainder must still be owned: the asset lock is consumed in full, so the `None`
+    /// bucket receives everything left after the explicit outputs and fees — i.e. the change.
+    /// Sending change to a stranger is never the intent, and a caller bug that mixed up which entry
+    /// was the remainder would leak the entire lock value rather than the intended payment.
+    /// Consensus does not care (it never validates output ownership — see
+    /// `test_external_recipient_asset_lock_funding_is_consensus_valid` in rs-drive-abci), so this
+    /// is purely a wallet-level safety rail.
     ///
-    /// Reconciliation needs no special casing: the third party's output
-    /// simply does not resolve to a wallet-owned slot, which
-    /// `reconcile_address_infos_with_persistence` already treats as a
-    /// normal outcome (it warns and still reports `persisted = true`),
-    /// while the sender's remainder output resolves and is credited as
-    /// usual.
+    /// Reconciliation needs no special casing: the third party's output simply does not resolve to
+    /// a wallet-owned slot, which `reconcile_address_infos_with_persistence` already treats as a
+    /// normal outcome (it warns and still reports `persisted = true`), while the sender's remainder
+    /// output resolves and is credited as usual.
     ///
-    /// See [`PlatformAddressWallet::fund_from_asset_lock`] for the
-    /// argument-by-argument reference, the latency budget and the
-    /// cancellation contract — all of which apply verbatim.
+    /// See [`PlatformAddressWallet::fund_from_asset_lock`] for the argument-by-argument reference,
+    /// the latency budget and the cancellation contract — all of which apply verbatim.
     #[allow(clippy::too_many_arguments)]
     pub async fn fund_from_asset_lock_external<S, AS>(
         &self,
@@ -265,11 +249,10 @@ impl PlatformAddressWallet {
     /// Fund this wallet's platform addresses from the remaining credit
     /// value of a tracked `AssetLockShieldedAddressTopUp` lock.
     ///
-    /// Platform can refuse a shield transfer after charging a penalty,
-    /// leaving the lock with a remaining credit value. Drive records that
-    /// value against the outpoint alone, with no funding type, so an
-    /// `AddressFundingFromAssetLockTransition` signed by the same
-    /// credit-output key spends it.
+    /// Platform can refuse a shield transfer after charging a penalty, leaving the lock with a
+    /// remaining credit value. Drive records that value against the outpoint alone, with no funding
+    /// type, so an `AddressFundingFromAssetLockTransition` signed by the same credit-output key
+    /// spends it.
     ///
     /// | tracked funding type | `fund_from_asset_lock` resume | `fund_from_shielded_remainder_asset_lock` |
     /// |---|---|---|
@@ -277,37 +260,29 @@ impl PlatformAddressWallet {
     /// | `AssetLockAddressTopUp` | accepted | accepted |
     /// | any other (including `IdentityInvitation`) | refused | refused |
     ///
-    /// A consumed lock (`Consumed` or `DrainCompleted`) is refused with
-    /// `AssetLockAlreadyConsumed`. A lock that belongs to a wallet drain (it
-    /// carries an operation id) is refused with `AssetLockFundingMismatch`:
-    /// only the drain's own flow settles it. So is a lock this wallet did
-    /// not build itself (its row records no shielded recipient: one
-    /// reconstructed from the chain, or built before recipients were
-    /// recorded or on a backend that cannot record them): the operation id
-    /// lives only in the wallet that built the lock, so such a row cannot
-    /// show it is no drain's. Any other shielded lock
-    /// qualifies, including one never submitted to Platform (a `Built` lock
-    /// is broadcast by the resume); spending it here moves its value to
-    /// transparent addresses and gives up the shielding. The wallet cannot see Drive's remaining
-    /// value, so a lock whose remaining value is below the address-funding
-    /// fee is refused by Platform rather than locally. No local amount is
-    /// checked against the L1 output value; Platform spends the lock's
-    /// stored remaining value, and the `None` remainder bucket receives it
-    /// after fees and any explicit outputs. On success the tracked lock is
-    /// consumed exactly as on the generic path.
+    /// A consumed lock (`Consumed` or `DrainCompleted`) is refused with `AssetLockAlreadyConsumed`.
+    /// A lock that belongs to a wallet drain (it carries an operation id) is refused with
+    /// `AssetLockFundingMismatch`: only the drain's own flow settles it. So is a lock this wallet
+    /// did not build itself (its row records no shielded recipient: one reconstructed from the
+    /// chain, or built before recipients were recorded or on a backend that cannot record them):
+    /// the operation id lives only in the wallet that built the lock, so such a row cannot show it
+    /// is no drain's. Any other shielded lock qualifies, including one never submitted to Platform
+    /// (a `Built` lock is broadcast by the resume); spending it here moves its value to transparent
+    /// addresses and gives up the shielding. The wallet cannot see Drive's remaining value, so a
+    /// lock whose remaining value is below the address-funding fee is refused by Platform rather
+    /// than locally. No local amount is checked against the L1 output value; Platform spends the
+    /// lock's stored remaining value, and the `None` remainder bucket receives it after fees and
+    /// any explicit outputs. On success the tracked lock is consumed exactly as on the generic
+    /// path.
     ///
-    /// The recipient rules are those of
-    /// [`PlatformAddressWallet::fund_from_asset_lock`], the check of what
-    /// Platform may credit included. Every refusal is classed as that
-    /// method's resume of a tracked lock is: a lock this wallet does not
-    /// track, or tracks for another role, is refused at the resume's entry
-    /// with its own class (this call dispatched nothing for it), and no
-    /// other refusal is `NotSent`, as an earlier attempt may have sent the
-    /// lock.
+    /// The recipient rules are those of [`PlatformAddressWallet::fund_from_asset_lock`], the check
+    /// of what Platform may credit included. Every refusal is classed as that method's resume of a
+    /// tracked lock is: a lock this wallet does not track, or tracks for another role, is refused
+    /// at the resume's entry with its own class (this call dispatched nothing for it), and no other
+    /// refusal is `NotSent`, as an earlier attempt may have sent the lock.
     ///
-    /// See [`PlatformAddressWallet::fund_from_asset_lock`] for the
-    /// argument-by-argument reference, the latency budget and the
-    /// cancellation contract — all of which apply verbatim.
+    /// See [`PlatformAddressWallet::fund_from_asset_lock`] for the argument-by-argument reference,
+    /// the latency budget and the cancellation contract — all of which apply verbatim.
     pub async fn fund_from_shielded_remainder_asset_lock<S, AS>(
         &self,
         out_point: OutPoint,
@@ -517,14 +492,12 @@ impl PlatformAddressWallet {
 /// platform account.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum RecipientOwnership {
-    /// Every recipient — explicit-amount outputs and the remainder
-    /// alike — must be a member of the platform-payment account. This
-    /// is the legacy "fund my own addresses" behaviour.
+    /// Every recipient — explicit-amount outputs and the remainder alike — must be a member of the
+    /// platform-payment account. This is the legacy "fund my own addresses" behaviour.
     AllOwned,
-    /// Explicit-amount (`Some(credits)`) outputs may be any valid P2PKH or
-    /// P2PQKH address, including addresses this wallet knows nothing about.
-    /// The single remainder (`None`) output must still be owned,
-    /// because it is the change.
+    /// Explicit-amount (`Some(credits)`) outputs may be any valid P2PKH or P2PQKH address,
+    /// including addresses this wallet knows nothing about. The single remainder (`None`) output
+    /// must still be owned, because it is the change.
     ExternalExplicitOutputs,
 }
 

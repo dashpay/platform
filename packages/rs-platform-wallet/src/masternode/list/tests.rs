@@ -150,8 +150,7 @@ fn summary_lifts_every_extended_endpoint() {
         platform_p2p_port: None,
         platform_http_port: None,
     };
-    validate_update_service_values(Network::Testnet, &target, &values, &summaries)
-        .expect_err("another entry's secondary extended endpoint must collide");
+    validate_update_service_values(Network::Testnet, &target, &values, &summaries).unwrap_err();
 }
 
 #[test]

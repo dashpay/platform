@@ -140,7 +140,7 @@ async fn should_resume_a_batch_whose_timeout_holds_its_lock() {
 #[tokio::test(start_paused = true)]
 async fn should_not_retry_a_batch_whose_timeout_names_no_held_lock() {
     let (result, calls) = seed_batch_calls(timed_out(None)).await;
-    let error = result.expect_err("the unresolved batch is not counted as submitted");
+    let error = result.unwrap_err();
     assert_eq!(error.payment_delivery(), crate::PaymentDelivery::MaybeSent);
     assert_eq!(error.instant_lock_timeout(), Some(seed_out_point()));
     assert_eq!(error.held_asset_lock(), None);

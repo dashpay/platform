@@ -24,18 +24,16 @@ pub(crate) fn is_signable_funding_account(managed_type: &ManagedAccountType) -> 
 }
 
 impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
-    /// Sign `message` with the private key behind `address` and return the
-    /// base64 signature — a classic Dash signed message, verifiable by Dash
-    /// Core's `verifymessage` RPC, dashj's `ECKey.verifyMessage`, and
-    /// CrowdNode's server-side check.
+    /// Sign `message` with the private key behind `address` and return the base64 signature — a
+    /// classic Dash signed message, verifiable by Dash Core's `verifymessage` RPC, dashj's
+    /// `ECKey.verifyMessage`, and CrowdNode's server-side check.
     ///
-    /// `address` must be a P2PKH address of THIS wallet, on this wallet's
-    /// network, belonging to a *signable* funds account (BIP44 / BIP32 /
-    /// CoinJoin / DashPay-receiving). A watch-only DashPay **external** account
-    /// holds a contact's addresses whose keys we never had, so it is refused
-    /// like any other unowned address —
-    /// [`MessageSigningKeyUnavailable`](PlatformWalletError::MessageSigningKeyUnavailable),
-    /// which the FFI surfaces as `ErrorSigningKeyUnavailable`.
+    /// `address` must be a P2PKH address of THIS wallet, on this wallet's network, belonging to a
+    /// *signable* funds account (BIP44 / BIP32 / CoinJoin / DashPay-receiving). A watch-only
+    /// DashPay **external** account holds a contact's addresses whose keys we never had, so it is
+    /// refused like any other unowned address —
+    /// [`MessageSigningKeyUnavailable`](PlatformWalletError::MessageSigningKeyUnavailable), which
+    /// the FFI surfaces as `ErrorSigningKeyUnavailable`.
     ///
     /// Not a spend: no UTXO is selected, reserved, or spent, and the accounts
     /// are visited only to look ONE address up.
@@ -64,10 +62,9 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     ///
     /// # Determinism
     ///
-    /// key-wallet's signers produce RFC6979 deterministic, low-s normalized
-    /// signatures, so the same `(address, message)` pair on the same seed always
-    /// yields the same base64 — which is what lets the roundtrip test pin a
-    /// golden vector.
+    /// key-wallet's signers produce RFC6979 deterministic, low-s normalized signatures, so the same
+    /// `(address, message)` pair on the same seed always yields the same base64 — which is what
+    /// lets the roundtrip test pin a golden vector.
     pub async fn sign_message<S: Signer>(
         &self,
         address: &str,

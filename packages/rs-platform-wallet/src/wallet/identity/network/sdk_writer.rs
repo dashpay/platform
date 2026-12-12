@@ -39,18 +39,15 @@ pub(crate) struct SendContactRequestParams<'a> {
     pub account_label: Option<String>,
     /// Optional unencrypted auto-accept proof.
     pub auto_accept_proof: Option<Vec<u8>>,
-    /// ECDH shared secret, already derived by the caller against the
-    /// recipient's encryption key (client-side ECDH). The SDK encrypts
-    /// the shared xpub with this directly; no private key crosses into
-    /// the helper. Held in [`zeroize::Zeroizing`] so it is scrubbed on
-    /// drop — it is only dereferenced when handed to the SDK's `ClientSide` closure.
+    /// ECDH shared secret, already derived by the caller against the recipient's encryption key
+    /// (client-side ECDH). The SDK encrypts the shared xpub with this directly; no private key
+    /// crosses into the helper. Held in [`zeroize::Zeroizing`] so it is scrubbed on drop — it is
+    /// only dereferenced when handed to the SDK's `ClientSide` closure.
     pub shared_secret: zeroize::Zeroizing<[u8; 32]>,
-    /// The recipient encryption public key the `shared_secret` was
-    /// derived against. The helper's `ClientSide` closure asserts the SDK
-    /// asks for ECDH against this exact key before handing back the
-    /// secret — the client-side equivalent of the old SdkSide key-id
-    /// guard, so a recipient-key mismatch fails loudly instead of
-    /// silently encrypting with the wrong secret.
+    /// The recipient encryption public key the `shared_secret` was derived against. The helper's
+    /// `ClientSide` closure asserts the SDK asks for ECDH against this exact key before handing
+    /// back the secret — the client-side equivalent of the old SdkSide key-id guard, so a
+    /// recipient-key mismatch fails loudly instead of silently encrypting with the wrong secret.
     pub expected_recipient_pubkey: secp256k1::PublicKey,
     /// DashPay receiving-account xpub to share with the recipient, in the
     /// **69-byte DIP-15 compact form** (`parentFingerprint ‖ chainCode ‖

@@ -81,53 +81,42 @@ impl PlatformAddressWallet {
     /// Sync platform address balances across every platform payment
     /// account on the wallet in a single trunk/branch/compact scan.
     ///
-    /// The pass covers the wallet's `P2pqkh` addresses too: the ones it
-    /// holds when the pass begins. What it learns of them is recorded in
-    /// their address book when the pass ends
-    /// ([`p2pqkh_addresses`](Self::p2pqkh_addresses)), and stored in the
-    /// same write as the `P2pkh` rows and the cursor. The result returned
-    /// here lists `P2pkh` addresses only. Its cursor is the one cursor of
-    /// the pass, so `new_sync_timestamp` can be zero (the next pass has to
-    /// scan again) while `unresolved` is empty: the address the scan could
-    /// not resolve was a `P2pqkh` one.
+    /// The pass covers the wallet's `P2pqkh` addresses too: the ones it holds when the pass begins.
+    /// What it learns of them is recorded in their address book when the pass ends
+    /// ([`p2pqkh_addresses`](Self::p2pqkh_addresses)), and stored in the same write as the `P2pkh`
+    /// rows and the cursor. The result returned here lists `P2pkh` addresses only. Its cursor is
+    /// the one cursor of the pass, so `new_sync_timestamp` can be zero (the next pass has to scan
+    /// again) while `unresolved` is empty: the address the scan could not resolve was a `P2pqkh`
+    /// one.
     ///
-    /// A pass follows balance changes only when the states of the `P2pqkh`
-    /// addresses are current up to the cursor it starts at, and only a
-    /// pass of this session that ended well and resolved every address it
-    /// was asked for makes them so. Otherwise the pass scans the tree,
-    /// whatever the configuration says: the first pass after every start,
-    /// and the pass after an address was derived, the wallet took a
-    /// stored or replayed state (one later than what it held), a proof
-    /// older than the cursor gave an address its first state, a pass
-    /// could not resolve an address, the cursor was replaced, or a reset.
-    /// Loading or replaying what the wallet already holds changes
-    /// nothing; a host that wants a scan whatever the wallet holds sets
-    /// `force_full_scan`. A wallet without `P2pqkh` addresses syncs as it
-    /// did. A pass cannot derive further
-    /// `P2pqkh` addresses, which takes the seed: after a pass that found
-    /// one used,
-    /// [`p2pqkh_addresses_to_derive`](Self::p2pqkh_addresses_to_derive)
-    /// says how many the wallet lacks.
+    /// A pass follows balance changes only when the states of the `P2pqkh` addresses are current up
+    /// to the cursor it starts at, and only a pass of this session that ended well and resolved
+    /// every address it was asked for makes them so. Otherwise the pass scans the tree, whatever
+    /// the configuration says: the first pass after every start, and the pass after an address was
+    /// derived, the wallet took a stored or replayed state (one later than what it held), a proof
+    /// older than the cursor gave an address its first state, a pass could not resolve an address,
+    /// the cursor was replaced, or a reset. Loading or replaying what the wallet already holds
+    /// changes nothing; a host that wants a scan whatever the wallet holds sets `force_full_scan`.
+    /// A wallet without `P2pqkh` addresses syncs as it did. A pass cannot derive further `P2pqkh`
+    /// addresses, which takes the seed: after a pass that found one used,
+    /// [`p2pqkh_addresses_to_derive`](Self::p2pqkh_addresses_to_derive) says how many the wallet
+    /// lacks.
     ///
-    /// The unified provider presents pending addresses from every
-    /// account at once, so the SDK performs one combined sync instead
-    /// of N per-account syncs. This is the "BLAST sync" path: fewer
-    /// network round trips, one GroveDB proof covering all addresses.
+    /// The unified provider presents pending addresses from every account at once, so the SDK
+    /// performs one combined sync instead of N per-account syncs. This is the "BLAST sync" path:
+    /// fewer network round trips, one GroveDB proof covering all addresses.
     ///
-    /// The change-set is computed as a diff around the SDK call —
-    /// snapshot the provider's known balances before, iterate
-    /// `result.found` after, emit entries whose funds differ (or are
-    /// new). `result.found` carries the full `(tag, p2pkh)` identity
-    /// the SDK used, so we don't need a second snapshot.
+    /// The change-set is computed as a diff around the SDK call — snapshot the provider's known
+    /// balances before, iterate `result.found` after, emit entries whose funds differ (or are new).
+    /// `result.found` carries the full `(tag, p2pkh)` identity the SDK used, so we don't need a
+    /// second snapshot.
     ///
     /// # Errors
     ///
-    /// Besides the SDK's errors: [`PlatformWalletError::WalletNotFound`]
-    /// when the wallet was removed while the pass ran. A pass keeps its
-    /// wallet's handle across its network
-    /// requests, and a wallet can be registered again under the same id
-    /// meanwhile; nothing of such a pass is written to a managed account
-    /// or stored.
+    /// Besides the SDK's errors: [`PlatformWalletError::WalletNotFound`] when the wallet was
+    /// removed while the pass ran. A pass keeps its wallet's handle across its network requests,
+    /// and a wallet can be registered again under the same id meanwhile; nothing of such a pass is
+    /// written to a managed account or stored.
     pub async fn sync_balances(
         &self,
         config: Option<AddressSyncConfig>,
@@ -180,11 +169,10 @@ impl PlatformAddressWallet {
         Ok(result)
     }
 
-    /// What `sync_balances` does once the SDK has returned `result` for a
-    /// pass that succeeded: checks that the wallet is still the one the
-    /// pass was started for, takes the pass's cursor, and stores the rows
-    /// that changed against `before`, the balances `provider` held before
-    /// the pass.
+    /// What `sync_balances` does once the SDK has returned `result` for a pass that succeeded:
+    /// checks that the wallet is still the one the pass was started for, takes the pass's cursor,
+    /// and stores the rows that changed against `before`, the balances `provider` held before the
+    /// pass.
     ///
     /// The caller holds the provider write lock from before `before` was
     /// read until this returns.

@@ -30,10 +30,9 @@ pub enum WalletDrainPreviewStatus {
     InputLimitMayBeExceeded,
 }
 
-/// Optimistic preview: the account reservation sets are private to key-wallet,
-/// so other operations' reserved inputs may be counted. It never reserves,
-/// signs or consumes a change/funding address. A caller that passes
-/// `estimated_lock_duffs` to the drain as its minimum lock value gets a drain
+/// Optimistic preview: the account reservation sets are private to key-wallet, so other operations'
+/// reserved inputs may be counted. It never reserves, signs or consumes a change/funding address. A
+/// caller that passes `estimated_lock_duffs` to the drain as its minimum lock value gets a drain
 /// refused before broadcast rather than one that delivers less.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WalletDrainPreview {

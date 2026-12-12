@@ -116,14 +116,12 @@ pub(crate) fn mock_testnet() -> dash_sdk::Sdk {
         .unwrap()
 }
 
-/// Broadcaster whose first call fails with a definitive pre-send rejection
-/// and which succeeds afterwards, to model a transient broadcast error
-/// followed by a user retry.
+/// Broadcaster whose first call fails with a definitive pre-send rejection and which succeeds
+/// afterwards, to model a transient broadcast error followed by a user retry.
 ///
-/// Only consumed by this crate's own `#[cfg(test)]` unit tests (never via
-/// the `test-utils` feature alone), so it's gated on `cfg(test)` directly —
-/// otherwise `--all-features` builds without `--tests` compile this with no
-/// consumer and clippy flags it as dead code.
+/// Only consumed by this crate's own `#[cfg(test)]` unit tests (never via the `test-utils` feature
+/// alone), so it's gated on `cfg(test)` directly — otherwise `--all-features` builds without
+/// `--tests` compile this with no consumer and clippy flags it as dead code.
 #[cfg(test)]
 pub(crate) struct RejectFirstBroadcaster {
     failed_once: AtomicBool,
@@ -179,9 +177,8 @@ impl TransactionBroadcaster for AlwaysRejectedBroadcaster {
     }
 }
 
-/// Broadcaster that always fails with an *ambiguous* result — the network
-/// may already have accepted the transaction — so its inputs must NOT be
-/// released on failure.
+/// Broadcaster that always fails with an *ambiguous* result — the network may already have accepted
+/// the transaction — so its inputs must NOT be released on failure.
 #[cfg(test)]
 pub(crate) struct AlwaysMaybeSentBroadcaster;
 
@@ -366,11 +363,10 @@ pub mod core_fixtures {
     }
 }
 
-/// Builds a testnet wallet manager whose `account_type`/index-0 account
-/// holds a single spendable UTXO (10_000_000 duffs) — the whole balance
-/// rides on that one input, so a leaked reservation strands it. Returns
-/// the manager, the wallet id, the shared balance handle, and a soft
-/// signer over the wallet's seed.
+/// Builds a testnet wallet manager whose `account_type`/index-0 account holds a single spendable
+/// UTXO (10_000_000 duffs) — the whole balance rides on that one input, so a leaked reservation
+/// strands it. Returns the manager, the wallet id, the shared balance handle, and a soft signer
+/// over the wallet's seed.
 pub async fn funded_wallet_manager(
     account_type: StandardAccountType,
 ) -> (
@@ -891,12 +887,11 @@ pub async fn funded_spv_core_wallet(
     )
 }
 
-/// Advance `core`'s `last_processed_height` to just past the reservation age
-/// guard bound ([`RESERVATION_MAX_AGE_BLOCKS`](crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS))
-/// but below key-wallet's `ReservationSet` TTL, so a handle finalized at the
-/// current height ages enough to trip the software guard while its underlying
-/// reservation is provably still held (no key-wallet sweep yet). Returns the new
-/// height.
+/// Advance `core`'s `last_processed_height` to just past the reservation age guard bound
+/// ([`RESERVATION_MAX_AGE_BLOCKS`](crate::wallet::reservations::RESERVATION_MAX_AGE_BLOCKS)) but
+/// below key-wallet's `ReservationSet` TTL, so a handle finalized at the current height ages enough
+/// to trip the software guard while its underlying reservation is provably still held (no
+/// key-wallet sweep yet). Returns the new height.
 pub async fn age_core_past_reservation_guard<B>(core: &crate::CoreWallet<B>) -> u32
 where
     B: crate::broadcaster::TransactionBroadcaster + ?Sized,
@@ -1020,15 +1015,13 @@ pub(crate) enum FlushAnswer {
     Commits,
     /// The flush fails with this kind.
     Fails(PersistenceErrorKind),
-    /// The flush succeeds over a buffer another drain of the backend emptied
-    /// and dropped, which the backend reports
-    /// ([`PlatformWalletPersistence::buffered_writes_dropped`]).
+    /// The flush succeeds over a buffer another drain of the backend emptied and dropped, which the
+    /// backend reports ([`PlatformWalletPersistence::buffered_writes_dropped`]).
     FindsTheBufferDropped,
 }
 
-/// A backend for tests of a write that has to be durable: it buffers or
-/// commits a store inline as it is built, answers every flush as it was last
-/// told to, and counts its stores and flushes.
+/// A backend for tests of a write that has to be durable: it buffers or commits a store inline as
+/// it is built, answers every flush as it was last told to, and counts its stores and flushes.
 #[cfg(test)]
 #[derive(Default)]
 pub(crate) struct DurabilityTestPersister {
@@ -1167,11 +1160,10 @@ pub(crate) fn empty_manager() -> Arc<PlatformWalletManager<NoopTestPersister>> {
     ))
 }
 
-/// Build a full [`PlatformWallet`] over a mock SDK and a no-op persister, wired
-/// through a real [`PlatformWalletManager`] so its `wallet_manager` `Arc` and
-/// `wallet_id` are production-shaped. Returns the manager (which the caller must
-/// keep alive — it owns the wallet-event adapter task and the registered
-/// `Arc<PlatformWallet>`) alongside the wallet id.
+/// Build a full [`PlatformWallet`] over a mock SDK and a no-op persister, wired through a real
+/// [`PlatformWalletManager`] so its `wallet_manager` `Arc` and `wallet_id` are production-shaped.
+/// Returns the manager (which the caller must keep alive — it owns the wallet-event adapter task
+/// and the registered `Arc<PlatformWallet>`) alongside the wallet id.
 ///
 /// Used by FFI-layer tests that need genuine `PlatformWallet` aliases, e.g. the
 /// `platform_wallet_destroy` regression asserting that destroying wrapper
@@ -1512,18 +1504,15 @@ pub(crate) mod tracing_capture {
         static ACTIVE_RECORDER: RefCell<Option<RecordedEvents>> = const { RefCell::new(None) };
     }
 
-    /// Routes every event to whichever [`RecordedEvents`] the emitting thread
-    /// registered in [`ACTIVE_RECORDER`]. Installed as the process-wide
-    /// default exactly once — never per-test.
+    /// Routes every event to whichever [`RecordedEvents`] the emitting thread registered in
+    /// [`ACTIVE_RECORDER`]. Installed as the process-wide default exactly once — never per-test.
     ///
-    /// A per-test `tracing::subscriber::set_default` swap is flaky under
-    /// `cargo test`'s parallel harness: tracing's per-callsite `Interest` cache
-    /// is process-global, so a concurrent test's swap/drop can race the
-    /// interest rebuild yours triggers and the event silently never reaches
-    /// your subscriber — even though dispatch stays correctly on your own
-    /// thread (confirmed: emitting and installing thread IDs matched on a
-    /// captured failure). Installing once, before any callsite is hit,
-    /// sidesteps the race: routing then goes through a thread-local this code
+    /// A per-test `tracing::subscriber::set_default` swap is flaky under `cargo test`'s parallel
+    /// harness: tracing's per-callsite `Interest` cache is process-global, so a concurrent test's
+    /// swap/drop can race the interest rebuild yours triggers and the event silently never reaches
+    /// your subscriber — even though dispatch stays correctly on your own thread (confirmed:
+    /// emitting and installing thread IDs matched on a captured failure). Installing once, before
+    /// any callsite is hit, sidesteps the race: routing then goes through a thread-local this code
     /// owns rather than tracing's default-swap machinery.
     struct RecorderRouter;
 

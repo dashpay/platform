@@ -473,7 +473,7 @@ async fn should_reject_unobservable_identity_debit_keys_after_restart() {
     restarted
         .register_wallet(id.wallet_id, BTreeMap::from([(0, keys)]), persister)
         .await
-        .expect("original keys must remain usable after restart");
+        .unwrap();
     assert_eq!(restarted.registered_subwallets().await, vec![id]);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -994,7 +994,7 @@ async fn should_record_a_private_document_create_under_its_own_kind_with_its_fee
         &&prover,
         platform_version,
     )
-    .expect("the private document create builds");
+    .unwrap();
     assert_eq!(fee_used, fee);
 
     let wire = |action: &SerializedAction| ShieldedEncryptedNote {
@@ -1764,19 +1764,14 @@ async fn should_refuse_to_watch_a_token_without_a_readable_shielded_pool() {
         .watch_token_pool(wallet_id, contract_id, 0)
         .await
         .unwrap_err();
-    assert_matches!(
-        err,
-        PlatformWalletError::TokenShieldedPoolDisabled { .. },
-        "got {err:?}"
-    );
+    assert_matches!(err, PlatformWalletError::TokenShieldedPoolDisabled { .. });
     let err = coordinator
         .watch_token_pool(wallet_id, identifier(0x68), 0)
         .await
         .unwrap_err();
     assert_matches!(
         err,
-        PlatformWalletError::TokenConfigurationUnavailable { .. },
-        "got {err:?}"
+        PlatformWalletError::TokenConfigurationUnavailable { .. }
     );
     assert!(coordinator
         .token_pool_balances(wallet_id)
@@ -1891,10 +1886,7 @@ async fn should_refuse_a_clear_at_once_and_change_nothing_while_an_operation_is_
     assert_eq!(coordinator.clear_generation(), generation);
 
     drop(operation);
-    coordinator
-        .clear()
-        .await
-        .expect("clear succeeds once the operation has returned");
+    coordinator.clear().await.unwrap();
     assert_eq!(coordinator.store().read().await.tree_size().unwrap(), 0);
     assert!(coordinator.registered_subwallets().await.is_empty());
 
@@ -1941,8 +1933,7 @@ async fn clear_resets_the_persisted_on_disk_store_not_just_memory() {
 
     coordinator.clear().await.unwrap();
 
-    let reopened = FileBackedShieldedStore::open_file_view(&db_path, 100)
-        .expect("reopen persisted store after clear");
+    let reopened = FileBackedShieldedStore::open_file_view(&db_path, 100).unwrap();
     assert_eq!(reopened.tree_size().unwrap(), 0);
     assert_eq!(reopened.last_synced_note_index(id).unwrap(), 0);
     drop(reopened);
@@ -2790,7 +2781,7 @@ async fn should_not_let_a_delayed_spend_round_recreate_a_note_after_clear() {
     tokio::time::timeout(Duration::from_secs(5), parked_rx)
         .await
         .expect("timed out waiting for the spend's host round")
-        .expect("the spend's round reaches the host");
+        .unwrap();
 
     let clear = coordinator.clear();
     tokio::pin!(clear);
@@ -3111,7 +3102,7 @@ async fn restore_skips_a_snapshot_produced_under_a_different_viewing_key() {
     coordinator
         .restore_for_wallet(wallet_id, &snapshot)
         .await
-        .expect("restore reports success, having skipped the stale subwallet");
+        .unwrap();
 
     {
         let store = coordinator.store().read().await;
@@ -3937,16 +3928,13 @@ async fn should_populate_the_spend_cache_from_the_stranded_release_fetch() {
     let evidence = coordinator
         .prefetch_stranded_release(&subwallets)
         .await
-        .expect("an armed reservation triggers the anchor fetch");
+        .unwrap();
 
     let recorded = &evidence.recorded;
     assert_eq!(evidence.stale.len(), 1);
     assert!(recorded.contains(&anchor));
     assert!(!recorded.contains(&[0xAB; 32]));
-    let cached = coordinator
-        .anchor_cache()
-        .get(tree_size)
-        .expect("release-pass fetch populated the spend cache");
+    let cached = coordinator.anchor_cache().get(tree_size).unwrap();
     assert!(*cached.0 == *recorded && cached.1 == evidence.recorded_height);
 
     coordinator

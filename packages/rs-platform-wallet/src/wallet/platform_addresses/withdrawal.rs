@@ -36,25 +36,21 @@ use dash_sdk::query_types::AddressInfo;
 /// [`PlatformAddressWallet::plan_withdrawal`] without any signing, broadcast,
 /// or Core-address consumption.
 ///
-/// A `WithdrawalPlan` is the single source of truth for *can this account
-/// withdraw, and for how much*: it carries the dust-filtered, fee-reserved
-/// input map and matching fee strategy that the real `withdraw(...)` path
-/// signs and submits, alongside the two figures a UI preflight needs
-/// (`net_withdrawable`, `estimated_fee`). Building the plan and executing it
-/// from the **same** function guarantees the preflight gate and the spend
-/// path can never drift — there is no second, parallel fee/min computation to
-/// fall out of sync with the protocol version.
+/// A `WithdrawalPlan` is the single source of truth for *can this account withdraw, and for how
+/// much*: it carries the dust-filtered, fee-reserved input map and matching fee strategy that the
+/// real `withdraw(...)` path signs and submits, alongside the two figures a UI preflight needs
+/// (`net_withdrawable`, `estimated_fee`). Building the plan and executing it from the **same**
+/// function guarantees the preflight gate and the spend path can never drift — there is no second,
+/// parallel fee/min computation to fall out of sync with the protocol version.
 ///
-/// Every per-input amount in [`inputs`](Self::inputs) is sized from the
-/// address's **authoritative on-chain balance** — the value
-/// [`plan_withdrawal`](PlatformAddressWallet::plan_withdrawal) fetches with
-/// `AddressInfo::fetch_many`, which is the SAME balance the spend path
-/// re-fetches and hard-checks in `fetch_inputs_with_nonce` before signing.
-/// The plan is therefore never built from the wallet's cached
-/// `address_credit_balance` (which a stale or racing sync could double or lag
-/// behind chain), so a preflight can never approve — nor the AUTO spend
-/// select — an input amount that exceeds what the address actually holds,
-/// which would otherwise fail with `AddressNotEnoughFundsError`.
+/// Every per-input amount in [`inputs`](Self::inputs) is sized from the address's **authoritative
+/// on-chain balance** — the value [`plan_withdrawal`](PlatformAddressWallet::plan_withdrawal)
+/// fetches with `AddressInfo::fetch_many`, which is the SAME balance the spend path re-fetches and
+/// hard-checks in `fetch_inputs_with_nonce` before signing. The plan is therefore never built from
+/// the wallet's cached `address_credit_balance` (which a stale or racing sync could double or lag
+/// behind chain), so a preflight can never approve — nor the AUTO spend select — an input amount
+/// that exceeds what the address actually holds, which would otherwise fail with
+/// `AddressNotEnoughFundsError`.
 #[derive(Debug, Clone)]
 pub struct WithdrawalPlan {
     /// The adjusted **withdraw-amount** map: each chosen input address mapped
@@ -215,11 +211,10 @@ impl PlatformAddressWallet {
             .await
     }
 
-    /// Plan the withdrawal of everything `withdraw(...)` would make with
-    /// [`InputSelection::Auto`] and `address_signer`, without signing or
-    /// broadcasting: [`preflight_withdrawal`](Self::preflight_withdrawal) with
-    /// the account's `P2pqkh` addresses the signer can sign for among the
-    /// candidates.
+    /// Plan the withdrawal of everything `withdraw(...)` would make with [`InputSelection::Auto`]
+    /// and `address_signer`, without signing or broadcasting:
+    /// [`preflight_withdrawal`](Self::preflight_withdrawal) with the account's `P2pqkh` addresses
+    /// the signer can sign for among the candidates.
     pub async fn preflight_withdrawal_with_signer<S: Signer<PlatformAddress> + Send + Sync>(
         &self,
         account_index: u32,
@@ -242,12 +237,10 @@ impl PlatformAddressWallet {
             .await
     }
 
-    /// Plan the withdrawal of exactly `amount` credits `withdraw(...)` would
-    /// make with [`InputSelection::AutoForAmount`] and `address_signer`,
-    /// without signing or broadcasting:
-    /// [`preflight_withdrawal_amount`](Self::preflight_withdrawal_amount) with
-    /// the account's `P2pqkh` addresses the signer can sign for among the
-    /// candidates.
+    /// Plan the withdrawal of exactly `amount` credits `withdraw(...)` would make with
+    /// [`InputSelection::AutoForAmount`] and `address_signer`, without signing or broadcasting:
+    /// [`preflight_withdrawal_amount`](Self::preflight_withdrawal_amount) with the account's
+    /// `P2pqkh` addresses the signer can sign for among the candidates.
     pub async fn preflight_withdrawal_amount_with_signer<
         S: Signer<PlatformAddress> + Send + Sync,
     >(
@@ -752,12 +745,11 @@ fn reachable_selections(
     Ok(reachable)
 }
 
-/// The most an account can withdraw in one transition: the most any of its
-/// [`reachable_selections`] gives after its fee. An address holding less than one input adds
-/// to the fee can lower it, so that is not always the selection with the most inputs. Never
-/// more than `max_withdrawal_amount`, the most one withdrawal may reserve
-/// ([`max_withdrawal_amount_for`]): the bound the structure validation holds
-/// the amount to, so the ceiling is an amount the chain accepts and no lower.
+/// The most an account can withdraw in one transition: the most any of its [`reachable_selections`]
+/// gives after its fee. An address holding less than one input adds to the fee can lower it, so
+/// that is not always the selection with the most inputs. Never more than `max_withdrawal_amount`,
+/// the most one withdrawal may reserve ([`max_withdrawal_amount_for`]): the bound the structure
+/// validation holds the amount to, so the ceiling is an amount the chain accepts and no lower.
 fn withdrawal_ceiling(reachable: &[ReachableSelection], max_withdrawal_amount: Credits) -> Credits {
     reachable
         .iter()

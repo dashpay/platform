@@ -105,13 +105,11 @@ pub(crate) fn raise_balance_change(signal: &watch::Sender<u64>) {
 }
 
 /// The store's per-subwallet state. Everything the local balance reads
-/// (`FileBackedShieldedStore::local_account_balance`: notes, spent marks,
-/// pending reservations, the scan watermark and the balance provenance)
-/// lives here, so every mutable access raises the balance change signal
-/// before handing out the map: a mutating method cannot change the balance
-/// without raising it. The raise lands while the caller still holds the
-/// store exclusively, so a watcher reads the store only once the mutation is
-/// done.
+/// (`FileBackedShieldedStore::local_account_balance`: notes, spent marks, pending reservations, the
+/// scan watermark and the balance provenance) lives here, so every mutable access raises the
+/// balance change signal before handing out the map: a mutating method cannot change the balance
+/// without raising it. The raise lands while the caller still holds the store exclusively, so a
+/// watcher reads the store only once the mutation is done.
 struct SignalledSubwallets {
     map: BTreeMap<SubwalletId, SubwalletState>,
     signal: BalanceChangeSignal,
@@ -141,22 +139,20 @@ impl DerefMut for SignalledSubwallets {
     }
 }
 
-/// File-backed shielded store: SQLite-persisted commitment tree
-/// plus in-memory per-subwallet decrypted notes / nullifier
-/// bookkeeping.
+/// File-backed shielded store: SQLite-persisted commitment tree plus in-memory per-subwallet
+/// decrypted notes / nullifier bookkeeping.
 pub struct FileBackedShieldedStore {
     tree: Mutex<ClientPersistentCommitmentTree>,
     path: PathBuf,
     max_checkpoints: usize,
     subwallets: SignalledSubwallets,
-    /// Second connection on the same SQLite file, owning the recovery
-    /// tables: `shielded_pending_spends` (armed [`PendingRedrive`] records)
-    /// and the private payment journal. Separate from `tree` because the
-    /// commitment-tree wrapper takes its `Connection` by value; WAL mode
-    /// makes the two-connection setup safe. It commits at
-    /// `synchronous=FULL` ([`Self::open_recovery_connection`]): a recovery
-    /// record saved before a broadcast must survive a power loss, unlike the
-    /// rebuildable tree. `Mutex` for the same `Sync`-shim reason as `tree`.
+    /// Second connection on the same SQLite file, owning the recovery tables:
+    /// `shielded_pending_spends` (armed [`PendingRedrive`] records) and the private payment
+    /// journal. Separate from `tree` because the commitment-tree wrapper takes its `Connection` by
+    /// value; WAL mode makes the two-connection setup safe. It commits at `synchronous=FULL`
+    /// ([`Self::open_recovery_connection`]): a recovery record saved before a broadcast must
+    /// survive a power loss, unlike the rebuildable tree. `Mutex` for the same `Sync`-shim reason
+    /// as `tree`.
     pending_conn: Mutex<rusqlite::Connection>,
     private_contact_payments: BTreeMap<(SubwalletId, [u8; 32]), SavedPrivateContactPayment>,
     unloaded_private_contact_payments: BTreeSet<Option<WalletId>>,
@@ -434,19 +430,17 @@ impl FileBackedShieldedStore {
             .map_err(|e| FileShieldedStoreError::Storage(format!("save tip recipient: {e}")))
     }
 
-    /// Whether a damaged note-spend recovery row of `wallet_id`, or of a wallet
-    /// that does not read, was retained without being loaded: a spend it
-    /// records may still land, but nothing here holds its activity id, so
-    /// what it holds must not be judged orphaned.
+    /// Whether a damaged note-spend recovery row of `wallet_id`, or of a wallet that does not read,
+    /// was retained without being loaded: a spend it records may still land, but nothing here holds
+    /// its activity id, so what it holds must not be judged orphaned.
     pub(crate) fn has_unloaded_note_spends(&self, wallet_id: WalletId) -> bool {
         self.unloaded_note_spends.contains(&Some(wallet_id))
             || self.unloaded_note_spends.contains(&None)
     }
 
-    /// The signal this store raises on every change to what
-    /// [`Self::local_account_balance`] returns (see [`SignalledSubwallets`]).
-    /// The coordinator takes it before it wraps the store in its lock, so
-    /// watching it never needs the store lock.
+    /// The signal this store raises on every change to what [`Self::local_account_balance`] returns
+    /// (see [`SignalledSubwallets`]). The coordinator takes it before it wraps the store in its
+    /// lock, so watching it never needs the store lock.
     pub(crate) fn balance_change_signal(&self) -> BalanceChangeSignal {
         Arc::clone(&self.subwallets.signal)
     }
@@ -491,19 +485,17 @@ impl FileBackedShieldedStore {
 
     /// Open or create a shielded store at `path`.
     ///
-    /// The file is identified by its canonical parent directory and file name,
-    /// so relative paths and symlinked directories reach the same lock. A path
-    /// whose last component is a symlink is refused with
-    /// [`FileShieldedStoreError::DatabasePathIsSymlink`]. Hard links to the
-    /// database file are unsupported, and so are network filesystems, where
-    /// the lock may not exclude a second open in the same process. On a
-    /// volume where the parent directory cannot be canonicalized the open
-    /// fails rather than fall back to a spelling another open might not share.
+    /// The file is identified by its canonical parent directory and file name, so relative paths
+    /// and symlinked directories reach the same lock. A path whose last component is a symlink is
+    /// refused with [`FileShieldedStoreError::DatabasePathIsSymlink`]. Hard links to the database
+    /// file are unsupported, and so are network filesystems, where the lock may not exclude a
+    /// second open in the same process. On a volume where the parent directory cannot be
+    /// canonicalized the open fails rather than fall back to a spelling another open might not
+    /// share.
     ///
-    /// The `.lock` file is not a pidfile: never delete it while a store may be
-    /// open, or the next open takes a fresh lock beside the live one. A child
-    /// process spawned while the store is open briefly shares the lock's
-    /// descriptor until it execs.
+    /// The `.lock` file is not a pidfile: never delete it while a store may be open, or the next
+    /// open takes a fresh lock beside the live one. A child process spawned while the store is open
+    /// briefly shares the lock's descriptor until it execs.
     pub fn open_path(
         path: impl AsRef<Path>,
         max_checkpoints: usize,
@@ -690,10 +682,9 @@ impl FileBackedShieldedStore {
         }
     }
 
-    /// Take the store's lifetime lock on the sidecar `<path>.lock`, where
-    /// `path` is the canonical store path. A refusal names `requested`, the
-    /// path the caller gave. The SQLite file itself is never locked here, so
-    /// SQLite's own locking is untouched.
+    /// Take the store's lifetime lock on the sidecar `<path>.lock`, where `path` is the canonical
+    /// store path. A refusal names `requested`, the path the caller gave. The SQLite file itself is
+    /// never locked here, so SQLite's own locking is untouched.
     fn lock_owner(path: &Path, requested: &Path) -> Result<File, FileShieldedStoreError> {
         let mut lock_path = path.as_os_str().to_owned();
         lock_path.push(".lock");

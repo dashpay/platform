@@ -487,9 +487,7 @@ async fn should_build_an_update_at_the_chains_revision_when_the_cache_is_behind(
     let held = cached(wallet).await;
     assert_eq!(held.revision(), 2);
     assert_eq!(held.public_keys(), chain.public_keys());
-    let row = store
-        .stored_key(Identifier::default(), 3)
-        .expect("the key added elsewhere is stored");
+    let row = store.stored_key(Identifier::default(), 3).unwrap();
     assert_eq!(row.public_key, chain.public_keys()[&3]);
     assert_eq!(
         store
@@ -609,7 +607,7 @@ async fn should_authorize_an_update_with_a_post_quantum_master_key_that_replaced
     assert_eq!(*signed_bytes, signable_update(3, &[], &[1]));
     assert_eq!(signature.len(), ml_dsa_65::SIGNATURE_SIZE);
     ml_dsa_65::verify_data_signature(signed_bytes, signature, ml_dsa_master.data().as_slice())
-        .expect("expected the update's signature to verify against the ML_DSA_65 master key");
+        .unwrap();
 }
 
 #[tokio::test]

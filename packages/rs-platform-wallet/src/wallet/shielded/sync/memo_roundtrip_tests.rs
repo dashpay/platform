@@ -130,11 +130,10 @@ async fn shield_memo_round_trips_through_ivk_decryption() {
         .to_bytes();
 
     let seed = [0x42u8; 32];
-    let keys = OrchardKeySet::from_seed(&seed, Network::Testnet, 0)
-        .expect("ZIP-32 derivation from a fixed seed should succeed");
+    let keys = OrchardKeySet::from_seed(&seed, Network::Testnet, 0).unwrap();
 
-    let recipient = OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes())
-        .expect("default address must convert to OrchardAddress");
+    let recipient =
+        OrchardAddress::from_raw_bytes(&keys.default_address.to_raw_address_bytes()).unwrap();
 
     let amount: u64 = 200_000_000_000; // 2 DASH in credits
     let mut inputs = BTreeMap::new();
@@ -157,7 +156,7 @@ async fn shield_memo_round_trips_through_ivk_decryption() {
         PlatformVersion::latest(),
     )
     .await
-    .expect("shield transition build should succeed");
+    .unwrap();
 
     let StateTransition::Shield(ShieldTransition::V0(v0)) = st else {
         panic!("expected a Shield state transition");
@@ -195,8 +194,7 @@ fn shield_memo_round_trips_through_ovk_recovery() {
         .expect("memo must be within the 32-byte limit")
         .to_bytes();
 
-    let sender = OrchardKeySet::from_seed(&[0x42u8; 32], Network::Testnet, 0)
-        .expect("ZIP-32 derivation from a fixed seed should succeed");
+    let sender = OrchardKeySet::from_seed(&[0x42u8; 32], Network::Testnet, 0).unwrap();
     let recipient_addr = sender.address_at(7);
     let value = 123_456u64;
 
@@ -208,8 +206,7 @@ fn shield_memo_round_trips_through_ovk_recovery() {
     );
 
     let (note, _recipient, recovered_memo) =
-        try_recover_outgoing_note(&sender.outgoing_viewing_key, &wire)
-            .expect("the wallet's own OVK must recover the note it sent");
+        try_recover_outgoing_note(&sender.outgoing_viewing_key, &wire).unwrap();
     assert_eq!(note.value().inner(), value);
     assert_eq!(recovered_memo, memo_bytes);
     assert_eq!(

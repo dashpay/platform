@@ -7,19 +7,17 @@ use super::{PersistenceCapabilities, PlatformWalletPersistence};
 /// One receival account the backfill covers, and the height it covers it
 /// from.
 ///
-/// Keyed on the whole receival-account key — `(owner, contact,
-/// account_index)` — not just the relationship: a second receiving account
-/// for the same pair derives a different xpub, so its scripts were never
-/// watched by a scan that covered the first, and it must not inherit that
+/// Keyed on the whole receival-account key — `(owner, contact, account_index)` — not just the
+/// relationship: a second receiving account for the same pair derives a different xpub, so its
+/// scripts were never watched by a scan that covered the first, and it must not inherit that
 /// coverage.
 ///
-/// `covered_from` is the contact's scan checkpoint at the moment its coverage
-/// was recorded — the earliest height whose block the scanner is guaranteed to
-/// test against this contact's addresses. It is stored per contact rather than
-/// as one wallet-wide floor because a contact's checkpoint can *drop* after it
-/// was covered (an older outgoing publication becomes known, or a rotation
-/// falls back to wallet birth): a wallet-wide floor would then read
-/// as "still covered" for blocks the scan never tested with that contact.
+/// `covered_from` is the contact's scan checkpoint at the moment its coverage was recorded — the
+/// earliest height whose block the scanner is guaranteed to test against this contact's addresses.
+/// It is stored per contact rather than as one wallet-wide floor because a contact's checkpoint can
+/// *drop* after it was covered (an older outgoing publication becomes known, or a rotation falls
+/// back to wallet birth): a wallet-wide floor would then read as "still covered" for blocks the
+/// scan never tested with that contact.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct DashPayBackfillCoveredContact {
@@ -45,48 +43,41 @@ impl DashPayBackfillCoveredContact {
 ///
 /// # What a record claims
 ///
-/// For every entry in [`covered`](Self::covered): from the moment the record
-/// was written, the contact's receival addresses are in the filter match set,
-/// and the durable `synced_height` was lowered to at most that contact's
-/// `covered_from` in the very same persistence round. From then on the
-/// persisted cursor tracks the scanner's real progress *with the contact
-/// watched* — the pinned engine refuses to certify a batch scanned at the old
-/// checkpoint once the cursor sits below it (contiguity guard,
-/// dashpay/rust-dashcore#649) — so on any later launch every block in
-/// `[covered_from, synced_height]` has been tested against that contact, and
-/// everything above the cursor is about to be. Such a contact needs no second
-/// rewind unless its checkpoint has since dropped *below* `covered_from`.
+/// For every entry in [`covered`](Self::covered): from the moment the record was written, the
+/// contact's receival addresses are in the filter match set, and the durable `synced_height` was
+/// lowered to at most that contact's `covered_from` in the very same persistence round. From then
+/// on the persisted cursor tracks the scanner's real progress *with the contact watched* — the
+/// pinned engine refuses to certify a batch scanned at the old checkpoint once the cursor sits
+/// below it (contiguity guard, dashpay/rust-dashcore#649) — so on any later launch every block in
+/// `[covered_from, synced_height]` has been tested against that contact, and everything above the
+/// cursor is about to be. Such a contact needs no second rewind unless its checkpoint has since
+/// dropped *below* `covered_from`.
 ///
 /// # What it does not claim
 ///
-/// Nothing about a receival account the record does not list. A contact whose
-/// account was registered after the record was written (or on this device by
-/// a path that never recorded it) is re-armed exactly as before, because the
-/// scan that produced this record never watched it. Any ambiguity falls back
-/// to re-running the backfill: slow, never lossy.
+/// Nothing about a receival account the record does not list. A contact whose account was
+/// registered after the record was written (or on this device by a path that never recorded it) is
+/// re-armed exactly as before, because the scan that produced this record never watched it. Any
+/// ambiguity falls back to re-running the backfill: slow, never lossy.
 ///
 /// # Completion
 ///
-/// [`floor`](Self::floor) and [`rewound_from`](Self::rewound_from) describe
-/// the backfill's extent: the lowest height it rewound to and the cursor it
-/// rewound from. The backfill is complete once `synced_height` has climbed
-/// back past `rewound_from` ([`is_complete`](Self::is_complete)); while it is
-/// still climbing ([`is_pending`](Self::is_pending)) a restart resumes the
-/// climb from the persisted cursor rather than restarting it from the floor.
-/// Completion is never *marked* — it is read off the cursor, which is the
-/// only thing that actually moved. Marking it at trigger time would have made
-/// an interrupted backfill look finished; not marking it costs nothing,
-/// because the per-contact `covered_from` entries, not the completion state,
-/// are what suppress a second rewind.
+/// [`floor`](Self::floor) and [`rewound_from`](Self::rewound_from) describe the backfill's extent:
+/// the lowest height it rewound to and the cursor it rewound from. The backfill is complete once
+/// `synced_height` has climbed back past `rewound_from` ([`is_complete`](Self::is_complete)); while
+/// it is still climbing ([`is_pending`](Self::is_pending)) a restart resumes the climb from the
+/// persisted cursor rather than restarting it from the floor. Completion is never *marked* — it is
+/// read off the cursor, which is the only thing that actually moved. Marking it at trigger time
+/// would have made an interrupted backfill look finished; not marking it costs nothing, because the
+/// per-contact `covered_from` entries, not the completion state, are what suppress a second rewind.
 ///
 /// A later rewind folds into the existing record ([`record_pass`](Self::record_pass)):
 /// the floor can only go down, `rewound_from` can only go up, and a contact's
 /// entry is replaced by the new checkpoint it was covered from.
 ///
-/// Every way in — [`from_entries`](Self::from_entries), [`from_parts`](Self::from_parts)
-/// and serde deserialization — canonicalizes [`covered`](Self::covered), so a
-/// restored record never carries an order or a duplicate the lookups would
-/// misread.
+/// Every way in — [`from_entries`](Self::from_entries), [`from_parts`](Self::from_parts) and serde
+/// deserialization — canonicalizes [`covered`](Self::covered), so a restored record never carries
+/// an order or a duplicate the lookups would misread.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "serde", serde(from = "DashPayBackfillRecordSerde"))]
@@ -98,32 +89,28 @@ pub struct DashPayBackfillRecord {
     /// climb back to for the backfill to be complete.
     pub rewound_from: u32,
     covered: Vec<DashPayBackfillCoveredContact>,
-    /// In-memory only, never persisted or crossed over the FFI: a cursor a
-    /// previous record round still owes the host because that round's
-    /// store failed. The next successful record round carries it as the
-    /// round's `synced_height`, so coverage never reaches disk over a
-    /// durable cursor that is still at a height the in-memory rewind left
-    /// behind. `None` when nothing is owed.
+    /// In-memory only, never persisted or crossed over the FFI: a cursor a previous record round
+    /// still owes the host because that round's store failed. The next successful record round
+    /// carries it as the round's `synced_height`, so coverage never reaches disk over a durable
+    /// cursor that is still at a height the in-memory rewind left behind. `None` when nothing is
+    /// owed.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub unpersisted_cursor: Option<u32>,
     /// In-memory only: the `RewindBarrier` epoch the latest contribution to
     /// [`unpersisted_cursor`](Self::unpersisted_cursor) was recorded in.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub unpersisted_cursor_epoch: Option<u64>,
-    /// In-memory only, like [`unpersisted_cursor`](Self::unpersisted_cursor):
-    /// the `(floor, rewound_from)` a rewind whose record round failed to
-    /// store still has to contribute. The retry folds it back in, so the
-    /// stored record keeps the backfill's real extent instead of the empty
-    /// one a retry with no rewind of its own would produce.
+    /// In-memory only, like [`unpersisted_cursor`](Self::unpersisted_cursor): the `(floor,
+    /// rewound_from)` a rewind whose record round failed to store still has to contribute. The
+    /// retry folds it back in, so the stored record keeps the backfill's real extent instead of the
+    /// empty one a retry with no rewind of its own would produce.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub unpersisted_extent: Option<(u32, u32)>,
-    /// In-memory only: the backend permanently refused a record round this
-    /// session (a non-transient store failure). Coverage is then kept for
-    /// the session only, beside the debt, and no further record round is
-    /// attempted: retrying a rejection that will keep failing would only
-    /// leave every later sweep rewinding to the same contacts again. A
-    /// relaunch starts with it clear, and with no durable coverage for those
-    /// contacts re-runs their backfill.
+    /// In-memory only: the backend permanently refused a record round this session (a non-transient
+    /// store failure). Coverage is then kept for the session only, beside the debt, and no further
+    /// record round is attempted: retrying a rejection that will keep failing would only leave
+    /// every later sweep rewinding to the same contacts again. A relaunch starts with it clear, and
+    /// with no durable coverage for those contacts re-runs their backfill.
     #[cfg_attr(feature = "serde", serde(skip))]
     pub store_refused: bool,
 }
@@ -159,14 +146,12 @@ impl From<DashPayBackfillRecordSerde> for DashPayBackfillRecord {
 }
 
 impl DashPayBackfillRecord {
-    /// A restored record from its persisted parts, with the cover set put in
-    /// canonical form whatever order or duplicates the source held: sorted by
-    /// receival-account key, one entry per account. A duplicated account
-    /// keeps its HIGHEST `covered_from` — an ambiguous record must fail
-    /// closed, and the higher height is the one that re-arms more
-    /// checkpoints. Every decoder of a stored record goes through here, so
-    /// [`covered_from`](Self::covered_from)'s binary search never lands on a
-    /// lower duplicate.
+    /// A restored record from its persisted parts, with the cover set put in canonical form
+    /// whatever order or duplicates the source held: sorted by receival-account key, one entry per
+    /// account. A duplicated account keeps its HIGHEST `covered_from` — an ambiguous record must
+    /// fail closed, and the higher height is the one that re-arms more checkpoints. Every decoder
+    /// of a stored record goes through here, so [`covered_from`](Self::covered_from)'s binary
+    /// search never lands on a lower duplicate.
     pub fn from_entries(
         floor: u32,
         rewound_from: u32,
@@ -197,11 +182,10 @@ impl DashPayBackfillRecord {
         );
     }
 
-    /// Forget the owed cursor once the host has accepted a scan advance from
-    /// the epoch it was owed in or later (`host_advance_epoch`): the host
-    /// then tracks the scan that restarted from the lowered cursor, and
-    /// writing the owed height would only drag it back below that scan.
-    /// Returns whether a debt was dropped.
+    /// Forget the owed cursor once the host has accepted a scan advance from the epoch it was owed
+    /// in or later (`host_advance_epoch`): the host then tracks the scan that restarted from the
+    /// lowered cursor, and writing the owed height would only drag it back below that scan. Returns
+    /// whether a debt was dropped.
     pub fn settle_owed_cursor(&mut self, host_advance_epoch: Option<u64>) -> bool {
         let paid = self.unpersisted_cursor.is_some()
             && host_advance_epoch
@@ -239,9 +223,8 @@ impl DashPayBackfillRecord {
             .map(|index| self.covered[index].covered_from)
     }
 
-    /// Whether the receival account `(owner, contact, account_index)` is
-    /// covered at `checkpoint`: the record lists it and its checkpoint has not
-    /// dropped below the height it was covered from.
+    /// Whether the receival account `(owner, contact, account_index)` is covered at `checkpoint`:
+    /// the record lists it and its checkpoint has not dropped below the height it was covered from.
     pub fn covers(
         &self,
         owner: &Identifier,
@@ -253,10 +236,9 @@ impl DashPayBackfillRecord {
             .is_some_and(|covered_from| checkpoint >= covered_from)
     }
 
-    /// Whether a backfill ever rewound the cursor, i.e. whether `floor` /
-    /// `rewound_from` describe anything. A record whose every contact was
-    /// forward-covered has entries but no extent, and `rewound_from == 0`
-    /// cannot come from a real rewind (a checkpoint is never below 0).
+    /// Whether a backfill ever rewound the cursor, i.e. whether `floor` / `rewound_from` describe
+    /// anything. A record whose every contact was forward-covered has entries but no extent, and
+    /// `rewound_from == 0` cannot come from a real rewind (a checkpoint is never below 0).
     pub fn has_extent(&self) -> bool {
         self.rewound_from > 0
     }
@@ -274,11 +256,10 @@ impl DashPayBackfillRecord {
 
     /// Fold one reconcile pass into the record.
     ///
-    /// `synced_height_before` is the cursor before the pass rewound it (the
-    /// height the scan must climb back to); `floor` is where the pass rewound
-    /// to, or `None` when every contact it handled was already covered by the
-    /// forward scan. Each `(owner, contact, account_index, covered_from)` entry
-    /// replaces any existing entry for that receival account.
+    /// `synced_height_before` is the cursor before the pass rewound it (the height the scan must
+    /// climb back to); `floor` is where the pass rewound to, or `None` when every contact it
+    /// handled was already covered by the forward scan. Each `(owner, contact, account_index,
+    /// covered_from)` entry replaces any existing entry for that receival account.
     pub fn record_pass(
         &mut self,
         synced_height_before: u32,
@@ -334,9 +315,8 @@ impl DashPayBackfillRecord {
         changed
     }
 
-    /// Drop every entry for which `keep(owner, contact, account_index)` is
-    /// false — used to forget receival accounts that no longer exist. Returns
-    /// `true` when the record changed.
+    /// Drop every entry for which `keep(owner, contact, account_index)` is false — used to forget
+    /// receival accounts that no longer exist. Returns `true` when the record changed.
     pub fn retain(&mut self, mut keep: impl FnMut(&Identifier, &Identifier, u32) -> bool) -> bool {
         let before = self.covered.len();
         self.covered
@@ -349,9 +329,8 @@ impl DashPayBackfillRecord {
     /// `account_index` ‖ `covered_from` (both little-endian).
     pub const COVERED_ENTRY_LEN: usize = 32 + 32 + 4 + 4;
 
-    /// Flat encoding of [`covered`](Self::covered) for hosts that store the
-    /// list as one opaque blob: [`COVERED_ENTRY_LEN`](Self::COVERED_ENTRY_LEN)
-    /// bytes per entry, in record order.
+    /// Flat encoding of [`covered`](Self::covered) for hosts that store the list as one opaque
+    /// blob: [`COVERED_ENTRY_LEN`](Self::COVERED_ENTRY_LEN) bytes per entry, in record order.
     pub fn covered_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.covered.len() * Self::COVERED_ENTRY_LEN);
         for entry in &self.covered {
@@ -365,10 +344,9 @@ impl DashPayBackfillRecord {
 
     /// Inverse of [`covered_bytes`](Self::covered_bytes).
     ///
-    /// Returns `None` when `bytes` is not a whole number of entries: a
-    /// truncated or foreign blob must not be read as a shorter cover set,
-    /// because a contact missing from the set is simply re-armed while a
-    /// contact wrongly *present* in it is never backfilled again. The caller
+    /// Returns `None` when `bytes` is not a whole number of entries: a truncated or foreign blob
+    /// must not be read as a shorter cover set, because a contact missing from the set is simply
+    /// re-armed while a contact wrongly *present* in it is never backfilled again. The caller
     /// treats `None` as "no record" — the safe direction.
     pub fn from_parts(floor: u32, rewound_from: u32, covered_bytes: &[u8]) -> Option<Self> {
         if !covered_bytes.len().is_multiple_of(Self::COVERED_ENTRY_LEN) {

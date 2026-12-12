@@ -625,7 +625,7 @@ fn should_check_batch_disabled_before_operation_level() {
 fn should_accept_an_explicit_key_that_qualifies() {
     let far_future = now_ms() + 1_000_000;
     let limited = key(1, SecurityLevel::HIGH).with_limits(Some(1), Some(far_future));
-    check(&limited, document_scope()).expect("a limited key that has not expired");
+    check(&limited, document_scope()).unwrap();
     let group_bound = bound_key(
         2,
         SecurityLevel::HIGH,
@@ -633,8 +633,7 @@ fn should_accept_an_explicit_key_that_qualifies() {
             id: Identifier::from(OTHER_CONTRACT),
         }),
     );
-    check(&group_bound, document_scope())
-        .expect("group membership is left to Platform for an explicit choice");
+    check(&group_bound, document_scope()).unwrap();
 }
 
 #[test]
@@ -1043,7 +1042,7 @@ fn should_require_a_create_key_to_cover_the_types_the_create_consumes() {
         scope.bounds_check(&bound_to_dpns),
         SigningBoundsCheck::Allowed
     );
-    check(&bound_to_dpns, scope).expect("a key bound to the whole contract signs the create");
+    check(&bound_to_dpns, scope).unwrap();
     let picked = usable_signing_key(
         &identity(vec![bound_to_domain, bound_to_dpns]),
         &KeyFilter(|_| true),
@@ -1108,7 +1107,7 @@ fn should_name_every_membership_a_group_bound_key_needs_to_create_a_consuming_ty
             document_type: domain,
         },
     )
-    .expect("only Platform can read the group's memberships");
+    .unwrap();
 }
 
 fn key_of_type(id: KeyID, key_type: KeyType) -> IdentityPublicKey {

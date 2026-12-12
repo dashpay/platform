@@ -53,14 +53,12 @@ pub struct ManagedIdentity {
     /// DPNS usernames associated with this identity.
     pub dpns_names: Vec<DpnsNameInfo>,
 
-    /// DPNS labels this identity is currently contending for —
-    /// names that are still in the contested-voting period and
-    /// haven't been resolved (won or locked) yet.
+    /// DPNS labels this identity is currently contending for — names that are still in the
+    /// contested-voting period and haven't been resolved (won or locked) yet.
     pub contested_dpns_names: Vec<String>,
 
-    /// Wallet identifier (`SHA256(root_pub_key || chain_code)`) of
-    /// the wallet that owns this identity, if known. Set during
-    /// gap-limit scan and identity recovery.
+    /// Wallet identifier (`SHA256(root_pub_key || chain_code)`) of the wallet that owns this
+    /// identity, if known. Set during gap-limit scan and identity recovery.
     pub wallet_id: Option<[u8; 32]>,
 
     dashpay: DashPayState,
@@ -74,17 +72,15 @@ impl ManagedIdentity {
 
     /// Mutable access to the DashPay profile cache.
     ///
-    /// Replay/restore surface: bypasses persistence on purpose (the
-    /// changeset being applied is already durable). Live mutations that
-    /// must persist go through [`Self::set_dashpay_profile`].
+    /// Replay/restore surface: bypasses persistence on purpose (the changeset being applied is
+    /// already durable). Live mutations that must persist go through [`Self::set_dashpay_profile`].
     pub fn dashpay_profile_mut(&mut self) -> &mut Option<crate::wallet::identity::DashPayProfile> {
         &mut self.dashpay.profile
     }
 
     /// Mutable access to the DashPay payment-history cache.
     ///
-    /// Replay/restore surface: bypasses persistence and the
-    /// rollback-on-persist-failure contract of
+    /// Replay/restore surface: bypasses persistence and the rollback-on-persist-failure contract of
     /// [`Self::record_dashpay_payment`], which live mutations must use.
     pub fn dashpay_payments_mut(
         &mut self,
@@ -115,9 +111,8 @@ impl ManagedIdentity {
 
     /// Mutable access to the per-session contact-rescan guard set.
     ///
-    /// In-memory only — never persisted; see the field docs on
-    /// [`DashPayState::rescan_triggered`] for how it composes with the
-    /// wallet's durable backfill record.
+    /// In-memory only — never persisted; see the field docs on [`DashPayState::rescan_triggered`]
+    /// for how it composes with the wallet's durable backfill record.
     pub fn dashpay_rescan_triggered_mut(
         &mut self,
     ) -> &mut std::collections::BTreeSet<dpp::prelude::Identifier> {
@@ -126,10 +121,9 @@ impl ManagedIdentity {
 
     /// Mutable access to the deferred contact-crypto queue.
     ///
-    /// The queue's dedup invariant (≤ 1 entry per
-    /// `(owner, contact, kind)`) lives in
-    /// [`upsert_pending_contact_crypto`](crate::changeset::upsert_pending_contact_crypto) —
-    /// callers inserting entries must go through it.
+    /// The queue's dedup invariant (≤ 1 entry per `(owner, contact, kind)`) lives in
+    /// [`upsert_pending_contact_crypto`](crate::changeset::upsert_pending_contact_crypto) — callers
+    /// inserting entries must go through it.
     pub fn dashpay_pending_contact_crypto_mut(
         &mut self,
     ) -> &mut Vec<crate::changeset::PendingContactCrypto> {

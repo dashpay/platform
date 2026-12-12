@@ -438,7 +438,7 @@ async fn should_prefer_an_authentication_key_over_a_transfer_key_for_a_lone_toke
     assert_eq!(pick(KeyFilter(|_| true)).await.unwrap(), 2);
     let unreachable = pick(KeyFilter(|key| key.purpose() == Purpose::TRANSFER))
         .await
-        .expect_err("a qualifying AUTHENTICATION key the signer cannot reach is reported");
+        .unwrap_err();
     assert_matches!(&unreachable, PlatformWalletError::Sdk(dash_sdk::Error::Protocol(
             ProtocolError::Generic(message)
         )) if message.starts_with(SIGNER_KEY_UNAVAILABLE_PREFIX)
@@ -750,7 +750,7 @@ async fn should_report_a_managed_token_key_that_expires_after_selection_as_not_s
         )
         .await
         .err()
-        .expect("the key expired before the transfer was built");
+        .unwrap();
 
     assert_matches!(
     error.dispatched_source(),
@@ -898,7 +898,7 @@ async fn should_choose_the_shielded_deposit_signing_key_for_the_token_being_depo
         )
         .await
         .map(|(_, signing_key)| signing_key.id())
-        .expect_err("a key bound to another contract does not sign");
+        .unwrap_err();
     assert_eq!(
         refused.payment_delivery(),
         PaymentDelivery::NotSent,

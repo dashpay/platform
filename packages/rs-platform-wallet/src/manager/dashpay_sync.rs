@@ -62,10 +62,9 @@ impl DashPaySyncSummary {
 /// Periodic DashPay (contact-request + profile) sync coordinator.
 ///
 /// Holds a handle to the same `wallets` map owned by
-/// [`PlatformWalletManager`](super::PlatformWalletManager) (via `Arc`),
-/// so wallets added after `start` are picked up on the next tick
-/// without any re-registration — and crucially without consulting the
-/// token registry, so DashPay-only identities are never skipped.
+/// [`PlatformWalletManager`](super::PlatformWalletManager) (via `Arc`), so wallets added after
+/// `start` are picked up on the next tick without any re-registration — and crucially without
+/// consulting the token registry, so DashPay-only identities are never skipped.
 pub struct DashPaySyncManager {
     wallets: Arc<ArcSwap<BTreeMap<WalletId, Arc<PlatformWallet>>>>,
     sync: SyncLoop,
@@ -125,9 +124,8 @@ impl DashPaySyncManager {
         self.sync.cancel_loop();
     }
 
-    /// Cancel the background loop **and wait for any in-flight sync pass
-    /// to fully drain** before returning — a real quiescence barrier,
-    /// unlike cancel-only [`stop`](Self::stop).
+    /// Cancel the background loop **and wait for any in-flight sync pass to fully drain** before
+    /// returning — a real quiescence barrier, unlike cancel-only [`stop`](Self::stop).
     #[must_use = "a false return means the pass did NOT drain; the caller must fail closed"]
     pub async fn quiesce(&self) -> bool {
         self.quiesce_within(COORDINATOR_DRAIN_BUDGET).await

@@ -349,7 +349,7 @@ async fn should_submit_a_top_up_for_an_identity_the_wallet_does_not_manage() {
             false => fixture.top_up().await,
             true => fixture.top_up_external_with(vec![(ADDRESS, AMOUNT)]).await,
         }
-        .expect_err("the mock cannot prove the result");
+        .unwrap_err();
 
         assert_matches!(
             error,
@@ -375,7 +375,7 @@ async fn should_submit_a_top_up_for_a_managed_identity_on_the_top_up_of_any_iden
             settings(),
         )
         .await
-        .expect_err("the mock cannot prove the result");
+        .unwrap_err();
 
     assert_matches!(
         error,
@@ -414,8 +414,7 @@ async fn should_refuse_an_unmanaged_identity_on_the_deprecated_managed_route() {
         .top_up_managed_with(target.to_buffer(), vec![(ADDRESS, AMOUNT)])
         .await;
 
-    assert_matches!(&refused, Err(PlatformWalletError::IdentityNotFound(id)) if *id == target,
-        "got {refused:?}");
+    assert_matches!(&refused, Err(PlatformWalletError::IdentityNotFound(id)) if *id == target);
     assert_eq!(fixture.submissions().await, (0, 0, 0));
     assert_eq!(
         fixture.managed_identity_ids().await,
@@ -427,13 +426,9 @@ async fn should_refuse_an_unmanaged_identity_on_the_deprecated_managed_route() {
 async fn should_refuse_an_identity_platform_does_not_know_without_submitting() {
     let mut fixture = Fixture::new(false).await;
 
-    let error = fixture
-        .top_up()
-        .await
-        .expect_err("an unknown identity cannot be topped up");
+    let error = fixture.top_up().await.unwrap_err();
 
-    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == fixture.target,
-        "got {error:?}");
+    assert_matches!(error, PlatformWalletError::IdentityNotFound(id) if id == fixture.target);
     assert_eq!(fixture.submissions().await, (0, 0, 0));
     assert_eq!(
         fixture.managed_identity_ids().await,
@@ -445,14 +440,10 @@ async fn should_refuse_an_identity_platform_does_not_know_without_submitting() {
 async fn should_report_a_failed_recipient_lookup_as_not_sent() {
     let mut fixture = Fixture::build(None, AMOUNT).await;
 
-    let error = fixture
-        .top_up()
-        .await
-        .expect_err("the identity cannot be looked up");
+    let error = fixture.top_up().await.unwrap_err();
 
     assert_matches!(&error, PlatformWalletError::IdentityLookupFailed { identity_id, .. }
-            if *identity_id == fixture.target,
-        "got {error:?}");
+            if *identity_id == fixture.target);
     assert_eq!(fixture.submissions().await, (0, 0, 0));
 }
 
@@ -484,8 +475,7 @@ async fn should_read_the_managed_identitys_balance_from_platform_before_signing(
 
     let unreachable = fixture.top_up_own_with(vec![(ADDRESS, AMOUNT)]).await;
     assert_matches!(&unreachable, Err(PlatformWalletError::IdentityLookupFailed { identity_id, .. })
-            if *identity_id == own,
-        "got {unreachable:?}");
+            if *identity_id == own);
 
     fixture
         .sdk
@@ -494,8 +484,7 @@ async fn should_read_the_managed_identitys_balance_from_platform_before_signing(
         .await
         .unwrap();
     let no_balance = fixture.top_up_own_with(vec![(ADDRESS, AMOUNT)]).await;
-    assert_matches!(&no_balance, Err(PlatformWalletError::IdentityBalanceUnavailable(id)) if *id == own,
-        "got {no_balance:?}");
+    assert_matches!(&no_balance, Err(PlatformWalletError::IdentityBalanceUnavailable(id)) if *id == own);
     assert_eq!(fixture.submissions().await, (0, 0, 0));
 }
 
@@ -709,7 +698,7 @@ async fn should_hold_a_wallets_removal_until_its_top_up_is_sent() {
     };
     tokio::time::timeout(Duration::from_secs(5), entered.notified())
         .await
-        .expect("the top-up reaches its send step");
+        .unwrap();
 
     let mut removal = {
         let manager = Arc::clone(&fixture.manager);
@@ -725,12 +714,12 @@ async fn should_hold_a_wallets_removal_until_its_top_up_is_sent() {
     release.add_permits(1);
     let topped_up = tokio::time::timeout(Duration::from_secs(5), top_up)
         .await
-        .expect("the top-up finishes once released")
+        .unwrap()
         .unwrap();
     assert_eq!(topped_up.unwrap(), BALANCE);
     tokio::time::timeout(Duration::from_secs(5), removal)
         .await
-        .expect("the removal finishes once the send is done")
+        .unwrap()
         .unwrap()
         .unwrap();
     assert!(!fixture.wallet.core().is_current_generation().await);
@@ -974,7 +963,7 @@ async fn should_sum_repeated_funding_rows_into_one_input() {
     let error = fixture
         .top_up_with(vec![(ADDRESS, AMOUNT - 1), (ADDRESS, 1)])
         .await
-        .expect_err("the mock cannot prove the result");
+        .unwrap_err();
 
     assert_matches!(
         error,
@@ -994,11 +983,7 @@ async fn should_refuse_an_overflowing_funding_sum_on_every_route() {
     let managed = fixture.top_up_own_with(rows).await;
 
     for result in [any, external, managed] {
-        assert_matches!(
-            result,
-            Err(PlatformWalletError::InvalidParameter(_)),
-            "got {result:?}"
-        );
+        assert_matches!(result, Err(PlatformWalletError::InvalidParameter(_)));
     }
     assert_eq!(fixture.submissions().await, (0, 0, 0));
 }

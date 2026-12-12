@@ -93,8 +93,8 @@ fn mid_block_selects_prior_recorded_checkpoint_not_depth0() {
 
     let recorded: HashSet<[u8; 32]> = [root_block1, root_block2].into_iter().collect();
 
-    let (spends, anchor) = select_recorded_spends(&store, std::slice::from_ref(&note), &recorded)
-        .expect("a prior recorded checkpoint covers the owned note");
+    let (spends, anchor) =
+        select_recorded_spends(&store, std::slice::from_ref(&note), &recorded).unwrap();
 
     let _ = std::fs::remove_file(&path);
 
@@ -319,7 +319,7 @@ async fn should_fetch_the_anchor_set_once_for_back_to_back_sends() {
     for _ in 0..3 {
         let anchor = spend_anchor(&store, &uncached, &note, &uncached_calls, &platform_set)
             .await
-            .expect("recorded checkpoint covers the note");
+            .unwrap();
         assert_eq!(anchor, recorded_root);
     }
 
@@ -328,7 +328,7 @@ async fn should_fetch_the_anchor_set_once_for_back_to_back_sends() {
     for _ in 0..3 {
         let anchor = spend_anchor(&store, &cached, &note, &cached_calls, &platform_set)
             .await
-            .expect("recorded checkpoint covers the note");
+            .unwrap();
         assert_eq!(anchor, recorded_root);
     }
 
@@ -377,7 +377,7 @@ async fn should_return_the_proved_height_of_the_selected_anchor_set() {
                 counting_fetch(&calls, &recorded)
             })
             .await
-            .expect("recorded checkpoint covers the note");
+            .unwrap();
         assert_eq!(anchor.to_bytes(), root);
         assert_eq!(height, expected);
         assert_eq!(calls.load(Ordering::SeqCst), usize::from(expected == 100));
@@ -406,9 +406,7 @@ async fn should_refetch_and_refresh_when_the_cached_set_covers_no_checkpoint() {
     assert_eq!(anchor, recorded_root);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
 
-    let refreshed = cache
-        .get(size)
-        .expect("the fresh set replaced the stale one");
+    let refreshed = cache.get(size).unwrap();
     assert!(refreshed.0.contains(&recorded_root));
     spend_anchor(&store, &cache, &note, &calls, &platform_set)
         .await
@@ -510,7 +508,7 @@ async fn should_fetch_without_waiting_while_the_store_is_write_locked() {
         select_spends_with_anchor_cache(&store, &cache, std::slice::from_ref(&note), fetch),
     )
     .await
-    .expect("the cache check must not wait for the store lock")
+    .unwrap()
     .map(|(_, anchor, height)| {
         assert_eq!(height, 100);
         anchor.to_bytes()
@@ -526,8 +524,7 @@ async fn should_fetch_without_waiting_while_the_store_is_write_locked() {
 #[tokio::test]
 async fn should_invalidate_the_cache_when_a_spend_fails() {
     let (path, store, _, recorded_root) = mid_block_store("cache_failed_spend");
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0)
-        .expect("ZIP-32 derivation from a fixed seed");
+    let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).unwrap();
     let wallet_id: WalletId = [0x31; 32];
     let id = SubwalletId::new(wallet_id, 0);
 
@@ -565,8 +562,7 @@ async fn should_invalidate_the_cache_when_a_spend_fails() {
 #[tokio::test]
 async fn should_keep_another_sdks_cached_set_when_a_spend_fails() {
     let (path, store, _, recorded_root) = mid_block_store("cache_other_sdk_failed_spend");
-    let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0)
-        .expect("ZIP-32 derivation from a fixed seed");
+    let keys = OrchardKeySet::from_seed(&[0x42; 32], Network::Testnet, 0).unwrap();
     let wallet_id: WalletId = [0x32; 32];
     let mut note = real_note(50);
     note.value = 1_000_000_000_000_000;

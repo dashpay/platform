@@ -86,8 +86,7 @@ fn test_select_exact_amount() {
 fn test_select_for_denomination_rejects_non_member_before_proof() {
     let platform_version = PlatformVersion::latest();
     let notes = vec![test_note(u64::MAX / 2, 0)];
-    let err = select_notes_for_denomination(&notes, 12_345, 2, 1, platform_version)
-        .expect_err("a non-member denomination must be rejected");
+    let err = select_notes_for_denomination(&notes, 12_345, 2, 1, platform_version).unwrap_err();
     assert_matches!(err, PlatformWalletError::ShieldedBuildError(ref m) if m.contains("not a member"),
         "expected a not-a-member ShieldedBuildError, got: {err:?}");
 }
@@ -98,8 +97,7 @@ fn test_select_for_denomination_accepts_member() {
     let denomination = 10_000_000_000u64; // 0.1 DASH — a member of both the v12 and v13 sets.
     let notes = vec![test_note(denomination + 1, 0)];
     let (selected, total, _fee) =
-        select_notes_for_denomination(&notes, denomination, 2, 1, platform_version)
-            .expect("a member denomination with enough value must select");
+        select_notes_for_denomination(&notes, denomination, 2, 1, platform_version).unwrap();
     assert_eq!(selected.len(), 1);
     assert!(total >= denomination);
 }
@@ -268,8 +266,7 @@ fn test_select_overflow_protection() {
 #[test]
 fn test_select_notes_with_fee_floors_to_min_actions() {
     let platform_version = PlatformVersion::latest();
-    let min_fee_2 = compute_minimum_shielded_fee(2, platform_version)
-        .expect("fee computation should not overflow");
+    let min_fee_2 = compute_minimum_shielded_fee(2, platform_version).unwrap();
     let amount = 1_000_000u64;
     let notes = vec![test_note(amount + min_fee_2 + 5, 0)];
 
@@ -301,10 +298,8 @@ fn test_select_notes_with_fee_uses_actual_action_count() {
 #[test]
 fn test_select_notes_with_fee_withdrawal_reserves_document_cost() {
     let platform_version = PlatformVersion::latest();
-    let base_fee_2 = compute_minimum_shielded_fee(2, platform_version)
-        .expect("fee computation should not overflow");
-    let withdrawal_fee_2 = compute_shielded_withdrawal_fee(2, platform_version)
-        .expect("fee computation should not overflow");
+    let base_fee_2 = compute_minimum_shielded_fee(2, platform_version).unwrap();
+    let withdrawal_fee_2 = compute_shielded_withdrawal_fee(2, platform_version).unwrap();
     assert!(withdrawal_fee_2 > base_fee_2);
 
     let amount = 1_000_000u64;
@@ -327,10 +322,8 @@ fn test_select_notes_with_fee_withdrawal_reserves_document_cost() {
 #[test]
 fn test_select_notes_with_fee_unshield_reserves_address_write_cost() {
     let platform_version = PlatformVersion::latest();
-    let base_fee_2 = compute_minimum_shielded_fee(2, platform_version)
-        .expect("fee computation should not overflow");
-    let unshield_fee_2 = compute_shielded_unshield_fee(2, platform_version)
-        .expect("fee computation should not overflow");
+    let base_fee_2 = compute_minimum_shielded_fee(2, platform_version).unwrap();
+    let unshield_fee_2 = compute_shielded_unshield_fee(2, platform_version).unwrap();
     assert!(unshield_fee_2 > base_fee_2);
 
     let amount = 1_000_000u64;
@@ -363,8 +356,7 @@ fn test_select_notes_for_denomination_targets_denomination_only() {
     assert_eq!(total, denomination);
     // The predicted fee is informational and must be strictly below the denomination (otherwise
     // the gate rejects). It equals the consensus identity-create fee for this action/key count.
-    let expected_fee = compute_shielded_identity_create_fee(2, 1, platform_version)
-        .expect("fee computation should not overflow");
+    let expected_fee = compute_shielded_identity_create_fee(2, 1, platform_version).unwrap();
     assert_eq!(predicted_fee, expected_fee);
     assert!(predicted_fee < denomination);
 }
@@ -389,8 +381,7 @@ fn test_select_notes_for_denomination_fee_scales_with_keys() {
 #[test]
 fn test_select_notes_for_denomination_rejects_denomination_below_fee() {
     let platform_version = PlatformVersion::latest();
-    let predicted_fee = compute_shielded_identity_create_fee(2, 1, platform_version)
-        .expect("fee computation should not overflow");
+    let predicted_fee = compute_shielded_identity_create_fee(2, 1, platform_version).unwrap();
     let denomination = predicted_fee;
     let notes = vec![test_note(denomination, 0)];
 
@@ -574,8 +565,7 @@ fn should_hold_a_plan_only_for_its_own_selection() {
         err,
         PlatformWalletError::ShieldedPlanChanged {
             fresh_selection: Some(ShieldedFreshSelection { note_count: 1, .. }),
-        },
-        "got {err:?}"
+        }
     );
     assert_ne!(
         plan_spend(&grown, kind, amount, platform_version)
@@ -977,8 +967,7 @@ fn should_cap_a_withdrawal_sweep_at_the_protocol_maximum_and_refuse_one_below_th
     );
     assert_matches!(
         planned,
-        Err(PlatformWalletError::ShieldedWithdrawalAmountOutOfRange { amount: 1, .. }),
-        "got {planned:?}"
+        Err(PlatformWalletError::ShieldedWithdrawalAmountOutOfRange { amount: 1, .. })
     );
 }
 
@@ -996,11 +985,7 @@ fn should_refuse_a_withdrawal_core_fee_rate_above_the_protocol_cap() {
         ShieldedSpendAmount::Exact(NOTE / 2),
         platform_version,
     );
-    assert_matches!(
-        planned,
-        Err(PlatformWalletError::ShieldedBuildError(_)),
-        "got {planned:?}"
-    );
+    assert_matches!(planned, Err(PlatformWalletError::ShieldedBuildError(_)));
 }
 
 #[test]
@@ -1094,7 +1079,7 @@ fn should_refuse_an_identity_top_up_plan_before_the_version_that_activates_it() 
     };
 
     assert_matches!(plan_at(13), Err(PlatformWalletError::ShieldedBuildError(_)));
-    plan_at(14).expect("an identity top-up is active at protocol 14");
+    plan_at(14).unwrap();
 }
 
 #[test]

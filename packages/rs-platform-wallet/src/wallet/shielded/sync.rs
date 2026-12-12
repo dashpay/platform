@@ -26,15 +26,12 @@ use crate::changeset::ShieldedChangeSet;
 use crate::error::PlatformWalletError;
 use crate::wallet::platform_wallet::WalletId;
 
-/// On-chain MMR chunk size for the shielded notes tree — must stay
-/// in lock-step with `SHIELDED_NOTES_CHUNK_POWER` in
-/// `rs-drive/src/drive/shielded/paths.rs` (`1 << 11 = 2048`).
-/// `start_index` aligns to this regardless of how many chunks one
-/// query spans; multi-chunk fetches still have to begin on a chunk
-/// boundary because that's what the server-side range proof
-/// bisects against. Hardcoded rather than imported because
-/// `rs-platform-wallet` doesn't depend on `drive` directly — bump
-/// here and there together if the chunk power ever changes.
+/// On-chain MMR chunk size for the shielded notes tree — must stay in lock-step with
+/// `SHIELDED_NOTES_CHUNK_POWER` in `rs-drive/src/drive/shielded/paths.rs` (`1 << 11 = 2048`).
+/// `start_index` aligns to this regardless of how many chunks one query spans; multi-chunk fetches
+/// still have to begin on a chunk boundary because that's what the server-side range proof bisects
+/// against. Hardcoded rather than imported because `rs-platform-wallet` doesn't depend on `drive`
+/// directly — bump here and there together if the chunk power ever changes.
 pub(super) const CHUNK_SIZE: u64 = 2048;
 
 const MAX_CONCURRENT_CHUNK_FETCHES: usize = 16;
@@ -44,9 +41,8 @@ const MAX_CONCURRENT_CHUNK_FETCHES: usize = 16;
 pub struct SyncNotesResult {
     /// Per-account count of new notes discovered in this pass.
     pub new_notes_per_account: BTreeMap<u32, usize>,
-    /// Number of **new** positions scanned this pass — i.e.
-    /// commitments at positions `>= already_have` that the SDK
-    /// returned.
+    /// Number of **new** positions scanned this pass — i.e. commitments at positions `>=
+    /// already_have` that the SDK returned.
     pub total_scanned: u64,
 }
 
@@ -66,9 +62,8 @@ pub struct ShieldedSyncSummary {
     pub newly_spent_per_account: BTreeMap<u32, usize>,
     /// Per-account unspent balance after sync.
     pub balances: BTreeMap<u32, u64>,
-    /// True when the pass was short-circuited by the
-    /// caught-up cooldown (see [`super::CAUGHT_UP_COOLDOWN`]) —
-    /// no SDK fetch, no trial-decrypt, no nullifier scan.
+    /// True when the pass was short-circuited by the caught-up cooldown (see
+    /// [`super::CAUGHT_UP_COOLDOWN`]) — no SDK fetch, no trial-decrypt, no nullifier scan.
     pub is_cooldown_skip: bool,
 }
 
@@ -79,10 +74,9 @@ impl ShieldedSyncSummary {
         checked_balance_sum(self.balances.values())
     }
 
-    /// Sum of unspent balances across the ordinary accounts, the ones a send
-    /// from the wallet's ordinary accounts can spend. Identity accounts
-    /// ([`is_shielded_identity_account`]) are bound and scanned with the
-    /// wallet but are left out. Rejects an unrepresentable total as
+    /// Sum of unspent balances across the ordinary accounts, the ones a send from the wallet's
+    /// ordinary accounts can spend. Identity accounts ([`is_shielded_identity_account`]) are bound
+    /// and scanned with the wallet but are left out. Rejects an unrepresentable total as
     /// [`Self::balance_total`] does.
     pub fn ordinary_balance_total(&self) -> WalletResult<u64> {
         checked_balance_sum(
@@ -114,22 +108,18 @@ fn checked_balance_sum<'a>(mut balances: impl Iterator<Item = &'a u64>) -> Walle
 pub struct MultiSyncNotesResult {
     /// Per-subwallet count of new notes discovered in this pass.
     pub per_subwallet_new_notes: BTreeMap<SubwalletId, usize>,
-    /// Per-subwallet count of notes newly detected as spent in this
-    /// pass via scan-based nullifier matching (each scanned action's
-    /// `nullifier` replayed against the per-subwallet store).
+    /// Per-subwallet count of notes newly detected as spent in this pass via scan-based nullifier
+    /// matching (each scanned action's `nullifier` replayed against the per-subwallet store).
     pub per_subwallet_newly_spent: BTreeMap<SubwalletId, usize>,
-    /// Wire-level scan volume this pass — encrypted notes pulled from
-    /// Platform (decrypted + skipped), computed as `(aligned_start +
-    /// total_notes_scanned).saturating_sub(already_have)`.
+    /// Wire-level scan volume this pass — encrypted notes pulled from Platform (decrypted +
+    /// skipped), computed as `(aligned_start + total_notes_scanned).saturating_sub(already_have)`.
     pub total_scanned: u64,
-    /// Accumulated persistence changeset spanning every touched
-    /// subwallet. The caller decides whether to queue it on the
-    /// shared `WalletPersister`.
+    /// Accumulated persistence changeset spanning every touched subwallet. The caller decides
+    /// whether to queue it on the shared `WalletPersister`.
     pub changeset: ShieldedChangeSet,
-    /// The highest proved height this pass's scan covers: every action
-    /// appended at or below it, and so every nullifier spent there, was
-    /// scanned, by this pass or an earlier one, and replayed against the
-    /// notes.
+    /// The highest proved height this pass's scan covers: every action appended at or below it, and
+    /// so every nullifier spent there, was scanned, by this pass or an earlier one, and replayed
+    /// against the notes.
     pub covered_height: Option<u64>,
 }
 
@@ -139,9 +129,8 @@ impl MultiSyncNotesResult {
         self.per_subwallet_new_notes.values().sum()
     }
 
-    /// Split out the per-account map for `wallet_id`. Useful for
-    /// callers that want to feed a single wallet's slice back into
-    /// the legacy per-wallet [`SyncNotesResult`] shape.
+    /// Split out the per-account map for `wallet_id`. Useful for callers that want to feed a single
+    /// wallet's slice back into the legacy per-wallet [`SyncNotesResult`] shape.
     pub fn per_account_for(
         &self,
         wallet_id: crate::wallet::platform_wallet::WalletId,
@@ -247,30 +236,26 @@ impl EpochWatch<'_> {
 pub(super) enum NoteSyncOutcome {
     /// The pass committed; carries its result.
     Completed(MultiSyncNotesResult),
-    /// A concurrent store mutation (see [`StoreEpoch`]) invalidated the
-    /// pass's snapshot mid-download. Nothing but already-appended tree
-    /// leaves was written — no checkpoint, notes, spends or watermarks —
-    /// which is the same state an interrupted pass leaves behind: the next
-    /// pass re-fetches from the unchanged watermarks, gate-skips those
-    /// leaves, and checkpoints them on commit even if it appends nothing
-    /// new itself. The caller should retry from a fresh registry snapshot.
+    /// A concurrent store mutation (see [`StoreEpoch`]) invalidated the pass's snapshot
+    /// mid-download. Nothing but already-appended tree leaves was written — no checkpoint, notes,
+    /// spends or watermarks — which is the same state an interrupted pass leaves behind: the next
+    /// pass re-fetches from the unchanged watermarks, gate-skips those leaves, and checkpoints them
+    /// on commit even if it appends nothing new itself. The caller should retry from a fresh
+    /// registry snapshot.
     Superseded,
-    /// `cancel` fired before the stream ended. Nothing is published but the
-    /// tree leaves already appended — no notes, spent marks or watermarks —
-    /// and those are checkpointed only if the store is free and the
-    /// snapshot still current; otherwise the next completed pass
-    /// checkpoints them. Takes precedence over [`Self::Superseded`]: both
-    /// write nothing, and a stopped pass must not be retried. A consumed prefix is not a complete scan — a receipt in
-    /// it may already be spent by an action in a chunk it never reached,
-    /// and the ledger can't hold such a note without offering it for
-    /// selection. The next pass re-walks from the last completed watermark
-    /// and gate-skips the appended leaves, so a stop costs only the
-    /// download and decryption of the chunks it had consumed.
+    /// `cancel` fired before the stream ended. Nothing is published but the tree leaves already
+    /// appended — no notes, spent marks or watermarks — and those are checkpointed only if the
+    /// store is free and the snapshot still current; otherwise the next completed pass checkpoints
+    /// them. Takes precedence over [`Self::Superseded`]: both write nothing, and a stopped pass
+    /// must not be retried. A consumed prefix is not a complete scan — a receipt in it may already
+    /// be spent by an action in a chunk it never reached, and the ledger can't hold such a note
+    /// without offering it for selection. The next pass re-walks from the last completed watermark
+    /// and gate-skips the appended leaves, so a stop costs only the download and decryption of the
+    /// chunks it had consumed.
     Cancelled,
-    /// It met a gap between two fetched ranges and published nothing, as a
-    /// cancelled pass does. The pool holds notes this pass did not read, so
-    /// the pass is not a completed one and the next must not be skipped as
-    /// caught up. See the gap note on [`sync_notes_across`].
+    /// It met a gap between two fetched ranges and published nothing, as a cancelled pass does. The
+    /// pool holds notes this pass did not read, so the pass is not a completed one and the next
+    /// must not be skipped as caught up. See the gap note on [`sync_notes_across`].
     StoppedAtGap,
 }
 
@@ -286,66 +271,55 @@ impl NoteSyncOutcome {
 
 const APPEND_SLICE: usize = 256;
 
-/// Single-fetch, multi-IVK trial-decrypt across an arbitrary set
-/// of registered subwallets — the Phase 2b primitive that
-/// collapses N per-wallet SDK calls into one.
+/// Single-fetch, multi-IVK trial-decrypt across an arbitrary set of registered subwallets — the
+/// Phase 2b primitive that collapses N per-wallet SDK calls into one.
 ///
-/// The first subwallet's IVK drives the SDK call; the SDK's
-/// `result.all_notes` is then locally trial-decrypted against
-/// every other subwallet's IVK. Commitments are appended to the
-/// shared tree exactly once per global position with `marked =
-/// (any subwallet decrypted this position)` — so accounts that
-/// belong to different wallets but share the same network all
-/// see their notes' authentication paths retained.
+/// The first subwallet's IVK drives the SDK call; the SDK's `result.all_notes` is then locally
+/// trial-decrypted against every other subwallet's IVK. Commitments are appended to the shared tree
+/// exactly once per global position with `marked = (any subwallet decrypted this position)` — so
+/// accounts that belong to different wallets but share the same network all see their notes'
+/// authentication paths retained.
 ///
 /// `subwallets` must be non-empty; otherwise the function
 /// returns an empty result without contacting Platform.
 ///
-/// Privilege boundary: only the viewing-key half is required
-/// (FVK for nullifier derivation, IVK for trial decryption).
-/// No `SpendAuthorizingKey` is needed by sync — the spend
-/// surface re-attaches it at call time.
+/// Privilege boundary: only the viewing-key half is required (FVK for nullifier derivation, IVK for
+/// trial decryption). No `SpendAuthorizingKey` is needed by sync — the spend surface re-attaches it
+/// at call time.
 ///
 /// # Locking
 ///
-/// The store write lock is never held across a network await. Each
-/// streamed batch is parsed and trial-decrypted with no lock held; its new
-/// commitments are then appended in [`APPEND_SLICE`]-sized write-lock
-/// holds, and everything else the pass produces — the checkpoint, notes,
-/// outgoing notes, scan-detected spends and watermarks — is committed in a
-/// single write-lock hold after the stream ends, so readers still observe
-/// those atomically per pass. Every acquisition first checks
-/// [`snapshot_still_current`] and returns [`NoteSyncOutcome::Superseded`]
-/// if anything moved. `epoch` must have been watched before the registry
-/// was snapshotted into `subwallets`.
+/// The store write lock is never held across a network await. Each streamed batch is parsed and
+/// trial-decrypted with no lock held; its new commitments are then appended in
+/// [`APPEND_SLICE`]-sized write-lock holds, and everything else the pass produces — the checkpoint,
+/// notes, outgoing notes, scan-detected spends and watermarks — is committed in a single write-lock
+/// hold after the stream ends, so readers still observe those atomically per pass. Every
+/// acquisition first checks [`snapshot_still_current`] and returns [`NoteSyncOutcome::Superseded`]
+/// if anything moved. `epoch` must have been watched before the registry was snapshotted into
+/// `subwallets`.
 ///
-/// Appends that land between acquisitions are invisible to spends: the
-/// spend path only witnesses against checkpoints, and shardtree computes a
-/// checkpoint-depth witness as of that checkpoint's position, so leaves
-/// appended after the last checkpoint change no witness or anchor until
-/// this pass checkpoints them together with the notes they belong to.
+/// Appends that land between acquisitions are invisible to spends: the spend path only witnesses
+/// against checkpoints, and shardtree computes a checkpoint-depth witness as of that checkpoint's
+/// position, so leaves appended after the last checkpoint change no witness or anchor until this
+/// pass checkpoints them together with the notes they belong to.
 ///
 /// # Cancellation
 ///
-/// `cancel` is observed before the scan starts, while waiting for the
-/// pre-scan read and for each append slice's write lock, and between
-/// batches; a stop returns [`NoteSyncOutcome::Cancelled`]. It is a clean
-/// early stop, not an error. Once the stream has ended, `cancel` no longer
-/// interrupts the commit's wait for the write lock, and the snapshot check
-/// after that wait still runs: a complete scan is not cancelled, but it can
-/// still return [`NoteSyncOutcome::Superseded`].
+/// `cancel` is observed before the scan starts, while waiting for the pre-scan read and for each
+/// append slice's write lock, and between batches; a stop returns [`NoteSyncOutcome::Cancelled`].
+/// It is a clean early stop, not an error. Once the stream has ended, `cancel` no longer interrupts
+/// the commit's wait for the write lock, and the snapshot check after that wait still runs: a
+/// complete scan is not cancelled, but it can still return [`NoteSyncOutcome::Superseded`].
 ///
 /// # A gap between ranges
 ///
-/// Ranges are fetched concurrently, each proved at its own height, so one
-/// answered a block earlier can end short of the next one's start while the
-/// next holds notes. The positions between them were never read. The pass
-/// stops there and ends as a cancelled one does: the commitments it read up
-/// to the gap stay appended, and nothing else is published: it returns
-/// [`NoteSyncOutcome::StoppedAtGap`]. It knows the pool holds more than it
-/// read, so what it read is not a complete scan either: a receipt in it may
-/// be spent by an action past the gap, and the activity derived from it
-/// would be frozen short of a note the next pass finds at the same proved
+/// Ranges are fetched concurrently, each proved at its own height, so one answered a block earlier
+/// can end short of the next one's start while the next holds notes. The positions between them
+/// were never read. The pass stops there and ends as a cancelled one does: the commitments it read
+/// up to the gap stay appended, and nothing else is published: it returns
+/// [`NoteSyncOutcome::StoppedAtGap`]. It knows the pool holds more than it read, so what it read is
+/// not a complete scan either: a receipt in it may be spent by an action past the gap, and the
+/// activity derived from it would be frozen short of a note the next pass finds at the same proved
 /// height. The next pass re-walks from the last completed watermark.
 pub(super) async fn sync_notes_across<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
@@ -832,15 +806,13 @@ fn finish_unpublished<S: ShieldedStore>(
     Ok(outcome)
 }
 
-/// Checkpoint the tree at its true post-append leaf count, a no-op for an
-/// empty tree. The tree only ever grows, so this id is strictly monotonic
-/// and collision-free across consecutive syncs — unlike
-/// `result.next_start_index` (rewinds to the last partial chunk's start)
-/// or `aligned_start + total_notes_scanned` (can repeat when a lagging
-/// subwallet rewinds the fetch). shardtree's `checkpoint(id)` silently
-/// dedups duplicate ids; a non-monotonic id pins depth-0 at the first
-/// checkpoint while later appends extend the tree past it, so the depth-0
-/// witness then reflects a state Platform never recorded.
+/// Checkpoint the tree at its true post-append leaf count, a no-op for an empty tree. The tree only
+/// ever grows, so this id is strictly monotonic and collision-free across consecutive syncs —
+/// unlike `result.next_start_index` (rewinds to the last partial chunk's start) or `aligned_start +
+/// total_notes_scanned` (can repeat when a lagging subwallet rewinds the fetch). shardtree's
+/// `checkpoint(id)` silently dedups duplicate ids; a non-monotonic id pins depth-0 at the first
+/// checkpoint while later appends extend the tree past it, so the depth-0 witness then reflects a
+/// state Platform never recorded.
 fn checkpoint_tree_at<S: ShieldedStore>(store: &mut S, leaves_committed: u64) -> WalletResult<()> {
     if leaves_committed == 0 {
         return Ok(());
@@ -999,9 +971,8 @@ fn saved_spend_inputs<S: ShieldedStore>(
 ///   still carries the spend's activity id, so another attempt's hold on it
 ///   stays.
 ///
-/// A store call that fails is logged and the rest goes on: what is left (a
-/// record or a reservation) resolves as it did before, at the anchor's
-/// expiry.
+/// A store call that fails is logged and the rest goes on: what is left (a record or a reservation)
+/// resolves as it did before, at the anchor's expiry.
 fn fail_spends_spent_elsewhere<S: ShieldedStore>(
     store: &mut S,
     spent_elsewhere: &SpendsSpentElsewhere,

@@ -90,7 +90,7 @@ async fn should_consume_the_asset_lock_when_the_accepted_identity_cannot_be_stor
         .iter()
         .filter_map(|changeset| changeset.asset_locks.as_ref())
         .find_map(|locks| locks.asset_locks.get(&out_point))
-        .expect("the consumed lock reaches the store");
+        .unwrap();
     assert_eq!(consumed.status, AssetLockStatus::Consumed);
 }
 
@@ -379,7 +379,7 @@ fn should_hold_a_lock_to_the_minimum_its_fee_increase_raises() {
         latest.protocol_version,
         INCREASE,
     )
-    .expect_err("enough at default pricing, short at the increase");
+    .unwrap_err();
     assert_matches!(
             refused.dispatched_source(),
             PlatformWalletError::IdentityFundingBelowMinimum { funding_duffs, minimum_duffs }
