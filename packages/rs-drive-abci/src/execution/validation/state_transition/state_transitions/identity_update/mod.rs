@@ -5775,6 +5775,56 @@ mod tests {
             }
         }
 
+        /// At protocol version 15, the last shipped, a transition naming an EdDSA or a script
+        /// hash key as its signing key is refused for the key's type, unpaid: dpp's signature
+        /// check passes such a key, so the identity-signed key type check alone refuses it.
+        #[tokio::test]
+        async fn should_refuse_unpaid_an_eddsa_or_script_hash_signing_key_at_protocol_version_15() {
+            let platform_version = PlatformVersion::get(15).expect("expected protocol version 15");
+            for key_type in [KeyType::EDDSA_25519_HASH160, KeyType::BIP13_SCRIPT_HASH] {
+                let platform = new_platform(platform_version);
+                let signing_key: IdentityPublicKey = IdentityPublicKeyV0 {
+                    id: ADDED_KEY_ID,
+                    purpose: Purpose::AUTHENTICATION,
+                    security_level: SecurityLevel::MASTER,
+                    contract_bounds: None,
+                    key_type,
+                    read_only: false,
+                    data: vec![0x20; 20].into(),
+                    disabled_at: None,
+                }
+                .into();
+                let owner = owner(&platform, 15, vec![signing_key], platform_version);
+                let transition = update(
+                    &owner,
+                    1,
+                    vec![key_to_add(
+                        2,
+                        KeyType::ECDSA_HASH160,
+                        Purpose::AUTHENTICATION,
+                        vec![0x16; 20],
+                    )],
+                    Some((ADDED_KEY_ID, vec![0x30; 65])),
+                )
+                .await;
+                assert_refused_unpaid(
+                    &platform,
+                    &owner,
+                    &transition,
+                    |error| {
+                        matches!(
+                            error,
+                            ConsensusError::SignatureError(
+                                SignatureError::InvalidIdentityPublicKeyTypeError(e)
+                            ) if e.public_key_type() == key_type
+                        )
+                    },
+                    &key_type.to_string(),
+                    platform_version,
+                );
+            }
+        }
+
         /// The key types exist from protocol version 16. Before it an identity update adding an
         /// ML-KEM key is not active: check_tx refuses it and a block refuses it unpaid, as
         /// software that cannot decode the key type does, and the identity is left as it was.
