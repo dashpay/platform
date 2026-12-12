@@ -227,9 +227,15 @@ impl DocumentSetPriceTransitionBuilder {
             creation_options.validate_base_carries_action_fee_agreement(platform_version)?;
         }
 
-        let signer_id = creation_options
-            .unwrap_or_default()
-            .batch_owner_id(self.document.owner_id(), platform_version)?;
+        let document_type = self
+            .data_contract
+            .document_type_for_name(&self.document_type_name)
+            .map_err(|e| Error::Protocol(e.into()))?;
+        let signer_id = creation_options.unwrap_or_default().batch_owner_id(
+            document_type,
+            self.document.owner_id(),
+            platform_version,
+        )?;
         let contract_id = self.data_contract.id();
         sdk.sign_with_identity_contract_nonce(
             signer_id,

@@ -341,8 +341,8 @@ impl DocumentDeleteTransitionBuilder {
         }
 
         let signer_id = creation_options.unwrap_or_default().delete_batch_owner_id(
+            document_type,
             self.owner_id,
-            document_type.index_only(),
             platform_version,
         )?;
         let contract_id = self.data_contract.id();

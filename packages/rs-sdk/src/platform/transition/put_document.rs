@@ -356,9 +356,11 @@ pub(crate) async fn prepare_document_state_transition<S: Signer<IdentityPublicKe
     // A replace may be signed by an identity other than the document's owner, and reserves
     // that identity's nonce; a create is always signed by its owner
     let signer_id = if is_replacement {
-        creation_options
-            .unwrap_or_default()
-            .batch_owner_id(document.owner_id(), sdk.version())?
+        creation_options.unwrap_or_default().batch_owner_id(
+            document_type.as_ref(),
+            document.owner_id(),
+            sdk.version(),
+        )?
     } else {
         document.owner_id()
     };

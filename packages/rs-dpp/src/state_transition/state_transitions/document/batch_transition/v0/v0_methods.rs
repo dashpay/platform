@@ -153,7 +153,11 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV0 {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
-        let owner_id = resolved_options.batch_owner_id(document.owner_id(), platform_version)?;
+        let owner_id = resolved_options.batch_owner_id(
+            document_type,
+            document.owner_id(),
+            platform_version,
+        )?;
         let replace_transition = DocumentReplaceTransition::from_document(
             document,
             document_type,
@@ -198,7 +202,8 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV0 {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
-        let owner_id = resolved_options.batch_owner_id(document.owner_id(), platform_version)?;
+        let owner_id =
+            resolved_options.erase_batch_owner_id(document.owner_id(), platform_version)?;
         // Erase never carries a token payment: it acts on a document whose
         // deletion cost was already charged.
         let erase_transition: DocumentTransition = DocumentEraseTransition::from_document(
@@ -247,7 +252,11 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV0 {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
-        let owner_id = resolved_options.batch_owner_id(document.owner_id(), platform_version)?;
+        let owner_id = resolved_options.batch_owner_id(
+            document_type,
+            document.owner_id(),
+            platform_version,
+        )?;
         let transfer_transition = DocumentTransferTransition::from_document(
             document,
             document_type,
@@ -295,8 +304,8 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV0 {
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
         let owner_id = resolved_options.delete_batch_owner_id(
+            document_type,
             document.owner_id(),
-            document_type.index_only(),
             platform_version,
         )?;
         // Deleting an indexOnly document is a different OPERATION from
@@ -364,7 +373,11 @@ impl DocumentsBatchTransitionMethodsV0 for BatchTransitionV0 {
         options: Option<StateTransitionCreationOptions>,
     ) -> Result<StateTransition, ProtocolError> {
         let resolved_options = options.unwrap_or_default();
-        let owner_id = resolved_options.batch_owner_id(document.owner_id(), platform_version)?;
+        let owner_id = resolved_options.batch_owner_id(
+            document_type,
+            document.owner_id(),
+            platform_version,
+        )?;
         let transfer_transition = DocumentUpdatePriceTransition::from_document(
             document,
             document_type,
