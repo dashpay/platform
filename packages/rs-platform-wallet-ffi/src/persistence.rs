@@ -526,6 +526,16 @@ pub type ResetAccountAddressPoolsFn = unsafe extern "C" fn(
     count: usize,
 ) -> i32;
 
+/// Retire a superseded scan row by wallet and entry id (32 bytes each)
+/// and account. A missing row or a live recording is a no-op. Nonzero
+/// rolls back the round, including the replacement activity upserts.
+pub type RemoveShieldedActivityFn = unsafe extern "C" fn(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    account_index: u32,
+    entry_id: *const u8,
+) -> i32;
+
 /// Size- and version-tagged additive persistence callbacks.
 ///
 /// `context` is the context in the accompanying [`PersistenceCallbacks`]
@@ -821,6 +831,16 @@ pub struct PersistenceCallbacksExtension {
             count: usize,
         ) -> i32,
     >,
+    /// See [`RemoveShieldedActivityFn`]. Only atomic hosts with both
+    /// activity callbacks receive replacements for a superseded row.
+    pub on_remove_shielded_activity_fn: Option<
+        unsafe extern "C" fn(
+            context: *mut c_void,
+            wallet_id: *const u8,
+            account_index: u32,
+            entry_id: *const u8,
+        ) -> i32,
+    >,
 }
 
 impl Default for PersistenceCallbacksExtension {
@@ -852,6 +872,7 @@ impl Default for PersistenceCallbacksExtension {
             on_load_wallet_locked_outpoints_fn: None,
             on_load_wallet_locked_outpoints_free_fn: None,
             on_reset_account_address_pools_fn: None,
+            on_remove_shielded_activity_fn: None,
         }
     }
 }
@@ -884,6 +905,7 @@ pub struct PersistenceExtensionCallbacks {
     pub load_wallet_locked_outpoints: Option<LoadWalletLockedOutpointsFn>,
     pub load_wallet_locked_outpoints_free: Option<FreeWalletLockedOutpointsFn>,
     pub reset_account_address_pools: Option<ResetAccountAddressPoolsFn>,
+    pub remove_shielded_activity: Option<RemoveShieldedActivityFn>,
 }
 
 /// Return value by which a persistence callback reports a **retryable**
@@ -1843,6 +1865,8 @@ pub struct FFIPersister {
     /// Extension-negotiated reset of an account's stored address pool. A
     /// host without it keeps the rows of a rebuilt outbound DashPay account.
     reset_account_address_pools_callback: Option<ResetAccountAddressPoolsFn>,
+    #[cfg(feature = "shielded")]
+    remove_shielded_activity_callback: Option<RemoveShieldedActivityFn>,
     /// Semantic capability declaration supplied separately from the callback
     /// vtable by the additive manager-create API. Keeping this out of
     /// `PersistenceCallbacks` preserves that established C struct's size.
@@ -1973,6 +1997,8 @@ impl FFIPersister {
             load_wallet_locked_outpoints_free_callback: extensions
                 .load_wallet_locked_outpoints_free,
             reset_account_address_pools_callback: extensions.reset_account_address_pools,
+            #[cfg(feature = "shielded")]
+            remove_shielded_activity_callback: extensions.remove_shielded_activity,
             declared_capabilities,
             round_lock: Mutex::new(RoundGuardState::default()),
         }
@@ -3847,13 +3873,48 @@ impl PlatformWalletPersistence for FFIPersister {
                 }
             }
 
+            let remove = self.remove_shielded_activity_callback.filter(|_| {
+                self.callbacks.on_persist_shielded_activity_fn.is_some()
+                    && self
+                        .persistence_capabilities()
+                        .contains(PersistenceCapabilities::ATOMIC_CHANGESETS)
+            });
+            if let Some(callback) = remove {
+                for (id, removed) in &shielded_cs.removed_activity_ids {
+                    if id.wallet_id != wallet_id {
+                        continue;
+                    }
+                    for entry_id in removed {
+                        let result = unsafe {
+                            callback(
+                                self.callbacks.context,
+                                wallet_id.as_ptr(),
+                                id.account_index,
+                                entry_id.as_ptr(),
+                            )
+                        };
+                        if result != 0 {
+                            outcome.record(result);
+                        }
+                    }
+                }
+            }
+            let mut activity = shielded_cs
+                .activity_entries
+                .iter()
+                .filter(|(id, _)| {
+                    id.wallet_id == wallet_id
+                        && (remove.is_some() || !shielded_cs.removed_activity_ids.contains_key(*id))
+                })
+                .peekable();
+
             // 6) activity entries (derived activity log). The variable-
             //    length fields (counterparty / memo / cmx + nullifier
             //    arrays) borrow into `backing`, a Vec of owned byte
             //    buffers that outlives the callback — same pointer-validity
             //    discipline as `note_data_ptr` / `memo_ptr` above. The
             //    host upserts by `(wallet_id, account_index, entry_id)`.
-            if !shielded_cs.activity_entries.is_empty() {
+            if activity.peek().is_some() {
                 if let Some(cb) = self.callbacks.on_persist_shielded_activity_fn {
                     // One pass pairs each entry with its owned cmx /
                     // nullifier buffers STRUCTURALLY (same tuple), so the
@@ -3868,9 +3929,7 @@ impl PlatformWalletPersistence for FFIPersister {
                         &platform_wallet::wallet::shielded::ShieldedActivityEntry,
                         Vec<u8>,
                         Vec<u8>,
-                    )> = shielded_cs
-                        .activity_entries
-                        .iter()
+                    )> = activity
                         .flat_map(|(id, entries)| entries.iter().map(move |e| (id, e)))
                         .map(|(id, e)| {
                             let mut cmx_buf = Vec::with_capacity(e.note_cmxs.len() * 32);
@@ -11221,6 +11280,114 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "shielded")]
+    #[test]
+    fn should_replace_shielded_activity_only_in_an_atomic_round() {
+        use crate::shielded_persistence::ShieldedActivityFFI;
+        use platform_wallet::changeset::ShieldedChangeSet;
+        use platform_wallet::wallet::shielded::{
+            ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
+            SubwalletId,
+        };
+
+        #[derive(Default)]
+        struct Host {
+            removed: Mutex<Vec<(u8, u32, u8)>>,
+            inserted: Mutex<Vec<u8>>,
+            committed: Mutex<Vec<bool>>,
+            fail: bool,
+        }
+        unsafe extern "C" fn remove(
+            ctx: *mut c_void,
+            wallet: *const u8,
+            account: u32,
+            entry: *const u8,
+        ) -> i32 {
+            let host = &*(ctx as *const Host);
+            host.removed.lock().push((*wallet, account, *entry));
+            i32::from(host.fail)
+        }
+        unsafe extern "C" fn insert(
+            ctx: *mut c_void,
+            _: *const u8,
+            entries: *const ShieldedActivityFFI,
+            count: usize,
+        ) -> i32 {
+            let host = &*(ctx as *const Host);
+            for row in std::slice::from_raw_parts(entries, count) {
+                host.inserted.lock().push(row.entry_id[0]);
+            }
+            0
+        }
+        unsafe extern "C" fn end(ctx: *mut c_void, _: *const u8, success: bool) -> i32 {
+            (*(ctx as *const Host)).committed.lock().push(success);
+            0
+        }
+        let id = SubwalletId::new([7; 32], 2);
+        let mut changes = ShieldedChangeSet::default();
+        changes
+            .removed_activity_ids
+            .entry(id)
+            .or_default()
+            .insert([8; 32]);
+        changes.record_activity_entry(
+            id,
+            ShieldedActivityEntry {
+                id: [9; 32],
+                kind: ShieldedActivityKind::Received,
+                direction: ShieldedDirection::In,
+                amount: 100,
+                fee: None,
+                counterparty: None,
+                memo: None,
+                block_height: None,
+                status: ShieldedActivityStatus::Confirmed,
+                created_at_ms: 0,
+                min_note_position: None,
+                note_cmxs: vec![[1; 32]],
+                spent_nullifiers: Vec::new(),
+            },
+        );
+        let round = PlatformWalletChangeSet {
+            shielded: Some(changes),
+            ..Default::default()
+        };
+        let atomic = PersistenceCapabilities::ATOMIC_CHANGESETS;
+        for (slot, capabilities, fail) in [
+            (false, atomic, false),
+            (true, PersistenceCapabilities::NONE, false),
+            (true, atomic, false),
+            (true, atomic, true),
+        ] {
+            let host = Host {
+                fail,
+                ..Default::default()
+            };
+            let persister = FFIPersister::new_with_persistence_capabilities_and_extensions(
+                PersistenceCallbacks {
+                    context: &host as *const Host as *mut c_void,
+                    on_changeset_begin_fn: Some(noop_begin),
+                    on_changeset_end_fn: Some(end),
+                    on_persist_shielded_activity_fn: Some(insert),
+                    ..Default::default()
+                },
+                capabilities,
+                PersistenceExtensionCallbacks {
+                    remove_shielded_activity: slot.then_some(remove as _),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(persister.store(id.wallet_id, round.clone()).is_err(), fail);
+            assert_eq!(*host.committed.lock(), [!fail]);
+            if slot && capabilities == atomic {
+                assert_eq!(*host.removed.lock(), [(7, 2, 8)]);
+                assert_eq!(*host.inserted.lock(), [9]);
+            } else {
+                assert!(host.removed.lock().is_empty() && host.inserted.lock().is_empty());
+            }
+        }
+    }
+
     /// A rebuilt outbound account reaches the host as one round: its row,
     /// then the reset of its stored pool, then the new pool. The reset names
     /// the account and carries no xpub. A host without the slot is not asked
@@ -12469,6 +12636,16 @@ mod tests {
                 PersistenceCallbacksExtension,
                 on_reset_account_address_pools_fn
             ) + std::mem::size_of::<Option<ResetAccountAddressPoolsFn>>(),
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_remove_shielded_activity_fn
+            )
+        );
+        assert_eq!(
+            std::mem::offset_of!(
+                PersistenceCallbacksExtension,
+                on_remove_shielded_activity_fn
+            ) + std::mem::size_of::<Option<RemoveShieldedActivityFn>>(),
             std::mem::size_of::<PersistenceCallbacksExtension>()
         );
         assert_eq!(

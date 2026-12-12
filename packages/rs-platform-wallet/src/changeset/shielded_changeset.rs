@@ -15,7 +15,7 @@
 //!   (already persisted in `ClientPersistentCommitmentTree`'s
 //!   SQLite file at the host-supplied `db_path`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::changeset::merge::Merge;
 use crate::wallet::shielded::{
@@ -68,6 +68,10 @@ pub struct ShieldedChangeSet {
     /// merge (the FVK for a `(wallet, account, network)` never
     /// legitimately changes).
     pub viewing_keys: BTreeMap<SubwalletId, Vec<u8>>,
+    /// Superseded scan rows to retire atomically with their replacements
+    /// in `activity_entries`. Never delete a live recording of the same id.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub removed_activity_ids: BTreeMap<SubwalletId, BTreeSet<[u8; 32]>>,
 }
 
 impl ShieldedChangeSet {
@@ -78,6 +82,7 @@ impl ShieldedChangeSet {
             && self.outgoing_notes.is_empty()
             && self.synced_indices.is_empty()
             && self.activity_entries.is_empty()
+            && self.removed_activity_ids.is_empty()
             && self.viewing_keys.is_empty()
     }
 
@@ -125,6 +130,7 @@ impl ShieldedChangeSet {
             outgoing_notes,
             synced_indices,
             activity_entries,
+            removed_activity_ids,
             viewing_keys,
         } = self;
         notes_saved.retain(|id, _| keep(id));
@@ -132,6 +138,7 @@ impl ShieldedChangeSet {
         outgoing_notes.retain(|id, _| keep(id));
         synced_indices.retain(|id, _| keep(id));
         activity_entries.retain(|id, _| keep(id));
+        removed_activity_ids.retain(|id, _| keep(id));
         viewing_keys.retain(|id, _| keep(id));
     }
 
@@ -153,6 +160,7 @@ impl ShieldedChangeSet {
             outgoing_notes,
             synced_indices,
             activity_entries,
+            removed_activity_ids,
             viewing_keys,
         } = self;
         let mut out: BTreeMap<crate::wallet::platform_wallet::WalletId, ShieldedChangeSet> =
@@ -186,6 +194,12 @@ impl ShieldedChangeSet {
                 .or_default()
                 .activity_entries
                 .insert(id, entries);
+        }
+        for (id, removed) in removed_activity_ids {
+            out.entry(id.wallet_id)
+                .or_default()
+                .removed_activity_ids
+                .insert(id, removed);
         }
         for (id, fvk) in viewing_keys {
             out.entry(id.wallet_id)
@@ -226,6 +240,12 @@ impl Merge for ShieldedChangeSet {
         // original) wins at persist time without needing to dedupe here.
         for (id, entries) in other.activity_entries {
             self.activity_entries.entry(id).or_default().extend(entries);
+        }
+        for (id, removed) in other.removed_activity_ids {
+            self.removed_activity_ids
+                .entry(id)
+                .or_default()
+                .extend(removed);
         }
         // Viewing keys: last write wins (the FVK for a subwallet is
         // stable on a given network, so any re-emit is identical).
@@ -275,6 +295,25 @@ mod activity_changeset_tests {
         let cs = ShieldedChangeSet::default();
         assert!(cs.is_empty());
         assert!(crate::changeset::merge::Merge::is_empty(&cs));
+    }
+
+    #[test]
+    fn should_route_activity_removals_even_without_upserts() {
+        let mut changes = ShieldedChangeSet::default();
+        let mut removals = ShieldedChangeSet::default();
+        for id in [sub(0), sub(1), SubwalletId::new([0xab; 32], 0)] {
+            removals
+                .removed_activity_ids
+                .insert(id, BTreeSet::from([[7; 32]]));
+        }
+        changes.merge(removals);
+        changes.retain_subwallets(|id| id.account_index == 0);
+        assert!(!changes.is_empty());
+        let wallets = changes.split_by_wallet_id();
+        assert_eq!(wallets.len(), 2);
+        let removed = &wallets[&sub(0).wallet_id].removed_activity_ids;
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[&sub(0)], BTreeSet::from([[7; 32]]));
     }
 
     /// Recording an activity entry makes the changeset non-empty so it

@@ -246,7 +246,7 @@ pub(crate) fn build_vtable(context: *mut c_void) -> PersistenceCallbacks {
 /// the recipient is not persisted and a resume names it, as before the slots
 /// existed.
 pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> PersistenceCallbacksExtension {
-    extension_for(BridgeOverrides {
+    let extension = extension_for(BridgeOverrides {
         sweeps: bridge_overrides(
             env,
             bridge,
@@ -318,7 +318,25 @@ pub(crate) fn build_extension(env: &mut JNIEnv, bridge: &JObject) -> Persistence
             "onPersistAssetLockUpsert",
             ASSET_LOCK_UPSERT_DESCRIPTOR,
         ),
-    })
+    });
+    #[cfg(feature = "shielded")]
+    if bridge_overrides(
+        env,
+        bridge,
+        "onRemoveShieldedActivity",
+        REMOVE_SHIELDED_ACTIVITY_DESCRIPTOR,
+    ) && bridge_overrides(
+        env,
+        bridge,
+        "onPersistShieldedActivity",
+        PERSIST_SHIELDED_ACTIVITY_DESCRIPTOR,
+    ) {
+        return PersistenceCallbacksExtension {
+            on_remove_shielded_activity_fn: Some(tramp_remove_shielded_activity),
+            ..extension
+        };
+    }
+    extension
 }
 
 /// Leave the account-registration and address-pool slots of `vtable` unwired
@@ -2791,6 +2809,35 @@ unsafe extern "C" fn tramp_persist_shielded_synced_indices(
 }
 
 #[cfg(feature = "shielded")]
+const REMOVE_SHIELDED_ACTIVITY_DESCRIPTOR: &str = "([BI[B)I";
+#[cfg(feature = "shielded")]
+const PERSIST_SHIELDED_ACTIVITY_DESCRIPTOR: &str = "([B[BI[BBBBJJZJZJ[BZ[B[B[B[B)I";
+
+#[cfg(feature = "shielded")]
+unsafe extern "C" fn tramp_remove_shielded_activity(
+    context: *mut c_void,
+    wallet_id: *const u8,
+    account_index: u32,
+    entry_id: *const u8,
+) -> i32 {
+    with_bridge(context, |env, bridge| {
+        let wallet = id32(env, wallet_id)?;
+        let entry = id32(env, entry_id)?;
+        env.call_method(
+            bridge,
+            "onRemoveShieldedActivity",
+            REMOVE_SHIELDED_ACTIVITY_DESCRIPTOR,
+            &[
+                (&wallet).into(),
+                JValue::Int(account_index as i32),
+                (&entry).into(),
+            ],
+        )?
+        .i()
+    })
+}
+
+#[cfg(feature = "shielded")]
 unsafe extern "C" fn tramp_persist_shielded_activity(
     context: *mut c_void,
     wallet_id: *const u8,
@@ -2815,7 +2862,7 @@ unsafe extern "C" fn tramp_persist_shielded_activity(
                 env.call_method(
                     bridge,
                     "onPersistShieldedActivity",
-                    "([B[BI[BBBBJJZJZJ[BZ[B[B[B[B)I",
+                    PERSIST_SHIELDED_ACTIVITY_DESCRIPTOR,
                     &[
                         (&wid).into(),
                         (&nwid).into(),
@@ -5751,7 +5798,12 @@ const BRIDGE_METHOD_TABLE: &[(&str, &str)] = &[
     #[cfg(feature = "shielded")]
     (
         "onPersistShieldedActivity",
-        "([B[BI[BBBBJJZJZJ[BZ[B[B[B[B)I",
+        PERSIST_SHIELDED_ACTIVITY_DESCRIPTOR,
+    ),
+    #[cfg(feature = "shielded")]
+    (
+        "onRemoveShieldedActivity",
+        REMOVE_SHIELDED_ACTIVITY_DESCRIPTOR,
     ),
     #[cfg(feature = "shielded")]
     ("onPersistShieldedViewingKey", "([B[BI[B)I"),

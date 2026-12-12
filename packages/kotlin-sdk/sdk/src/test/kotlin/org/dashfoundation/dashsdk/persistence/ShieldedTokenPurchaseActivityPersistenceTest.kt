@@ -98,6 +98,40 @@ class ShieldedTokenPurchaseActivityPersistenceTest {
         assertArrayEquals(tokenId, rows.single().counterparty)
     }
 
+    @Test
+    fun shouldRetireOnlyTheSupersededScanRowInACommittedRound() = runTest {
+        val handler = handler()
+        val dao = db.shieldedDao()
+        val otherWallet = ByteArray(32) { 2 }
+        assertEquals(0, persistPurchase(handler, status = 1))
+        val live = dao.getAllActivity().single()
+        val receiptId = ByteArray(32) { 8 }
+        val scan = live.copy(accountIndex = 1, createdAtMs = 0L, kindTag = 3)
+        dao.upsertActivity(scan)
+        dao.upsertActivity(scan.copy(walletId = otherWallet))
+
+        for (commit in listOf(false, true)) {
+            assertEquals(0, handler.onChangesetBegin(walletId))
+            assertEquals(0, handler.onRemoveShieldedActivity(walletId, 0, entryId))
+            assertEquals(0, handler.onRemoveShieldedActivity(walletId, 1, entryId))
+            val inserted = handler.onPersistShieldedActivity(
+                walletId = walletId, noteWalletId = walletId, accountIndex = 1, entryId = receiptId,
+                kindTag = 2, direction = 0, status = 1, amount = 500, fee = 0, hasFee = false,
+                blockHeight = 0, hasBlockHeight = false, createdAtMs = 0, identityId = ByteArray(0),
+                hasIdentityId = false, counterparty = ByteArray(0), memo = ByteArray(0),
+                noteCmxs = changeCmx, spentNullifiers = ByteArray(0),
+            )
+            assertEquals(0, inserted)
+            assertEquals(3, dao.getAllActivity().size)
+            assertEquals(0, handler.onChangesetEnd(walletId, success = commit))
+            assertEquals(3, dao.getAllActivity().size)
+            assertEquals(commit, dao.getActivity(walletId, 1, entryId) == null)
+            assertEquals(commit, dao.getActivity(walletId, 1, receiptId) != null)
+        }
+        assertEquals(live.createdAtMs, dao.getActivity(walletId, 0, entryId)?.createdAtMs)
+        assertEquals(0L, dao.getActivity(otherWallet, 1, entryId)?.createdAtMs)
+    }
+
     private companion object {
         /** `ShieldedActivityKind::TokenPurchase`. */
         const val KIND_TOKEN_PURCHASE: Byte = 10

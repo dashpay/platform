@@ -610,10 +610,20 @@ impl ShieldedInstall<'_> {
     pub async fn restore(
         &self,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> Result<ShieldedChangeSet, PlatformWalletError> {
         self.coordinator
             .restore_locked(self.wallet_id, snapshot)
             .await
+    }
+
+    pub async fn publish_corrections(self, corrections: ShieldedChangeSet) {
+        if corrections.is_empty() {
+            return;
+        }
+        let coordinator = self.coordinator;
+        let epoch = coordinator.store_epoch.watch();
+        drop(self);
+        coordinator.queue_pass_changeset(&epoch, corrections).await;
     }
 
     /// See [`is_hydrated`](NetworkShieldedCoordinator::is_hydrated).
@@ -1760,7 +1770,10 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
     ) -> Result<(), crate::error::PlatformWalletError> {
-        self.begin_install(wallet_id).await.restore(snapshot).await
+        let install = self.begin_install(wallet_id).await;
+        let corrections = install.restore(snapshot).await?;
+        install.publish_corrections(corrections).await;
+        Ok(())
     }
 
     /// [`restore_for_wallet`](Self::restore_for_wallet)'s body, with the
@@ -1771,23 +1784,24 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> Result<ShieldedChangeSet, PlatformWalletError> {
+        let mut corrections = ShieldedChangeSet::default();
         if snapshot.is_empty() {
-            return Ok(());
+            return Ok(corrections);
         }
         // Snapshot of this wallet's registered subwallets and their
         // viewing keys. Cheaper than holding the accounts read lock
         // across the store write below.
-        let registered: BTreeMap<SubwalletId, [u8; 96]> = {
+        let registered: BTreeMap<SubwalletId, AccountViewingKeys> = {
             let accounts = self.accounts.read().await;
             accounts
                 .iter()
                 .filter(|(id, _)| id.wallet_id == wallet_id)
-                .map(|(id, views)| (*id, views.to_fvk_bytes()))
+                .map(|(id, views)| (*id, views.clone()))
                 .collect()
         };
         if registered.is_empty() {
-            return Ok(());
+            return Ok(corrections);
         }
 
         let mut store = self.store.write().await;
@@ -1795,7 +1809,7 @@ impl NetworkShieldedCoordinator {
             // Only restore subwallets that are registered on this
             // coordinator — `registered` holds `wallet_id`'s alone, so
             // this covers the by-wallet filter too.
-            let Some(registered_fvk) = registered.get(id) else {
+            let Some(views) = registered.get(id) else {
                 continue;
             };
             // ...and whose snapshot was produced under the key that is
@@ -1804,7 +1818,7 @@ impl NetworkShieldedCoordinator {
             // surface unspendable notes and carry over a watermark that
             // hides the current key's own history.
             if let Some(snapshot_fvk) = snapshot.viewing_keys.get(id) {
-                if snapshot_fvk.as_slice() != registered_fvk.as_slice() {
+                if snapshot_fvk.as_slice() != views.to_fvk_bytes().as_slice() {
                     tracing::warn!(
                         wallet_id = %hex::encode(id.wallet_id),
                         account = id.account_index,
@@ -1860,23 +1874,16 @@ impl NetworkShieldedCoordinator {
             // dedupe set (`existing_ids`) includes them this session — a
             // rich live entry restored here is never clobbered by a
             // coarser re-derivation. Idempotent (upsert by `entry.id`).
-            let abandoned: HashSet<_> = store
-                .pending_redrives(*id)
-                .map_err(PlatformWalletError::from)?
-                .into_iter()
-                .filter(|record| record.identity_user_abandoned)
-                .map(|record| record.activity_id)
-                .collect();
-            for entry in &sub.activity {
-                let mut entry = entry.clone();
-                if abandoned.contains(&entry.id)
-                    && entry.status != ShieldedActivityStatus::Confirmed
-                {
-                    entry.status = ShieldedActivityStatus::Unknown;
-                }
-                store.save_activity(*id, &entry).map_err(|e| {
-                    crate::error::PlatformWalletError::ShieldedStoreError(e.to_string())
-                })?;
+            let restored = store.restore_activity(*id, &sub.activity, |recipient| {
+                views.is_own_recipient(recipient)
+            });
+            if !restored.removed.is_empty() {
+                corrections
+                    .removed_activity_ids
+                    .insert(*id, restored.removed);
+            }
+            for entry in restored.upserts {
+                corrections.record_activity_entry(*id, entry);
             }
             // Watermark restore is advance-only. A snapshot loaded
             // before a sync pass committed (a mid-session re-bind that
@@ -1895,7 +1902,7 @@ impl NetworkShieldedCoordinator {
                 !sub.notes.is_empty(),
             );
         }
-        Ok(())
+        Ok(corrections)
     }
 
     /// Drop every wallet registration, purge all per-subwallet
@@ -3816,7 +3823,10 @@ mod tests {
     use crate::wallet::shielded::keys::OrchardKeySet;
     use std::time::Duration;
 
-    use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletPersistence};
+    use crate::changeset::{
+        ClientStartState, PersistenceError, PlatformWalletPersistence, ShieldedSubwalletStartState,
+        ShieldedSyncStartState,
+    };
     use crate::wallet::shielded::activity::{
         compute_activity_id, ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
     };
@@ -3828,6 +3838,7 @@ mod tests {
     use crate::wallet::shielded::prover::CachedOrchardProver;
     use crate::wallet::shielded::store::{
         InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote,
+        ShieldedOutgoingNote,
     };
     use crate::wallet::shielded::sync::sync_notes_from_stream;
     use dash_sdk::platform::shielded::notes_sync::types::{DecryptedNote, ShieldedChunkBatch};
@@ -4322,7 +4333,7 @@ mod tests {
             // The live row was lost. A batch includes an unrelated output and
             // only part of the original payment, which cannot yet retire its guard.
             for (position, cmx) in [unrelated, cmxs[0]].into_iter().enumerate() {
-                let mut note = test_note([position as u8; 32], position as u64, false);
+                let mut note = test_note([position as u8 + 1; 32], position as u64, false);
                 note.cmx = cmx;
                 store.save_note(id, &note).unwrap();
             }
@@ -4336,12 +4347,13 @@ mod tests {
             let mut store = coordinator.store().write().await;
             assert_eq!(store.pending_redrives(id).unwrap(), vec![guard.clone()]);
             let entries = store.get_activity(id, 0, usize::MAX).unwrap();
-            assert_eq!(entries.len(), 1);
-            assert_ne!(
-                entries[0].id, guard.activity_id,
-                "scan batch has a different aggregate id"
-            );
-            let mut note = test_note([2; 32], 2, false);
+            assert_eq!(entries.len(), 2);
+            for cmx in [unrelated, cmxs[0]] {
+                let receipt_id = compute_activity_id(&[cmx]);
+                assert_ne!(receipt_id, guard.activity_id);
+                assert!(entries.iter().any(|entry| entry.id == receipt_id));
+            }
+            let mut note = test_note([3; 32], 2, false);
             note.cmx = cmxs[1];
             store.save_note(id, &note).unwrap();
         }
@@ -4351,13 +4363,15 @@ mod tests {
                 .derive_activity_into_changeset(&subwallets, &mut changeset)
                 .await
                 .unwrap();
-            assert!(coordinator
-                .store()
-                .read()
-                .await
-                .pending_redrives(id)
-                .unwrap()
-                .is_empty());
+            let store = coordinator.store().read().await;
+            assert!(store.pending_redrives(id).unwrap().is_empty());
+            let entries = store.get_activity(id, 0, usize::MAX).unwrap();
+            assert_eq!(entries.len(), 3);
+            for cmx in [unrelated, cmxs[0], cmxs[1]] {
+                assert!(entries
+                    .iter()
+                    .any(|entry| entry.id == compute_activity_id(&[cmx])));
+            }
         }
         let path = coordinator.db_path.clone();
         drop(coordinator);
@@ -6200,6 +6214,139 @@ mod tests {
             value: 1_000,
             note_data: vec![0u8; 115],
         }
+    }
+
+    #[tokio::test]
+    async fn should_split_legacy_scan_activity_across_restarts_without_replacing_live_rows() {
+        let dir = temp_dir("legacy_activity");
+        let id = SubwalletId::new([0x11; 32], 0);
+        let receipt = test_note([1; 32], 0, false);
+        let send = ShieldedOutgoingNote {
+            cmx: [2; 32],
+            recipient: vec![3; 43],
+            value: 500,
+            memo: vec![0; 36],
+            block_height: receipt.block_height,
+        };
+        let cmxs = vec![receipt.cmx, send.cmx];
+        let aggregate = ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            kind: ShieldedActivityKind::Sent,
+            direction: ShieldedDirection::Out,
+            amount: send.value,
+            fee: None,
+            counterparty: Some(send.recipient.clone()),
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position: Some(0),
+            note_cmxs: cmxs,
+            spent_nullifiers: vec![],
+        };
+        let live = ShieldedActivityEntry {
+            id: compute_activity_id(&[send.cmx]),
+            note_cmxs: vec![send.cmx],
+            created_at_ms: 123,
+            block_height: Some(99),
+            fee: Some(42),
+            ..aggregate.clone()
+        };
+        let mut snapshot = ShieldedSyncStartState::default();
+        snapshot.per_subwallet.insert(
+            id,
+            ShieldedSubwalletStartState {
+                notes: vec![receipt.clone()],
+                outgoing_notes: vec![send.clone()],
+                activity: vec![aggregate.clone()],
+                ..Default::default()
+            },
+        );
+        for restart in 0..3 {
+            let coordinator = coordinator_with_one_wallet(&dir).await;
+            let keys = coordinator.accounts.read().await[&id].clone();
+            let recorder = Arc::new(RecordingPersistence::default());
+            coordinator.persisters.write().await.insert(
+                id.wallet_id,
+                WalletPersister::new(id.wallet_id, recorder.clone()),
+            );
+            if restart == 0 {
+                let outgoing = std::mem::take(
+                    &mut snapshot.per_subwallet.get_mut(&id).unwrap().outgoing_notes,
+                );
+                coordinator
+                    .restore_for_wallet(id.wallet_id, &snapshot)
+                    .await
+                    .unwrap();
+                assert!(recorder.0.lock().unwrap().is_empty());
+                snapshot.per_subwallet.get_mut(&id).unwrap().outgoing_notes = outgoing;
+            }
+            coordinator
+                .restore_for_wallet(id.wallet_id, &snapshot)
+                .await
+                .unwrap();
+            let restored = coordinator
+                .store()
+                .read()
+                .await
+                .get_activity(id, 0, usize::MAX)
+                .unwrap();
+            coordinator
+                .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
+                .await
+                .unwrap();
+            let rows = coordinator
+                .store()
+                .read()
+                .await
+                .get_activity(id, 0, usize::MAX)
+                .unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows, restored);
+            let corrections = recorder.0.lock().unwrap();
+            if restart == 2 {
+                assert!(corrections.is_empty());
+                break;
+            }
+            assert_eq!(corrections.len(), 1);
+            assert_eq!(
+                corrections[0].removed_activity_ids[&id],
+                BTreeSet::from([aggregate.id])
+            );
+            let received = rows
+                .iter()
+                .find(|row| row.kind == ShieldedActivityKind::Received)
+                .unwrap();
+            assert_eq!(received.note_cmxs, [receipt.cmx]);
+            assert_eq!(received.amount, receipt.value);
+            let sent = rows
+                .iter()
+                .find(|row| row.kind == ShieldedActivityKind::Sent)
+                .unwrap();
+            assert_eq!(sent.note_cmxs, [send.cmx]);
+            assert_eq!(sent.amount, send.value);
+            if restart == 0 {
+                let replacements = &corrections[0].activity_entries[&id];
+                assert_eq!(replacements.len(), 2);
+                assert!(replacements.contains(received) && replacements.contains(sent));
+                snapshot
+                    .per_subwallet
+                    .get_mut(&id)
+                    .unwrap()
+                    .activity
+                    .extend([received.clone(), live.clone()]);
+            } else {
+                assert_eq!(sent, &live);
+                assert!(corrections[0].activity_entries.is_empty());
+                snapshot
+                    .per_subwallet
+                    .get_mut(&id)
+                    .unwrap()
+                    .activity
+                    .retain(|row| row.id != aggregate.id);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Regression guard for the mid-session re-bind stomp: a
