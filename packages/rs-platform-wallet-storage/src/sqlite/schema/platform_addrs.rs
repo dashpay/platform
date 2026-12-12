@@ -365,22 +365,22 @@ pub(crate) fn load_entry(
 pub(crate) fn validate_wallet_ids(conn: &Connection) -> Result<(), WalletStorageError> {
     for (sql, column) in [
         (
-            "SELECT length(wallet_id), wallet_id FROM platform_address_sync \
+            "SELECT typeof(wallet_id), length(wallet_id), wallet_id FROM platform_address_sync \
              WHERE length(wallet_id) != 32 OR typeof(wallet_id) != 'blob' LIMIT 1",
             "platform_address_sync.wallet_id",
         ),
         (
-            "SELECT length(wallet_id), wallet_id FROM platform_addresses \
+            "SELECT typeof(wallet_id), length(wallet_id), wallet_id FROM platform_addresses \
              WHERE length(wallet_id) != 32 OR typeof(wallet_id) != 'blob' LIMIT 1",
             "platform_addresses.wallet_id",
         ),
         (
-            "SELECT length(wallet_id), wallet_id FROM platform_p2pqkh_addresses \
+            "SELECT typeof(wallet_id), length(wallet_id), wallet_id FROM platform_p2pqkh_addresses \
              WHERE length(wallet_id) != 32 OR typeof(wallet_id) != 'blob' LIMIT 1",
             "platform_p2pqkh_addresses.wallet_id",
         ),
         (
-            "SELECT length(wallet_id), wallet_id FROM account_registrations \
+            "SELECT typeof(wallet_id), length(wallet_id), wallet_id FROM account_registrations \
              WHERE account_type = 'platform_payment' \
              AND (length(wallet_id) != 32 OR typeof(wallet_id) != 'blob') LIMIT 1",
             "account_registrations.wallet_id",
@@ -389,7 +389,11 @@ pub(crate) fn validate_wallet_ids(conn: &Connection) -> Result<(), WalletStorage
         let mut stmt = conn.prepare_cached(sql)?;
         let mut rows = stmt.query([])?;
         if let Some(row) = rows.next()? {
-            let length: i64 = row.get(0)?;
+            let kind: String = row.get(0)?;
+            if kind != "blob" {
+                return Err(WalletStorageError::blob_decode(column));
+            }
+            let length: i64 = row.get(1)?;
             if column == "account_registrations.wallet_id" {
                 blob::check_fixed_width(length, 32, column)?;
             } else if length != 32 {
@@ -398,7 +402,7 @@ pub(crate) fn validate_wallet_ids(conn: &Connection) -> Result<(), WalletStorage
                     actual: usize::try_from(length).unwrap_or(usize::MAX),
                 });
             }
-            let bytes: Vec<u8> = row.get(1)?;
+            let bytes: Vec<u8> = row.get(2)?;
             super::id32(column, &bytes)?;
         }
     }
@@ -873,6 +877,93 @@ mod tests {
                     assert_eq!(actual, 31);
                 }
                 other => panic!("expected InvalidWalletIdLength for {expected}, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn should_report_table_qualified_error_for_text_wallet_id() {
+        let valid_blob = [0x5Au8; 32];
+        let short_blob = [0x5Au8; 31];
+        let text_id = "a".repeat(32);
+
+        for (insert, expected, uses_blob_decode_for_length) in [
+            (
+                "INSERT INTO platform_address_sync \
+                     (wallet_id, sync_height, sync_timestamp, last_known_recent_block) \
+                 VALUES (?1, 0, 0, 0)",
+                "platform_address_sync.wallet_id",
+                false,
+            ),
+            (
+                "INSERT INTO platform_addresses \
+                     (wallet_id, account_index, address_index, address, balance, nonce) \
+                 VALUES (?1, 0, 0, X'01', 0, 0)",
+                "platform_addresses.wallet_id",
+                false,
+            ),
+            (
+                "INSERT INTO platform_p2pqkh_addresses \
+                     (wallet_id, account_index, key_class, key_type, address_index, address) \
+                 VALUES (?1, 0, 0, 5, 0, zeroblob(32))",
+                "platform_p2pqkh_addresses.wallet_id",
+                false,
+            ),
+            (
+                "INSERT INTO account_registrations \
+                     (wallet_id, account_type, account_index, account_xpub_bytes) \
+                 VALUES (?1, 'platform_payment', 0, X'00')",
+                "account_registrations.wallet_id",
+                true,
+            ),
+        ] {
+            // A 32-byte BLOB passes validation.
+            let mut conn = Connection::open_in_memory().unwrap();
+            migrations::run(&mut conn).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
+                .unwrap();
+            conn.execute(insert, params![&valid_blob[..]]).unwrap();
+            validate_wallet_ids(&conn)
+                .unwrap_or_else(|e| panic!("valid 32-byte BLOB in {expected} failed: {e:?}"));
+
+            // A wrong-length BLOB keeps its existing table-qualified error.
+            let mut conn = Connection::open_in_memory().unwrap();
+            migrations::run(&mut conn).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
+                .unwrap();
+            conn.execute(insert, params![&short_blob[..]]).unwrap();
+            match validate_wallet_ids(&conn).unwrap_err() {
+                WalletStorageError::BlobDecode { reason } if uses_blob_decode_for_length => {
+                    assert_eq!(reason, expected);
+                }
+                WalletStorageError::InvalidWalletIdLength { column, actual }
+                    if !uses_blob_decode_for_length =>
+                {
+                    assert_eq!(column, expected);
+                    assert_eq!(actual, 31);
+                }
+                other => panic!("unexpected error for short BLOB in {expected}: {other:?}"),
+            }
+
+            // A 32-char TEXT wallet_id must return a table-qualified error instead of
+            // rusqlite InvalidColumnType.
+            let mut conn = Connection::open_in_memory().unwrap();
+            migrations::run(&mut conn).unwrap();
+            conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
+                .unwrap();
+            conn.execute(insert, params![&text_id]).unwrap();
+            match validate_wallet_ids(&conn).unwrap_err() {
+                WalletStorageError::BlobDecode { reason } => {
+                    assert_eq!(
+                        reason, expected,
+                        "non-BLOB wallet_id error must name the table holding the row"
+                    );
+                }
+                other => {
+                    panic!(
+                        "expected table-qualified BlobDecode for TEXT in {expected}, got {other:?}"
+                    )
+                }
             }
         }
     }
