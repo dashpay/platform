@@ -2596,6 +2596,11 @@ extension ManagedPlatformWallet {
     /// The resolver is consulted only for a wallet whose seed lives in the
     /// Keychain, at most once, and only after an identity was found that
     /// the wallet does not hold.
+    ///
+    /// `PlatformWalletManager.recoverRegisteredIdentities(wallets:)` runs
+    /// this in the background and has `shutdown()` wait for it; a host that
+    /// calls this directly must let it finish before it shuts the manager
+    /// down, since the pass writes through that manager's persister.
     @discardableResult
     public func recoverRegisteredIdentities(
         storage: WalletStorage = WalletStorage()

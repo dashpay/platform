@@ -705,6 +705,16 @@ public class PlatformWalletManager: ObservableObject {
     private var activeNativeOpCount = 0
     private var nativeOpDrainContinuations: [CheckedContinuation<Void, Never>] = []
 
+    /// The background passes [`recoverRegisteredIdentities(wallets:)`] started
+    /// that have not finished. [`shutdown()`] awaits them before it destroys
+    /// the native manager: a pass still running would otherwise write an
+    /// identity or a consumed lock through this manager's persister after
+    /// `shutdown()` returned, when a replacement manager may already have
+    /// loaded the same store. They are not counted in `activeNativeOpCount`:
+    /// a pass starts at every load, and an admitted operation refuses every
+    /// synchronous entrypoint until it ends.
+    private var registrationRecoveryTasks: [UUID: Task<Void, Never>] = [:]
+
     /// Admission + bookkeeping shared by the async native entrypoints:
     /// rejects while a shutdown drain runs, otherwise counts the op in.
     /// MainActor-atomic (no suspension between check and increment), so the
@@ -1105,6 +1115,11 @@ public class PlatformWalletManager: ObservableObject {
                 await withCheckedContinuation { continuation in
                     nativeOpDrainContinuations.append(continuation)
                 }
+            }
+            // No new pass starts once `shutdownRequested` is set; the ones
+            // running finish their native call (and its writes) first.
+            for recovery in Array(registrationRecoveryTasks.values) {
+                await recovery.value
             }
             drainingNativeHandle = NULL_HANDLE
             shieldedSyncGeneration.bump()
@@ -2562,29 +2577,36 @@ public class PlatformWalletManager: ObservableObject {
     /// For every loaded wallet, kick off a background `Task` that has Rust
     /// record the identities its registration asset locks created without
     /// the wallet recording them (an app killed while a registration waited
-    /// for Platform's answer). Fire-and-forget: the identities and the
-    /// consumed locks reach SwiftData through the persister callbacks.
+    /// for Platform's answer). The identities and the consumed locks reach
+    /// SwiftData through the persister callbacks.
     ///
     /// Called from the load paths beside `catchUpStuckAssetLocks`.
     /// App-foreground / network-reconnect callers can invoke it again to
     /// retry what Platform did not answer for. Which locks are asked about,
     /// and what is done with the answers, is Rust's decision.
+    ///
+    /// Nothing is started once `shutdown()` has been requested, and
+    /// `shutdown()` waits for the passes still running, so none writes
+    /// through this manager's persister after it returns.
     public func recoverRegisteredIdentities(wallets: [ManagedPlatformWallet]) {
+        guard !shutdownRequested else { return }
         for wallet in wallets {
             let walletId = wallet.walletId
-            Task.detached(priority: .utility) {
+            let taskId = UUID()
+            registrationRecoveryTasks[taskId] = Task.detached(priority: .utility) { [weak self] in
                 do {
                     let recovery = try await wallet.recoverRegisteredIdentities()
-                    guard recovery.recovered > 0 || recovery.unanswered > 0 else { return }
-                    SDKLogger.event(
-                        "registered_identity_recovery_completed",
-                        category: .lifecycle,
-                        fields: [
-                            "recovered_count": .unsignedInteger(UInt64(recovery.recovered)),
-                            "unanswered_count": .unsignedInteger(UInt64(recovery.unanswered)),
-                            "wallet_reference": .reference(walletId),
-                        ]
-                    )
+                    if recovery.recovered > 0 || recovery.unanswered > 0 {
+                        SDKLogger.event(
+                            "registered_identity_recovery_completed",
+                            category: .lifecycle,
+                            fields: [
+                                "recovered_count": .unsignedInteger(UInt64(recovery.recovered)),
+                                "unanswered_count": .unsignedInteger(UInt64(recovery.unanswered)),
+                                "wallet_reference": .reference(walletId),
+                            ]
+                        )
+                    }
                 } catch {
                     SDKLogger.event(
                         "registered_identity_recovery_failed",
@@ -2594,8 +2616,13 @@ public class PlatformWalletManager: ObservableObject {
                         error: error
                     )
                 }
+                await self?.finishRegistrationRecovery(taskId)
             }
         }
+    }
+
+    private func finishRegistrationRecovery(_ taskId: UUID) {
+        registrationRecoveryTasks[taskId] = nil
     }
 
     /// For every persisted asset lock at `statusRaw < 2` (Built /

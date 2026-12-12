@@ -9,12 +9,16 @@
 use std::collections::BTreeSet;
 
 use super::{IdentityLocation, IdentityManager};
-use crate::changeset::{IdentityChangeSet, IdentityEntry, PlatformWalletChangeSet};
+use crate::changeset::{
+    IdentityChangeSet, IdentityEntry, KeyWithBreadcrumb, PlatformWalletChangeSet,
+};
 use crate::error::PlatformWalletError;
 use crate::wallet::identity::crypto::takes_a_derivation_breadcrumb;
+use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
 use crate::wallet::identity::state::managed_identity::ManagedIdentity;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
+use crate::BlockTime;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::{Identity, IdentityPublicKey, KeyID};
@@ -280,6 +284,46 @@ impl IdentityManager {
             },
         );
 
+        Ok(())
+    }
+
+    /// Add an identity just fetched from Platform at its HD slot and store it with the key
+    /// `decisions` derived for it, as one changeset
+    /// ([`ManagedIdentity::store_fetched_identity_keys`]). Unlike
+    /// [`Self::add_identity_unstored`] followed by that store, a failed store leaves the
+    /// manager as it was: the identity is not held for the session either, so "the wallet
+    /// holds it" keeps meaning "it reached the store" for a caller that settles something
+    /// else on that fact (a registration lock is marked consumed only once the identity it
+    /// created is on file).
+    ///
+    /// Refused, with nothing changed, as [`Self::add_identity_unstored`] refuses.
+    pub(crate) fn add_fetched_identity(
+        &mut self,
+        identity: Identity,
+        identity_index: u32,
+        wallet_id: WalletId,
+        decisions: Vec<KeyWithBreadcrumb>,
+        block_time: BlockTime,
+        persister: &WalletPersister,
+    ) -> Result<(), PlatformWalletError> {
+        let identity_id = identity.id();
+        let marker_retained = self.retained_private_payment_markers.contains(&identity_id);
+        self.add_identity_unstored(identity.clone(), identity_index, wallet_id)?;
+        let managed = self
+            .managed_identity_mut(&identity_id)
+            .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
+        managed.status = IdentityStatus::Active;
+        if let Err(e) =
+            managed.store_fetched_identity_keys(&identity, decisions, block_time, persister)
+        {
+            self.remove_for_apply(&identity_id);
+            if marker_retained {
+                self.retained_private_payment_markers.insert(identity_id);
+            }
+            return Err(PlatformWalletError::Persistence(format!(
+                "identity {identity_id} and its keys were not persisted: {e}"
+            )));
+        }
         Ok(())
     }
 

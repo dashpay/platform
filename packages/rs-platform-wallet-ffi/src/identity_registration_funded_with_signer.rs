@@ -32,7 +32,7 @@ use crate::error::*;
 use crate::handle::*;
 use crate::identity_keys_from_mnemonic::resolve_seed_from_resolver;
 use crate::identity_registration_with_signer::{decode_identity_pubkeys, IdentityPubkeyFFI};
-use crate::runtime::block_on_worker;
+use crate::runtime::{block_on_worker, ensure_not_on_runtime};
 use crate::{unwrap_option_or_return, unwrap_result_or_return};
 use rs_sdk_ffi::MnemonicResolverCoreSigner;
 use rs_sdk_ffi::MnemonicResolverHandle;
@@ -522,6 +522,10 @@ unsafe fn platform_wallet_topup_identity_with_existing_asset_lock_signer_inner(
 /// - `out_unanswered`: the locks left as they were because Platform did not
 ///   answer, the identity could not be stored, or the seed was not available.
 ///
+/// Must not be called from a thread inside a Tokio runtime (a callback the
+/// wallet invokes): it blocks, and is refused there with
+/// `ErrorWalletOperation`.
+///
 /// # Safety
 /// `wallet_handle` must come from the platform-wallet handle registry.
 /// `mnemonic_resolver_handle`, when non-null, must come from
@@ -539,25 +543,31 @@ pub unsafe extern "C" fn platform_wallet_recover_registered_identities(
     check_ptr!(out_unanswered);
     *out_recovered = 0;
     *out_unanswered = 0;
+    if let Err(result) = ensure_not_on_runtime("platform_wallet_recover_registered_identities") {
+        return result;
+    }
 
     // Carried as an address so the future is `Send + 'static`, as the
     // registrations above carry it.
     let resolver_addr = mnemonic_resolver_handle as usize;
+    // The registry's read guard is held only to take the wallet out: the pass asks
+    // Platform and may call the host's resolver, and a guard held across those would
+    // park every writer of the registry (a load, a wallet handle's release), and every
+    // reader behind it, for as long.
     let option = PLATFORM_WALLET_STORAGE.with_item(wallet_handle, |wallet| {
-        let identity_wallet = wallet.identity().clone();
-        let wallet_id = wallet.wallet_id();
-        block_on_worker(async move {
-            if resolver_addr == 0 {
-                return identity_wallet.recover_registered_identities(None).await;
-            }
-            // SAFETY: non-null, and pinned alive for this call by the caller.
-            let key_seed = move || unsafe { resolve_registration_seed(resolver_addr, &wallet_id) };
-            identity_wallet
-                .recover_registered_identities(Some(&key_seed))
-                .await
-        })
+        (wallet.identity().clone(), wallet.wallet_id())
     });
-    let result = unwrap_option_or_return!(option);
+    let (identity_wallet, wallet_id) = unwrap_option_or_return!(option);
+    let result = block_on_worker(async move {
+        if resolver_addr == 0 {
+            return identity_wallet.recover_registered_identities(None).await;
+        }
+        // SAFETY: non-null, and pinned alive for this call by the caller.
+        let key_seed = move || unsafe { resolve_registration_seed(resolver_addr, &wallet_id) };
+        identity_wallet
+            .recover_registered_identities(Some(&key_seed))
+            .await
+    });
     let recovery = unwrap_result_or_return!(result);
     *out_recovered = recovery.recovered;
     *out_unanswered = recovery.unanswered;
@@ -567,6 +577,7 @@ pub unsafe extern "C" fn platform_wallet_recover_registered_identities(
 #[cfg(test)]
 mod recover_registered_identities_tests {
     use super::*;
+    use crate::runtime::runtime;
 
     #[test]
     fn rejects_null_out_counters() {
@@ -604,6 +615,31 @@ mod recover_registered_identities_tests {
         };
         assert_eq!(res.code, PlatformWalletFFIResultCode::NotFound);
         assert_eq!((recovered, unanswered), (0, 0));
+    }
+
+    /// Called on a thread inside a Tokio runtime (a callback the wallet invokes), the
+    /// export is refused with an error instead of blocking on the runtime, which panics
+    /// there, and a panic aborts the iOS builds.
+    #[test]
+    fn refuses_a_call_from_inside_a_tokio_runtime() {
+        let code = runtime().block_on(async {
+            tokio::task::spawn_blocking(|| {
+                let (mut recovered, mut unanswered) = (7u32, 7u32);
+                let res = unsafe {
+                    platform_wallet_recover_registered_identities(
+                        0,
+                        std::ptr::null_mut(),
+                        &mut recovered,
+                        &mut unanswered,
+                    )
+                };
+                assert_eq!((recovered, unanswered), (0, 0));
+                res.code
+            })
+            .await
+            .expect("blocking task")
+        });
+        assert_eq!(code, PlatformWalletFFIResultCode::ErrorWalletOperation);
     }
 }
 
