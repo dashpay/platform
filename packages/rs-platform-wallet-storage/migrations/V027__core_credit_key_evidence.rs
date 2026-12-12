@@ -13,6 +13,11 @@
 //! databases did not persist credit keys outside `core_address_pool`, and
 //! `core_transactions` records only each credit's `script_pubkey`, not
 //! whether the wallet owns it.
+//!
+//! Known limitation: a separate `Used` or `Reserved` update written before
+//! the first write that records the script as a credit key is not retained
+//! because it matches no existing evidence row; the live wallet emits the
+//! key first and state flips later, and a merged changeset keeps the state.
 
 pub fn migration() -> String {
     "\
@@ -25,7 +30,7 @@ CREATE TABLE core_credit_key_evidence (
     user_identity_id BLOB NOT NULL DEFAULT (zeroblob(32)),
     friend_identity_id BLOB NOT NULL DEFAULT (zeroblob(32)),
     pool_type INTEGER NOT NULL CHECK (pool_type IN (0, 1, 2, 3)),
-    address_index INTEGER NOT NULL CHECK (address_index BETWEEN 0 AND 2147483647),
+    address_index INTEGER NOT NULL CHECK (typeof(address_index) = 'integer' AND address_index BETWEEN 0 AND 2147483647),
     public_key BLOB,
     key_type INTEGER CHECK (key_type IS NULL OR key_type IN (0, 1, 2)),
     state INTEGER NOT NULL DEFAULT 0 CHECK (state IN (0, 1, 2)),

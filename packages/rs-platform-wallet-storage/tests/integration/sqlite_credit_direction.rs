@@ -8,7 +8,7 @@ use dashcore::sighash::SighashCache;
 use dashcore::transaction::special_transaction::asset_lock::AssetLockPayload;
 use dashcore::transaction::TransactionPayload;
 use dashcore::{
-    Address, Block, BlockHash, CompactTarget, Network, OutPoint, ScriptBuf, Transaction,
+    Address, Block, BlockHash, CompactTarget, Network, OutPoint, PublicKey, ScriptBuf, Transaction,
     TxMerkleNode, TxOut,
 };
 use key_wallet::account::{AccountType, StandardAccountType};
@@ -1172,8 +1172,9 @@ fn should_produce_same_credit_key_state_for_merged_and_separate_changesets() {
 }
 
 /// Excluded accounts (`dashpay_external` and `platform_payment`) must never
-/// occupy a script's evidence row regardless of write order, when ownership
-/// is supplied solely through `core_credit_key_evidence`.
+/// occupy a script's evidence row or mutate an owned row's state regardless
+/// of write path or order, when ownership is supplied solely through
+/// `core_credit_key_evidence`.
 #[test]
 fn should_ignore_excluded_accounts_in_credit_key_evidence_in_both_orders() {
     let mut wm = WalletManager::<PlatformWalletInfo>::new(Network::Testnet);
@@ -1213,10 +1214,34 @@ fn should_ignore_excluded_accounts_in_credit_key_evidence_in_both_orders() {
         .address_pools()[0]
         .addresses()[&0]
         .clone();
+    let sample_pubkey = match &shared_info.public_key {
+        Some(PublicKeyType::ECDSA(bytes)) => PublicKey::from_slice(bytes).unwrap(),
+        other => panic!("expected ECDSA public key, got {other:?}"),
+    };
     shared_info.index = 500;
     shared_info.address = foreign_address(244);
     shared_info.public_key = None;
     shared_info.state = AddressState::Used;
+
+    let mut available_info = shared_info.clone();
+    available_info.state = AddressState::Available;
+    let mut reserved_info = shared_info.clone();
+    reserved_info.state = AddressState::Reserved { at: 4321 };
+
+    let read_evidence = |persister: &SqlitePersister| -> (String, i64, Option<i64>) {
+        persister
+            .lock_conn_for_test()
+            .query_row(
+                "SELECT account_type, state, reserved_at FROM core_credit_key_evidence \
+                 WHERE wallet_id = ?1 AND script_pubkey = ?2",
+                params![
+                    wallet_id.as_slice(),
+                    shared_info.address.script_pubkey().as_bytes()
+                ],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .unwrap()
+    };
 
     let lock = legacy_internal_asset_lock_record(91, &shared_info.address);
     let make_cs = |account_type: AccountType, include_record: bool| CoreChangeSet {
@@ -1269,6 +1294,146 @@ fn should_ignore_excluded_accounts_in_credit_key_evidence_in_both_orders() {
                 .direction,
             TransactionDirection::Outgoing,
             "{name}: excluded account alone must not confer ownership"
+        );
+
+        // Excluded derived-only candidate alongside the paying record writes no
+        // evidence row and keeps the lock Outgoing.
+        let (persister, _dir, _path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        records: vec![lock.clone()],
+                        addresses_derived: vec![DerivedAddress {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            derivation_index: shared_info.index,
+                            address: shared_info.address.clone(),
+                            public_key: sample_pubkey,
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let derived_ev_rows: i64 = persister
+            .lock_conn_for_test()
+            .query_row("SELECT COUNT(*) FROM core_credit_key_evidence", [], |r| {
+                r.get(0)
+            })
+            .unwrap();
+        assert_eq!(
+            derived_ev_rows, 0,
+            "{name}: excluded derived-only candidate must not write evidence"
+        );
+        assert_eq!(
+            persister
+                .get_core_tx_record(wallet_id, &lock.txid)
+                .unwrap()
+                .unwrap()
+                .direction,
+            TransactionDirection::Outgoing,
+            "{name}: excluded derived-only candidate must not confer ownership"
+        );
+
+        // Excluded recordless Reserved and Used deltas against an owned
+        // Available row must leave the row Available (separate and same batch).
+        let (persister, _dir, _path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        credit_key_evidence: vec![DerivedAddressInfo {
+                            account_type: owned_account,
+                            pool_type: AddressPoolType::External,
+                            info: available_info.clone(),
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        reserved_credit_keys: vec![DerivedAddressInfo {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            info: reserved_info.clone(),
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            read_evidence(&persister),
+            ("standard_bip44".to_string(), 0, None),
+            "{name}: excluded recordless Reserved delta must leave owned row Available"
+        );
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        addresses_marked_used: vec![DerivedAddressInfo {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            info: shared_info.clone(),
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            read_evidence(&persister),
+            ("standard_bip44".to_string(), 0, None),
+            "{name}: excluded recordless Used delta must leave owned row Available"
+        );
+
+        let (persister, _dir, _path) = common::fresh_persister();
+        register_wallet(&persister, wallet_id, &wallet, base_pools.clone());
+        persister
+            .store(
+                wallet_id,
+                PlatformWalletChangeSet {
+                    core: Some(CoreChangeSet {
+                        credit_key_evidence: vec![DerivedAddressInfo {
+                            account_type: owned_account,
+                            pool_type: AddressPoolType::External,
+                            info: available_info.clone(),
+                        }],
+                        reserved_credit_keys: vec![DerivedAddressInfo {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            info: reserved_info.clone(),
+                        }],
+                        addresses_marked_used: vec![DerivedAddressInfo {
+                            account_type: excluded,
+                            pool_type: AddressPoolType::External,
+                            info: shared_info.clone(),
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(
+            read_evidence(&persister),
+            ("standard_bip44".to_string(), 0, None),
+            "{name}: same-batch excluded recordless deltas must leave owned row Available"
         );
 
         // Both write orders and same-batch (excluded first, then owned).

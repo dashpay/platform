@@ -1604,6 +1604,7 @@ fn restore_pool_credit_key_evidence(
 mod tests {
     use super::*;
     use key_wallet::bip32::ChildIndex;
+    use rusqlite::ToSql;
 
     /// In-memory connection with the full schema migrated in, so tests insert
     /// through the production DDL.
@@ -2221,8 +2222,8 @@ mod tests {
         });
     }
 
-    /// `core_credit_key_evidence.address_index` must enforce the BIP-32 child
-    /// index range `[0, 2^31 - 1]` at the DDL level.
+    /// `core_credit_key_evidence.address_index` must enforce the integer BIP-32
+    /// child index range `[0, 2^31 - 1]` at the DDL level.
     #[test]
     fn should_enforce_child_index_range_on_credit_key_evidence_ddl() {
         let conn = migrated_conn();
@@ -2233,7 +2234,7 @@ mod tests {
         )
         .unwrap();
 
-        let insert = |tag: u8, address_index: i64| {
+        let insert = |tag: u8, address_index: &dyn ToSql| {
             conn.execute(
                 "INSERT INTO core_credit_key_evidence \
                     (wallet_id, script_pubkey, account_type, account_index, key_class, \
@@ -2244,14 +2245,18 @@ mod tests {
         };
 
         assert!(
-            insert(1, -1).is_err(),
+            insert(1, &-1i64).is_err(),
             "negative address_index must violate DDL CHECK"
         );
         assert!(
-            insert(2, i64::from(i32::MAX) + 1).is_err(),
+            insert(2, &(i64::from(i32::MAX) + 1)).is_err(),
             "address_index >= 2^31 must violate DDL CHECK"
         );
-        insert(3, 0).expect("address_index = 0 must be accepted");
-        insert(4, i64::from(i32::MAX)).expect("address_index = 2^31 - 1 must be accepted");
+        assert!(
+            insert(3, &1.5_f64).is_err(),
+            "fractional address_index must violate DDL CHECK"
+        );
+        insert(4, &0i64).expect("address_index = 0 must be accepted");
+        insert(5, &i64::from(i32::MAX)).expect("address_index = 2^31 - 1 must be accepted");
     }
 }

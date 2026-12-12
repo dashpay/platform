@@ -464,8 +464,9 @@ one-time-funding-key restoration invariants.
 - FK: `wallet_id → wallets(wallet_id) ON DELETE CASCADE`.
 - Index: `idx_core_credit_key_evidence_pool(wallet_id, account_type, account_index, key_class, user_identity_id, friend_identity_id, pool_type, address_index)` for per-pool restoration on load.
 - Columns: `account_type`, `account_index`, `key_class`, `user_identity_id`,
-  `friend_identity_id`, `pool_type`, `address_index` (`CHECK (address_index
-  BETWEEN 0 AND 2147483647)`, the BIP-32 child-index range, providing the
+  `friend_identity_id`, `pool_type`, `address_index` (`CHECK
+  (typeof(address_index) = 'integer' AND address_index BETWEEN 0 AND
+  2147483647)`, the integer BIP-32 child-index range, providing the
   coordinates to overlay in-window entries into restored pools), nullable
   `public_key` and `key_type` (with `CHECK ((public_key IS NULL) = (key_type IS
   NULL))`, allowing script-only owned addresses), `state` (`0` = available, `1`
@@ -509,6 +510,12 @@ one-time-funding-key restoration invariants.
   subsequent wallet-funded asset lock paying that same beyond-budget credit key
   projects as `Outgoing` live and repairs to `Internal` once persisted to
   SQLite.
+- **Separate state flip before initial credit-key evidence.** A recordless
+  `Used` or `Reserved` update written in a separate batch before the first
+  write that records the script as a credit key is not retained, because the
+  update matches no existing evidence row. The live wallet emits the credit
+  key first and state flips later, and a merged changeset containing both
+  retains the state.
 
 ### `core_utxos`
 
