@@ -239,6 +239,18 @@ pub struct CoreChangeSet {
     #[cfg_attr(feature = "serde", serde(skip))]
     pub reserved_credit_keys: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
 
+    /// Wallet-owned keys paid by an asset-lock credit in this batch, each
+    /// carrying its full [`key_wallet::AddressInfo`] (including optional
+    /// public key and `Available` / `Reserved` / `Used` state) for dedicated
+    /// credit-key ownership-evidence persistence.
+    ///
+    /// Merged monotonically per `(account_type, pool_type, index)`:
+    /// `Used` beats `Reserved` beats `Available`.
+    ///
+    /// `#[serde(skip)]`: same rationale as `addresses_derived`.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    pub credit_key_evidence: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
+
     /// Post-batch highest-used derivation indexes for every account
     /// that had an address marked used in this batch, read from the
     /// authoritative in-memory pools (`AddressPool::highest_used`)
@@ -741,6 +753,54 @@ fn merge_address_infos(
     }
 }
 
+fn address_state_rank(state: key_wallet::managed_account::address_pool::AddressState) -> u8 {
+    match state {
+        key_wallet::managed_account::address_pool::AddressState::Available => 0,
+        key_wallet::managed_account::address_pool::AddressState::Reserved { .. } => 1,
+        key_wallet::managed_account::address_pool::AddressState::Used => 2,
+    }
+}
+
+fn merge_credit_key_evidence(
+    into: &mut Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
+    other: Vec<key_wallet::transaction_checking::DerivedAddressInfo>,
+) {
+    if other.is_empty() {
+        return;
+    }
+    let mut index_by_key: std::collections::HashMap<
+        (
+            key_wallet::account::AccountType,
+            key_wallet::managed_account::address_pool::AddressPoolType,
+            u32,
+        ),
+        usize,
+    > = into
+        .iter()
+        .enumerate()
+        .map(|(pos, d)| ((d.account_type, d.pool_type, d.info.index), pos))
+        .collect();
+    for incoming in other {
+        let key = (
+            incoming.account_type,
+            incoming.pool_type,
+            incoming.info.index,
+        );
+        if let Some(&pos) = index_by_key.get(&key) {
+            let existing = &mut into[pos];
+            if address_state_rank(incoming.info.state) > address_state_rank(existing.info.state) {
+                existing.info.state = incoming.info.state;
+            }
+            if existing.info.public_key.is_none() && incoming.info.public_key.is_some() {
+                existing.info.public_key = incoming.info.public_key;
+            }
+        } else {
+            index_by_key.insert(key, into.len());
+            into.push(incoming);
+        }
+    }
+}
+
 impl Merge for CoreChangeSet {
     fn merge(&mut self, other: Self) {
         // A record arriving after a sweep that removed the same transaction
@@ -913,6 +973,7 @@ impl Merge for CoreChangeSet {
         // purely a payload-size optimization.
         merge_address_infos(&mut self.addresses_marked_used, other.addresses_marked_used);
         merge_address_infos(&mut self.reserved_credit_keys, other.reserved_credit_keys);
+        merge_credit_key_evidence(&mut self.credit_key_evidence, other.credit_key_evidence);
 
         // Highest-used watermarks: monotonic-max per account per pool
         // slot, same forward-only discipline as the height watermarks.
@@ -950,6 +1011,7 @@ impl Merge for CoreChangeSet {
             && self.addresses_derived.is_empty()
             && self.addresses_marked_used.is_empty()
             && self.reserved_credit_keys.is_empty()
+            && self.credit_key_evidence.is_empty()
             && self.account_highest_used.is_empty()
             && self.last_applied_chain_lock.is_none()
             && self.utxo_credit_verdicts.is_empty()
