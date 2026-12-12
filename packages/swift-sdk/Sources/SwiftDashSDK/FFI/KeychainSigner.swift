@@ -235,7 +235,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         case breadcrumbKeyTypeDiffers(requestedKeyType: UInt8, storedKeyType: UInt8)
         /// The key's derivation breadcrumb did not sign (`derivationFailure`:
         /// the resolver's error, or the breadcrumb's refusal), and the
-        /// stored-key lookup found no readable private key for it either. Completes with
+        /// stored-key lookup found no private key for it either. Completes with
         /// `SigningKeyUnavailable`, as the lookup's `publicKeyNotFound` does.
         /// Its description names the failure by case only
         /// (`diagnosticName`): the associated values can carry a wallet id or
@@ -245,8 +245,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
         public var errorDescription: String? {
             switch self {
             case .publicKeyNotFound:
-                return "No private key was found for the supplied public-key bytes: "
-                    + "no stored row with a readable Keychain entry holds them."
+                return "No private key was found for the supplied public-key bytes."
             case .privateKeyMissingFromKeychain(let account):
                 return "Keychain has no entry for account '\(account)'."
             case .ffiSignerCreationFailed(let message):
@@ -289,7 +288,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
                     + "with these bytes is of type \(stored), so the wallet does not sign for it at its stored path."
             case .noPrivateKeyAfterDerivationFailed(let derivationFailure):
                 return "This key cannot sign: its derivation breadcrumb did not sign "
-                    + "(\(derivationFailure.diagnosticName)), and no readable private key was found for it."
+                    + "(\(derivationFailure.diagnosticName)), and no private key was found for it."
             }
         }
     }
@@ -1297,7 +1296,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
     }
 
     /// The fields of a `logIdentitySignFailure` line: the key's keyed
-    /// reference and type, then `extra`.
+    /// reference and type, then `extra`, which cannot replace either.
     static func identitySignFailureFields(
         publicKey: Data,
         keyType: UInt8,
@@ -1307,7 +1306,7 @@ public final class KeychainSigner: Signer, @unchecked Sendable {
             "key_reference": .keyedReference(publicKey),
             "key_type": .unsignedInteger(UInt64(keyType)),
         ]
-        fields.merge(extra) { _, new in new }
+        fields.merge(extra) { own, _ in own }
         return fields
     }
 

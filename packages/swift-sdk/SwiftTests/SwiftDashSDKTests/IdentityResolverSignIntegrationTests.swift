@@ -189,9 +189,84 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
         XCTAssertEqual(error.diagnosticName, "noPrivateKeyAfterDerivationFailed(derivedKeyNotTheKey)")
         // The completion message names the failure by case only: no path,
         // no Rust message.
-        let description = try XCTUnwrap(error.errorDescription)
-        XCTAssertTrue(description.contains("(derivedKeyNotTheKey)"), description)
-        XCTAssertFalse(description.contains(wrongPath), description)
+        XCTAssertEqual(
+            error.errorDescription,
+            "This key cannot sign: its derivation breadcrumb did not sign (derivedKeyNotTheKey), "
+                + "and no private key was found for it."
+        )
+        XCTAssertFalse(try XCTUnwrap(error.errorDescription).contains(wrongPath))
+    }
+
+    /// The lines a failed breadcrumb and an empty lookup write: the stage
+    /// that failed, its case name, and the row's key id, with the key as a
+    /// keyed reference and no wallet id. A key with no breadcrumb that signs
+    /// with its stored private key writes no line.
+    func testSignFailureLinesNameTheStageAndCarryNoIdentifiers() throws {
+        let sessionDirectory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("identity-sign-log-\(UUID().uuidString)", isDirectory: true)
+        defer {
+            SDKLogger.removeFileSink()
+            try? FileManager.default.removeItem(at: sessionDirectory)
+        }
+        XCTAssertTrue(SDKLogger.installFileSink(at: sessionDirectory, includeDebug: true))
+
+        let walletId = Data(repeating: 0x5A, count: 32)
+        let storage = InMemoryWalletStorage()
+        try storage.storeMnemonic(mnemonic, for: walletId)
+        let truePath = try KeyDerivation.getIdentityAuthenticationPath(
+            network: .testnet, identityIndex: 3, keyIndex: 2)
+        let failing = try derivePublicKey(path: truePath)
+
+        let privateKey = Data(repeating: 0x2B, count: 32)
+        let signing = try identityKeyData(privateKey: privateKey, keyType: .ecdsaSecp256k1)
+        let keychain = isolatedKeychain()
+        let identifier = "identity_privkey.no-breadcrumb"
+        XCTAssertNotNil(keychain.storeKeyData(privateKey, identifier: identifier))
+        defer { keychain.deleteKeyData(identifier: identifier) }
+
+        let container = try DashModelContainer.createInMemory()
+        let ctx = ModelContext(container)
+        let failingRow = PersistentPublicKey(
+            keyId: 1, purpose: .authentication, securityLevel: .high,
+            keyType: .ecdsaSecp256k1, publicKeyData: failing, identityId: "id1")
+        failingRow.walletId = walletId
+        failingRow.identityDerivationPath = try KeyDerivation.getIdentityAuthenticationPath(
+            network: .testnet, identityIndex: 0, keyIndex: 1)
+        ctx.insert(failingRow)
+        let signingRow = PersistentPublicKey(
+            keyId: 4, purpose: .authentication, securityLevel: .high,
+            keyType: .ecdsaSecp256k1, publicKeyData: signing, identityId: "id1")
+        signingRow.privateKeyKeychainIdentifier = identifier
+        ctx.insert(signingRow)
+        try ctx.save()
+
+        let signer = KeychainSigner(
+            modelContainer: container, network: .testnet, keychain: keychain, storage: storage)
+        let ecdsa = KeyType.ecdsaSecp256k1.rawValue
+        guard case .success = signer.signOnDemand(publicKey: signing, keyType: ecdsa, data: Data("x".utf8)) else {
+            return XCTFail("expected the stored private key to sign")
+        }
+        guard case .failure = signer.signOnDemand(publicKey: failing, keyType: ecdsa, data: Data("x".utf8)) else {
+            return XCTFail("expected the stale breadcrumb to fail")
+        }
+        SDKLogger.flush()
+
+        let log = try String(
+            contentsOf: sessionDirectory.appendingPathComponent("swift/run.log"), encoding: .utf8)
+        let lines = log.split(separator: "\n").map(String.init).filter { $0.contains("event=identity_sign_") }
+        XCTAssertEqual(lines.count, 3, log)
+        XCTAssertTrue(lines[0].contains("event=identity_sign_derived_key_mismatch"), lines[0])
+        XCTAssertTrue(lines[1].contains("event=identity_sign_breadcrumb_failed"), lines[1])
+        XCTAssertTrue(lines[1].contains("reason=\"derivedKeyNotTheKey\""), lines[1])
+        XCTAssertTrue(lines[2].contains("event=identity_sign_stored_key_missing"), lines[2])
+        XCTAssertTrue(lines[2].contains("key_id=1"), lines[2])
+        let keyedReference = SDKLogFormatter.reference(SDKLogFormatter.keyedReference(failing))
+        for line in lines {
+            XCTAssertTrue(line.contains("key_reference=\(keyedReference)"), line)
+            XCTAssertFalse(line.contains(SDKLogFormatter.reference(failing)), line)
+            XCTAssertFalse(line.lowercased().contains(walletId.toHexString()), line)
+            XCTAssertFalse(line.contains("wallet_has_mnemonic"), line)
+        }
     }
 
     /// A breadcrumb whose wallet has no mnemonic, with nothing stored, fails
@@ -327,14 +402,22 @@ final class IdentityResolverSignIntegrationTests: XCTestCase {
         guard case .integer(1)? = fields["key_id"] else {
             return XCTFail("expected the extra field to be kept")
         }
+        // An extra field cannot replace the key's own fields.
+        let overridden = KeychainSigner.identitySignFailureFields(
+            publicKey: publicKey, keyType: 0,
+            extra: ["key_reference": .reference(publicKey), "key_type": .integer(9)])
+        guard case .referenceString(SDKLogFormatter.keyedReference(publicKey))? = overridden["key_reference"],
+            case .unsignedInteger(0)? = overridden["key_type"]
+        else {
+            return XCTFail("expected the key's own fields to win, got \(overridden)")
+        }
     }
 
     /// `publicKeyNotFound` does not claim that no row holds the key: the
     /// lookup also returns it for a row with no readable Keychain entry.
     func testPublicKeyNotFoundDoesNotClaimTheRowIsMissing() throws {
         let description = try XCTUnwrap(KeychainSigner.Error.publicKeyNotFound.errorDescription)
-        XCTAssertFalse(description.contains("row matches"), description)
-        XCTAssertTrue(description.contains("readable Keychain entry"), description)
+        XCTAssertEqual(description, "No private key was found for the supplied public-key bytes.")
     }
 
     /// A Keychain of its own, so the stored-key lookup never reads the host's.
