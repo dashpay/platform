@@ -1,7 +1,8 @@
 use super::v11::DRIVE_ABCI_VALIDATION_VERSIONS_V11;
 use super::{
-    DriveAbciStateTransitionValidationVersion, DriveAbciStateTransitionValidationVersions,
-    DriveAbciValidationConstants, DriveAbciValidationVersions,
+    DriveAbciDocumentsStateTransitionValidationVersions, DriveAbciStateTransitionValidationVersion,
+    DriveAbciStateTransitionValidationVersions, DriveAbciValidationConstants,
+    DriveAbciValidationVersions,
 };
 
 /// Drive ABCI validation versions 12, introduced in protocol version 16 with the emergency
@@ -43,6 +44,11 @@ use super::{
 /// - `data_contract_reference_validation`, 1 rather than 0: contract create and update also
 ///   check the leaves of the contract's shared roles (`config.roles`) against state, as they
 ///   check the `refersTo` declarations of its document types.
+/// - the batch `document_reference_validation`, 2 rather than 1: a document write is checked
+///   against a reference reading `$actorId` with the identity signing it, which generation 1
+///   is not handed: a `findBy` source, a function param, a `where` equality on the writer and a
+///   `notEqual` or `contains` bound naming the actor read it, while every place naming
+///   `$ownerId` reads the owner as generation 1 reads the writer.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -57,6 +63,12 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .masternode_vote_state_transition
+            },
+            batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
+                document_reference_validation: 2, // a reference reading `$actorId` reads the signer
+                ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
+                    .state_transitions
+                    .batch_state_transition
             },
             data_contract_reference_validation: 1, // also checks the leaves of shared roles
             ..DRIVE_ABCI_VALIDATION_VERSIONS_V11.state_transitions

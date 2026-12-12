@@ -34,6 +34,19 @@
   from a contract of protocol version 16 shows the names, so a client that
   switches on `"integer"` to find integer fields has to take the eight names
   too. Protocol version 15 and below are unchanged, and refuse the names.
+- **dpp (breaking API):** rules and references may read `$actorId`, the
+  identity that signs the transition (protocol version 16). The Rust API
+  changes at every protocol version, though consensus changes at 16 only:
+  `LookupHashKey::preimage`, `key_value`, `writer_preimage`,
+  `check_preimage` and `ensure_evaluable`, `DocumentReferenceLookup::key_values`
+  and `first_unrevealable_lookup_key` take the actor
+  (`actor_id: Option<Identifier>`), and
+  `DocumentSystemValues` has two new fields, `actor_id` and
+  `decided_by_moderation`. Pass `Some(signer)` when the signer is known; a
+  lookup that does not read the actor may be handed `None`, and one that does
+  refuses it. A struct literal of `DocumentSystemValues` sets `actor_id` to
+  the signer (or `None`) and `decided_by_moderation` to `false`, or ends with
+  `..Default::default()`.
 - **platform-wallet (breaking):** a new identity registers the keys the
   wallet decides from the network's proved protocol version: the SDK's four
   ML_DSA_65 keys (`dash_sdk::platform::identity_keys::derive_new_identity_keys`)

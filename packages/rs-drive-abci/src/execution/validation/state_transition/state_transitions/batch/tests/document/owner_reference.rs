@@ -360,6 +360,7 @@ mod owner_reference_tests {
                 .validate_document_references(
                     &data,
                     self.id(who),
+                    self.id(who),
                     creator.map(|creator| self.id(creator)),
                     &DocumentSystemValues::default(),
                     changed_fields.as_ref(),

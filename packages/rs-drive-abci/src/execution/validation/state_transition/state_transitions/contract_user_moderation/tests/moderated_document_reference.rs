@@ -344,13 +344,10 @@ async fn should_check_a_pair_against_the_record_of_a_removed_post() {
     );
 }
 
-/// A create of a quote whose post reference, `reference`, reads `$actorId` (read where the
-/// reference parse is generation 2, from protocol version 16), processed by the document
-/// reference validation protocol version 16 selects: that generation is handed the writer
-/// alone, so the create is an internal error naming the actor, never a reference checked as if
-/// `$ownerId` were written. The error is the transition's alone: a proposer leaves it out of
-/// the block and processes the rest of the block, a valid create beside it included.
-async fn assert_an_actor_read_is_an_internal_error(reference: Value) {
+/// A setup whose `quote` refers to a post through `reference`, which reads `$actorId` (read
+/// where the reference parse is generation 2, from protocol version 16), with a post by the
+/// user in state.
+async fn actor_quote_setup(reference: Value) -> (Setup, Document) {
     let mut actor_quote = quote_schema();
     actor_quote
         .set_value(
@@ -377,26 +374,181 @@ async fn assert_an_actor_read_is_an_internal_error(reference: Value) {
         },
     )
     .await;
-    let transaction = setup.platform.drive.grove.start_transaction();
     let (post, create_post) = setup.create_document_of_type(&setup.user, POST).await;
+    let transaction = setup.platform.drive.grove.start_transaction();
     assert_success(&setup.process(&create_post, &transaction));
+    setup.commit(transaction);
+    (setup, post)
+}
 
-    let (_, users_quote) = setup
+/// The quotes of `post` by the user, its owner, and by the stranger, processed by the document
+/// reference validation the latest version selects, which is handed the actor: `own` is
+/// whether the user's quote holds and `strangers` whether the stranger's does. A refused one
+/// is a paid refusal of the reference, never an internal error.
+async fn assert_the_actor_is_judged(reference: Value, own: bool, strangers: bool) {
+    let (setup, post) = actor_quote_setup(reference).await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let quote_by = |actor| {
+        setup.create_with(
+            actor,
+            QUOTE,
+            vec![("postId", id_value(post.id())), ("body", "q".into())],
+        )
+    };
+    let (_, users_quote) = quote_by(&setup.user).await;
+    let (_, strangers_quote) = quote_by(&setup.stranger).await;
+    for (quote, holds) in [(&users_quote, own), (&strangers_quote, strangers)] {
+        let result = setup.process(quote, &transaction);
+        if holds {
+            assert_success(&result);
+        } else {
+            assert_paid_with_code(&result, REFERENCED_DOCUMENT_PROPERTY_MISMATCH);
+        }
+    }
+}
+
+/// A writer gate written `$actorId`, the identity that signs the transition: the post must be
+/// the actor's. Its owner may quote it; a stranger may not.
+#[tokio::test]
+async fn should_judge_an_actor_gate_with_the_identity_signing() {
+    assert_the_actor_is_judged(
+        platform_value!({
+            "type": "moderatedDocument",
+            "documentType": POST,
+            "where": { "$ownerId": "$actorId" },
+        }),
+        true,
+        false,
+    )
+    .await;
+}
+
+/// The actor as the bound of a `notEqual`: the post must not be the actor's. A stranger may
+/// quote it; its owner may not.
+#[tokio::test]
+async fn should_judge_an_actor_bound_with_the_identity_signing() {
+    assert_the_actor_is_judged(
+        platform_value!({
+            "type": "moderatedDocument",
+            "documentType": POST,
+            "where": { "$ownerId": { "notEqual": "$actorId" } },
+        }),
+        false,
+        true,
+    )
+    .await;
+}
+
+/// A post naming its `cosigners`, which only the moderators take down, its removal record
+/// keeping them
+fn cosigned_post_schema() -> Value {
+    post_schema_with(platform_value!({
+        "canBeDeleted": false,
+        "moderatorAbilities": { "delete": true, "deleteKeepsFields": ["cosigners"] },
+        "properties": {
+            "text": { "type": "string", "maxLength": 50, "position": 0 },
+            "cosigners": {
+                "type": "array",
+                "maxItems": 4,
+                "items": {
+                    "type": "array",
+                    "byteArray": true,
+                    "minItems": 32,
+                    "maxItems": 32,
+                    "contentMediaType": "application/x.dash.dpp.identifier",
+                },
+                "position": 1,
+            },
+        },
+    }))
+}
+
+/// The actor as the element a `contains` bound looks for: the post must name the actor among
+/// its cosigners. The user writes a post naming the stranger alone, so the stranger may quote
+/// it and the user, its owner, may not: the bound reads the identity signing the quote.
+#[tokio::test]
+async fn should_judge_an_actor_contains_bound_with_the_identity_signing() {
+    let mut cosigned_quote = quote_schema();
+    cosigned_quote
+        .set_value(
+            "properties",
+            platform_value!({
+                "postId": identifier_property(0, platform_value!({
+                    "type": "moderatedDocument",
+                    "documentType": POST,
+                    "where": { "cosigners": { "contains": "$actorId" } },
+                })),
+                "body": { "type": "string", "minLength": 1, "maxLength": 50, "position": 1 },
+            }),
+        )
+        .expect("sets");
+    cosigned_quote
+        .set_value("required", platform_value!(["postId", "body"]))
+        .expect("sets");
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        PlatformVersion::latest(),
+        |contract| {
+            // Parsed at the version that reads the actor
+            for (name, schema) in [(POST, cosigned_post_schema()), (QUOTE, cosigned_quote)] {
+                contract
+                    .set_document_schema(name, schema, true, &mut vec![], PlatformVersion::latest())
+                    .expect("expected to add the document type");
+            }
+        },
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let (post, create_post) = setup
         .create_with(
             &setup.user,
-            QUOTE,
-            vec![("postId", id_value(post.id())), ("body", "mine".into())],
+            POST,
+            vec![
+                ("text", "together".into()),
+                (
+                    "cosigners",
+                    Value::Array(vec![id_value(setup.stranger.id())]),
+                ),
+            ],
         )
         .await;
-    match setup.process(&users_quote, &transaction) {
-        StateTransitionExecutionResult::InternalError(message) => {
-            assert!(message.contains("actor"), "{message}")
-        }
-        result => panic!("expected the actor read to be an internal error, got {result:?}"),
-    }
+    assert_success(&setup.process(&create_post, &transaction));
+    let quote_by = |actor| {
+        setup.create_with(
+            actor,
+            QUOTE,
+            vec![("postId", id_value(post.id())), ("body", "q".into())],
+        )
+    };
+    let (_, strangers_quote) = quote_by(&setup.stranger).await;
+    let (_, users_quote) = quote_by(&setup.user).await;
+    assert_success(&setup.process(&strangers_quote, &transaction));
+    assert_paid_with_code(
+        &setup.process(&users_quote, &transaction),
+        REFERENCED_DOCUMENT_PROPERTY_MISMATCH,
+    );
+}
 
-    // Proposed in a block beside a valid create, the actor read fails its own transition and
-    // the block goes on: the create beside it executes
+/// A write through a reference reading the actor, proposed in a block beside a valid create,
+/// is judged there as alone: executed or paid, never an internal error left out of the block.
+#[tokio::test]
+async fn should_judge_an_actor_gate_on_the_proposer_path() {
+    let (setup, post) = actor_quote_setup(platform_value!({
+        "type": "moderatedDocument",
+        "documentType": POST,
+        "where": { "$ownerId": "$actorId" },
+    }))
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+    let quote = |actor| {
+        setup.create_with(
+            actor,
+            QUOTE,
+            vec![("postId", id_value(post.id())), ("body", "q".into())],
+        )
+    };
+    let (_, users_quote) = quote(&setup.user).await;
+    let (_, strangers_quote) = quote(&setup.stranger).await;
     let (_, another_post) = setup.create_document_of_type(&setup.user, POST).await;
     let state = setup.platform.state.load();
     let platform_version = state.current_platform_version().expect("version");
@@ -404,7 +556,7 @@ async fn assert_an_actor_read_is_an_internal_error(reference: Value) {
         .platform
         .platform
         .process_raw_state_transitions(
-            &[&users_quote, &another_post].map(|transition| {
+            &[&users_quote, &strangers_quote, &another_post].map(|transition| {
                 transition
                     .serialize_to_bytes()
                     .expect("expected to serialize")
@@ -419,39 +571,15 @@ async fn assert_an_actor_read_is_an_internal_error(reference: Value) {
             true,
             None,
         )
-        .expect("the actor read does not stop the block");
+        .expect("the block goes on");
     match proposed.execution_results().as_slice() {
-        [StateTransitionExecutionResult::InternalError(message), executed] => {
-            assert!(message.contains("actor"), "{message}");
+        [own, strangers, executed] => {
+            assert_success(own);
+            assert_paid_with_code(strangers, REFERENCED_DOCUMENT_PROPERTY_MISMATCH);
             assert_success(executed);
         }
-        results => panic!("expected the actor read to fail alone, got {results:?}"),
+        results => panic!("expected three judged transitions, got {results:?}"),
     }
-}
-
-/// A writer gate written `$actorId`, the identity that signs the transition, is not evaluated
-/// by a generation handed the writer alone; the generation that hands it the signer comes with
-/// enforcement.
-#[tokio::test]
-async fn should_not_evaluate_an_actor_gate_in_a_generation_handed_the_writer_alone() {
-    assert_an_actor_read_is_an_internal_error(platform_value!({
-        "type": "moderatedDocument",
-        "documentType": POST,
-        "where": { "$ownerId": "$actorId" },
-    }))
-    .await;
-}
-
-/// The actor as the bound of a `notEqual`, which the `where` bound of a generation handed the
-/// writer alone reads, is an internal error there too.
-#[tokio::test]
-async fn should_not_evaluate_an_actor_bound_in_a_generation_handed_the_writer_alone() {
-    assert_an_actor_read_is_an_internal_error(platform_value!({
-        "type": "moderatedDocument",
-        "documentType": POST,
-        "where": { "$ownerId": { "notEqual": "$actorId" } },
-    }))
-    .await;
 }
 
 /// A removed post is kept wherever the stored document held it, not only as a top-level

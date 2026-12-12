@@ -322,6 +322,7 @@ mod typed_array_where_tests {
             .validate_document_references(
                 &data,
                 setup.owner,
+                setup.owner,
                 Some(setup.owner),
                 &DocumentSystemValues::default(),
                 None,

@@ -241,10 +241,12 @@ impl DocumentCreateTransitionActionStructureValidationV1 for DocumentCreateTrans
         // way. The values are on the transition, so this is a structure check, refused before
         // the lookup reads state; it runs after the schema validation above so every value is
         // of its property's kind. Only the protocol version 14 parser produces a computed key,
-        // and this generation runs from that version alone. A key reading the actor, which no
-        // shipped table parses, is an internal error rather than a refusal of these values
+        // and this generation runs from that version alone. A key reading the actor reads the
+        // writer, who signs its create: only `apply_property_reference` 2 (protocol version 16)
+        // parses such a key, so handing the actor is inert for every earlier version this
+        // generation serves
         if let Some((path, error)) =
-            first_unrevealable_lookup_key(document_type, self.data(), owner_id)
+            first_unrevealable_lookup_key(document_type, self.data(), owner_id, Some(owner_id))
                 .map_err(Error::Protocol)?
         {
             return Ok(SimpleConsensusValidationResult::new_with_error(

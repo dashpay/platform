@@ -219,15 +219,17 @@ impl Checker<'_> {
         }
     }
 
-    /// A property a rule reads: a path of the document, maybe of its stored version, or a
-    /// property of the document a reference finds.
+    /// A property a rule reads: a path of the document, maybe of its stored version, a system
+    /// value, `$actorId` where the rules read it ([`Self::is_rule_actor`]), or a property of the
+    /// document a reference finds.
     fn constraint_path(&self, value: &JsonValue) -> Checked {
         match value {
             JsonValue::String(text) => {
                 let read = text.strip_prefix("$old.").unwrap_or(text);
                 let admitted = matches!(read, "$ownerId" | "$revision")
                     || TIMESTAMP_PROPERTIES.contains(&read)
-                    || is_path(read);
+                    || is_path(read)
+                    || self.is_rule_actor(text);
                 if admitted {
                     Ok(())
                 } else {

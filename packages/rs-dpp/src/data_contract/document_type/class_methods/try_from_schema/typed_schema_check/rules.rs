@@ -217,14 +217,16 @@ fn counted_type(place: &Place<'_>, document_type: &str) -> Checked {
 }
 
 /// A property a rule reads, written as a text: a path of the document, maybe of its stored
-/// version, `$ownerId`, `$revision` or a system timestamp.
+/// version, `$ownerId`, `$revision`, a system timestamp, or `$actorId` where the rules read it
+/// ([`Place::is_rule_actor`]).
 #[track_caller]
 fn property_read(place: &Place<'_>, text: &str) -> Checked {
     let read = text.strip_prefix(STORED_DOCUMENT_PREFIX).unwrap_or(text);
     place.ensure(
         matches!(read, "$ownerId" | "$revision")
             || TIMESTAMP_PROPERTIES.contains(&read)
-            || is_path(read),
+            || is_path(read)
+            || place.is_rule_actor(text),
         || format!("\"{text}\" is not a property a rule reads"),
     )
 }

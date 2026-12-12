@@ -148,15 +148,22 @@ fn preorder_hash_properties(
     let choose_first = lookup.choose_first.as_ref().ok_or_else(|| {
         Error::Generic("the DPNS domain's creatorRefersTo declares no chooseFirst".to_string())
     })?;
+    // The owner signs its own create, so it is the actor a key reading `$actorId` hashes too
     let hash = |key: &LookupHashKey| {
-        key.key_value(domain_document_type, None, owner_id, domain_properties)
-            .map(|(hash, _)| Value::Bytes32(hash))
-            .map_err(|error| {
-                Error::Generic(format!(
-                    "cannot compute the DPNS preorder hash: {} {}",
-                    error.param, error.reason
-                ))
-            })
+        key.key_value(
+            domain_document_type,
+            None,
+            owner_id,
+            Some(owner_id),
+            domain_properties,
+        )
+        .map(|(hash, _)| Value::Bytes32(hash))
+        .map_err(|error| {
+            Error::Generic(format!(
+                "cannot compute the DPNS preorder hash: {} {}",
+                error.param, error.reason
+            ))
+        })
     };
     Ok(BTreeMap::from([
         (name_hash_property.to_string(), hash(name_key)?),

@@ -97,6 +97,10 @@ impl DocumentDeleteTransitionActionStateValidationV1 for DocumentDeleteTransitio
                 &DocumentSystemValues {
                     aggregates: Some(aggregates),
                     consensus: true,
+                    // The owner deleting it, which a rule reads as `$actorId` from
+                    // `parse_property_constraints` 2 (protocol version 16) only: inert for
+                    // every earlier version this generation serves
+                    actor_id: Some(owner_id),
                     ..DocumentSystemValues::of_document(&document)
                 },
                 platform_version,
