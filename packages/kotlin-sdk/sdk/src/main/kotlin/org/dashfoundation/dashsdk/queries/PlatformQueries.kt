@@ -1015,13 +1015,22 @@ class Documents internal constructor(private val sdk: Sdk) {
         val whereJson = """[{"field":"${'$'}id","operator":"=","value":"$documentId"}]"""
         val response = mapNativeErrors {
             QueriesNative.documentSearch(
-                sdk.handle, contract.value, documentType, whereJson, null, 1, 0,
+                sdk.handle, contract.value, documentType, whereJson, null, 1, 0, null,
             )
         } ?: return@op null
         unwrapFirstDocument(response)
     }
 
-    /** Search documents; returns a JSON array. */
+    /**
+     * Search documents; returns the JSON object
+     * `{"documents":[…],"total_count":n}`. The first page of the
+     * cursor-aware [search] overload, kept with its original parameters so
+     * the JVM methods compiled callers link against (this descriptor and its
+     * defaults bridge) stay in place.
+     *
+     * [startAt] is not implemented: any value above 0 is refused. Page with
+     * the overload that takes `startAfter`.
+     */
     suspend fun search(
         contract: DataContractRef,
         documentType: String,
@@ -1029,10 +1038,62 @@ class Documents internal constructor(private val sdk: Sdk) {
         orderByJson: String? = null,
         limit: Int = 0,
         startAt: Int = 0,
+    ): String? = search(contract, documentType, whereJson, orderByJson, limit, startAt, null)
+
+    /**
+     * Search documents; returns the JSON object
+     * `{"documents":[…],"total_count":n}`.
+     *
+     * To page, pass the `${'$'}id` of the last document of the previous page
+     * as [startAfter] (base58), with the same [whereJson], [orderByJson] and
+     * [limit]. The next page starts after that document in the index's
+     * order, so it resumes inside a run of documents that share the ordered
+     * field's value (for example the same `${'$'}updatedAt`), which a
+     * `>`/`>=` on that field cannot do. A page with fewer documents than
+     * [limit] (100 when [limit] is 0) is the last one. [startAfter] null is
+     * the first page.
+     *
+     * Drive places the cursor at the [startAfter] document's current stored
+     * values. If that document changes on an ordered field between pages
+     * (another device updates it, moving its `${'$'}updatedAt`), the next page
+     * starts from its new position, without an error: moved forward, it
+     * skips the documents in between; moved back, it repeats documents
+     * already returned. If it is deleted, the search fails with "startAfter
+     * document not found". Order by a field that never changes and that the
+     * index supports, such as `${'$'}createdAt`, or restart from the first page
+     * when the cursor is gone.
+     *
+     * Not with `containsAny` in [whereJson]: Drive refuses [startAfter] there,
+     * and a document holding several of the elements is counted against
+     * [limit] once per element but returned once, so a short page does not
+     * mean the matches ran out. Page each element with `contains` instead,
+     * and take the array out of [orderByJson]: Drive orders by a typed array
+     * only under `containsAny`. Leave [orderByJson] unset to page in the
+     * index's order, the only choice when the index ends at the array; to
+     * sort, use a field the index has after the array, such as
+     * `${'$'}createdAt`.
+     *
+     * [startAt] is not implemented: any value above 0 is refused. Use
+     * [startAfter].
+     *
+     * A callable reference must name the overload it means by its type, for
+     * example `val page: suspend (DataContractRef, String, String?, String?,
+     * Int, Int, String?) -> String? = sdk.documents::search`; a bare
+     * `sdk.documents::search` matches both overloads.
+     */
+    suspend fun search(
+        contract: DataContractRef,
+        documentType: String,
+        whereJson: String? = null,
+        orderByJson: String? = null,
+        limit: Int = 0,
+        startAt: Int = 0,
+        startAfter: String?,
     ): String? = sdk.queryGate.op {
         mapNativeErrors {
             QueriesNative.documentSearch(
                 sdk.handle, contract.value, documentType, whereJson, orderByJson, limit, startAt,
+                startAfter,
             )
         }
     }

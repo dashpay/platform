@@ -282,6 +282,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
                 placeholder = "[{\"field\":\"...\",\"ascending\":true}]",
             ),
             QueryInput("limit", "Limit", required = false, placeholder = "25"),
+            QueryInput("startAfter", "Start After (base58 id)", required = false),
         ),
         diagnosticInputs = mapOf(
             "contractId" to QueryTestData.DPNS_CONTRACT_ID,
@@ -296,6 +297,7 @@ internal val QUERY_REGISTRY: List<QueryDefinition> = listOf(
                 whereJson = inputs["where"]?.takeIf { it.isNotBlank() },
                 orderByJson = inputs["orderBy"]?.takeIf { it.isNotBlank() },
                 limit = inputs["limit"]?.trim()?.toIntOrNull() ?: 0,
+                startAfter = inputs["startAfter"]?.trim()?.takeIf { it.isNotEmpty() },
             )
         }
     },

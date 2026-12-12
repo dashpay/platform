@@ -395,8 +395,10 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_dataCon
     })
 }
 
-/// Search documents of a type; returns a JSON array of documents.
-/// `whereJson`/`orderByJson` may be null.
+/// Search documents of a type; returns the JSON object
+/// `{"documents":[…],"total_count":n}`.
+/// `whereJson`/`orderByJson`/`startAfter` may be null. `startAfter` is the
+/// base58 id of the last document of the previous page.
 #[no_mangle]
 pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documentSearch(
     mut env: JNIEnv,
@@ -408,6 +410,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
     order_by_json: JString,
     limit: jint,
     start_at: jint,
+    start_after: JString,
 ) -> jstring {
     guard(&mut env, ptr::null_mut(), |env| {
         let doc_type = require_cstr!(env, document_type, "documentType");
@@ -417,6 +420,9 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
         let Ok(order_c) = opt_c_string(env, &order_by_json, "orderByJson") else {
             return ptr::null_mut();
         };
+        let Ok(start_after_c) = opt_c_string(env, &start_after, "startAfter") else {
+            return ptr::null_mut();
+        };
         let params = DashSDKDocumentSearchParams {
             data_contract_handle: contract_handle as *const DataContractHandle,
             document_type: doc_type.as_ptr(),
@@ -424,6 +430,7 @@ pub extern "system" fn Java_org_dashfoundation_dashsdk_ffi_QueriesNative_documen
             order_by_json: c_ptr(&order_c),
             limit: limit.max(0) as u32,
             start_at: start_at.max(0) as u32,
+            start_after: c_ptr(&start_after_c),
         };
         let result = unsafe { dash_sdk_document_search(sdk as *const SDKHandle, &params) };
         unsafe { unwrap_string(env, result) }
