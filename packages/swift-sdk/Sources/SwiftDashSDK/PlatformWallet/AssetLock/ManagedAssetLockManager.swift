@@ -341,8 +341,9 @@ public final class ManagedAssetLockManager: @unchecked Sendable {
             }
         }
 
+        // No report class asked for: this call throws its own failure.
         try asset_lock_manager_catch_up_blocking(
-            handle, &txidTuple, vout, timeoutSeconds
+            handle, &txidTuple, vout, timeoutSeconds, nil
         ).check()
     }
 }

@@ -2664,7 +2664,7 @@ public class PlatformWalletManager: ObservableObject {
                         nextIndex += 1
                     }
                     // As each finishes, queue the next pending entry and
-                    // report its failure the way Rust says to
+                    // report its failure the way the wallet says to
                     // (`AssetLockCatchUpReportFFI`); this loop only
                     // schedules and publishes. `lastError` is the
                     // manager's one public error surface.
@@ -2750,31 +2750,39 @@ public class PlatformWalletManager: ObservableObject {
         // the production resume path uses. Wrapping the raw struct in
         // `PlatformWalletResult` frees the Rust-owned message when the
         // wrapper deinits — the raw struct must never be dropped bare.
+        // Rust fills in how this result is reported; the value set here is
+        // never read back unless Rust left it untouched.
+        var report = ASSET_LOCK_CATCH_UP_REPORT_FFI_AFTER_PASS_LAST
         let result = PlatformWalletResult(
             asset_lock_manager_catch_up_blocking(
-                assetLockManager.handle, &txidTuple, vout, 300
+                assetLockManager.handle, &txidTuple, vout, 300, &report
             )
         )
-        return catchUpFailure(of: result, txid: txid, vout: vout)
+        return catchUpFailure(of: result, report: report, txid: txid, vout: vout)
     }
 
     /// The failure a finished catch-up reports to the host, or `nil` when
     /// there is nothing to report.
     ///
-    /// Rust decides both whether a result is reported and in which order
-    /// (`asset_lock_manager_catch_up_report`); this function reads that and
-    /// builds the error. Rust reports nothing for a success and for the
-    /// ordinary catch-up that ends with the lock still waiting for its proof
-    /// (SPV has not reached the funding block, the chain lock has not fired):
-    /// that lock stays tracked and the next catch-up resumes it. It reports
-    /// the double-spend verdicts, the input-cap refusal, and a lock that
-    /// could not be sent again after the restart.
+    /// The wallet decides both whether a result is reported and in which
+    /// order, and the catch-up call hands that over as `report`; this
+    /// function reads it and builds the error. The wallet reports nothing
+    /// for a success and for the ordinary catch-up that ends with the lock
+    /// still waiting for its proof (SPV has not reached the funding block,
+    /// the chain lock has not fired): that lock stays tracked and the next
+    /// catch-up resumes it. It reports the double-spend verdicts, the
+    /// input-cap refusal, and a lock that could not be sent again after the
+    /// restart.
     ///
     /// `errorInvalidHandle` is additionally logged: each task retains its
     /// own `assetLockManager` wrapper, so an invalid handle is a programmer
     /// error an operator running without `tracing` capture should still see.
-    nonisolated static func catchUpFailure(of result: PlatformWalletResult, txid: Data, vout: UInt32) -> CatchUpFailure? {
-        let report = result.catchUpReport
+    nonisolated static func catchUpFailure(
+        of result: PlatformWalletResult,
+        report: AssetLockCatchUpReportFFI,
+        txid: Data,
+        vout: UInt32
+    ) -> CatchUpFailure? {
         if report == ASSET_LOCK_CATCH_UP_REPORT_FFI_NOT_REPORTED {
             return nil
         }
