@@ -74,14 +74,19 @@ struct ReleasedFundingAddress {
 ///   `DrainAccountBalance`) the lock is tracked in memory first, so
 ///   in-memory listings can show it just before the callback runs, and its
 ///   row is queued best-effort afterwards. The callback does not run when
-///   the wallet is gone at tracking. A lock whose broadcast then fails is
-///   removed again after a definite rejection. Only an unbound identity
-///   top-up recording the identity it pays (below) has that removal made
-///   durable; every other lock's removal is queued best-effort and the call
-///   fails with [`PlatformWalletError::TransactionBroadcast`], so a lost
-///   removal can let its row come back after a restart (#6308). Otherwise
-///   the lock stays tracked and can be
-///   resumed by its outpoint (a resume may then find it already consumed).
+///   the wallet is gone at tracking. A broadcaster rejection is not by
+///   itself the verdict: the lock is removed again only if its `Built` row
+///   is still there to remove. If a concurrent resume has claimed or
+///   advanced the row, the wallet keeps it and its inputs reserved and the
+///   call fails with [`PlatformWalletError::TransactionBroadcastUnconfirmed`],
+///   so callers go by the wallet's returned error, not the broadcaster's.
+///   Once removed, only an unbound identity top-up recording the identity
+///   it pays (below) has that removal made durable; every other lock's
+///   removal is queued best-effort and the call fails with
+///   [`PlatformWalletError::TransactionBroadcast`], so a lost removal can
+///   let its row come back after a restart (#6308). After any other
+///   failure the lock stays tracked and can be resumed by its outpoint (a
+///   resume may then find it already consumed).
 ///   A failed best-effort row store can leave no row for a broadcast lock
 ///   after a restart.
 /// - For a wallet drain (`DrainWalletBalance`) the callback runs before the

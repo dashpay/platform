@@ -13,13 +13,15 @@ use std::sync::Arc;
 /// Operations on the store of a private document type (protocol version 15)
 #[derive(Clone, Debug)]
 pub enum PrivateDocumentOperationType {
-    /// Append entries to the store of a private document type, in order, each after Drive's
-    /// header: the block's height and time.
+    /// Append entries to the store of a bucket of a private document type, in order, each
+    /// after Drive's header: the block's height and time.
     AppendEntries {
         /// The contract that defines the private document type
         contract: Arc<DataContractFetchInfo>,
         /// The private document type
         document_type_name: String,
+        /// The bucket of the type whose store takes the entries
+        bucket: u16,
         /// The entries, each exactly the type's `entrySize`
         entries: Vec<Vec<u8>>,
         /// The chunk power the type's store committed, which an estimate describes it at
@@ -40,11 +42,13 @@ impl DriveLowLevelOperationConverter for PrivateDocumentOperationType {
             PrivateDocumentOperationType::AppendEntries {
                 contract,
                 document_type_name,
+                bucket,
                 entries,
                 chunk_power,
             } => append_private_document_entries_operations(
                 &contract.contract,
                 &document_type_name,
+                bucket,
                 &entries,
                 chunk_power,
                 block_info,
