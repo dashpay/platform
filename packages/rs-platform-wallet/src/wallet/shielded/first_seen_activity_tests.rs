@@ -229,21 +229,31 @@ async fn should_date_the_first_payment_after_a_completed_scan_of_an_empty_pool()
 #[tokio::test]
 async fn should_keep_a_scanned_subwallet_resumed_after_a_failed_clear_forgets_its_coverage() {
     let keys = viewing_keys();
+    let path = tree_path();
     let (sdk, _) = chunked_pool_at(&[vec![owned_note(&keys, RESTORED_VALUE)]], 100).await;
-    let coordinator = coordinator_at(
-        sdk,
-        &tree_path(),
-        &keys,
-        Arc::new(RecordingPersistence::default()),
-    )
-    .await;
+    let coordinator =
+        coordinator_at(sdk, &path, &keys, Arc::new(RecordingPersistence::default())).await;
     let sub = SubwalletId::new(WALLET, 0);
     assert!(!coordinator.store().read().await.has_completed_a_scan(sub));
     coordinator.sync(true, &CancellationToken::new()).await;
-    let mut store = coordinator.store().write().await;
-    assert!(store.has_completed_a_scan(sub));
-    // What a failed Clear does: the watermark stays, so a payment found
-    // after it is still dated.
-    store.forget_scan_evidence();
+    assert!(coordinator.store().read().await.has_completed_a_scan(sub));
+
+    // A Clear whose purge fails forgets the scan coverage but keeps the
+    // watermark: a payment found after it is still dated.
+    let db = rusqlite::Connection::open(&path).expect("open the store file");
+    db.execute_batch("ALTER TABLE shielded_pending_spends RENAME TO unavailable_pending_spends")
+        .expect("break the purge");
+    assert!(coordinator.clear().await.is_err());
+    db.execute_batch("ALTER TABLE unavailable_pending_spends RENAME TO shielded_pending_spends")
+        .expect("repair");
+    let store = coordinator.store().read().await;
+    assert_eq!(
+        store
+            .local_account_balance(sub)
+            .expect("balance")
+            .last_scanned_index,
+        None,
+        "the failed Clear forgot the coverage"
+    );
     assert!(store.has_completed_a_scan(sub));
 }
