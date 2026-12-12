@@ -1020,9 +1020,6 @@ fn should_decide_as_the_shortcuts_their_rules_stand_for() {
     }
 }
 
-/// What a write changes, as a decision judges it: by value, a removed property counting, never
-/// a `$`-key or a property a `generatedFrom` function filled in; what moderation admitted only
-/// for the owner, whose change of nothing else is moderation's own.
 /// A change set leaves out the top-level properties a type declares `generatedFrom` on, those
 /// generated from a nested param included, and never a nested generated property: its params
 /// sit inside the object holding it, whose change a rule covers.
@@ -1078,6 +1075,9 @@ fn should_leave_out_the_top_level_generated_properties_of_a_type() {
     );
 }
 
+/// What a write changes, as a decision judges it: by value, a removed property counting, never
+/// a `$`-key or a property a `generatedFrom` function filled in; what moderation admitted only
+/// for the owner, whose change of nothing else is moderation's own.
 #[test]
 fn should_take_the_change_set_by_value() {
     let fields = |names: &[&str]| -> BTreeSet<String> {
