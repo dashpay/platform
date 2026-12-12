@@ -10,6 +10,7 @@ use dash_sdk::platform::address_sync::AddressFunds;
 use dash_sdk::query_types::{AddressInfo, AddressInfos};
 use dpp::address_funds::PlatformAddress;
 use dpp::identity::signer::Signer;
+use dpp::identity::KeyType;
 use dpp::version::PlatformVersion;
 use key_wallet::bip32::ChildIndex;
 use key_wallet::mnemonic::Mnemonic;
@@ -282,6 +283,14 @@ async fn should_hold_and_store_the_first_addresses_of_a_registered_wallet() {
         0
     );
 
+    // A key type no address may use is refused here, before a host goes for the seed.
+    assert!(matches!(
+        platform
+            .p2pqkh_addresses_to_derive(KeyType::ECDSA_SECP256K1)
+            .await,
+        Err(PlatformWalletError::KeyDerivation(_))
+    ));
+
     // Registration stored every one of them, with no proven state.
     let stored = persister.take();
     assert_eq!(stored.len(), addresses.len());
@@ -520,6 +529,67 @@ async fn should_take_no_seed_for_a_wallet_without_a_platform_payment_account() {
             Err(PlatformWalletError::AccountNotFound(_))
         ));
     }
+    // Nor is a host sent for the seed: the count says so first.
+    assert!(matches!(
+        platform
+            .p2pqkh_addresses_to_derive(DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::AccountNotFound(_))
+    ));
+}
+
+/// A handle kept past the wallet's removal offers no address: the wallet registered under the
+/// id now, if any, need not watch what that handle holds.
+#[tokio::test]
+async fn should_offer_no_receive_address_once_the_wallet_is_removed() {
+    let sdk = Arc::new(dash_sdk::SdkBuilder::new_mock().build().expect("mock sdk"));
+    let event_handler: Arc<dyn PlatformEventHandler> = Arc::new(NoopEventHandler);
+    let manager = Arc::new(PlatformWalletManager::new(
+        sdk,
+        Arc::new(RecordingPersister::default()),
+        event_handler,
+    ));
+    let register = || async {
+        manager
+            .create_wallet_from_seed_bytes(
+                Network::Testnet,
+                &seed(),
+                WalletAccountCreationOptions::Default,
+                Some(0),
+            )
+            .await
+            .expect("the wallet registers")
+    };
+    let wallet = register().await;
+    let kept = wallet.platform().clone();
+    assert!(kept
+        .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+        .await
+        .is_ok());
+
+    manager
+        .remove_wallet(&wallet.wallet_id())
+        .await
+        .expect("the wallet is removed");
+    assert!(matches!(
+        kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    ));
+
+    // The same seed registered again is another registration: the kept handle stays refused,
+    // the new wallet offers its own.
+    let again = register().await;
+    assert!(matches!(
+        kept.p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+            .await,
+        Err(PlatformWalletError::WalletNotFound(_))
+    ));
+    assert!(again
+        .platform()
+        .p2pqkh_receive_address(0, DEFAULT_P2PQKH_KEY_TYPE)
+        .await
+        .is_ok());
 }
 
 #[tokio::test]

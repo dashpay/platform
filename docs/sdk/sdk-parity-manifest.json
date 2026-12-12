@@ -171,6 +171,7 @@
     "platform_wallet_manager_shielded_token_purchase_to_pool_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
     "platform_wallet_manager_shielded_token_mint_to_pool_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_deposit.rs",
     "platform_wallet_manager_shielded_token_transfer_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
+    "platform_wallet_manager_shielded_token_unshield_from_identity": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
     "dashpay_profile_payment_address_from_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "dashpay_profile_payment_address_to_string": "packages/rs-platform-wallet-ffi/src/dashpay_profile_payment_address.rs",
     "platform_wallet_create_or_update_dashpay_profile_with_addresses_with_signer": "packages/rs-platform-wallet-ffi/src/dashpay_profile.rs",
@@ -5960,6 +5961,94 @@
           "kind": "unit",
           "file": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
           "id": "should_refuse_null_pointers_of_a_transfer_from_identity",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_identity_spend",
+          "covers_restart": false
+        }
+      ]
+    },
+    {
+      "id": "shielded.token_unshield_from_identity",
+      "title": "Unshield a token from the token's shielded pool to an identity, with the fee paid by an identity",
+      "area": "example_app",
+      "shared_apis": [
+        "platform_wallet_manager_shielded_token_unshield_from_identity"
+      ],
+      "required_persistence_capabilities": [],
+      "hosts": {
+        "swift": {
+          "sdk": "partial",
+          "example_app": "partial",
+          "restart": "required",
+          "reason": "PlatformWalletManager.shieldedTokenUnshieldFromIdentity wraps the FFI entry point and passes the recipient identity and the amount to Rust as given. The platform-wallet operation (wallet/shielded/token_pool_identity_spend.rs) runs the steps the identity-paid transfer runs (the network's protocol version, the token's shielded pool, the notes one batch carries, the paying identity's credits, the record that keeps the notes held until a shielded sync settles the spend), bounds the amount to the most one transition moves out of a token pool, proves with the account's Orchard keys, signs with the identity's AUTHENTICATION key at CRITICAL level and broadcasts a batch holding TokenTransition::Unshield. The SwiftExampleApp Unshield form of Shielded Tokens offers an identity as the fee payer, chosen apart from the recipient. Run on a simulator against testnet, a relaunch with the spend still held included (SH-33). Partial: no Shielded Activity entry is written and there is no fee quote for this route."
+        },
+        "kotlin": {
+          "sdk": "unsupported",
+          "example_app": "unsupported",
+          "restart": "required",
+          "reason": "No JNI bridge, Kotlin wrapper or KotlinExampleApp control yet for platform_wallet_manager_shielded_token_unshield_from_identity. Port PlatformWalletManager.shieldedTokenUnshieldFromIdentity from packages/swift-sdk/Sources/SwiftDashSDK/PlatformWallet/PlatformWalletManagerShieldedSync.swift and the identity fee payer choice of the SwiftExampleApp ShieldedTokenUnshieldSheet (Core/Views/ShieldedTokenPoolsView.swift), reusing the shared Rust operation unchanged."
+        }
+      },
+      "verification": [
+        {
+          "host": "swift",
+          "kind": "manual",
+          "file": "packages/swift-sdk/SwiftExampleApp/TEST_PLAN.md",
+          "id": "SH-33",
+          "covers_restart": true
+        },
+        {
+          "host": "swift",
+          "kind": "unit",
+          "file": "packages/swift-sdk/SwiftTests/SwiftDashSDKTests/ShieldedTokenUnshieldFromIdentityGuardTests.swift",
+          "id": "testRecipientNot32BytesThrowsInvalidParameter",
+          "command": "cd packages/swift-sdk && xcodebuild test -scheme SwiftDashSDK -destination 'platform=iOS Simulator,name=iPhone 17 Pro' -only-testing:SwiftDashSDKTests/ShieldedTokenUnshieldFromIdentityGuardTests",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_fit_no_more_notes_in_an_unshield_than_in_a_transfer",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_take_only_the_answer_of_its_kind_as_an_accepted_spend",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_refuse_an_unshield_the_notes_do_not_cover_before_anything_is_proved",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet/src/wallet/shielded/token_pool_identity_spend_tests.rs",
+          "id": "should_refuse_an_unshield_above_the_most_one_transition_moves_out_of_a_pool",
+          "command": "cargo test -p platform-wallet --features shielded --lib token_pool_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
+          "id": "should_refuse_null_pointers_of_an_unshield_from_identity",
+          "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_identity_spend",
+          "covers_restart": false
+        },
+        {
+          "host": "shared",
+          "kind": "unit",
+          "file": "packages/rs-platform-wallet-ffi/src/shielded_token_identity_spend.rs",
+          "id": "should_answer_an_unknown_manager_for_an_unshield_from_identity",
           "command": "cargo test -p platform-wallet-ffi --features shielded --lib shielded_token_identity_spend",
           "covers_restart": false
         }

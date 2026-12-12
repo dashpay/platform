@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::identity::KeyType;
 use dpp::version::ProtocolVersion;
 use key_wallet::bip32::ExtendedPubKey;
@@ -248,6 +248,11 @@ impl PlatformAddressWallet {
     ///
     /// Nothing is derived here, so the wallet does not need its seed.
     ///
+    /// An address is offered only by the wallet registered under its id now. A handle kept
+    /// past the wallet's removal, or past a wallet registered again under the same id, holds
+    /// addresses the registered wallet may not watch: a payment to one of them would go
+    /// unseen.
+    ///
     /// # Errors
     /// - [`PlatformWalletError::AddressOperation`] while the wallet's `P2pqkh` addresses are
     ///   dormant ([`Self::p2pqkh_addresses_active`]): the network does not have the address
@@ -257,13 +262,23 @@ impl PlatformAddressWallet {
     ///   the key type in the account: none is derived yet, or every derived one is used. Hand
     ///   the wallet its seed ([`Self::derive_p2pqkh_addresses`]) and ask again.
     /// - The SDK's error when the network's version could not be asked.
+    /// - [`PlatformWalletError::WalletNotFound`] when the wallet is no longer the one
+    ///   registered under its id.
     pub async fn p2pqkh_receive_address(
         &self,
         account_index: u32,
         key_type: KeyType,
     ) -> Result<PlatformAddress, PlatformWalletError> {
+        // Asked before the wallet manager is read: the question may go to the network.
         self.require_p2pqkh_addresses_active("no P2PQKH receive address is offered")
             .await?;
+        // Held across the read of the book: a removal needs the write side.
+        let wm = self.wallet_manager.read().await;
+        if !self.is_registered(&wm) {
+            return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                self.wallet_id,
+            )));
+        }
         self.p2pqkh_book()
             .first_unused(P2pqkhAddressBranch::new(account_index, key_type))
             .map(|record| record.address())
@@ -288,6 +303,10 @@ impl PlatformAddressWallet {
     ///   `P2pqkh` addresses ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]): the
     ///   wallet holds none there and
     ///   [`derive_p2pqkh_addresses`](Self::derive_p2pqkh_addresses) would refuse the seed.
+    /// - [`PlatformWalletError::KeyDerivation`] when `key_type` is not one a `P2pqkh` address
+    ///   may use: a seed would derive nothing of it.
+    /// - [`PlatformWalletError::AccountNotFound`] when the wallet has no platform payment
+    ///   account: it takes no seed, and has nowhere to derive an address in.
     /// - [`PlatformWalletError::WalletNotFound`] when the wallet is gone from the manager.
     pub async fn p2pqkh_addresses_to_derive(
         &self,
@@ -296,7 +315,13 @@ impl PlatformAddressWallet {
         // Asked before a host goes for the seed: on a backend that stores no such address
         // there is nothing a seed could be used for.
         self.require_p2pqkh_address_storage()?;
+        if !AddressPublicKey::is_allowed_key_type(key_type) {
+            return Err(PlatformWalletError::KeyDerivation(format!(
+                "{key_type} is not a key type a P2PQKH address may use"
+            )));
+        }
         let (_, accounts) = self.platform_payment_accounts().await?;
+        self.require_a_platform_payment_account(&accounts)?;
         let branches = self.p2pqkh_branches(key_type, &accounts);
         let book = self.p2pqkh_book();
         Ok(branches
@@ -450,6 +475,21 @@ impl PlatformAddressWallet {
         )))
     }
 
+    /// Refuses a wallet with none of `accounts`, its platform payment accounts: it has
+    /// nowhere to hold a `P2pqkh` address in, and nothing to check a seed against.
+    fn require_a_platform_payment_account(
+        &self,
+        accounts: &[(u32, ExtendedPubKey)],
+    ) -> Result<(), PlatformWalletError> {
+        if accounts.is_empty() {
+            return Err(PlatformWalletError::AccountNotFound(format!(
+                "wallet {} has no platform payment account to hold P2PQKH addresses in",
+                hex::encode(self.wallet_id)
+            )));
+        }
+        Ok(())
+    }
+
     /// Refuses `seed` unless it derives the key of every one of `accounts`, the wallet's
     /// platform payment accounts: the check in front of everything derived from a seed the
     /// wallet is handed.
@@ -464,12 +504,7 @@ impl PlatformAddressWallet {
         network: Network,
         accounts: &[(u32, ExtendedPubKey)],
     ) -> Result<(), PlatformWalletError> {
-        if accounts.is_empty() {
-            return Err(PlatformWalletError::AccountNotFound(format!(
-                "wallet {} has no platform payment account to hold P2PQKH addresses in",
-                hex::encode(self.wallet_id)
-            )));
-        }
+        self.require_a_platform_payment_account(accounts)?;
         for (account_index, account_xpub) in accounts {
             if !seed_derives_platform_payment_account(
                 seed,

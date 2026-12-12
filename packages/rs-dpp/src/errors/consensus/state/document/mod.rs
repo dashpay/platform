@@ -25,6 +25,7 @@ pub mod document_timestamps_mismatch_error;
 pub mod document_type_not_private_error;
 pub mod duplicate_unique_index_error;
 pub mod invalid_document_revision_error;
+pub mod private_document_bucket_not_found_error;
 pub mod private_document_entry_size_mismatch_error;
 pub mod referenced_contract_requirement_not_met_error;
 pub mod referenced_document_list_invalid_error;
