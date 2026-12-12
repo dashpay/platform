@@ -339,18 +339,21 @@ impl IdentityWallet {
     }
 
     /// Put the identity the registration lock at `out_point` created on file at
-    /// `identity_index` and mark the lock consumed, as one changeset and under one hold of
+    /// `identity_index` and mark the lock consumed, under one hold of
     /// the wallet manager's write lock, in the wallet this handle was taken for (one
     /// removed, or re-created under its id, is refused as
     /// [`PlatformWalletError::WalletNotFound`]).
     ///
     /// `lock_identity` is the identity as Platform proved it for the lock's outpoint and
     /// `key_decisions` its keys' breadcrumb decisions ([`Self::derive_key_breadcrumbs`]).
-    /// The identity, its keys and the lock's consumed row reach the store together or not
-    /// at all, and memory follows only a store that succeeded: a failed one leaves the lock
-    /// as it was, for a later call. That holds for an identity the wallet already has at
-    /// the index too. It is written again with the lock, since holding it in memory does
-    /// not show that an earlier store of it succeeded.
+    /// On a backend that commits a changeset whole, the identity, its keys and the lock's
+    /// consumed row reach the store together or not at all. On any other, the row is
+    /// written only after the identity's store succeeded, since such a backend may keep
+    /// part of a changeset it refused. Either way memory follows only a store that
+    /// succeeded: a failed one leaves the lock, and an identity the wallet holds, as they
+    /// were, for a later call. An identity the wallet already has at the index is written
+    /// again with the lock, since holding it in memory does not show that an earlier store
+    /// of it succeeded; an answer older than the held revision settles nothing.
     ///
     /// The lock must be tracked as a registration lock for `identity_index`, and the
     /// identity must not be known to the wallet outside that slot (one it only watches is
@@ -410,9 +413,14 @@ impl IdentityWallet {
                 .identity_scan_state(&wallet_id)
                 .is_none())
         .then(|| IdentityScanStateEntry::incomplete(0, 0, Vec::new()));
+        // A backend that does not commit a changeset whole may keep the lock's row of a
+        // store whose identity it refused: there the row is written only after the
+        // identity's store succeeded.
+        let one_changeset = self.persister.commits_changesets_whole();
         let consumed_row = self.asset_locks.consumed_asset_lock_row(info, &out_point)?;
         let with = PlatformWalletChangeSet {
-            asset_locks: (!consumed_row.asset_locks.is_empty()).then_some(consumed_row),
+            asset_locks: (one_changeset && !consumed_row.asset_locks.is_empty())
+                .then_some(consumed_row),
             identity_scan_state: scan_owed.clone(),
             ..Default::default()
         };
@@ -421,8 +429,21 @@ impl IdentityWallet {
                 .identity_manager
                 .managed_identity_mut(&identity_id)
                 .ok_or(PlatformWalletError::IdentityNotFound(identity_id))?;
-            managed.status = IdentityStatus::Active;
-            managed
+            // An answer older than what the wallet holds does not carry every key of the
+            // held revision, so it cannot put that revision on file whole.
+            if lock_identity.identity.revision() < managed.identity.revision() {
+                return Err(PlatformWalletError::InvalidIdentityData(format!(
+                    "Platform answered with revision {} of identity {identity_id}, older \
+                     than revision {} the wallet holds; its lock is left for a later call",
+                    lock_identity.identity.revision(),
+                    managed.identity.revision()
+                )));
+            }
+            // Folded into a copy: the identity the wallet holds changes only once the
+            // copy is on file.
+            let mut settled = managed.clone();
+            settled.status = IdentityStatus::Active;
+            settled
                 .store_fetched_identity_keys_with(
                     &lock_identity.identity,
                     key_decisions,
@@ -435,6 +456,7 @@ impl IdentityWallet {
                         "identity {identity_id} and its keys were not persisted: {error}"
                     ))
                 })?;
+            *managed = settled;
         } else {
             info.identity_manager.add_fetched_identity(
                 lock_identity.identity,
@@ -446,8 +468,12 @@ impl IdentityWallet {
                 &self.persister,
             )?;
         }
-        // On file. Memory follows; the row this returns is the one just stored.
-        self.asset_locks.consume_asset_lock_in(info, &out_point)?;
+        // On file. Memory follows; the row this returns was stored with the identity
+        // where the backend commits a changeset whole, and is written now where not.
+        let consumed = self.asset_locks.consume_asset_lock_in(info, &out_point)?;
+        if !one_changeset {
+            self.asset_locks.queue_asset_lock_changeset(consumed);
+        }
         if let Some(verdict) = scan_owed {
             info.identity_manager
                 .record_identity_scan(wallet_id, verdict);
@@ -672,9 +698,25 @@ mod tests {
     }
 
     /// A wallet restored from [`SEED`] that holds no private key in process, as a wallet
-    /// whose seed lives in the host's keychain does: its seed comes from the resolver.
+    /// whose seed lives in the host's keychain does: its seed comes from the resolver. Its
+    /// store commits a changeset whole.
     async fn wallet_on(sdk: Sdk) -> (Arc<PlatformWallet>, Arc<CapturingStore>) {
-        restored_wallet(sdk, &SEED, NETWORK).await
+        let (wallet, store) = restored_wallet(sdk, &SEED, NETWORK).await;
+        store.commit_changesets_whole();
+        (wallet, store)
+    }
+
+    /// The revision of the identity the wallet holds at [`INDEX`].
+    async fn held_revision(wallet: &PlatformWallet) -> Option<u64> {
+        let wm = wallet.identity().wallet_manager.read().await;
+        let manager = &wm
+            .get_wallet_info(&wallet.wallet_id())
+            .unwrap()
+            .identity_manager;
+        let id = manager.identity_id_at_index(&wallet.wallet_id(), INDEX)?;
+        manager
+            .identity(&id)
+            .map(|managed| managed.identity.revision())
     }
 
     /// Runs the recovery with a resolver that gives [`SEED`], and returns what it did with
@@ -1127,9 +1169,10 @@ mod tests {
         }
     }
 
-    /// Refuses every changeset that carries an identity or its keys.
+    /// Refuses every changeset that carries an identity or its keys, and counts the
+    /// changesets that brought an asset lock. It does not commit a changeset whole.
     #[derive(Default)]
-    struct IdentityRefusingStore;
+    struct IdentityRefusingStore(AtomicUsize);
 
     impl PlatformWalletPersistence for IdentityRefusingStore {
         fn store(
@@ -1137,6 +1180,9 @@ mod tests {
             _: WalletId,
             changeset: PlatformWalletChangeSet,
         ) -> Result<(), PersistenceError> {
+            if changeset.asset_locks.is_some() {
+                self.0.fetch_add(1, Ordering::SeqCst);
+            }
             if changeset.identities.is_some() || changeset.identity_keys.is_some() {
                 return Err(PersistenceError::backend("identity rows refused"));
             }
@@ -1154,19 +1200,12 @@ mod tests {
     impl EventHandler for Events {}
     impl PlatformEventHandler for Events {}
 
-    /// The lock is the only record that the identity is owed to the wallet. A store that
-    /// refuses the identity leaves the lock as it was, and the wallet without the identity
-    /// for the session too, so a second call in the same process tries the store again
-    /// instead of consuming the lock for an identity that is not on file.
-    #[tokio::test]
-    async fn should_keep_the_lock_when_the_identity_cannot_be_stored() {
-        let (_, out_point) = lock_out_point(0);
-        let on_chain = identity_created_by(out_point);
-        let manager = PlatformWalletManager::new(
-            Arc::new(sdk_holding(&on_chain).await),
-            Arc::new(IdentityRefusingStore),
-            Arc::new(Events),
-        );
+    /// A wallet restored from [`SEED`] over a store that refuses identities.
+    async fn wallet_refusing_identities(
+        sdk: Sdk,
+    ) -> (Arc<PlatformWallet>, Arc<IdentityRefusingStore>) {
+        let store = Arc::new(IdentityRefusingStore::default());
+        let manager = PlatformWalletManager::new(Arc::new(sdk), store.clone(), Arc::new(Events));
         let wallet = manager
             .create_wallet_from_seed_bytes(
                 NETWORK,
@@ -1176,6 +1215,20 @@ mod tests {
             )
             .await
             .unwrap();
+        (wallet, store)
+    }
+
+    /// The lock is the only record that the identity is owed to the wallet. A store that
+    /// refuses the identity leaves the lock as it was, and the wallet without the identity
+    /// for the session too, so a second call in the same process tries the store again
+    /// instead of consuming the lock for an identity that is not on file. The store does
+    /// not commit a changeset whole, so it is never handed the lock's consumed row: it
+    /// could have kept that row of a changeset whose identity it refused.
+    #[tokio::test]
+    async fn should_keep_the_lock_when_the_identity_cannot_be_stored() {
+        let (_, out_point) = lock_out_point(0);
+        let on_chain = identity_created_by(out_point);
+        let (wallet, store) = wallet_refusing_identities(sdk_holding(&on_chain).await).await;
         track_registration(&wallet, AssetLockStatus::ChainLocked).await;
 
         for _ in 0..2 {
@@ -1194,6 +1247,89 @@ mod tests {
                 AssetLockStatus::ChainLocked
             );
         }
+        assert_eq!(store.0.load(Ordering::SeqCst), 0, "no lock row was sent");
+    }
+
+    /// On a store that does not commit a changeset whole, the lock's consumed row is
+    /// written after the identity's changeset, never in it.
+    #[tokio::test]
+    async fn should_write_the_lock_after_the_identity_on_a_store_that_may_keep_part() {
+        let (_, out_point) = lock_out_point(0);
+        let on_chain = identity_created_by(out_point);
+        let (wallet, store) = restored_wallet(sdk_holding(&on_chain).await, &SEED, NETWORK).await;
+        track_registration(&wallet, AssetLockStatus::ChainLocked).await;
+
+        let (recovery, _) = recover(&wallet).await;
+
+        assert_eq!(recovery.recovered, 1);
+        let stored = store.take();
+        let identity_at = stored
+            .iter()
+            .position(|changeset| changeset.identity_keys.is_some())
+            .expect("the identity reaches the store");
+        let lock_at = stored
+            .iter()
+            .position(|changeset| changeset.asset_locks.is_some())
+            .expect("the consumed lock reaches the store");
+        assert!(identity_at < lock_at, "{stored:?}");
+    }
+
+    /// A settlement the store refuses leaves the identity the wallet holds as it was: a
+    /// later refresh still sees the newer revision as new and stores its keys.
+    #[tokio::test]
+    async fn should_leave_a_held_identity_as_it_was_when_its_settlement_cannot_be_stored() {
+        let (_, out_point) = lock_out_point(0);
+        let held = identity_created_by(out_point);
+        let mut on_chain = held.clone();
+        on_chain.set_revision(1);
+        let (wallet, _) = wallet_refusing_identities(sdk_holding(&on_chain).await).await;
+        track_registration(&wallet, AssetLockStatus::ChainLocked).await;
+        hold(&wallet, held, INDEX).await;
+
+        let (recovery, _) = recover(&wallet).await;
+
+        assert_eq!(
+            recovery,
+            RegistrationRecovery {
+                recovered: 0,
+                unanswered: 1
+            }
+        );
+        assert_eq!(held_revision(&wallet).await, Some(0));
+        assert_eq!(
+            lock_status(&wallet, &out_point).await,
+            AssetLockStatus::ChainLocked
+        );
+    }
+
+    /// An answer older than the revision the wallet holds does not carry every key of that
+    /// revision: nothing is stored and the lock is left for a later call.
+    #[tokio::test]
+    async fn should_leave_the_lock_when_platform_answers_with_an_older_revision_than_held() {
+        let (_, out_point) = lock_out_point(0);
+        let on_chain = identity_created_by(out_point);
+        let mut held = on_chain.clone();
+        held.set_revision(2);
+        let (wallet, store) = wallet_on(sdk_holding(&on_chain).await).await;
+        track_registration(&wallet, AssetLockStatus::ChainLocked).await;
+        hold(&wallet, held, INDEX).await;
+        store.take();
+
+        let (recovery, _) = recover(&wallet).await;
+
+        assert_eq!(
+            recovery,
+            RegistrationRecovery {
+                recovered: 0,
+                unanswered: 1
+            }
+        );
+        assert_eq!(held_revision(&wallet).await, Some(2));
+        assert_eq!(
+            lock_status(&wallet, &out_point).await,
+            AssetLockStatus::ChainLocked
+        );
+        assert!(store.take().is_empty(), "nothing is stored");
     }
 
     /// A handle taken before its wallet was removed and re-created under the same id
