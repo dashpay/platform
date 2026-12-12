@@ -156,12 +156,7 @@ impl PlatformWallet {
         coordinator.ensure_network(self.sdk().network)?;
         let clear_generation = coordinator.clear_generation();
         self.ensure_seed_of_this_wallet(seed)?;
-        let _lifecycle = self.core().generation_payment_guard().await;
-        if !self.core().is_current_generation().await {
-            return Err(PlatformWalletError::WalletNotFound(hex::encode(
-                self.wallet_id(),
-            )));
-        }
+        let _binding = self.begin_shielded_bind().await?;
         let _operation = coordinator.operation_guard().await;
         if coordinator.clear_generation() != clear_generation {
             return Err(PlatformWalletError::ShieldedNotBound);

@@ -26,7 +26,7 @@ use crate::{
 ///   persistence rather than short-circuiting.
 #[derive(Default)]
 pub(crate) struct CapturingPersistence {
-    stored: Mutex<Vec<PlatformWalletChangeSet>>,
+    pub(super) stored: Mutex<Vec<PlatformWalletChangeSet>>,
     durability_events: Mutex<Vec<&'static str>>,
     fail_flush: std::sync::atomic::AtomicBool,
     serve: Mutex<BTreeMap<SubwalletId, Vec<u8>>>,
@@ -2358,8 +2358,17 @@ async fn should_drop_prepared_accounts_when_the_wallet_is_removed() {
         .await
         .is_some());
 
-    let teardown = wallet.generation().teardown_guard().await;
+    let funding = wallet.shielded().funding.lock().await;
+    let mut prepare = Box::pin(wallet.prepare_shielded_identity_address(&seed, &id, &coordinator));
+    assert!(futures::poll!(prepare.as_mut()).is_pending());
+    assert!(!coordinator.has_admitted_operation());
+    let teardown =
+        tokio::time::timeout(Duration::from_secs(1), wallet.generation().teardown_guard())
+            .await
+            .expect("queued tip preparation must not delay removal");
     finish_removal(&wallet, &coordinator, teardown).await;
+    drop(funding);
+    assert_matches!(prepare.await, Err(PlatformWalletError::WalletNotFound(_)));
     assert_eq!(wallet.prepared_shielded_identity_account(&id).await, None);
 }
 

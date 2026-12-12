@@ -1,7 +1,22 @@
 use super::*;
 use crate::WalletResult;
+use tokio::sync::MutexGuard;
 
 impl PlatformWallet {
+    pub(in crate::wallet) async fn begin_shielded_bind(
+        &self,
+    ) -> WalletResult<(MutexGuard<'_, ()>, RwLockReadGuard<'_, ()>)> {
+        let funding = self.shielded().funding.lock().await;
+        let lifecycle = self.core().generation_payment_guard().await;
+        self.ensure_shielded_attached()?;
+        if !self.core().is_current_generation().await {
+            return Err(PlatformWalletError::WalletNotFound(hex::encode(
+                self.wallet_id(),
+            )));
+        }
+        Ok((funding, lifecycle))
+    }
+
     /// Bind Orchard accounts and queue their 96-byte full viewing keys for
     /// [`Self::bind_shielded_from_persisted`]. Supply this wallet's 32–252 byte BIP-39 seed and
     /// zeroize it on return. The wallet checks the root public key against the wallet ID before
@@ -14,9 +29,10 @@ impl PlatformWallet {
     /// Rebinding replaces the view on the same coordinator. A different network or a different
     /// coordinator while the original is alive is refused.
     ///
-    /// Do not hold the lifecycle gate or coordinator admission when calling. Binding holds both
-    /// through installation: removal waits, and a concurrent clear is refused. A bind that waited
-    /// for a clear must not restore rows the host may still be wiping.
+    /// Do not hold the lifecycle gate or coordinator admission when calling. Binding waits for
+    /// funding without either, then checks the registration and holds both through installation.
+    /// Removal can cancel funding while a bind is queued. Once admitted, removal waits and a
+    /// concurrent clear is refused. A bind that waited for a clear skips the old snapshot.
     pub async fn bind_shielded(
         &self,
         seed: &[u8],
@@ -26,7 +42,7 @@ impl PlatformWallet {
         ensure_ordinary_shielded_accounts(accounts)?;
         coordinator.ensure_network(self.sdk().network)?;
         let snapshot_generation = coordinator.clear_generation();
-        let _lifecycle = self.core().generation_payment_guard().await;
+        let _binding = self.begin_shielded_bind().await?;
         let _operation = coordinator.operation_guard().await;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
@@ -58,10 +74,6 @@ impl PlatformWallet {
                 "shielded wallet requires at least one account".to_string(),
             ));
         }
-        // Before anything is read or written: a wallet the manager has
-        // dropped must not persist viewing keys the host can no longer
-        // delete (see `ensure_shielded_attached`).
-        self.ensure_shielded_attached()?;
         self.ensure_seed_of_this_wallet(seed)?;
         let network = self.sdk().network;
         let mut accounts: std::collections::BTreeSet<u32> = accounts.iter().copied().collect();
@@ -144,7 +156,7 @@ impl PlatformWallet {
         ensure_ordinary_shielded_accounts(accounts)?;
         coordinator.ensure_network(self.sdk().network)?;
         let snapshot_generation = coordinator.clear_generation();
-        let _lifecycle = self.core().generation_payment_guard().await;
+        let _binding = self.begin_shielded_bind().await?;
         let _operation = coordinator.operation_guard().await;
         let _config = self.shielded().config.lock().await;
         self.ensure_no_other_shielded_coordinator(coordinator)?;
@@ -164,7 +176,6 @@ impl PlatformWallet {
                 "shielded wallet requires at least one account".to_string(),
             ));
         }
-        self.ensure_shielded_attached()?;
         let start = self
             .persister()
             .load()
@@ -274,7 +285,6 @@ impl PlatformWallet {
         start: crate::changeset::ClientStartState,
         snapshot_generation: u64,
     ) -> WalletResult<()> {
-        let _shield_guard = self.shielded().funding.lock().await;
         let install = coordinator.begin_install(self.wallet_id()).await;
 
         // A wallet the manager has already removed must not be able to

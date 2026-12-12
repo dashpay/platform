@@ -30,7 +30,7 @@ use tokio::sync::Notify;
 
 use crate::{
     broadcast_outcome::test_sdks::cold_sdk_refusing_connections,
-    broadcaster::SpvBroadcaster,
+    broadcaster::{BroadcastError, SpvBroadcaster, SpvChannel},
     changeset::{AssetLockEntry, ClientWalletStartState},
     error::PaymentDelivery,
     events::PlatformEventManager,
@@ -289,29 +289,29 @@ async fn signed_wallet_fixture(
     signed_wallet_fixture_with(lock, keys, false).await
 }
 
-/// An SPV channel that accepts every broadcast and records the transaction as InstantSend-locked in
-/// the persistence backend, so a fresh lock is broadcast and gets its proof without a network.
-struct InstantSendingSpv {
-    persistence: Arc<RecoveryPersistence>,
+struct AcceptingSpv {
+    instant_send: Option<Arc<RecoveryPersistence>>,
 }
 
 #[async_trait::async_trait]
-impl crate::broadcaster::SpvChannel for InstantSendingSpv {
+impl SpvChannel for AcceptingSpv {
     async fn broadcast_and_wait(
         &self,
         transaction: &Transaction,
         _timeout: Option<Duration>,
-    ) -> Result<dash_spv::BroadcastResult, crate::broadcaster::BroadcastError> {
-        let lock = dashcore::ephemerealdata::instant_lock::InstantLock {
-            txid: transaction.txid(),
-            inputs: dashcore::ephemerealdata::instant_lock::InstantLock::lock_inputs(transaction),
-            ..Default::default()
-        };
-        self.persistence
-            .instant_locked
-            .lock()
-            .unwrap()
-            .insert(transaction.txid(), (transaction.clone(), lock));
+    ) -> Result<dash_spv::BroadcastResult, BroadcastError> {
+        if let Some(persistence) = &self.instant_send {
+            let lock = dashcore::InstantLock {
+                txid: transaction.txid(),
+                inputs: dashcore::InstantLock::lock_inputs(transaction),
+                ..Default::default()
+            };
+            persistence
+                .instant_locked
+                .lock()
+                .unwrap()
+                .insert(transaction.txid(), (transaction.clone(), lock));
+        }
         Ok(dash_spv::BroadcastResult::Accepted { relayed_by: 1 })
     }
 
@@ -387,8 +387,8 @@ async fn signed_wallet_fixture_on(
         instant_locked: Mutex::new(BTreeMap::new()),
     });
     let broadcaster = if instant_send {
-        SpvBroadcaster::from_channel(Arc::new(InstantSendingSpv {
-            persistence: persistence.clone(),
+        SpvBroadcaster::from_channel(Arc::new(AcceptingSpv {
+            instant_send: Some(persistence.clone()),
         }))
     } else {
         SpvBroadcaster::new(Arc::new(SpvRuntime::new(
@@ -946,6 +946,95 @@ async fn status_reads_durable_state_without_network_or_guards() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn should_end_funding_when_rebind_and_removal_follow_peer_relay_without_finality() {
+    for elapsed in [301, 1] {
+        let persistence = Arc::new(CapturingPersistence::default());
+        let (manager, id) = test_platform_wallet_manager_with(persistence.clone()).await;
+        let dir = tempfile::tempdir().unwrap();
+        manager
+            .configure_shielded(dir.path().join("tree.sqlite"))
+            .await
+            .unwrap();
+        let coordinator = manager.shielded_coordinator().await.unwrap();
+        let relay = AcceptingSpv { instant_send: None };
+        let wallet = Arc::new(PlatformWallet::new(
+            manager.sdk.clone(),
+            id,
+            manager.wallet_manager.clone(),
+            manager.registered_wallet(&id).await.generation().clone(),
+            manager.lock_notify.clone(),
+            persistence.clone(),
+            Arc::new(SpvBroadcaster::from_channel(Arc::new(relay))),
+            manager.sync_fault.clone(),
+            manager.durable_cursors.clone(),
+        ));
+        manager
+            .wallets
+            .store(Arc::new(BTreeMap::from([(id, wallet.clone())])));
+        let signer = fund_test_platform_wallet(wallet.wallet_manager(), &id, 100_000_000).await;
+        let keys = fixtures::orchard_keys(&[0x42; 32], 0).viewing_keys();
+        persistence.serve_viewing_keys(BTreeMap::from([(
+            SubwalletId::new(id, 0),
+            keys.to_fvk_bytes().to_vec(),
+        )]));
+        assert!(wallet
+            .bind_shielded_from_persisted(&[0], &coordinator)
+            .await
+            .unwrap());
+        wallet.shielded().fail_proof.store(true, Ordering::SeqCst);
+        let mut funding = Box::pin(wallet.shielded_fund_from_asset_lock(
+            &coordinator,
+            AssetLockFunding::FromWalletBalance {
+                amount_duffs: 5_000_000,
+                account_index: 0,
+                max_fee_duffs: None,
+            },
+            vec![(keys.default_address.into(), None)],
+            &signer,
+            &CachedOrchardProver,
+            None,
+            0,
+            None,
+            None,
+            None,
+        ));
+        if let Ok(result) = tokio::time::timeout(Duration::from_secs(elapsed), &mut funding).await {
+            panic!("expected the post-broadcast proof wait, got {result:?}");
+        }
+        let locks = wallet.asset_locks().list_tracked_locks().await;
+        assert_eq!(locks.len(), 1);
+        assert_eq!(locks[0].status, AssetLockStatus::Broadcast);
+        let out_point = locks[0].out_point;
+        let mut bind = Box::pin(wallet.bind_shielded_from_persisted(&[0], &coordinator));
+        assert!(futures::poll!(bind.as_mut()).is_pending());
+        assert!(!coordinator.has_admitted_operation());
+        let (result, bound, removed) = tokio::time::timeout(Duration::from_secs(30), async {
+            tokio::join!(funding, bind, manager.remove_wallet(&id))
+        })
+        .await
+        .expect("removal must end the proof wait even with a pending rebind");
+        assert!(Arc::ptr_eq(&wallet, &removed.unwrap()));
+        assert_matches!(bound, Err(PlatformWalletError::WalletNotFound(_)));
+        let error = result.unwrap_err();
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::WalletNotFound(_)
+        );
+        assert_eq!(error.payment_delivery(), PaymentDelivery::MaybeSent);
+        assert!(coordinator.registered_subwallets().await.is_empty());
+        let changes = persistence.stored.lock().unwrap();
+        let last = changes
+            .iter()
+            .rev()
+            .find_map(|change| change.asset_locks.as_ref())
+            .unwrap();
+        let recorded = &last.asset_locks[&out_point];
+        assert_eq!(recorded.status, AssetLockStatus::Broadcast);
+        assert!(recorded.proof.is_none());
+    }
+}
+
+#[tokio::test(start_paused = true)]
 async fn should_end_funding_when_removal_queues_behind_a_rebind_during_transport_wait() {
     let persistence = Arc::new(CapturingPersistence::default());
     let (manager, id) = test_platform_wallet_manager_with(persistence.clone()).await;
@@ -993,11 +1082,15 @@ async fn should_end_funding_when_removal_queues_behind_a_rebind_during_transport
     assert!(wallet.shielded().funding.try_lock().is_err());
     let mut bind = Box::pin(wallet.bind_shielded_from_persisted(&[0], &coordinator));
     assert!(futures::poll!(bind.as_mut()).is_pending());
-    assert!(wallet.shielded().config.try_lock().is_err());
+    assert!(wallet.shielded().config.try_lock().is_ok());
+    let active = wallet.core().generation_payment_guard().await;
     let mut removal = Box::pin(manager.remove_wallet(&id));
     assert!(futures::poll!(removal.as_mut()).is_pending());
     let (result, bound, removed) = tokio::time::timeout(Duration::from_secs(30), async {
-        tokio::join!(funding, bind, removal)
+        let result = funding.await;
+        drop(active);
+        let (bound, removed) = tokio::join!(bind, removal);
+        (result, bound, removed)
     })
     .await
     .expect("dispatch must not queue a generation reader behind removal");
@@ -1005,7 +1098,7 @@ async fn should_end_funding_when_removal_queues_behind_a_rebind_during_transport
         result.unwrap_err().payment_delivery(),
         PaymentDelivery::LockHeld(out_point)
     );
-    assert!(bound.unwrap());
+    assert_matches!(bound, Err(PlatformWalletError::WalletNotFound(_)));
     assert!(Arc::ptr_eq(&wallet, &removed.unwrap()));
     assert!(coordinator.registered_subwallets().await.is_empty());
 }

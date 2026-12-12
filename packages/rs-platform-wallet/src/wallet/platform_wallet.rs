@@ -400,7 +400,6 @@ pub(crate) struct ShieldedSession {
     pub(crate) fail_proof: Arc<std::sync::atomic::AtomicBool>,
     pub(crate) keys: Arc<RwLock<Option<BTreeMap<u32, super::shielded::AccountViewingKeys>>>>,
     pub(crate) funding: tokio::sync::Mutex<()>,
-    turn: tokio::sync::Mutex<()>,
     pub(crate) config: tokio::sync::Mutex<()>,
     pub(crate) prepared_tips: std::sync::Mutex<BTreeMap<Identifier, PreparedTipAccount>>,
     pub(crate) tip_send: Arc<tokio::sync::Mutex<()>>,
@@ -932,14 +931,14 @@ impl PlatformWallet {
     ///
     /// # Lock ordering
     ///
-    /// Take the gate, admission and configuration lock in bind order, before `shield_guard`,
-    /// manager or store. Hold none on entry: these locks are not reentrant. Release configuration
+    /// A bind or single-flight spend takes funding first. Never wait for funding with admission
+    /// held: an unbounded proof wait can need removal to take the exclusive generation gate.
+    /// Take the gate, coordinator admission and configuration in that order. Release configuration
     /// immediately after checking the binding so proofs do not serialize transfers and rebinds.
     ///
     /// # Signers
     ///
-    /// Host signers must return in bounded time. They run with gate and admission held: taking
-    /// the gate after signing under `shield_guard` would invert bind order.
+    /// Host signers must return in bounded time. They run with gate and admission held.
     #[cfg(feature = "shielded")]
     async fn admit_shielded_spend<'a>(
         &'a self,
@@ -954,9 +953,8 @@ impl PlatformWallet {
     }
 
     /// Admit a token purchase, private request or document payment as in
-    /// [`Self::admit_shielded_spend`], without waiting for configuration: a bind can be blocked
-    /// on `shield_guard` through an unbounded ChainLock wait. Admission excludes Clear, the only
-    /// operation that invalidates a binding.
+    /// [`Self::admit_shielded_spend`], without waiting for configuration or funding.
+    /// Admission excludes Clear, the only operation that invalidates a binding.
     ///
     /// A concurrent bind may remove a payment's reserved notes before it saves its record. Once
     /// saved, the install refuses the removal or preserves store state. A first bind may still be
@@ -999,21 +997,14 @@ impl PlatformWallet {
         &'a self,
         coordinator: &'a Arc<NetworkShieldedCoordinator>,
     ) -> WalletResult<(ShieldedSpendAdmission<'a>, tokio::sync::MutexGuard<'a, ()>)> {
-        let _turn = match self.shielded().turn.try_lock() {
-            Ok(turn) => turn,
+        let funding = match self.shielded().funding.try_lock() {
+            Ok(guard) => guard,
             Err(_) => {
                 drop(self.admit_shielded_spend(coordinator).await?);
-                self.shielded().turn.lock().await
+                self.shielded().funding.lock().await
             }
         };
-        loop {
-            let admission = self.admit_shielded_spend(coordinator).await?;
-            if let Ok(single_flight) = self.shielded().funding.try_lock() {
-                return Ok((admission, single_flight));
-            }
-            drop(admission);
-            drop(self.shielded().funding.lock().await);
-        }
+        Ok((self.admit_shielded_spend(coordinator).await?, funding))
     }
 
     /// Whether this wallet's public contact requests wait for its private payments from an earlier

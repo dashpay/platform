@@ -129,18 +129,12 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub(crate) async fn try_asset_lock_dispatch_guard(
         &self,
     ) -> WalletResult<RwLockReadGuard<'_, ()>> {
-        let guard = self.generation.try_payment_guard().ok_or_else(|| {
-            PlatformWalletError::TransactionBroadcast(
-                "wallet teardown requested before asset lock dispatch".into(),
-            )
-        })?;
-        if self.is_current_generation().await {
-            Ok(guard)
-        } else {
-            Err(PlatformWalletError::WalletRemovedBeforeSend(hex::encode(
-                self.wallet_id,
-            )))
-        }
+        let refused = || PlatformWalletError::WalletRemovedBeforeSend(hex::encode(self.wallet_id));
+        let guard = self.generation.try_payment_guard().ok_or_else(refused)?;
+        self.is_current_generation()
+            .await
+            .then_some(guard)
+            .ok_or_else(refused)
     }
 
     /// Enter THIS generation's lifecycle gate as a payment operation — see

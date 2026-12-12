@@ -1981,6 +1981,10 @@ async fn should_end_funding_without_dispatch_if_teardown_queued_before_reconnect
         .await
         .expect("reconnect does not wait on teardown")
         .unwrap_err();
+        assert_matches!(
+            error.dispatched_source(),
+            PlatformWalletError::WalletRemovedBeforeSend(_)
+        );
         assert_eq!(
             error.payment_delivery(),
             PaymentDelivery::LockHeld(fixture.out_point)

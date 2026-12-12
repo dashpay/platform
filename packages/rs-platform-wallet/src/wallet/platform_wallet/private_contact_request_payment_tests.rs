@@ -581,19 +581,10 @@ async fn does_not_wait_for_a_bind_queued_behind_a_funding(payment: PoolPayment) 
     let wallet_id = wallet.wallet_id();
 
     let funding = wallet.shielded().funding.lock().await;
-    let bind = {
-        let wallet = Arc::clone(&wallet);
-        let coordinator = Arc::clone(&coordinator);
-        tokio::spawn(async move { wallet.bind_shielded(&SEED, &[0], &coordinator).await })
-    };
-    let deadline = tokio::time::Instant::now() + REACHED;
-    while wallet.shielded().config.try_lock().is_ok() {
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "{payment:?}: the bind never took the configuration lock"
-        );
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let mut bind = Box::pin(wallet.bind_shielded(&SEED, &[0], &coordinator));
+    assert!(futures::poll!(bind.as_mut()).is_pending());
+    assert!(wallet.shielded().config.try_lock().is_ok());
+    assert!(!coordinator.has_admitted_operation());
 
     let returned = tokio::time::timeout(REACHED, pay_from_pool(payment, &wallet, &coordinator))
         .await
@@ -606,27 +597,13 @@ async fn does_not_wait_for_a_bind_queued_behind_a_funding(payment: PoolPayment) 
         ),
         "{payment:?}: the wallet was current and bound: {returned:?}"
     );
-    assert!(!bind.is_finished(), "{payment:?}: the bind still waits");
-    assert!(
-        wallet.shielded().config.try_lock().is_err(),
-        "{payment:?}: and still holds the configuration lock"
-    );
-
-    let mut removal = Box::pin(manager.remove_wallet(&wallet_id));
-    assert!(
-        futures::poll!(&mut removal).is_pending(),
-        "{payment:?}: the removal waits for the bind"
-    );
-    drop(funding);
-    tokio::time::timeout(REACHED, bind)
+    assert!(futures::poll!(bind.as_mut()).is_pending());
+    tokio::time::timeout(REACHED, manager.remove_wallet(&wallet_id))
         .await
-        .unwrap()
-        .unwrap()
-        .expect("the wallet was current when the bind was admitted");
-    tokio::time::timeout(REACHED, removal)
-        .await
-        .unwrap()
+        .expect("a queued bind holds no lifecycle guard")
         .unwrap();
+    drop(funding);
+    assert_matches!(bind.await, Err(PlatformWalletError::WalletNotFound(_)));
     assert!(
         !coordinator.registered_wallets().await.contains(&wallet_id),
         "{payment:?}: the removal unregistered the wallet"

@@ -66,11 +66,10 @@ pub enum PlatformWalletError {
     #[error("Account not found: {0}")]
     AccountNotFound(String),
 
-    /// A payment refused before anything reached the network: its wallet was removed or re-created
-    /// after the handle it came through was taken. A prepared payment refused at send was
-    /// abandoned; a build refused at funding reserved nothing. Distinct from
-    /// [`Self::WalletNotFound`] so a host can tell the user nothing was sent without trusting where
-    /// a lookup failed.
+    /// This attempt sent nothing: wallet removal was requested or the wallet was re-created.
+    /// A queued removal can still be cancelled. A prepared payment refused at send was
+    /// abandoned; a build refused at funding reserved nothing. Unlike [`Self::WalletNotFound`],
+    /// this identifies a pre-dispatch refusal. An earlier attempt can still hold a tracked lock.
     #[error("wallet {0} was removed or re-created before the payment was sent; nothing was sent")]
     WalletRemovedBeforeSend(String),
 

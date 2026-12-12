@@ -561,20 +561,11 @@ mod create {
         let (_manager, wallet, coordinator) = bound_alice(dir.path()).await;
 
         let funding = wallet.shielded().funding.lock().await;
-        let bind = {
-            let wallet = Arc::clone(&wallet);
-            let coordinator = Arc::clone(&coordinator);
-            tokio::spawn(async move {
-                wallet
-                    .bind_shielded(&seed(ALICE_PHRASE), &[0], &coordinator)
-                    .await
-            })
-        };
-        let deadline = tokio::time::Instant::now() + REACHED;
-        while wallet.shielded().config.try_lock().is_ok() {
-            assert!(tokio::time::Instant::now() < deadline);
-            tokio::time::sleep(Duration::from_millis(5)).await;
-        }
+        let alice_seed = seed(ALICE_PHRASE);
+        let mut bind = Box::pin(wallet.bind_shielded(&alice_seed, &[0], &coordinator));
+        assert!(futures::poll!(bind.as_mut()).is_pending());
+        assert!(wallet.shielded().config.try_lock().is_ok());
+        assert!(!coordinator.has_admitted_operation());
 
         let returned = tokio::time::timeout(
             REACHED,
@@ -595,14 +586,10 @@ mod create {
             ),
             "the wallet was current and bound: {returned:?}"
         );
-        assert!(!bind.is_finished());
+        assert!(futures::poll!(bind.as_mut()).is_pending());
 
         drop(funding);
-        tokio::time::timeout(REACHED, bind)
-            .await
-            .unwrap()
-            .unwrap()
-            .unwrap();
+        tokio::time::timeout(REACHED, bind).await.unwrap().unwrap();
         assert!(!coordinator.has_admitted_operation());
     }
 

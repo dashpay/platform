@@ -510,9 +510,10 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     /// An existing proof completes locally, upgrading stale InstantSend material to a ChainLock
     /// proof when necessary. Finalized or recovered rows never rebroadcast. For `Built` and
     /// `Broadcast`, probe for local finality before waiting for transport; a proof may have arrived
-    /// without a waiter. Otherwise make one send attempt, even if readiness timed out. A `Built`
+    /// without a waiter. If admitted, make one send attempt even if readiness timed out. A `Built`
     /// row advances to `Broadcast` unless definitely rejected before dispatch. If readiness was
-    /// missed and a send is still needed, defer a retry until transport starts.
+    /// missed and a send is still needed, defer a retry until transport starts. Refusal at the
+    /// lifecycle gate schedules no retry, even if removal is later cancelled.
     ///
     /// `timeout` bounds proof acquisition, including the fallback for a recovered row missing its
     /// proof. `None` selects `UNCONFIRMED_BROADCAST_PROOF_TIMEOUT`, **not** an infinite wait: even

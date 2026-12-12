@@ -1163,6 +1163,10 @@ async fn should_end_funding_before_building_a_new_lock_when_teardown_is_queued()
         .now_or_never()
         .expect("funding must not wait behind teardown")
         .unwrap_err();
+    assert_matches!(
+        error.dispatched_source(),
+        PlatformWalletError::WalletRemovedBeforeSend(_)
+    );
     assert_eq!(error.payment_delivery(), PaymentDelivery::NotSent);
     assert_eq!(broadcaster.calls(), 0);
     assert!(persistence.stored.lock().unwrap().is_empty());
