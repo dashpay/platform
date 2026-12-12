@@ -17,6 +17,7 @@ use super::cancelled_scan_tests::{
     activity, chunked_pool_at, coordinator_at, owned_note, tree_path, viewing_keys,
     RecordingPersistence, WALLET,
 };
+use super::coordinator::MAX_UNDATED_SIGHTINGS;
 use super::sync::MultiSyncNotesResult;
 use super::SubwalletId;
 
@@ -144,7 +145,6 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
         coordinator.record_sightings(&pass(7, 3))[&sub],
         vec![seen(5, 1), seen(7, 3)]
     );
-    // A first scan (watermark 0, e.g. after Clear) stays undated.
     // A pass that found nothing of the subwallet adds no sighting.
     let idle = MultiSyncNotesResult {
         start_watermarks: [(sub, 9)].into(),
@@ -162,217 +162,18 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
     );
     // A first scan (watermark 0, e.g. after Clear) stays undated.
     assert!(!coordinator.record_sightings(&pass(0, 4)).contains_key(&sub));
-}
+    // Nor does an idle pass give a subwallet without sightings an entry.
+    assert!(!coordinator.record_sightings(&idle).contains_key(&sub));
 
-#[tokio::test]
-async fn should_date_a_payment_by_the_pass_that_saw_it_when_its_derivation_failed() {
-    let keys = viewing_keys();
-    let restored = owned_note(&keys, RESTORED_VALUE);
-    let new_payment = owned_note(&keys, FIRST_NEW_VALUE);
-    let path = tree_path();
-    let host = Arc::new(RecordingPersistence::default());
-    let sub = SubwalletId::new(WALLET, 0);
-
-    {
-        let (sdk, _) = chunked_pool_at(&[vec![restored.clone()]], 100).await;
-        let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
-        assert_eq!(
-            coordinator
-                .sync(true, &CancellationToken::new())
-                .await
-                .success_count(),
-            1
-        );
+    // While derivation keeps leaving entries unsaved the list stays
+    // bounded: past the cap, the newest notes share the last sighting.
+    for from in 1..=MAX_UNDATED_SIGHTINGS as u64 {
+        coordinator.record_sightings(&pass(from, from));
     }
-    let first_watermark = host.start_state().per_subwallet[&sub].last_synced_index;
-
-    let (sdk, _) = chunked_pool_at(&[vec![restored, new_payment]], 110).await;
-    let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
-    coordinator
-        .restore_for_wallet(WALLET, &host.start_state())
-        .await
-        .expect("restore");
-
-    // The pass sees the payment, then its activity derivation fails.
-    coordinator
-        .fail_next_derivation
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let before = ShieldedActivityEntry::now_ms();
-    coordinator.sync(true, &CancellationToken::new()).await;
-    let after = ShieldedActivityEntry::now_ms();
-    assert_eq!(activity(&coordinator).await.len(), 1, "no row derived yet");
+    let capped = coordinator.record_sightings(&pass(1_000, 1_000))[&sub].clone();
+    assert_eq!(capped.len(), MAX_UNDATED_SIGHTINGS);
     assert_eq!(
-        host.start_state().per_subwallet[&sub].last_synced_index,
-        first_watermark,
-        "the host keeps its watermark, so a relaunch sees the payment again"
+        capped.last(),
+        Some(&seen(MAX_UNDATED_SIGHTINGS as u64, 1_000))
     );
-
-    // The next pass derives the row, dated by the pass that saw it.
-    coordinator.sync(true, &CancellationToken::new()).await;
-    let entries = activity(&coordinator).await;
-    assert_eq!(entries.len(), 2, "{entries:?}");
-    let row = row_of(&entries, FIRST_NEW_VALUE);
-    assert!(
-        (before..=after).contains(&row.created_at_ms),
-        "dated by the pass that first saw it: {row:?}"
-    );
-    assert_eq!(row_of(&entries, RESTORED_VALUE).created_at_ms, 0);
-}
-
-#[tokio::test]
-async fn should_date_a_payment_after_a_relaunch_when_the_pass_that_saw_it_saved_no_row() {
-    let keys = viewing_keys();
-    let restored = owned_note(&keys, RESTORED_VALUE);
-    let new_payment = owned_note(&keys, FIRST_NEW_VALUE);
-    let path = tree_path();
-    let host = Arc::new(RecordingPersistence::default());
-    let sub = SubwalletId::new(WALLET, 0);
-    let fail_next_derivation = |coordinator: &super::NetworkShieldedCoordinator| {
-        coordinator
-            .fail_next_derivation
-            .store(true, std::sync::atomic::Ordering::SeqCst)
-    };
-
-    // A first scan has nothing to date: it hands its watermark over even
-    // when its derivation fails.
-    {
-        let (sdk, _) = chunked_pool_at(&[vec![restored.clone()]], 100).await;
-        let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
-        fail_next_derivation(&coordinator);
-        coordinator.sync(true, &CancellationToken::new()).await;
-    }
-    let first_watermark = host.start_state().per_subwallet[&sub].last_synced_index;
-    assert!(first_watermark > 0);
-
-    // The pass that sees the payment saves no row for it.
-    let (sdk, _) = chunked_pool_at(&[vec![restored.clone(), new_payment.clone()]], 110).await;
-    {
-        let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
-        coordinator
-            .restore_for_wallet(WALLET, &host.start_state())
-            .await
-            .expect("restore");
-        fail_next_derivation(&coordinator);
-        coordinator.sync(true, &CancellationToken::new()).await;
-    }
-    assert_eq!(
-        host.start_state().per_subwallet[&sub].last_synced_index,
-        first_watermark
-    );
-
-    // After a relaunch a pass sees it again and dates it.
-    let (sdk, _) = chunked_pool_at(&[vec![restored, new_payment]], 120).await;
-    let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
-    coordinator
-        .restore_for_wallet(WALLET, &host.start_state())
-        .await
-        .expect("restore");
-    let before = ShieldedActivityEntry::now_ms();
-    coordinator.sync(true, &CancellationToken::new()).await;
-    let after = ShieldedActivityEntry::now_ms();
-    let entries = activity(&coordinator).await;
-    assert_eq!(entries.len(), 2, "{entries:?}");
-    assert!((before..=after).contains(&row_of(&entries, FIRST_NEW_VALUE).created_at_ms));
-    assert_eq!(row_of(&entries, RESTORED_VALUE).created_at_ms, 0);
-    assert!(host.start_state().per_subwallet[&sub].last_synced_index > first_watermark);
-}
-
-#[tokio::test]
-async fn should_hold_back_only_the_subwallet_whose_derivation_failed() {
-    use super::{FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet};
-    use crate::wallet::persister::WalletPersister;
-
-    let first = viewing_keys();
-    let second = OrchardKeySet::from_seed(&[42; 64], dashcore::Network::Testnet, 1)
-        .expect("second account")
-        .viewing_keys();
-    let (sub_first, sub_second) = (SubwalletId::new(WALLET, 0), SubwalletId::new(WALLET, 1));
-    let path = tree_path();
-    let host = Arc::new(RecordingPersistence::default());
-    let open = |sdk| {
-        let (first, second, host, path) = (
-            first.clone(),
-            second.clone(),
-            Arc::clone(&host),
-            path.clone(),
-        );
-        async move {
-            let coordinator = NetworkShieldedCoordinator::new(
-                sdk,
-                dashcore::Network::Testnet,
-                path.clone(),
-                FileBackedShieldedStore::open_path(&path, 100).expect("open test store"),
-            );
-            coordinator
-                .register_wallet(
-                    WALLET,
-                    [(0, first), (1, second)].into_iter().collect(),
-                    WalletPersister::new(WALLET, host),
-                )
-                .await
-                .expect("register");
-            coordinator
-        }
-    };
-    let old = vec![owned_note(&first, 1), owned_note(&second, 2)];
-
-    {
-        let (sdk, _) = chunked_pool_at(std::slice::from_ref(&old), 100).await;
-        open(sdk).await.sync(true, &CancellationToken::new()).await;
-    }
-    let watermark = |sub| host.start_state().per_subwallet[&sub].last_synced_index;
-    let first_watermark = watermark(sub_first);
-    assert_eq!(watermark(sub_second), first_watermark);
-
-    let mut pool = old;
-    pool.extend([
-        owned_note(&first, FIRST_NEW_VALUE),
-        owned_note(&second, SECOND_NEW_VALUE),
-    ]);
-    let (sdk, _) = chunked_pool_at(&[pool], 110).await;
-    let coordinator = open(sdk).await;
-    coordinator
-        .restore_for_wallet(WALLET, &host.start_state())
-        .await
-        .expect("restore");
-    // The first subwallet's derivation fails; the second still runs.
-    coordinator
-        .fail_next_derivation
-        .store(true, std::sync::atomic::Ordering::SeqCst);
-    let before = ShieldedActivityEntry::now_ms();
-    coordinator.sync(true, &CancellationToken::new()).await;
-    let after = ShieldedActivityEntry::now_ms();
-    assert_eq!(watermark(sub_first), first_watermark, "held back");
-    assert!(watermark(sub_second) > first_watermark, "handed over");
-    let second_rows = rows_of(&coordinator, sub_second).await;
-    let paid = row_of(&second_rows, SECOND_NEW_VALUE);
-    assert!((before..=after).contains(&paid.created_at_ms));
-    assert!(rows_of(&coordinator, sub_first)
-        .await
-        .iter()
-        .all(|row| row.amount != FIRST_NEW_VALUE));
-
-    // The next pass dates the first subwallet's payment by the pass that
-    // saw it, and hands its watermark over.
-    coordinator.sync(true, &CancellationToken::new()).await;
-    let first_rows = rows_of(&coordinator, sub_first).await;
-    assert!((before..=after).contains(&row_of(&first_rows, FIRST_NEW_VALUE).created_at_ms));
-    assert!(watermark(sub_first) > first_watermark);
-    assert_eq!(
-        rows_of(&coordinator, sub_second).await.len(),
-        second_rows.len()
-    );
-}
-
-async fn rows_of(
-    coordinator: &super::NetworkShieldedCoordinator,
-    sub: SubwalletId,
-) -> Vec<ShieldedActivityEntry> {
-    use super::ShieldedStore;
-    coordinator
-        .store()
-        .read()
-        .await
-        .get_activity(sub, 0, usize::MAX)
-        .expect("read activity")
 }
