@@ -788,9 +788,10 @@ export interface DocumentEraseOptions {
    * The identity submitting and paying for this erase. It is the identity the
    * key and signer below belong to, and its contract nonce is consumed.
    * Defaults to the document's owner. The first erase must come from the
-   * owner, or on a document type with `permissions` (protocol version 16)
-   * from an identity a rule grants `erase`, which then names itself here; the
-   * erases after it may come from any identity, which names itself here too.
+   * owner on a type without `permissions`, and on a type with them (protocol
+   * version 16) from an identity a rule grants `erase`, the owner included,
+   * which names itself here; the erases after it may come from any identity,
+   * which names itself here too.
    */
   identityId?: IdentifierLike;
 
@@ -825,9 +826,12 @@ impl WasmSdk {
     /// Erase a chunk of the retained revisions of an already deleted document.
     ///
     /// A document with more retained revisions than one transition may remove
-    /// needs several calls. The first must come from the document's owner and
-    /// commits the document to erasure; any identity may make the ones after
-    /// it. Read the document's history to see how much is left.
+    /// needs several calls. The first commits the document to erasure: on a
+    /// type without `permissions` it must come from the document's owner, and on
+    /// a type with them (protocol version 16) from an identity a rule grants
+    /// `erase`, the owner included. Any identity may make the ones after it
+    /// without a grant, unless contract moderation bars it. Read the document's
+    /// history to see how much is left.
     ///
     /// @param options - Erase options including the document identifiers, identity key, and signer
     /// @returns Promise that resolves after an affected-state proof authenticates
@@ -876,9 +880,12 @@ impl WasmSdk {
             )
         };
 
-        // The builder's owner is the identity that submits and pays; only the
-        // first erase has to be the document's owner, so a continuation names
-        // its own identity here and keeps the document owner as metadata.
+        // The builder's owner is the identity that submits and pays. Only the
+        // first erase needs authority: the document's owner on a type without
+        // permissions, an identity a rule grants `erase` (the owner included) on
+        // one with them. A continuation may come from any identity a ban does not
+        // bar. Whoever submits names its own identity here, and the document owner
+        // stays as metadata.
         let submitter_id: Identifier =
             match try_from_options_optional::<IdentifierWasm>(&options, "identityId")? {
                 Some(identity_id) => identity_id.into(),
