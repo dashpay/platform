@@ -288,7 +288,6 @@ async fn should_refuse_wallet_drain_without_durable_operation_evidence() {
         .configure_shielded(tmp.path().join("shielded.db"))
         .await
         .unwrap();
-    let coordinator = manager.shielded_coordinator().await.unwrap();
     let wallet = manager.get_wallet(&wallet_id).await.unwrap();
     let changes_before = persister.lock_conn_for_test().total_changes();
     let assert_missing_evidence = |error| {
@@ -306,7 +305,6 @@ async fn should_refuse_wallet_drain_without_durable_operation_evidence() {
     assert_missing_evidence(
         wallet
             .shielded_fund_from_asset_lock(
-                &coordinator,
                 AssetLockFunding::DrainWalletBalance {
                     account_index: 0,
                     minimum_lock_duffs: None,

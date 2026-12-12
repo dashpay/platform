@@ -86,7 +86,6 @@ impl ShieldedTokenPurchaser {
         let result = self
             .wallet
             .shielded_token_purchase_from_pool(
-                &self.coordinator,
                 seed,
                 account,
                 data_contract_id,
@@ -124,7 +123,6 @@ impl ShieldedTokenPurchaser {
         let result = self
             .wallet
             .shielded_token_transfer(
-                &self.coordinator,
                 seed,
                 account,
                 data_contract_id,
@@ -170,7 +168,6 @@ impl ShieldedTokenPurchaser {
         let result = self
             .wallet
             .shielded_token_transfer_from_identity(
-                &self.coordinator,
                 seed,
                 account,
                 identity_id,
@@ -210,7 +207,6 @@ impl ShieldedTokenPurchaser {
         let result = self
             .wallet
             .shielded_token_unshield(
-                &self.coordinator,
                 seed,
                 account,
                 data_contract_id,
@@ -303,7 +299,6 @@ impl ShieldedTokenPurchaser {
         let result = self
             .wallet
             .shielded_token_shield_from_identity(
-                &self.coordinator,
                 account,
                 identity_id,
                 data_contract_id,
@@ -348,7 +343,6 @@ impl ShieldedTokenPurchaser {
         let result = self
             .wallet
             .shielded_token_purchase_to_pool_from_identity(
-                &self.coordinator,
                 account,
                 identity_id,
                 data_contract_id,
@@ -396,7 +390,6 @@ impl ShieldedTokenPurchaser {
         let result = self
             .wallet
             .shielded_token_mint_to_pool_from_identity(
-                &self.coordinator,
                 account,
                 identity_id,
                 data_contract_id,

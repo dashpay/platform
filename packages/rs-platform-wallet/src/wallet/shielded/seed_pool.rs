@@ -139,7 +139,6 @@ impl PlatformWallet {
     #[allow(clippy::too_many_arguments)]
     pub async fn shielded_seed_pool_notes<AS, F>(
         &self,
-        coordinator: &std::sync::Arc<crate::wallet::shielded::NetworkShieldedCoordinator>,
         wallet_id: &[u8; 32],
         account: u32,
         target_total_notes: u64,
@@ -275,7 +274,6 @@ impl PlatformWallet {
                 },
                 |funding| {
                     self.shielded_fund_from_asset_lock(
-                        coordinator,
                         funding,
                         vec![(recipient, None)],
                         asset_lock_signer,

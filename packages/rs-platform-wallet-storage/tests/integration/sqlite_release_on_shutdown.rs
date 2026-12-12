@@ -208,7 +208,7 @@ async fn should_keep_a_stored_redrive_and_its_holds_across_release_and_reopen() 
         .expect("mnemonic")
         .to_seed("");
     wallet
-        .bind_shielded(&seed[..], &[0], &coordinator)
+        .bind_shielded(&seed[..], &[0])
         .await
         .expect("bind shielded account 0");
     drop(wallet);

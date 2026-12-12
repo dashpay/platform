@@ -965,31 +965,41 @@ async fn should_drop_the_records_with_the_notes_they_hold() {
 
     let store = recorded().await;
     on(&store, |conn| {
-        purge_subwallet(conn, SubwalletId::new(WALLET, 1)).map_err(storage("test purge"))
+        let tx = conn.transaction().map_err(storage("test purge"))?;
+        purge_subwallet(&tx, SubwalletId::new(WALLET, 1)).map_err(storage("test purge"))?;
+        tx.commit().map_err(storage("test purge"))
     })
     .await;
     assert_eq!(records(&store).await.len(), 1, "another account's purge");
     on(&store, |conn| {
-        purge_subwallet(conn, spender().subwallet()).map_err(storage("test purge"))
+        let tx = conn.transaction().map_err(storage("test purge"))?;
+        purge_subwallet(&tx, spender().subwallet()).map_err(storage("test purge"))?;
+        tx.commit().map_err(storage("test purge"))
     })
     .await;
     assert!(records(&store).await.is_empty());
 
     let store = recorded().await;
     on(&store, |conn| {
-        purge_wallet(conn, [0x12; 32]).map_err(storage("test purge"))
+        let tx = conn.transaction().map_err(storage("test purge"))?;
+        purge_wallet(&tx, [0x12; 32]).map_err(storage("test purge"))?;
+        tx.commit().map_err(storage("test purge"))
     })
     .await;
     assert_eq!(records(&store).await.len(), 1, "another wallet's removal");
     on(&store, |conn| {
-        purge_wallet(conn, WALLET).map_err(storage("test purge"))
+        let tx = conn.transaction().map_err(storage("test purge"))?;
+        purge_wallet(&tx, WALLET).map_err(storage("test purge"))?;
+        tx.commit().map_err(storage("test purge"))
     })
     .await;
     assert!(records(&store).await.is_empty());
 
     let store = recorded().await;
     on(&store, |conn| {
-        purge_all(conn).map_err(storage("test purge"))
+        let tx = conn.transaction().map_err(storage("test purge"))?;
+        purge_all(&tx).map_err(storage("test purge"))?;
+        tx.commit().map_err(storage("test purge"))
     })
     .await;
     assert!(

@@ -742,6 +742,21 @@ class DashSdkErrorTest {
     }
 
     /**
+     * Code 93: a shielded operation refused because the last Clear did not
+     * wipe the host's rows. Typed and not retryable as is: the host runs
+     * Clear again first.
+     */
+    @Test
+    fun shouldReportAnIncompleteShieldedClearByItsOwnCode() {
+        val detail = "the last shielded Clear reset native state but did not wipe host storage"
+        val native = DashSDKException(DashSdkError.PLATFORM_WALLET_CODE_OFFSET + 93, detail)
+        val mapped = DashSdkError.fromNative(native)
+        assertTrue(mapped is DashSdkError.PlatformWallet.ShieldedClearIncomplete)
+        assertEquals(detail, mapped.message)
+        assertFalse("Clear runs first", mapped.isRetryable)
+    }
+
+    /**
      * A refused tip has its own code (85), apart from a spend that may have
      * left the wallet (18): nothing was sent, and a shielded sync lifts it.
      */

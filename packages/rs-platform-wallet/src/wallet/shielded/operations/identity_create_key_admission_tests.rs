@@ -139,8 +139,11 @@ async fn create_with_pairs(
         PlatformAddress::P2pkh([0x11; 20]),
         &SimpleSigner::default(),
         &UnreachableProver,
+        (),
+        || async { Ok(()) },
     )
     .await
+    .map(|(identity_id, identity, ())| (identity_id, identity))
 }
 
 /// A create whose master key the network refuses at its version (a classical master key at

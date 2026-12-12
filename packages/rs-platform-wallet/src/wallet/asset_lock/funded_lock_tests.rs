@@ -1130,6 +1130,9 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
         path,
         store,
     ));
+    wallet
+        .attach_shielded_coordinator_for_test(&coordinator)
+        .await;
     let pool_fee =
         PlatformWallet::shield_from_asset_lock_pool_fee(2, wallet.sdk.version()).unwrap();
     let out_point = track_chain_locked_lock(
@@ -1154,7 +1157,6 @@ async fn should_offer_no_resume_when_a_resumed_shielded_funding_cannot_cover_its
 
     let error = wallet
         .shielded_fund_from_asset_lock(
-            &coordinator,
             resume(out_point),
             vec![(crate::test_support::orchard_address_fixture(0x58), None)],
             &signer,
@@ -1201,12 +1203,14 @@ async fn should_refuse_a_fresh_shielded_funding_below_the_pool_fee_as_not_sent()
         path,
         store,
     ));
+    wallet
+        .attach_shielded_coordinator_for_test(&coordinator)
+        .await;
     let pool_fee =
         PlatformWallet::shield_from_asset_lock_pool_fee(2, wallet.sdk.version()).unwrap();
 
     let error = wallet
         .shielded_fund_from_asset_lock(
-            &coordinator,
             AssetLockFunding::FromWalletBalance {
                 amount_duffs: pool_fee / CREDITS_PER_DUFF,
                 account_index: 0,

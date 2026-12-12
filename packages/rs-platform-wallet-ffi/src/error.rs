@@ -926,12 +926,13 @@ pub enum PlatformWalletFFIResultCode {
     ErrorBalanceHistoryInconsistentHeights = 83,
 
     /// Maps `PlatformWalletError::ShieldedOperationInProgress`: a shielded
-    /// Clear was refused because a shielded operation (a bind, an account
-    /// being added, a token pool transfer or unshield, a DashPay profile
-    /// write, a tip address preparation or a shielded tip being sent, or
-    /// another Clear) is in flight.
+    /// Clear was refused because a shielded operation a caller started (a
+    /// bind, an account being added, a spend from the pool, a shield, a token
+    /// pool transfer or unshield, a DashPay profile write, a tip address
+    /// preparation or a shielded tip being sent, or another Clear) is in
+    /// flight.
     /// Clear does not wait for it: it returned at once and changed nothing,
-    /// so the sync loop keeps running and the host must not wipe its own
+    /// so the sync loop keeps running and the host was not asked to wipe its
     /// rows. Retryable once the operation has finished. Returned by
     /// `platform_wallet_manager_shielded_clear`. Not the reverse case, an
     /// operation refused because a Clear holds the wallet.
@@ -1000,6 +1001,16 @@ pub enum PlatformWalletFFIResultCode {
     /// the bounds.
     ErrorWithdrawalAmountOutOfRange = 92,
 
+    /// Maps `PlatformWalletError::ShieldedClearIncomplete`: the last shielded
+    /// Clear reset native state but the host wipe has not succeeded since.
+    /// Every shielded operation on the network but a wallet's removal is
+    /// refused with it, before anything is read, built or sent, across
+    /// restarts, until a Clear completes: the host runs Clear again, then the
+    /// operation. Not retryable. Usually `NotSent`, but read
+    /// `payment_delivery`: a refused resume of a tracked asset lock is
+    /// `LockHeld` (keep `held_asset_lock`) or `MaybeSent`. 93: see
+    /// `ERROR_CODE_REGISTRY.md`.
+    ErrorShieldedClearIncomplete = 93,
     /// Maps `PlatformWalletError::AssetLockFeeAboveCeiling`: a fixed-amount
     /// asset lock built with a fee ceiling (the fee the user approved) would
     /// pay a higher Core miner fee. The build was abandoned before it was
@@ -1899,9 +1910,14 @@ impl PlatformWalletFFIResult {
                 PlatformWalletFFIResultCode::ErrorBalanceHistoryInconsistentHeights
             }
             // A Clear refused while a shielded operation is in flight changed
-            // nothing: the host keeps its rows and offers the Clear again.
+            // nothing, host rows included: the host offers the Clear again.
             PlatformWalletError::ShieldedOperationInProgress => {
                 PlatformWalletFFIResultCode::ErrorShieldedOperationInProgress
+            }
+            // Every shielded operation waits for a Clear to complete: the host
+            // runs Clear again, not this operation.
+            PlatformWalletError::ShieldedClearIncomplete => {
+                PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete
             }
             // A shielded tip refused with nothing sent while an earlier
             // payment to the recipient is unresolved: pending, not failed and
@@ -4621,6 +4637,32 @@ mod private_contact_request_error_tests {
             .expect("UTF-8 message")
             .to_owned();
         assert!(message.contains("in progress"), "{message}");
+        unsafe { platform_wallet_ffi_result_free(&mut result) };
+    }
+
+    /// An operation refused while a Clear's host wipe is pending reaches the
+    /// host by its own code, `NotSent` and not retryable, so the host runs
+    /// Clear again instead of reading a store fault that may have sent.
+    #[test]
+    fn should_report_an_incomplete_shielded_clear_by_its_own_code() {
+        let mut result =
+            PlatformWalletFFIResult::from(PlatformWalletError::ShieldedClearIncomplete);
+
+        assert_eq!(
+            result.code,
+            PlatformWalletFFIResultCode::ErrorShieldedClearIncomplete
+        );
+        assert_eq!(result.code as u32, 93);
+        assert_eq!(
+            result.payment_delivery,
+            PlatformWalletFFIPaymentDelivery::NotSent
+        );
+        assert!(!result.retryable);
+        let message = unsafe { std::ffi::CStr::from_ptr(result.message) }
+            .to_str()
+            .expect("UTF-8 message")
+            .to_owned();
+        assert!(message.contains("did not wipe host storage"), "{message}");
         unsafe { platform_wallet_ffi_result_free(&mut result) };
     }
 
