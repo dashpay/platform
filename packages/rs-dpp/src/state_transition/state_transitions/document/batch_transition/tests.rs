@@ -1025,6 +1025,39 @@ mod batch_transition_tests {
         );
     }
 
+    /// Two documents in either order: the batch takes the levels of the stronger requirement,
+    /// `MASTER` alone when either requires `MASTER`.
+    #[test]
+    fn should_take_the_levels_of_the_stronger_of_two_document_requirements() {
+        let documents = make_batch_v1(vec![
+            BatchedTransition::Document(make_delete_transition(1)),
+            BatchedTransition::Document(make_delete_transition(2)),
+        ]);
+        for first in SecurityLevel::full_range() {
+            for second in SecurityLevel::full_range() {
+                let calls = std::cell::Cell::new(0);
+                let levels = documents
+                    .combined_security_level_requirement(Some(
+                        |_: Identifier, _: String| -> Result<SecurityLevel, ProtocolError> {
+                            calls.set(calls.get() + 1);
+                            Ok(if calls.get() == 1 { first } else { second })
+                        },
+                    ))
+                    .expect("the levels");
+                let stronger = if second.stronger_security_than(first) {
+                    second
+                } else {
+                    first
+                };
+                assert_eq!(
+                    levels,
+                    stronger.document_signing_levels(),
+                    "{first} {second}"
+                );
+            }
+        }
+    }
+
     // -----------------------------------------------------------------------
     // get_security_level_requirement function
     // -----------------------------------------------------------------------
