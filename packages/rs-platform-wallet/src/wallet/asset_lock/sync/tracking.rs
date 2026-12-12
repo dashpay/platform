@@ -9,6 +9,7 @@ use crate::changeset::changeset::PlatformWalletChangeSet;
 use crate::changeset::PersistenceCapabilities;
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::NotDurable;
+use crate::wallet::platform_wallet::PlatformWalletInfo;
 
 use super::super::manager::AssetLockManager;
 use super::super::tracked::{AssetLockStatus, TrackedAssetLock};
@@ -298,42 +299,84 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             let info = wm
                 .get_wallet_info_mut(&self.wallet_id)
                 .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id)))?;
-            let mut cs = AssetLockChangeSet::default();
-            match info.tracked_asset_locks.get_mut(out_point) {
-                Some(entry) if entry.operation_id.is_some() => {
-                    return Err(PlatformWalletError::Persistence(
-                        "wallet drains require authenticated completion through drain reconciliation".into(),
-                    ));
-                }
-                Some(entry) if !entry.status.is_consumed() => {
-                    entry.status = AssetLockStatus::Consumed;
-                    entry.proof = None; // one-shot — never relevant after consumption
-                    cs.asset_locks.insert(*out_point, (&*entry).into());
-                    // A tombstone is beyond rejected-build cleanup, so no
-                    // resume claim — active or sticky — has anything left
-                    // to exclude. Same release `advance_asset_lock_status`
-                    // performs when a row leaves `Built`.
-                    self.resume_dispatch_claims
-                        .lock()
-                        .unwrap_or_else(|e| e.into_inner())
-                        .remove(out_point);
-                }
-                Some(_) => {
-                    tracing::debug!(
-                        outpoint = %out_point,
-                        "consume_asset_lock: outpoint is already consumed"
-                    );
-                }
-                None => {
-                    tracing::warn!(
-                        outpoint = %out_point,
-                        "consume_asset_lock: outpoint was never tracked"
-                    );
-                }
-            }
-            cs
+            self.consume_asset_lock_in(info, out_point)?
         };
         self.queue_asset_lock_changeset(cs.clone());
+        Ok(cs)
+    }
+
+    /// The row [`Self::consume_asset_lock_in`] would store for `out_point`, with nothing
+    /// changed: for a caller that stores it in one changeset with something else and
+    /// applies the consumption to memory only once that store succeeded. Empty for a lock
+    /// already consumed or not tracked; a wallet drain's lock is refused as there.
+    pub(crate) fn consumed_asset_lock_row(
+        &self,
+        info: &PlatformWalletInfo,
+        out_point: &OutPoint,
+    ) -> Result<AssetLockChangeSet, PlatformWalletError> {
+        let mut cs = AssetLockChangeSet::default();
+        match info.tracked_asset_locks.get(out_point) {
+            Some(entry) if entry.operation_id.is_some() => {
+                return Err(PlatformWalletError::Persistence(
+                    "wallet drains require authenticated completion through drain reconciliation"
+                        .into(),
+                ));
+            }
+            Some(entry) if !entry.status.is_consumed() => {
+                let mut consumed = entry.clone();
+                consumed.status = AssetLockStatus::Consumed;
+                consumed.proof = None;
+                cs.asset_locks.insert(*out_point, (&consumed).into());
+            }
+            _ => {}
+        }
+        Ok(cs)
+    }
+
+    /// [`Self::consume_asset_lock`] on a wallet `info` the caller holds under the wallet
+    /// manager's write lock, for a caller that decides the consumption and something else
+    /// (which wallet generation it is, what the wallet holds) under that one lock. Returns
+    /// the changeset for the caller to queue ([`Self::queue_asset_lock_changeset`]); nothing
+    /// is queued here.
+    pub(crate) fn consume_asset_lock_in(
+        &self,
+        info: &mut PlatformWalletInfo,
+        out_point: &OutPoint,
+    ) -> Result<AssetLockChangeSet, PlatformWalletError> {
+        let mut cs = AssetLockChangeSet::default();
+        match info.tracked_asset_locks.get_mut(out_point) {
+            Some(entry) if entry.operation_id.is_some() => {
+                return Err(PlatformWalletError::Persistence(
+                    "wallet drains require authenticated completion through drain reconciliation"
+                        .into(),
+                ));
+            }
+            Some(entry) if !entry.status.is_consumed() => {
+                entry.status = AssetLockStatus::Consumed;
+                entry.proof = None; // one-shot — never relevant after consumption
+                cs.asset_locks.insert(*out_point, (&*entry).into());
+                // A tombstone is beyond rejected-build cleanup, so no
+                // resume claim — active or sticky — has anything left
+                // to exclude. Same release `advance_asset_lock_status`
+                // performs when a row leaves `Built`.
+                self.resume_dispatch_claims
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(out_point);
+            }
+            Some(_) => {
+                tracing::debug!(
+                    outpoint = %out_point,
+                    "consume_asset_lock: outpoint is already consumed"
+                );
+            }
+            None => {
+                tracing::warn!(
+                    outpoint = %out_point,
+                    "consume_asset_lock: outpoint was never tracked"
+                );
+            }
+        }
         Ok(cs)
     }
 
