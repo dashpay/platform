@@ -225,8 +225,8 @@ pub struct NetworkShieldedCoordinator {
     /// a relaunch a pass sees those notes again and dates them then.
     undated_sightings: std::sync::Mutex<BTreeMap<SubwalletId, Vec<FirstSeen>>>,
 
-    /// Test hook: the next activity derivation fails, as a store error
-    /// would make it.
+    /// Test hook: the next subwallet's activity derivation fails, as a
+    /// store error would make it.
     #[cfg(test)]
     pub(super) fail_next_derivation: std::sync::atomic::AtomicBool,
 
@@ -3246,7 +3246,7 @@ impl NetworkShieldedCoordinator {
     /// Record a completed scan's sightings in [`Self::undated_sightings`]
     /// and return every still-undated one, per subwallet. A subwallet whose
     /// pass started above watermark 0 resumed a completed scan: the notes
-    /// at or past that watermark are seen now. One that started at 0 is on
+    /// it found at or past that watermark are seen now. One that started at 0 is on
     /// its first scan, which stays undated, so its earlier sightings go.
     pub(super) fn record_sightings(
         &self,
@@ -3265,10 +3265,17 @@ impl NetworkShieldedCoordinator {
             // An earlier sighting at or past this watermark saw nothing
             // there: this pass is the first to see those positions.
             list.retain(|seen| seen.from_position < from);
-            list.push(FirstSeen {
-                from_position: from,
-                at_ms: notes.committed_at_ms,
-            });
+            // A pass that found no note of the subwallet has nothing to
+            // date, so the list grows only with payments still undated.
+            if notes.per_subwallet_new_notes.get(id).copied().unwrap_or(0) > 0 {
+                list.push(FirstSeen {
+                    from_position: from,
+                    at_ms: notes.committed_at_ms,
+                });
+            }
+            if list.is_empty() {
+                sightings.remove(id);
+            }
         }
         sightings.clone()
     }
