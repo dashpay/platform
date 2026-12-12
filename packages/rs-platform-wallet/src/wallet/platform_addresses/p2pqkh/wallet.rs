@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use dash_sdk::platform::FetchMany;
 use dash_sdk::query_types::AddressInfo;
-use dpp::address_funds::PlatformAddress;
+use dpp::address_funds::{AddressPublicKey, PlatformAddress};
 use dpp::identity::KeyType;
 use key_wallet::bip32::ExtendedPubKey;
 use key_wallet::Network;
@@ -196,6 +196,8 @@ impl PlatformAddressWallet {
     ///   `P2pqkh` addresses ([`PersistenceCapabilities::PLATFORM_P2PQKH_ADDRESSES`]): the
     ///   wallet holds none there and
     ///   [`derive_p2pqkh_addresses`](Self::derive_p2pqkh_addresses) would refuse the seed.
+    /// - [`PlatformWalletError::KeyDerivation`] when `key_type` is not one a `P2pqkh` address
+    ///   may use: a seed would derive nothing of it.
     /// - [`PlatformWalletError::WalletNotFound`] when the wallet is gone from the manager.
     pub async fn p2pqkh_addresses_to_derive(
         &self,
@@ -204,6 +206,11 @@ impl PlatformAddressWallet {
         // Asked before a host goes for the seed: on a backend that stores no such address
         // there is nothing a seed could be used for.
         self.require_p2pqkh_address_storage()?;
+        if !AddressPublicKey::is_allowed_key_type(key_type) {
+            return Err(PlatformWalletError::KeyDerivation(format!(
+                "{key_type} is not a key type a P2PQKH address may use"
+            )));
+        }
         let (_, accounts) = self.platform_payment_accounts().await?;
         let branches = self.p2pqkh_branches(key_type, &accounts);
         let book = self.p2pqkh_book();

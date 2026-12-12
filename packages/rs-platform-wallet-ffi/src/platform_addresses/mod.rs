@@ -5,6 +5,7 @@
 mod balance_history;
 mod fund_from_asset_lock;
 mod funding_fee;
+mod p2pqkh;
 mod sync;
 mod transfer;
 mod wallet;
@@ -14,6 +15,7 @@ mod withdrawal;
 pub use balance_history::*;
 pub use fund_from_asset_lock::*;
 pub use funding_fee::*;
+pub use p2pqkh::*;
 pub use sync::*;
 pub use transfer::*;
 pub use wallet::*;
