@@ -278,11 +278,14 @@ pub struct ShieldedActivityEntry {
     pub memo: Option<Vec<u8>>,
     /// Block height the operation confirmed at. `None` while pending,
     /// when the live confirm couldn't read it from the proof metadata,
-    /// or — permanently — on scan-derived (restored) entries: the
+    /// or — permanently — on undated scan-derived (restored) entries: the
     /// note-fetch proof carries no per-note inclusion height, so the
     /// real height is unknowable client-side and is modeled as absent
     /// rather than stamped with the discovering batch's proof-anchor
-    /// (scan-tip) height, which two devices would disagree on.
+    /// (scan-tip) height, which two devices would disagree on. A
+    /// scan-derived entry dated by a sighting (see [`FirstSeen`]) takes
+    /// that sighting's batch height on the next pass, as a live entry
+    /// does: an at-or-before bound that matches its date.
     /// **Canonical sort key** (desc) — see [`sort_activity_for_display`]
     /// for how the `None` bands order.
     pub block_height: Option<u64>,

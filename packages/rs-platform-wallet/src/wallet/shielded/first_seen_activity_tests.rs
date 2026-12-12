@@ -88,9 +88,9 @@ async fn should_date_each_payment_received_after_the_first_scan_by_when_it_was_s
         );
     }
 
-    // The next pass meets the same batch again: no new rows, and the rows
-    // stay as they were. A dated row is still scan-derived: the batch's
-    // proof height is not its inclusion height, so it stays height-less.
+    // The next pass meets the same batch again: no new rows, the dates
+    // stay, and the dated rows take the batch's height as live rows do,
+    // which keeps them in order among confirmed rows.
     let summary = coordinator.sync(true, &CancellationToken::new()).await;
     assert_eq!(summary.success_count(), 1);
     let again = activity(&coordinator).await;
@@ -101,8 +101,8 @@ async fn should_date_each_payment_received_after_the_first_scan_by_when_it_was_s
     );
     for value in [FIRST_NEW_VALUE, SECOND_NEW_VALUE] {
         let row = row_of(&again, value);
-        assert_eq!(row, row_of(&entries, value));
-        assert_eq!(row.block_height, None);
+        assert_eq!(row.created_at_ms, row_of(&entries, value).created_at_ms);
+        assert_eq!(row.block_height, Some(110));
     }
 }
 
@@ -144,8 +144,66 @@ async fn should_keep_a_pass_sighting_until_its_notes_get_rows() {
         vec![seen(5, 1), seen(7, 3)]
     );
     // A first scan (watermark 0, e.g. after Clear) stays undated.
+    // A pass the subwallet is not part of keeps its sightings.
+    assert_eq!(
+        coordinator.record_sightings(&MultiSyncNotesResult::default())[&sub],
+        vec![seen(5, 1), seen(7, 3)]
+    );
+    // A first scan (watermark 0, e.g. after Clear) stays undated.
     assert!(!coordinator.record_sightings(&pass(0, 4)).contains_key(&sub));
-    assert!(coordinator
-        .record_sightings(&MultiSyncNotesResult::default())
-        .is_empty());
+}
+
+#[tokio::test]
+async fn should_date_a_payment_by_the_pass_that_saw_it_when_its_derivation_failed() {
+    let keys = viewing_keys();
+    let restored = owned_note(&keys, RESTORED_VALUE);
+    let new_payment = owned_note(&keys, FIRST_NEW_VALUE);
+    let path = tree_path();
+    let host = Arc::new(RecordingPersistence::default());
+    let sub = SubwalletId::new(WALLET, 0);
+
+    {
+        let (sdk, _) = chunked_pool_at(&[vec![restored.clone()]], 100).await;
+        let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+        assert_eq!(
+            coordinator
+                .sync(true, &CancellationToken::new())
+                .await
+                .success_count(),
+            1
+        );
+    }
+    let first_watermark = host.start_state().per_subwallet[&sub].last_synced_index;
+
+    let (sdk, _) = chunked_pool_at(&[vec![restored, new_payment]], 110).await;
+    let coordinator = coordinator_at(sdk, &path, &keys, Arc::clone(&host)).await;
+    coordinator
+        .restore_for_wallet(WALLET, &host.start_state())
+        .await
+        .expect("restore");
+
+    // The pass sees the payment, then its activity derivation fails.
+    coordinator
+        .fail_next_derivation
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let before = ShieldedActivityEntry::now_ms();
+    coordinator.sync(true, &CancellationToken::new()).await;
+    let after = ShieldedActivityEntry::now_ms();
+    assert_eq!(activity(&coordinator).await.len(), 1, "no row derived yet");
+    assert_eq!(
+        host.start_state().per_subwallet[&sub].last_synced_index,
+        first_watermark,
+        "the host keeps its watermark, so a relaunch sees the payment again"
+    );
+
+    // The next pass derives the row, dated by the pass that saw it.
+    coordinator.sync(true, &CancellationToken::new()).await;
+    let entries = activity(&coordinator).await;
+    assert_eq!(entries.len(), 2, "{entries:?}");
+    let row = row_of(&entries, FIRST_NEW_VALUE);
+    assert!(
+        (before..=after).contains(&row.created_at_ms),
+        "dated by the pass that first saw it: {row:?}"
+    );
+    assert_eq!(row_of(&entries, RESTORED_VALUE).created_at_ms, 0);
 }

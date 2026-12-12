@@ -214,13 +214,20 @@ pub struct NetworkShieldedCoordinator {
     /// Per subwallet, the sightings of the passes that resumed a completed
     /// scan ([`FirstSeen`]) whose notes have no derived activity rows yet,
     /// ascending by watermark. A pass adds its own after the scan commits
-    /// and the subwallet's entry is cleared once derivation succeeds; a
-    /// pass that fails or skips derivation keeps them, so the next one
-    /// still dates the notes by when a sync first saw them. A first scan
-    /// (watermark 0, e.g. after Clear) drops the entry. In memory only: a
-    /// relaunch resumes from the host's watermark, which a pass hands over
-    /// together with its rows.
+    /// and the subwallet's entry is cleared once derivation saves its
+    /// rows; a pass that fails or skips derivation, or whose write a live
+    /// recorder raced, keeps them, so the next one still dates the notes
+    /// by when a sync first saw them. A first scan (watermark 0, e.g.
+    /// after Clear) drops the entry. In memory only: the host gets a
+    /// pass's watermark only with its rows (a pass that ends before
+    /// derivation flushes nothing, one whose derivation fails flushes no
+    /// watermark), so after a relaunch a pass sees those notes again.
     undated_sightings: std::sync::Mutex<BTreeMap<SubwalletId, Vec<FirstSeen>>>,
+
+    /// Test hook: the next activity derivation fails, as a store error
+    /// would make it.
+    #[cfg(test)]
+    pub(super) fail_next_derivation: std::sync::atomic::AtomicBool,
 
     /// Optional progress callback fired once per chunk inside
     /// `sync_shielded_notes`. Lets the manager translate chunk-level
@@ -668,6 +675,8 @@ impl NetworkShieldedCoordinator {
             last_caught_up_at: std::sync::Mutex::new(None),
             landed_private_payments: std::sync::Mutex::new(BTreeSet::new()),
             undated_sightings: std::sync::Mutex::new(BTreeMap::new()),
+            #[cfg(test)]
+            fail_next_derivation: std::sync::atomic::AtomicBool::new(false),
             progress_handler: std::sync::Mutex::new(None),
             tree_progress_handler: std::sync::Mutex::new(None),
             lifecycle: tokio::sync::Mutex::new(()),
@@ -2455,17 +2464,25 @@ impl NetworkShieldedCoordinator {
             .derive_activity_into_changeset(&subwallets, &first_seen, &mut notes.changeset)
             .await
         {
-            Ok(()) => {
+            Ok(raced) => {
+                // A subwallet a live recorder raced keeps its sightings: a
+                // receipt the skipped entry held gets its row next pass.
                 let mut sightings = self
                     .undated_sightings
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 for (id, _) in &subwallets {
-                    sightings.remove(id);
+                    if !raced.contains(id) {
+                        sightings.remove(id);
+                    }
                 }
             }
             Err(e) => {
                 tracing::warn!(error = %e, "Shielded activity derivation failed; skipping this pass");
+                // The host keeps its watermark: after a relaunch it rescans
+                // the notes this pass found and a pass dates them then,
+                // instead of resuming past notes that have no rows.
+                notes.changeset.synced_indices.clear();
             }
         }
 
@@ -3242,7 +3259,6 @@ impl NetworkShieldedCoordinator {
             .undated_sightings
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sightings.retain(|id, _| notes.start_watermarks.contains_key(id));
         for (id, &from) in &notes.start_watermarks {
             if from == 0 {
                 sightings.remove(id);
@@ -3277,7 +3293,8 @@ impl NetworkShieldedCoordinator {
     /// `first_seen` holds, per subwallet, the sightings of the passes that
     /// found notes after a completed scan; their entries are dated by them
     /// (see [`FirstSeen`]). A subwallet missing from it is derived
-    /// undated.
+    /// undated. Returns the subwallets where a live recorder's row made
+    /// the write pass skip a derived entry.
     ///
     /// All client-side (Option B): no node / DAPI query, only data the
     /// store already holds.
@@ -3286,8 +3303,19 @@ impl NetworkShieldedCoordinator {
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         first_seen: &BTreeMap<SubwalletId, Vec<FirstSeen>>,
         changeset: &mut crate::changeset::ShieldedChangeSet,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> Result<BTreeSet<SubwalletId>, crate::error::PlatformWalletError> {
         use super::activity::{derive_activity_from_scan_data, ScanDeriveInput};
+
+        #[cfg(test)]
+        if self
+            .fail_next_derivation
+            .swap(false, std::sync::atomic::Ordering::SeqCst)
+        {
+            return Err(crate::error::PlatformWalletError::ShieldedStoreError(
+                "injected derivation failure".to_string(),
+            ));
+        }
+        let mut raced = BTreeSet::new();
 
         for (id, views) in subwallets {
             let first_seen = first_seen.get(id).cloned().unwrap_or_default();
@@ -3432,6 +3460,7 @@ impl NetworkShieldedCoordinator {
                     .copied()
                     .collect();
                 if !overlapped.is_empty() {
+                    raced.insert(*id);
                     // A live recorder raced a richer row in between the
                     // read snapshot and here. Scan-derived entries carry
                     // no height (their batch's proof-anchor height is
@@ -3491,10 +3520,12 @@ impl NetworkShieldedCoordinator {
                 // therefore `Pending || block_height.is_none()`, which
                 // also catches those Failed-no-height rows; only a
                 // Confirmed-with-height row is final.
-                // Scan-derived rows (`created_at_ms == 0`, or a chain
-                // position: those dated by a sighting, see `FirstSeen`;
-                // live rows carry none) are permanently height-less BY
-                // DESIGN — their inclusion
+                // A scan-derived row a pass dated by its sighting
+                // (`FirstSeen`) takes the height of that sighting here, as
+                // a live row does: its date is the sighting too, and the
+                // height keeps it in order among confirmed rows.
+                // Undated scan-derived rows (`created_at_ms == 0`) are
+                // permanently height-less BY DESIGN — their inclusion
                 // height is unknowable client-side (see the entry's
                 // `block_height` doc). Without this exemption, the very
                 // next pass's sighting for the row's own cluster would
@@ -3505,8 +3536,7 @@ impl NetworkShieldedCoordinator {
                 // arms: the Pending flip and the height backfill (their
                 // sighting arrives near-tip, so the bound is within a
                 // few blocks of inclusion).
-                let is_scan_derived =
-                    stored.created_at_ms == 0 || stored.min_note_position.is_some();
+                let is_scan_derived = stored.created_at_ms == 0;
                 let needs_upgrade = stored.status
                     == super::activity::ShieldedActivityStatus::Pending
                     || (stored.block_height.is_none() && !is_scan_derived);
@@ -3543,7 +3573,7 @@ impl NetworkShieldedCoordinator {
                 changeset.record_activity_entry(*id, upgraded);
             }
         }
-        Ok(())
+        Ok(raced)
     }
 
     /// Build a pass summary in which every registered wallet is
