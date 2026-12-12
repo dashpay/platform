@@ -18189,6 +18189,11 @@ export class GetPrivateDocumentEntriesRequest extends jspb.Message {
   getV0(): GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV0 | undefined;
   setV0(value?: GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV0): void;
 
+  hasV1(): boolean;
+  clearV1(): void;
+  getV1(): GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1 | undefined;
+  setV1(value?: GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1): void;
+
   getVersionCase(): GetPrivateDocumentEntriesRequest.VersionCase;
   serializeBinary(): Uint8Array;
   toObject(includeInstance?: boolean): GetPrivateDocumentEntriesRequest.AsObject;
@@ -18203,6 +18208,7 @@ export class GetPrivateDocumentEntriesRequest extends jspb.Message {
 export namespace GetPrivateDocumentEntriesRequest {
   export type AsObject = {
     v0?: GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV0.AsObject,
+    v1?: GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1.AsObject,
   }
 
   export class GetPrivateDocumentEntriesRequestV0 extends jspb.Message {
@@ -18239,9 +18245,48 @@ export namespace GetPrivateDocumentEntriesRequest {
     }
   }
 
+  export class GetPrivateDocumentEntriesRequestV1 extends jspb.Message {
+    getDataContractId(): Uint8Array | string;
+    getDataContractId_asU8(): Uint8Array;
+    getDataContractId_asB64(): string;
+    setDataContractId(value: Uint8Array | string): void;
+
+    getDocumentTypeName(): string;
+    setDocumentTypeName(value: string): void;
+
+    getBucket(): number;
+    setBucket(value: number): void;
+
+    getStartPosition(): string;
+    setStartPosition(value: string): void;
+
+    getProve(): boolean;
+    setProve(value: boolean): void;
+
+    serializeBinary(): Uint8Array;
+    toObject(includeInstance?: boolean): GetPrivateDocumentEntriesRequestV1.AsObject;
+    static toObject(includeInstance: boolean, msg: GetPrivateDocumentEntriesRequestV1): GetPrivateDocumentEntriesRequestV1.AsObject;
+    static extensions: {[key: number]: jspb.ExtensionFieldInfo<jspb.Message>};
+    static extensionsBinary: {[key: number]: jspb.ExtensionFieldBinaryInfo<jspb.Message>};
+    static serializeBinaryToWriter(message: GetPrivateDocumentEntriesRequestV1, writer: jspb.BinaryWriter): void;
+    static deserializeBinary(bytes: Uint8Array): GetPrivateDocumentEntriesRequestV1;
+    static deserializeBinaryFromReader(message: GetPrivateDocumentEntriesRequestV1, reader: jspb.BinaryReader): GetPrivateDocumentEntriesRequestV1;
+  }
+
+  export namespace GetPrivateDocumentEntriesRequestV1 {
+    export type AsObject = {
+      dataContractId: Uint8Array | string,
+      documentTypeName: string,
+      bucket: number,
+      startPosition: string,
+      prove: boolean,
+    }
+  }
+
   export enum VersionCase {
     VERSION_NOT_SET = 0,
     V0 = 1,
+    V1 = 2,
   }
 }
 

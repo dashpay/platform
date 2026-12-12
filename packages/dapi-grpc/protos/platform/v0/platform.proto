@@ -4906,7 +4906,22 @@ message GetPrivateDocumentEntriesRequest {
     uint64 start_position = 3 [ jstype = JS_STRING ];
     bool prove = 5;
   }
-  oneof version { GetPrivateDocumentEntriesRequestV0 v0 = 1; }
+  // Names the bucket of the private document type whose store the page reads (protocol
+  // version 16). V0 reads bucket 0, the one store a type without buckets has.
+  message GetPrivateDocumentEntriesRequestV1 {
+    bytes data_contract_id = 1;
+    string document_type_name = 2;
+    // The bucket, from 0 to one below the type's `buckets`
+    uint32 bucket = 3;
+    // The page's first position in the bucket's store; the page reads to the end of the
+    // store's chunk holding it (2^chunk_power entries to a chunk)
+    uint64 start_position = 4 [ jstype = JS_STRING ];
+    bool prove = 5;
+  }
+  oneof version {
+    GetPrivateDocumentEntriesRequestV0 v0 = 1;
+    GetPrivateDocumentEntriesRequestV1 v1 = 2;
+  }
 }
 
 message GetPrivateDocumentEntriesResponse {
