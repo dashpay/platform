@@ -50,6 +50,7 @@ pub use update_service::{
 };
 
 use crate::changeset::PlatformWalletPersistence;
+use crate::error::PlatformWalletError;
 use crate::manager::PlatformWalletManager;
 use crate::wallet::platform_wallet::WalletId;
 
@@ -156,16 +157,22 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     /// summary (voting / operator / platform node) merged with the owning
     /// wallet's record (owner / payout) when it is one of a loaded wallet's
     /// masternodes, and with the tracked-registry snapshot (owner / payout
-    /// from Platform, registration keys) when it is tracked. `None` when
-    /// nobody knows it. Blocking.
+    /// from Platform, registration keys) when it is tracked. `Ok(None)` when
+    /// nobody knows it.
+    ///
+    /// While the list does not follow the chain, voting / operator /
+    /// platform node are left unknown even for a wallet's or a tracked
+    /// masternode (those copies may predate a key replacement), and a
+    /// masternode neither a wallet nor the registry knows fails with
+    /// [`PlatformWalletError::MasternodeListUnavailable`]. Blocking.
     pub fn masternode_key_reference_blocking(
         &self,
         pro_tx_hash: &[u8; 32],
-    ) -> Option<MasternodeKeyReference> {
+    ) -> Result<Option<MasternodeKeyReference>, PlatformWalletError> {
         let from_list = self
             .spv()
-            .masternode_list_summaries_blocking()
-            .and_then(|summaries| {
+            .current_masternode_list_summaries_blocking()
+            .map(|summaries| {
                 summaries
                     .iter()
                     .find(|s| &s.pro_tx_hash == pro_tx_hash)
@@ -182,9 +189,10 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         let from_tracked = self
             .tracked_masternode(pro_tx_hash)
             .map(|tracked| tracked.key_reference());
-        [from_list, from_wallet, from_tracked]
+        let local = [from_wallet, from_tracked]
             .into_iter()
             .flatten()
-            .reduce(|merged, next| merged.merged_with(&next))
+            .reduce(|merged, next| merged.merged_with(&next));
+        MasternodeKeyReference::resolve(from_list, local)
     }
 }
