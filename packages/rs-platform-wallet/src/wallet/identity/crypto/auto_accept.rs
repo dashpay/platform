@@ -24,6 +24,7 @@
 //!
 //! `m/9'/coin'/16'/timestamp'` (all segments hardened)
 
+use crate::WalletResult;
 use dashcore::hashes::{sha256, HashEngine};
 use dpp::prelude::Identifier;
 use dpp::secp256k1::{ecdsa::Signature, Message, SecretKey};
@@ -78,10 +79,7 @@ fn build_message_hash(
 /// The DIP-15 auto-accept derivation path `m/9'/coin'/16'/expiry'` (all
 /// hardened). The owner derives the key here (for the QR / verify); `expiry`
 /// is the hardened leaf, so it must be ≤ 2^31−1 (rejected otherwise).
-pub fn auto_accept_derivation_path(
-    network: Network,
-    expiry: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+pub fn auto_accept_derivation_path(network: Network, expiry: u32) -> WalletResult<DerivationPath> {
     let coin_type: u32 = match network {
         Network::Mainnet => DASH_COIN_TYPE,
         _ => DASH_TESTNET_COIN_TYPE,
@@ -101,7 +99,7 @@ pub fn derive_auto_accept_private_key(
     wallet: &Wallet,
     network: Network,
     timestamp: u32,
-) -> Result<SecretKey, PlatformWalletError> {
+) -> WalletResult<SecretKey> {
     let path = auto_accept_derivation_path(network, timestamp)?;
 
     let ext_priv = wallet.derive_extended_private_key(&path).map_err(
@@ -163,7 +161,7 @@ pub fn generate_auto_accept_proof(
     recipient_id: &Identifier,
     account_reference: u32,
     timestamp: u32,
-) -> Result<Vec<u8>, PlatformWalletError> {
+) -> WalletResult<Vec<u8>> {
     let secret_key = derive_auto_accept_private_key(wallet, network, timestamp)?;
     Ok(sign_auto_accept_proof(
         &secret_key,
@@ -239,7 +237,7 @@ pub fn verify_auto_accept_proof(
     sender_id: &Identifier,
     recipient_id: &Identifier,
     account_reference: u32,
-) -> Result<bool, PlatformWalletError> {
+) -> WalletResult<bool> {
     let Some(timestamp) = auto_accept_proof_expiry(proof_bytes) else {
         return Ok(false);
     };
@@ -274,7 +272,7 @@ pub fn encode_auto_accept_key_blob(secret_key: &SecretKey, expiry: u32) -> Vec<u
 /// # Errors
 /// Rejects a blob that is not exactly 38 bytes, has a non-ECDSA key type,
 /// a key size other than 32, or an invalid scalar.
-pub fn decode_auto_accept_key_blob(blob: &[u8]) -> Result<(SecretKey, u32), PlatformWalletError> {
+pub fn decode_auto_accept_key_blob(blob: &[u8]) -> WalletResult<(SecretKey, u32)> {
     if blob.len() != KEY_BLOB_LEN {
         return Err(invalid(format!(
             "auto-accept key blob must be {KEY_BLOB_LEN} bytes, got {}",
@@ -313,7 +311,7 @@ pub fn encode_dashpay_contact_uri(username: &str, key_blob: &[u8]) -> String {
 /// # Errors
 /// Rejects a non-`dash:` scheme or a URI missing either parameter / with a
 /// non-base58 `dapk`.
-pub fn parse_dashpay_contact_uri(uri: &str) -> Result<(String, Vec<u8>), PlatformWalletError> {
+pub fn parse_dashpay_contact_uri(uri: &str) -> WalletResult<(String, Vec<u8>)> {
     let rest = uri
         .strip_prefix("dash:")
         .ok_or_else(|| invalid("not a dash: URI"))?;

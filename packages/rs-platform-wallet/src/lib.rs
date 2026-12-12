@@ -29,6 +29,7 @@ pub use address_paths::{
 };
 pub use dash_sdk::platform::private_document_seal::PrivateDocumentSenderAuth;
 pub use error::PlatformWalletError;
+pub(crate) type WalletResult<T> = Result<T, PlatformWalletError>;
 pub use events::{PlatformEventHandler, PlatformEventManager};
 pub use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 pub use key_wallet_manager::DerivedAddress;

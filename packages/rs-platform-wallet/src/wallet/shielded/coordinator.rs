@@ -1,5 +1,6 @@
 //! Network-scoped shielded coordinator.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
@@ -225,7 +226,7 @@ impl Drop for ClearAdmissionMark<'_> {
 }
 
 impl ShieldedClearAdmission<'_> {
-    pub(crate) async fn clear(self) -> Result<(), PlatformWalletError> {
+    pub(crate) async fn clear(self) -> WalletResult<()> {
         self.coordinator.clear_admitted().await
     }
 }
@@ -279,7 +280,7 @@ impl ShieldedInstall<'_> {
         &self,
         account_views: BTreeMap<u32, AccountViewingKeys>,
         persister: WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.coordinator
             .register_locked(self.wallet_id, account_views, persister)
             .await
@@ -289,7 +290,7 @@ impl ShieldedInstall<'_> {
     pub async fn restore(
         &self,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.coordinator
             .restore_locked(self.wallet_id, snapshot)
             .await
@@ -380,10 +381,7 @@ impl NetworkShieldedCoordinator {
     /// viewing keys for the wallet's network: registered on this coordinator
     /// they would be scanned for on another network's chain, so the bind
     /// would succeed and the wallet would never see a note.
-    pub(crate) fn ensure_network(
-        &self,
-        wallet_network: dashcore::Network,
-    ) -> Result<(), PlatformWalletError> {
+    pub(crate) fn ensure_network(&self, wallet_network: dashcore::Network) -> WalletResult<()> {
         if self.network != wallet_network || self.sdk.network != wallet_network {
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "the shielded coordinator is for {:?} (its SDK for {:?}), this wallet for {:?}",
@@ -464,7 +462,7 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         account_views: BTreeMap<u32, AccountViewingKeys>,
         persister: WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.begin_install(wallet_id)
             .await
             .register(account_views, persister)
@@ -476,7 +474,7 @@ impl NetworkShieldedCoordinator {
     pub async fn identity_debit_recovery_records(
         &self,
         wallet_id: WalletId,
-    ) -> Result<Vec<IdentityDebitRecoveryRecord>, PlatformWalletError> {
+    ) -> WalletResult<Vec<IdentityDebitRecoveryRecord>> {
         let store = self.store.read().await;
         Ok(store
             .pending_redrives_for_wallet(wallet_id)
@@ -518,7 +516,7 @@ impl NetworkShieldedCoordinator {
         account_index: u32,
         activity_id: [u8; 32],
         acknowledge_possible_execution: bool,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         if !acknowledge_possible_execution {
             return Err(PlatformWalletError::InvalidParameter(
                 "recovery requires acknowledgement that the original payment may already have executed or could still execute".to_owned()));
@@ -580,9 +578,7 @@ impl NetworkShieldedCoordinator {
     /// here before starting it. The admission is spent by
     /// [`ShieldedClearAdmission::clear`]; while it is held, every new
     /// operation waits.
-    pub(crate) fn try_admit_clear(
-        &self,
-    ) -> Result<ShieldedClearAdmission<'_>, PlatformWalletError> {
+    pub(crate) fn try_admit_clear(&self) -> WalletResult<ShieldedClearAdmission<'_>> {
         self.operation_admission
             .try_write()
             .map(|operations| ShieldedClearAdmission {
@@ -602,7 +598,7 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         account_views: BTreeMap<u32, AccountViewingKeys>,
         persister: WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let stale: Vec<(SubwalletId, AccountViewingKeys)> = {
             let accounts = self.accounts.read().await;
             accounts
@@ -867,7 +863,7 @@ impl NetworkShieldedCoordinator {
         wallet_id: WalletId,
         data_contract_id: Identifier,
         token_contract_position: TokenContractPosition,
-    ) -> Result<ShieldedTokenPoolWatch, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenPoolWatch> {
         self.ensure_registered(wallet_id).await?;
         super::operations::ensure_token_has_shielded_pool(
             &self.sdk,
@@ -891,7 +887,7 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         watch: ShieldedTokenPoolWatch,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let _lifecycle = self.lifecycle.lock().await;
         self.ensure_registered(wallet_id).await?;
         self.store.read().await.with_token_pool_conn(|conn| {
@@ -910,7 +906,7 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         token_id: Identifier,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let _lifecycle = self.lifecycle.lock().await;
         self.store
             .read()
@@ -923,7 +919,7 @@ impl NetworkShieldedCoordinator {
     pub async fn token_pool_balances(
         &self,
         wallet_id: WalletId,
-    ) -> Result<Vec<ShieldedTokenPoolBalance>, PlatformWalletError> {
+    ) -> WalletResult<Vec<ShieldedTokenPoolBalance>> {
         let accounts: Vec<u32> = self
             .accounts
             .read()
@@ -1051,7 +1047,7 @@ impl NetworkShieldedCoordinator {
         }
     }
 
-    async fn ensure_registered(&self, wallet_id: WalletId) -> Result<(), PlatformWalletError> {
+    async fn ensure_registered(&self, wallet_id: WalletId) -> WalletResult<()> {
         if self
             .accounts
             .read()
@@ -1076,7 +1072,7 @@ impl NetworkShieldedCoordinator {
     pub async fn local_balance_snapshot(
         &self,
         wallet_id: WalletId,
-    ) -> Result<ShieldedLocalBalanceState, PlatformWalletError> {
+    ) -> WalletResult<ShieldedLocalBalanceState> {
         loop {
             let install = self.begin_install(wallet_id).await;
             let account_ids: Vec<SubwalletId> = self
@@ -1166,7 +1162,7 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.begin_install(wallet_id).await.restore(snapshot).await
     }
 
@@ -1174,7 +1170,7 @@ impl NetworkShieldedCoordinator {
         &self,
         wallet_id: WalletId,
         snapshot: &crate::changeset::ShieldedSyncStartState,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> WalletResult<()> {
         if snapshot.is_empty() {
             return Ok(());
         }
@@ -1290,11 +1286,11 @@ impl NetworkShieldedCoordinator {
     /// silently the host could drop its rows while the shared tree
     /// stays populated, and the next cold resync would gate-skip every
     /// re-downloaded position against the stale `tree_size`.
-    pub async fn clear(&self) -> Result<(), crate::error::PlatformWalletError> {
+    pub async fn clear(&self) -> WalletResult<()> {
         self.try_admit_clear()?.clear().await
     }
 
-    async fn clear_admitted(&self) -> Result<(), crate::error::PlatformWalletError> {
+    async fn clear_admitted(&self) -> WalletResult<()> {
         let _lifecycle = self.lifecycle.lock().await;
 
         // Reset the persistent store FIRST and bail before mutating any
@@ -2003,7 +1999,7 @@ impl NetworkShieldedCoordinator {
         candidates: &BTreeMap<[u8; 32], Option<[u8; 32]>>,
         start: u64,
         floor: u64,
-    ) -> Result<HashSet<[u8; 32]>, PlatformWalletError> {
+    ) -> WalletResult<HashSet<[u8; 32]>> {
         let contract_id = dashpay_contract()?.id();
         let mut pages = std::pin::pin!(self.sdk.private_document_pages_with_heights(
             contract_id,
@@ -2053,7 +2049,7 @@ impl NetworkShieldedCoordinator {
         &self,
         subwallets: &[(SubwalletId, AccountViewingKeys)],
         changeset: &mut crate::changeset::ShieldedChangeSet,
-    ) -> Result<(), crate::error::PlatformWalletError> {
+    ) -> WalletResult<()> {
         use super::activity::{derive_activity_from_scan_data, ScanDeriveInput};
 
         for (id, views) in subwallets {

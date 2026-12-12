@@ -1,5 +1,6 @@
 //! Core wallet functionality: balance, UTXOs, addresses, transaction history.
 
+use crate::WalletResult;
 use std::sync::Arc;
 
 use super::balance::WalletBalance;
@@ -90,7 +91,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 
     pub(crate) async fn read_info_by_id(
         &self,
-    ) -> Result<RwLockReadGuard<'_, PlatformWalletInfo>, PlatformWalletError> {
+    ) -> WalletResult<RwLockReadGuard<'_, PlatformWalletInfo>> {
         RwLockReadGuard::try_map(self.wallet_manager.read().await, |manager| {
             manager.get_wallet_info(&self.wallet_id)
         })
@@ -99,7 +100,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
 
     pub(crate) async fn write_info_by_id(
         &self,
-    ) -> Result<RwLockMappedWriteGuard<'_, PlatformWalletInfo>, PlatformWalletError> {
+    ) -> WalletResult<RwLockMappedWriteGuard<'_, PlatformWalletInfo>> {
         RwLockWriteGuard::try_map(self.wallet_manager.write().await, |manager| {
             manager.get_wallet_info_mut(&self.wallet_id)
         })
@@ -139,7 +140,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         account_type: AccountTypePreference,
         account_index: u32,
         gap_limit: u32,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let mut wm = self.wallet_manager.write().await;
         let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
             PlatformWalletError::WalletNotFound("Wallet not found in wallet manager".to_string())
@@ -180,7 +181,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub async fn next_receive_address_for_account(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
+    ) -> WalletResult<DashAddress> {
         let mut manager = self.wallet_manager.write().await;
         self.next_address(&mut manager, account_index, AddressBranch::Receive)
     }
@@ -189,7 +190,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub fn next_receive_address_for_account_blocking(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
+    ) -> WalletResult<DashAddress> {
         let mut manager = self.wallet_manager.blocking_write();
         self.next_address(&mut manager, account_index, AddressBranch::Receive)
     }
@@ -198,7 +199,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub async fn next_change_address_for_account(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
+    ) -> WalletResult<DashAddress> {
         let mut manager = self.wallet_manager.write().await;
         self.next_address(&mut manager, account_index, AddressBranch::Change)
     }
@@ -207,7 +208,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
     pub fn next_change_address_for_account_blocking(
         &self,
         account_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
+    ) -> WalletResult<DashAddress> {
         let mut manager = self.wallet_manager.blocking_write();
         self.next_address(&mut manager, account_index, AddressBranch::Change)
     }
@@ -217,7 +218,7 @@ impl<B: TransactionBroadcaster + ?Sized> CoreWallet<B> {
         wm: &mut WalletManager<PlatformWalletInfo>,
         account_index: u32,
         branch: AddressBranch,
-    ) -> Result<DashAddress, PlatformWalletError> {
+    ) -> WalletResult<DashAddress> {
         let (wallet, info) = wm.get_wallet_and_info_mut(&self.wallet_id).ok_or_else(|| {
             PlatformWalletError::WalletNotFound("Wallet not found in wallet manager".to_string())
         })?;

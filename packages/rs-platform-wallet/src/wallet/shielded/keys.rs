@@ -1,5 +1,6 @@
 //! Orchard key management for the shielded wallet.
 
+use crate::WalletResult;
 use dashcore::Network;
 use grovedb_commitment_tree::{
     FullViewingKey, IncomingViewingKey, OutgoingViewingKey, PaymentAddress,
@@ -55,11 +56,7 @@ impl OrchardKeySet {
     /// Returns an error if the seed length is out of range or the
     /// ZIP-32 derivation fails (e.g. the derived key is the zero
     /// scalar).
-    pub fn from_seed(
-        seed: &[u8],
-        network: Network,
-        account: u32,
-    ) -> Result<Self, PlatformWalletError> {
+    pub fn from_seed(seed: &[u8], network: Network, account: u32) -> WalletResult<Self> {
         if seed.len() < 32 || seed.len() > 252 {
             return Err(PlatformWalletError::ShieldedKeyDerivation(format!(
                 "seed must be 32..=252 bytes per ZIP-32, got {}",
@@ -177,7 +174,7 @@ impl AccountViewingKeys {
     ///
     /// Returns an error when the bytes are not a canonical FVK
     /// encoding (any component fails its curve / field check).
-    pub fn from_fvk_bytes(bytes: &[u8; 96]) -> Result<Self, PlatformWalletError> {
+    pub fn from_fvk_bytes(bytes: &[u8; 96]) -> WalletResult<Self> {
         let fvk = FullViewingKey::from_bytes(bytes).ok_or_else(|| {
             PlatformWalletError::ShieldedKeyDerivation(
                 "persisted Orchard full viewing key bytes are not a canonical encoding".to_string(),
@@ -198,14 +195,14 @@ impl AccountViewingKeys {
     /// # Errors
     ///
     /// Returns an error when the OS CSPRNG fails.
-    pub fn fresh_address(&self) -> Result<PaymentAddress, PlatformWalletError> {
+    pub fn fresh_address(&self) -> WalletResult<PaymentAddress> {
         self.fresh_address_from(&mut dpp::secp256k1::rand::rngs::OsRng)
     }
 
     fn fresh_address_from<R: dpp::secp256k1::rand::TryRngCore>(
         &self,
         rng: &mut R,
-    ) -> Result<PaymentAddress, PlatformWalletError> {
+    ) -> WalletResult<PaymentAddress> {
         let mut index = [0u8; 11];
         while index == [0u8; 11] || is_shielded_contact_index(&index) {
             rng.try_fill_bytes(&mut index).map_err(|_| {

@@ -1,5 +1,6 @@
 //! DIP-17 platform payment address provider for HD wallet scanning.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -154,7 +155,7 @@ impl PlatformPaymentAddressProvider {
     pub(crate) async fn from_wallets(
         wallet_manager: Arc<RwLock<WalletManager<PlatformWalletInfo>>>,
         wallet_ids: impl IntoIterator<Item = WalletId>,
-    ) -> Result<Self, PlatformWalletError> {
+    ) -> WalletResult<Self> {
         let mut per_wallet: BTreeMap<WalletId, PerWalletPlatformAddressState> = BTreeMap::new();
         let mut pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress> = BiBTreeMap::new();
 
@@ -230,7 +231,7 @@ impl PlatformPaymentAddressProvider {
         sync_height: u64,
         sync_timestamp: u64,
         last_known_recent_block: u64,
-    ) -> Result<Self, PlatformWalletError> {
+    ) -> WalletResult<Self> {
         let mut new_per_wallet: BTreeMap<WalletId, PerWalletPlatformAddressState> = BTreeMap::new();
         let mut pending: BiBTreeMap<PlatformAddressTag, PlatformP2PKHAddress> = BiBTreeMap::new();
 
@@ -302,7 +303,7 @@ impl PlatformPaymentAddressProvider {
         }
     }
 
-    pub(crate) async fn prepare_for_sync(&mut self) -> Result<(), PlatformWalletError> {
+    pub(crate) async fn prepare_for_sync(&mut self) -> WalletResult<()> {
         self.per_wallet_in_sync.clear();
 
         let wallet_ids: Vec<WalletId> = self.per_wallet.keys().copied().collect();

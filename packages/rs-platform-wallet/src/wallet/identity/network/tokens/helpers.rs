@@ -6,6 +6,7 @@
 //! action file.
 
 use super::super::signing_key::AvailableSigningKey;
+use crate::WalletResult;
 use std::sync::Arc;
 
 use dpp::data_contract::DataContract;
@@ -22,7 +23,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         &self,
         identity_id: &Identifier,
         signer: &impl Signer<IdentityPublicKey>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError> {
+    ) -> WalletResult<IdentityPublicKey> {
         let wm = self.core.wallet_manager.read().await;
         let info = wm
             .get_wallet_info(&self.core.wallet_id)
@@ -59,7 +60,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(super) async fn token_fetch_data_contract(
         &self,
         contract_id: Identifier,
-    ) -> Result<Arc<DataContract>, PlatformWalletError> {
+    ) -> WalletResult<Arc<DataContract>> {
         use dash_sdk::platform::{ContextProvider, Fetch};
 
         let contract = DataContract::fetch(&self.core.sdk, contract_id)

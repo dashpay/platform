@@ -1,3 +1,4 @@
+use crate::WalletResult;
 use std::collections::BTreeMap;
 
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress};
@@ -179,7 +180,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddressChangeSet> {
         if outputs.is_empty() {
             return Err(PlatformWalletError::AddressOperation(
                 "Transfer requires at least one output address".to_string(),
@@ -304,7 +305,7 @@ impl PlatformAddressWallet {
         fee_strategy: FeeStrategyByAddress,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddressChangeSet> {
         if fee_strategy.0.is_empty() {
             return Err(PlatformWalletError::AddressOperation(
                 "fee_strategy must contain at least one step".to_string(),
@@ -402,7 +403,7 @@ impl PlatformAddressWallet {
         outputs: &BTreeMap<PlatformAddress, Credits>,
         fee_strategy: &[AddressFundsFeeStrategyStep],
         platform_version: &PlatformVersion,
-    ) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+    ) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
         let total_output: Credits = saturating_sum_credits(outputs.values().copied());
 
         let min_input_amount = platform_version
@@ -527,7 +528,7 @@ where
 fn enforce_max_address_inputs(
     selected: &BTreeMap<PlatformAddress, Credits>,
     platform_version: &PlatformVersion,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let max_address_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     if selected.len() > max_address_inputs {
         return Err(PlatformWalletError::AddressOperation(format!(
@@ -586,7 +587,7 @@ fn select_inputs_deduct_from_input(
     total_output: Credits,
     fee_strategy: &[AddressFundsFeeStrategyStep],
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     if !matches!(
         fee_strategy,
@@ -768,7 +769,7 @@ fn select_inputs_reduce_output(
     total_output: Credits,
     fee_strategy: &[AddressFundsFeeStrategyStep],
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     candidates.sort_by_key(|candidate| std::cmp::Reverse(candidate.1));
     if !matches!(fee_strategy, [AddressFundsFeeStrategyStep::ReduceOutput(0)]) {
         return Err(PlatformWalletError::AddressOperation(
@@ -920,7 +921,7 @@ fn validate_change_address<'a, I>(
     change_addr: &PlatformAddress,
     user_outputs: &BTreeMap<PlatformAddress, Credits>,
     inputs: I,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     I: IntoIterator<Item = &'a PlatformAddress>,
 {
@@ -952,7 +953,7 @@ fn augment_outputs_with_change(
     change_addr: PlatformAddress,
     input_sum: Credits,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     if user_outputs.contains_key(&change_addr) {
         return Err(PlatformWalletError::AddressOperation(format!(
             "output_change_address {change_addr:?} already appears in user_outputs; \

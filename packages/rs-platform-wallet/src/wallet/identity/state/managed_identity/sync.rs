@@ -5,6 +5,7 @@ use crate::changeset::{IdentityKeysChangeSet, PersistenceError, PlatformWalletCh
 use crate::error::PlatformWalletError;
 use crate::wallet::persister::WalletPersister;
 use crate::BlockTime;
+use crate::WalletResult;
 use dpp::identity::accessors::{IdentityGettersV0, IdentitySettersV0};
 use dpp::prelude::TimestampMillis;
 
@@ -60,7 +61,7 @@ impl ManagedIdentity {
     pub(crate) fn retry_pending_balance(
         &mut self,
         persister: &WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         if self.pending_balance_snapshot.is_none() {
             return Ok(());
         }
@@ -111,7 +112,7 @@ impl ManagedIdentity {
         balance: u64,
         block_time: BlockTime,
         persister: &WalletPersister,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.retry_pending_balance(persister)?;
         if self.balance_snapshot_is_newer(block_time) {
             self.pending_balance_snapshot = Some((balance, block_time));

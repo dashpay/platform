@@ -3,6 +3,7 @@
 //! config. Group-gateable. The variant enum stays open-ended so this
 //! entry point doesn't have to grow a new method per setting.
 
+use crate::WalletResult;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -193,8 +194,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<dash_sdk::platform::tokens::transitions::ConfigUpdateResult, PlatformWalletError>
-    {
+    ) -> WalletResult<dash_sdk::platform::tokens::transitions::ConfigUpdateResult> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let signing_key = self.token_resolve_signing_key(&identity_id, signer).await?;
 
@@ -227,7 +227,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         public_note: Option<String>,
         group_info: Option<dpp::group::GroupStateTransitionInfoStatus>,
         signer: &S,
-    ) -> Result<TokenConfigUpdateOutcome, PlatformWalletError> {
+    ) -> WalletResult<TokenConfigUpdateOutcome> {
         let data_contract = self.token_fetch_data_contract(token_contract_id).await?;
         let minimum_version = data_contract.version().saturating_add(1);
         let signing_key = self.token_resolve_signing_key(&identity_id, signer).await?;

@@ -1,5 +1,6 @@
 //! DIP-14 / DIP-15 compliant key derivation and contact payment operations.
 
+use crate::WalletResult;
 use dashcore::{Address, Network, PublicKey};
 use dpp::prelude::Identifier;
 use key_wallet::account::AccountType;
@@ -57,7 +58,7 @@ pub fn derive_contact_xpub(
     account_index: u32,
     sender_id: &Identifier,
     recipient_id: &Identifier,
-) -> Result<ContactXpubData, PlatformWalletError> {
+) -> WalletResult<ContactXpubData> {
     let account_type = AccountType::DashpayReceivingFunds {
         index: account_index,
         user_identity_id: sender_id.to_buffer(),
@@ -114,7 +115,7 @@ pub fn derive_contact_xpub(
 pub fn reconstruct_contact_xpub(
     compact: platform_encryption::CompactXpub,
     network: Network,
-) -> Result<ExtendedPubKey, PlatformWalletError> {
+) -> WalletResult<ExtendedPubKey> {
     let public_key = dashcore::crypto::ecdsa::EcdsaPublicKey::from_bytes(&compact.public_key)
         .map_err(PlatformWalletError::identity_failure(
             "Compact contact xpub has an invalid compressed public key",
@@ -155,7 +156,7 @@ pub fn derive_contact_payment_address(
     contact_xpub: &ExtendedPubKey,
     index: u32,
     network: Network,
-) -> Result<Address, PlatformWalletError> {
+) -> WalletResult<Address> {
     let child_number = ChildNumber::from_normal_idx(index).map_err(
         PlatformWalletError::identity_failure("Invalid payment address index"),
     )?;
@@ -178,7 +179,7 @@ pub fn derive_contact_payment_addresses(
     start_index: u32,
     count: u32,
     network: Network,
-) -> Result<Vec<Address>, PlatformWalletError> {
+) -> WalletResult<Vec<Address>> {
     (start_index..start_index.saturating_add(count))
         .map(|i| derive_contact_payment_address(contact_xpub, i, network))
         .collect()

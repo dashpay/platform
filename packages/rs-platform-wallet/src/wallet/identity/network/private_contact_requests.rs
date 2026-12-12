@@ -1,5 +1,6 @@
 //! DashPay private contact requests (protocol version 15): send, sync, accept.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::future::Future;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -275,7 +276,7 @@ pub(crate) fn reserve_unresolved_private_payments(
     persister: &WalletPersister,
     payments: &[JournaledPrivatePayment],
     paying: Option<(Identifier, Identifier)>,
-) -> Result<ReservedPrivatePayments, PlatformWalletError> {
+) -> WalletResult<ReservedPrivatePayments> {
     if !Arc::ptr_eq(&info.generation, generation) {
         return Err(PlatformWalletError::WalletNotFound(hex::encode(wallet_id)));
     }
@@ -548,10 +549,7 @@ fn scans_private_store(managed: &ManagedIdentity) -> bool {
     managed.identity_index.is_some() && managed.identity.public_keys().values().any(scanning_key)
 }
 
-fn identity_public_key(
-    identity: &Identity,
-    key_id: KeyID,
-) -> Result<PublicKey, PlatformWalletError> {
+fn identity_public_key(identity: &Identity, key_id: KeyID) -> WalletResult<PublicKey> {
     let key = identity.public_keys().get(&key_id).ok_or_else(|| {
         PlatformWalletError::InvalidIdentityData(format!(
             "identity {} has no key {key_id}",
@@ -604,12 +602,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &S,
         crypto: &C,
         pay: F,
-    ) -> Result<ContactRequest, PlatformWalletError>
+    ) -> WalletResult<ContactRequest>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send,
+        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
         self.send_private_request(
             sender_identity_id,
@@ -636,12 +634,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &S,
         crypto: &C,
         pay: F,
-    ) -> Result<ReplyOutcome, PlatformWalletError>
+    ) -> WalletResult<ReplyOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send,
+        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
         Ok(
             match self
@@ -674,12 +672,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         crypto: &C,
         adopt_reply: bool,
         pay: F,
-    ) -> Result<Option<ContactRequest>, PlatformWalletError>
+    ) -> WalletResult<Option<ContactRequest>>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send,
+        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
         if !self.persister.persists_private_contact_scan_state() {
             return Err(PlatformWalletError::PrivateContactRecoveryUnsupported);
@@ -775,7 +773,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         identity_id: &Identifier,
         crypto: &C,
-    ) -> Result<bool, PlatformWalletError>
+    ) -> WalletResult<bool>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -831,7 +829,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         identity_id: &Identifier,
         crypto: &C,
-    ) -> Result<bool, PlatformWalletError>
+    ) -> WalletResult<bool>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -867,7 +865,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         identity_id: &Identifier,
         crypto: &C,
-    ) -> Result<bool, PlatformWalletError>
+    ) -> WalletResult<bool>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -897,7 +895,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         identity_id: &Identifier,
         identity_height: u64,
-    ) -> Result<PrivateStoreCoverage, PlatformWalletError> {
+    ) -> WalletResult<PrivateStoreCoverage> {
         let wm = self.core.wallet_manager.read().await;
         let managed = wm
             .get_wallet_info(&self.core.wallet_id)
@@ -922,7 +920,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         })
     }
 
-    pub(crate) async fn reconcile_private_scan_keys(&self) -> Result<(), PlatformWalletError> {
+    pub(crate) async fn reconcile_private_scan_keys(&self) -> WalletResult<()> {
         let persists_scan_state = self.persister.persists_private_contact_scan_state();
         let mut wm = self.core.wallet_manager.write().await;
         let info = self.current_wallet_info_mut(&mut wm)?;
@@ -949,7 +947,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         owner: &Identifier,
         marker: PrivateContactRequestsPosition,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         if !self.persister.persists_private_contact_scan_state() {
             return Err(PlatformWalletError::PrivateContactRecoveryUnsupported);
         }
@@ -984,7 +982,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub(crate) async fn private_payments_still_unrestored(
         &self,
         identity_id: &Identifier,
-    ) -> Result<bool, PlatformWalletError> {
+    ) -> WalletResult<bool> {
         let held = self.persister.private_payments_unrestored()
             || self.private_payments_unrestored(identity_id).await?;
         #[cfg(feature = "shielded")]
@@ -998,7 +996,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub(crate) async fn private_payments_unrestored(
         &self,
         identity_id: &Identifier,
-    ) -> Result<bool, PlatformWalletError> {
+    ) -> WalletResult<bool> {
         let wm = self.core.wallet_manager.read().await;
         let managed = wm
             .get_wallet_info(&self.core.wallet_id)
@@ -1014,7 +1012,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn private_contact_readiness(
         &self,
         identity_id: &Identifier,
-    ) -> Result<PrivateContactReadiness, PlatformWalletError> {
+    ) -> WalletResult<PrivateContactReadiness> {
         self.release_discharged_private_requests().await?;
         let wallet_held = self.persister.private_payments_unrestored();
         let journaled = self
@@ -1051,7 +1049,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         sender: &Identifier,
         recipient: &Identifier,
-    ) -> Result<bool, PlatformWalletError> {
+    ) -> WalletResult<bool> {
         self.release_discharged_private_requests().await?;
         let journaled = self.persister.private_pair_journaled(sender, recipient);
         let wm = self.core.wallet_manager.read().await;
@@ -1090,9 +1088,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// a reload does not hold it on a marker no payment backs. First, the
     /// read-back notices a failed flush kept are retried
     /// (`WalletPersister::note_read_back_once_durable`).
-    pub(crate) async fn release_discharged_private_requests(
-        &self,
-    ) -> Result<(), PlatformWalletError> {
+    pub(crate) async fn release_discharged_private_requests(&self) -> WalletResult<()> {
         #[cfg(feature = "shielded")]
         self.persister.note_read_back_once_durable([]);
         if !self.persister.has_unreleased_discharged_private_entries() {
@@ -1132,7 +1128,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         identity_id: &Identifier,
         f: impl FnOnce(&mut ManagedIdentity) -> R,
-    ) -> Result<R, PlatformWalletError> {
+    ) -> WalletResult<R> {
         let mut wm = self.core.wallet_manager.write().await;
         let managed = self
             .current_wallet_info_mut(&mut wm)?
@@ -1153,12 +1149,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         crypto: &C,
         reservation: &mut PrivateReplyReservation,
         pay: F,
-    ) -> Result<ContactRequest, PlatformWalletError>
+    ) -> WalletResult<ContactRequest>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send,
+        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
         let PreparedContactRequest {
             sender_identity,
@@ -1386,12 +1382,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &S,
         crypto: &C,
         pay: F,
-    ) -> Result<EstablishedContact, PlatformWalletError>
+    ) -> WalletResult<EstablishedContact>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send,
+        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
         if !self.persister.persists_private_contact_scan_state() {
             return Err(PlatformWalletError::PrivateContactRecoveryUnsupported);
@@ -1422,12 +1418,12 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &S,
         crypto: &C,
         pay: F,
-    ) -> Result<EstablishedContact, PlatformWalletError>
+    ) -> WalletResult<EstablishedContact>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
         F: FnOnce(BinaryData, PaymentStarted) -> Fut + Send,
-        Fut: Future<Output = Result<ResponseMetadata, PlatformWalletError>> + Send,
+        Fut: Future<Output = WalletResult<ResponseMetadata>> + Send,
     {
         Box::pin(self.read_private_store_before_deciding(&request.recipient_id, crypto)).await?;
         if self.needs_private_reply(request).await {
@@ -1440,7 +1436,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
 
     async fn private_scan_identities(
         &self,
-    ) -> Result<(Vec<ScannedIdentity>, PrivateDocumentKeyPaths), PlatformWalletError> {
+    ) -> WalletResult<(Vec<ScannedIdentity>, PrivateDocumentKeyPaths)> {
         let info = self.core.read_info_by_id().await?;
         let mut identities = Vec::new();
         let mut paths = PrivateDocumentKeyPaths::default();
@@ -1503,7 +1499,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         crypto: &C,
         max_pages: usize,
-    ) -> Result<PrivateContactSyncReport, PlatformWalletError>
+    ) -> WalletResult<PrivateContactSyncReport>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -1918,7 +1914,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         entries: &[BinaryData],
         crypto: &C,
-    ) -> Result<Vec<(Identifier, Identifier)>, PlatformWalletError>
+    ) -> WalletResult<Vec<(Identifier, Identifier)>>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -1931,7 +1927,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         payments: &[JournaledPrivatePayment],
         journal_authoritative: bool,
-    ) -> Result<Vec<(Identifier, Identifier)>, PlatformWalletError> {
+    ) -> WalletResult<Vec<(Identifier, Identifier)>> {
         restore_journaled_private_payments(
             &self.core.wallet_manager,
             self.core.generation(),
@@ -1956,7 +1952,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         sender: &Identifier,
         recipient: &Identifier,
         journaled: &[(u32, [u8; 32])],
-    ) -> Result<bool, PlatformWalletError> {
+    ) -> WalletResult<bool> {
         if journaled.is_empty() {
             return Ok(false);
         }
@@ -1988,7 +1984,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         crypto: &C,
         sender: &Identifier,
         recipient: &Identifier,
-    ) -> Result<bool, PlatformWalletError>
+    ) -> WalletResult<bool>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -2004,7 +2000,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         entries: &[BinaryData],
         crypto: &C,
         paying: Option<(Identifier, Identifier)>,
-    ) -> Result<Vec<(Identifier, Identifier)>, PlatformWalletError>
+    ) -> WalletResult<Vec<(Identifier, Identifier)>>
     where
         C: ContactCryptoProvider + Sync,
     {

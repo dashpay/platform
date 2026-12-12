@@ -2,6 +2,7 @@
 //! flows (identity registration, identity top-up, platform-address
 //! funding, and shielded funding).
 
+use crate::WalletResult;
 use std::future::Future;
 use std::sync::Arc;
 use std::time::Duration;
@@ -150,7 +151,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         effective_proof: &AssetLockProof,
         chain_lock_timeout: Option<Duration>,
-    ) -> Result<T, PlatformWalletError> {
+    ) -> WalletResult<T> {
         let error = match result {
             Ok(value) => return Ok(value),
             Err(error) => error,
@@ -199,7 +200,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         cl_wait: Option<Duration>,
         flow: &str,
         submit: F,
-    ) -> Result<(Result<R, dash_sdk::Error>, AssetLockProof), PlatformWalletError>
+    ) -> WalletResult<(Result<R, dash_sdk::Error>, AssetLockProof)>
     where
         F: Fn(AssetLockProof, Option<PutSettings>) -> Fut,
         Fut: Future<Output = Result<R, dash_sdk::Error>>,
@@ -239,7 +240,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         cl_wait: Option<Duration>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath)> {
         let chain_proof = self
             .upgrade_to_persisted_chain_lock_proof(out_point, cl_wait)
             .await?;
@@ -256,7 +257,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         shielded_recipient: Option<ShieldedRecipientRaw>,
         asset_lock_signer: &AS,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<FundingResolution, PlatformWalletError>
+    ) -> WalletResult<FundingResolution>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {
@@ -425,7 +426,7 @@ fn validate_existing_asset_lock_role(
     expected_identity_index: u32,
     actual_funding_type: AssetLockFundingType,
     actual_identity_index: u32,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let eligible = match expected_funding_type {
         AssetLockFundingType::IdentityRegistration => {
             actual_funding_type == AssetLockFundingType::IdentityRegistration

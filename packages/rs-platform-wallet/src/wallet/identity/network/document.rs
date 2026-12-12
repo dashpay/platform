@@ -2,6 +2,7 @@
 
 use super::key_selection::usable_authentication_key_preferring_types;
 use super::signing_key::{require_available, SignerRef};
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -110,7 +111,7 @@ impl IdentityWallet {
         properties_json: &str,
         contest_fund: Option<Credits>,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -185,7 +186,7 @@ impl IdentityWallet {
         signing_identity_id: &Identifier,
         document_type: &DocumentType,
         signer: &S,
-    ) -> Result<IdentityPublicKey, PlatformWalletError>
+    ) -> WalletResult<IdentityPublicKey>
     where
         S: Signer<IdentityPublicKey>,
     {
@@ -204,7 +205,7 @@ impl IdentityWallet {
         signing_identity_id: &Identifier,
         document_type: &DocumentType,
         signer: &S,
-    ) -> Result<IdentityPublicKey, PlatformWalletError>
+    ) -> WalletResult<IdentityPublicKey>
     where
         S: Signer<IdentityPublicKey>,
     {
@@ -228,7 +229,7 @@ impl IdentityWallet {
         document_type_names: &[&str],
         required_level: SecurityLevel,
         signer: &S,
-    ) -> Result<IdentityPublicKey, PlatformWalletError>
+    ) -> WalletResult<IdentityPublicKey>
     where
         S: Signer<IdentityPublicKey>,
     {
@@ -292,7 +293,7 @@ impl IdentityWallet {
         &self,
         contract_id: &Identifier,
         document_type_name: &str,
-    ) -> Result<Arc<DataContract>, PlatformWalletError> {
+    ) -> WalletResult<Arc<DataContract>> {
         let data_contract = DataContract::fetch(&self.core.sdk, *contract_id)
             .await
             .map_err(|e| {
@@ -321,7 +322,7 @@ impl IdentityWallet {
         data_contract: &Arc<DataContract>,
         document_type_name: &str,
         document_id: &Identifier,
-    ) -> Result<Document, PlatformWalletError> {
+    ) -> WalletResult<Document> {
         let query = DocumentQuery::new(Arc::clone(data_contract), document_type_name)
             .map_err(PlatformWalletError::identity_failure(
                 "Failed to build document query",
@@ -346,7 +347,7 @@ impl IdentityWallet {
         owner_identity_id: &Identifier,
         signing_key_id: u32,
         signer: &impl Signer<IdentityPublicKey>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError> {
+    ) -> WalletResult<IdentityPublicKey> {
         let identity = self.identity_snapshot(owner_identity_id).await?;
         let key = identity
             .get_public_key_by_id(signing_key_id)
@@ -377,7 +378,7 @@ impl IdentityWallet {
     fn require_document_owner(
         document: &Document,
         owner_identity_id: &Identifier,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         if document.owner_id() == *owner_identity_id {
             Ok(())
         } else {
@@ -409,7 +410,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         properties_json: &str,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -475,7 +476,7 @@ impl IdentityWallet {
         document_type_name: &str,
         document_id: &Identifier,
         signer: &S,
-    ) -> Result<Identifier, PlatformWalletError>
+    ) -> WalletResult<Identifier>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -524,7 +525,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         properties_json: &str,
         signer: &S,
-    ) -> Result<Identifier, PlatformWalletError>
+    ) -> WalletResult<Identifier>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -583,7 +584,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         signing_key_id: u32,
         signer: &S,
-    ) -> Result<Identifier, PlatformWalletError>
+    ) -> WalletResult<Identifier>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -628,7 +629,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         recipient_id: &Identifier,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -684,7 +685,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         price: u64,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -752,7 +753,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         price: u64,
         signer: &S,
-    ) -> Result<Document, PlatformWalletError>
+    ) -> WalletResult<Document>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -802,7 +803,7 @@ impl IdentityWallet {
 pub(super) fn document_properties_from_json(
     document_type: DocumentTypeRef<'_>,
     properties_json: &str,
-) -> Result<BTreeMap<String, Value>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<String, Value>> {
     let properties_value: serde_json::Value = serde_json::from_str(properties_json).map_err(
         PlatformWalletError::identity_failure("Invalid document properties JSON"),
     )?;
@@ -814,9 +815,7 @@ pub(super) fn document_properties_from_json(
     Ok(properties)
 }
 
-fn values_from_json(
-    properties_json: &str,
-) -> Result<(BTreeMap<String, Value>, Option<u64>), PlatformWalletError> {
+fn values_from_json(properties_json: &str) -> WalletResult<(BTreeMap<String, Value>, Option<u64>)> {
     let properties_value: serde_json::Value = serde_json::from_str(properties_json).map_err(
         PlatformWalletError::identity_failure("Invalid document properties JSON"),
     )?;
@@ -838,7 +837,7 @@ fn values_from_json(
 fn document_type_of<'a>(
     data_contract: &'a DataContract,
     document_type_name: &str,
-) -> Result<&'a DocumentType, PlatformWalletError> {
+) -> WalletResult<&'a DocumentType> {
     data_contract
         .document_type_borrowed_for_name(document_type_name)
         .map_err(|e| {

@@ -1,5 +1,6 @@
 //! Shielded note synchronization with scan-based spend detection.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
@@ -73,7 +74,7 @@ pub struct ShieldedSyncSummary {
 impl ShieldedSyncSummary {
     /// Sum of unspent balances across accounts, rejecting an unrepresentable
     /// wallet total even when every individual account balance fits in `u64`.
-    pub fn balance_total(&self) -> Result<u64, PlatformWalletError> {
+    pub fn balance_total(&self) -> WalletResult<u64> {
         checked_balance_sum(self.balances.values())
     }
 
@@ -82,7 +83,7 @@ impl ShieldedSyncSummary {
     /// ([`is_shielded_identity_account`]) are bound and scanned with the
     /// wallet but are left out. Rejects an unrepresentable total as
     /// [`Self::balance_total`] does.
-    pub fn ordinary_balance_total(&self) -> Result<u64, PlatformWalletError> {
+    pub fn ordinary_balance_total(&self) -> WalletResult<u64> {
         checked_balance_sum(
             self.balances
                 .iter()
@@ -97,9 +98,7 @@ impl ShieldedSyncSummary {
     }
 }
 
-fn checked_balance_sum<'a>(
-    mut balances: impl Iterator<Item = &'a u64>,
-) -> Result<u64, PlatformWalletError> {
+fn checked_balance_sum<'a>(mut balances: impl Iterator<Item = &'a u64>) -> WalletResult<u64> {
     balances.try_fold(0u64, |total, balance| {
         total.checked_add(*balance).ok_or_else(|| {
             PlatformWalletError::ShieldedStoreError(
@@ -185,7 +184,7 @@ pub(super) async fn sync_notes_across<S: ShieldedStore>(
     on_progress: Option<&super::coordinator::ShieldedProgressCallback>,
     on_tree_progress: Option<&super::coordinator::ShieldedTreeProgressCallback>,
     cancel: &CancellationToken,
-) -> Result<NoteScan, PlatformWalletError> {
+) -> WalletResult<NoteScan> {
     if subwallets.is_empty() {
         return Ok(NoteScan::Finished(MultiSyncNotesResult::default()));
     }
@@ -230,7 +229,7 @@ pub(super) async fn sync_notes_from_stream<S, St, F>(
     on_tree_progress: Option<&super::coordinator::ShieldedTreeProgressCallback>,
     cancel: &CancellationToken,
     make_stream: F,
-) -> Result<NoteScan, PlatformWalletError>
+) -> WalletResult<NoteScan>
 where
     S: ShieldedStore,
     St: Stream<Item = Result<ShieldedChunkBatch, dash_sdk::Error>>,
@@ -820,7 +819,7 @@ fn fail_spends_spent_elsewhere<S: ShieldedStore>(
 pub(crate) async fn balances_across<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     subwallets: &[(SubwalletId, AccountViewingKeys)],
-) -> Result<BTreeMap<SubwalletId, u64>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<SubwalletId, u64>> {
     let store = store.read().await;
     let mut out: BTreeMap<SubwalletId, u64> = BTreeMap::new();
     for (id, _) in subwallets {

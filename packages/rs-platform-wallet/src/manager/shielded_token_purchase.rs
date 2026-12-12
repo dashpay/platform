@@ -2,6 +2,7 @@
 //! (`TokenPurchaseFromShieldedPool`, type 28), and the shielded sync that
 //! looks for it, requested once it may have reached the network.
 
+use crate::WalletResult;
 use std::sync::Arc;
 
 use dpp::balances::credits::TokenAmount;
@@ -56,7 +57,7 @@ impl ShieldedTokenPurchaser {
         token_count: TokenAmount,
         total_agreed_price: Credits,
         prover: P,
-    ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenPurchaseOutcome> {
         let watch = ShieldedTokenPoolWatch {
             token_id: Identifier::from(calculate_token_id(
                 &data_contract_id.to_buffer(),
@@ -105,7 +106,7 @@ impl ShieldedTokenPurchaser {
         recipient: &OrchardAddress,
         amount: TokenAmount,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenSpendOutcome> {
         let result = self
             .wallet
             .shielded_token_transfer(
@@ -143,7 +144,7 @@ impl ShieldedTokenPurchaser {
         recipient_id: &Identifier,
         amount: TokenAmount,
         prover: P,
-    ) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenSpendOutcome> {
         let result = self
             .wallet
             .shielded_token_unshield(
@@ -177,7 +178,7 @@ impl ShieldedTokenPurchaser {
         token_contract_position: TokenContractPosition,
         kind: TokenPoolSpendKind,
         amount: TokenAmount,
-    ) -> Result<ShieldedTokenSpendPreview, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenSpendPreview> {
         token_pool_spend_preview_for(
             self.wallet.sdk(),
             self.coordinator.store(),
@@ -199,7 +200,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     pub async fn shielded_token_purchaser(
         &self,
         wallet_id: &WalletId,
-    ) -> Result<ShieldedTokenPurchaser, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenPurchaser> {
         let wallet = self
             .get_wallet(wallet_id)
             .await
@@ -228,7 +229,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         token_count: TokenAmount,
         total_agreed_price: Credits,
         prover: Pr,
-    ) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+    ) -> WalletResult<ShieldedTokenPurchaseOutcome> {
         self.shielded_token_purchaser(wallet_id)
             .await?
             .purchase(
@@ -244,9 +245,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 }
 
-fn purchase_needs_shielded_sync(
-    result: &Result<ShieldedTokenPurchaseOutcome, PlatformWalletError>,
-) -> bool {
+fn purchase_needs_shielded_sync(result: &WalletResult<ShieldedTokenPurchaseOutcome>) -> bool {
     matches!(
         result,
         Ok(ShieldedTokenPurchaseOutcome::Submitted)
@@ -255,9 +254,7 @@ fn purchase_needs_shielded_sync(
     )
 }
 
-fn spend_needs_shielded_sync(
-    result: &Result<ShieldedTokenSpendOutcome, PlatformWalletError>,
-) -> bool {
+fn spend_needs_shielded_sync(result: &WalletResult<ShieldedTokenSpendOutcome>) -> bool {
     matches!(
         result,
         Ok(ShieldedTokenSpendOutcome::Submitted)

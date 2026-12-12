@@ -1,5 +1,6 @@
 //! Platform address wallet for DIP-17 platform payment addresses.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -67,7 +68,7 @@ impl PlatformAddressWallet {
     pub(crate) async fn candidate_address_set(
         &self,
         account_index: u32,
-    ) -> Result<BTreeSet<PlatformAddress>, PlatformWalletError> {
+    ) -> WalletResult<BTreeSet<PlatformAddress>> {
         let wm = self.core().wallet_manager.read().await;
         let info = wm.get_wallet_info(&self.core().wallet_id).ok_or_else(|| {
             PlatformWalletError::WalletNotFound(format!(
@@ -119,7 +120,7 @@ impl PlatformAddressWallet {
     pub async fn initialize_from_persisted(
         &self,
         persisted: crate::PlatformAddressSyncStartState,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         // Hydrate `account.address_credit_balance` BEFORE constructing
         // the provider. `from_persisted` holds a read lock on
         // `wallet_manager` for its duration, and Tokio's `RwLock` has
@@ -415,7 +416,7 @@ impl PlatformAddressWallet {
     }
 
     /// Rebuild the provider so it covers a newly added account.
-    pub async fn add_provider(&self, _account_index: u32) -> Result<(), PlatformWalletError> {
+    pub async fn add_provider(&self, _account_index: u32) -> WalletResult<()> {
         self.initialize().await;
         Ok(())
     }
@@ -521,7 +522,7 @@ impl PlatformAddressWallet {
     pub async fn next_unused_receive_address(
         &self,
         account_key: key_wallet::account::account_collection::PlatformPaymentAccountKey,
-    ) -> Result<PlatformAddress, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddress> {
         let mut wm = self.core().wallet_manager.write().await;
         let (wallet, info) = wm
             .get_wallet_mut_and_info_mut(&self.core().wallet_id)

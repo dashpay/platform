@@ -1,6 +1,7 @@
 //! Two-step DashPay contact payment: sign and reserve now, broadcast or
 //! abandon after the user has seen the exact fee.
 
+use crate::WalletResult;
 use dashcore::Address;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
@@ -131,7 +132,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         memo: Option<String>,
         signer: &S,
         provider: &C,
-    ) -> Result<PreparedDashPayPayment<Bc>, PlatformWalletError>
+    ) -> WalletResult<PreparedDashPayPayment<Bc>>
     where
         Bc: TransactionBroadcaster + ?Sized,
         S: key_wallet::signer::Signer + Sync,
@@ -192,7 +193,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub async fn send_prepared_payment<Bc>(
         &self,
         prepared: PreparedDashPayPayment<Bc>,
-    ) -> Result<(dashcore::Txid, PaymentEntry, u64), PlatformWalletError>
+    ) -> WalletResult<(dashcore::Txid, PaymentEntry, u64)>
     where
         Bc: TransactionBroadcaster + ?Sized,
     {
@@ -335,7 +336,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         prepared.core.abandon_transaction(&prepared.signed).await;
     }
 
-    fn ensure_same_wallet<Bc>(&self, core: &CoreWallet<Bc>) -> Result<(), PlatformWalletError>
+    fn ensure_same_wallet<Bc>(&self, core: &CoreWallet<Bc>) -> WalletResult<()>
     where
         Bc: TransactionBroadcaster + ?Sized,
     {
@@ -355,7 +356,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         generation: &Arc<WalletGeneration>,
         from_identity_id: &Identifier,
         to_contact_id: &Identifier,
-    ) -> Result<(Address, Option<PlatformWalletChangeSet>), PlatformWalletError> {
+    ) -> WalletResult<(Address, Option<PlatformWalletChangeSet>)> {
         let mut wm = self.core.wallet_manager.write().await;
         let found_paid = record_contact_addresses_paid_on_chain(
             &mut wm,
@@ -537,10 +538,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         }
     }
 
-    pub(super) fn store_durably(
-        &self,
-        changeset: PlatformWalletChangeSet,
-    ) -> Result<(), PlatformWalletError> {
+    pub(super) fn store_durably(&self, changeset: PlatformWalletChangeSet) -> WalletResult<()> {
         self.persister
             .store_durably(changeset)
             .map_err(|not_durable| self.persister.classify_not_durable(not_durable))
@@ -550,7 +548,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         wm: &'w mut key_wallet_manager::WalletManager<PlatformWalletInfo>,
         generation: &Arc<WalletGeneration>,
-    ) -> Result<&'w mut PlatformWalletInfo, PlatformWalletError> {
+    ) -> WalletResult<&'w mut PlatformWalletInfo> {
         wm.get_wallet_info_mut(&self.core.wallet_id)
             .filter(|info| Arc::ptr_eq(&info.generation, generation))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))

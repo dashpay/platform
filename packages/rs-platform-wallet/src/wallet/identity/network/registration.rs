@@ -1,5 +1,6 @@
 //! Identity registration and top-up flows.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 
 use dpp::identity::signer::Signer;
@@ -75,7 +76,7 @@ impl IdentityWallet {
         identity_signer: &S,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<Identity, PlatformWalletError>
+    ) -> WalletResult<Identity>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -284,7 +285,7 @@ impl IdentityWallet {
         funding: AssetLockFunding,
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
-    ) -> Result<u64, PlatformWalletError>
+    ) -> WalletResult<u64>
     where
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
     {

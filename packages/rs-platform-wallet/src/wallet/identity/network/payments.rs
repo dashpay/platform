@@ -1,5 +1,6 @@
 //! DashPay payment recording and send-to-contact flows.
 
+use crate::WalletResult;
 use dpp::prelude::Identifier;
 use key_wallet::account::account_collection::DashpayAccountKey;
 use key_wallet::managed_account::managed_account_trait::ManagedAccountTrait;
@@ -40,7 +41,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Idempotent: entries are keyed by txid and an existing entry for
     /// a txid (including the owner's own `Sent` record when both
     /// identities live in one wallet) is never overwritten.
-    pub async fn reconcile_incoming_payments(&self) -> Result<usize, PlatformWalletError> {
+    pub async fn reconcile_incoming_payments(&self) -> WalletResult<usize> {
         use std::collections::BTreeMap;
 
         let mut wm = self.core.wallet_manager.write().await;
@@ -140,7 +141,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     ///
     /// [`DashPayBackfillRecord`]: crate::changeset::DashPayBackfillRecord
     /// [`DashPayBackfillRecord::is_complete`]: crate::changeset::DashPayBackfillRecord::is_complete
-    pub async fn reconcile_dashpay_rescan(&self) -> Result<Option<u32>, PlatformWalletError> {
+    pub async fn reconcile_dashpay_rescan(&self) -> WalletResult<Option<u32>> {
         use crate::changeset::{CoreChangeSet, PlatformWalletChangeSet};
         use key_wallet::wallet::managed_wallet_info::wallet_info_interface::WalletInfoInterface;
 
@@ -442,9 +443,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// records that ARE readable are still reconstructed, and the first
     /// permanent failure surfaces on the way out. A failed enumeration has no
     /// pass to finish and returns immediately.
-    pub async fn reconcile_sent_payments_from_tx_history(
-        &self,
-    ) -> Result<usize, PlatformWalletError> {
+    pub async fn reconcile_sent_payments_from_tx_history(&self) -> WalletResult<usize> {
         use crate::wallet::identity::types::dashpay::payment::PaymentStatus;
         use dashcore::ScriptBuf;
         use key_wallet::managed_account::address_pool::{AddressPool, KeySource};
@@ -804,7 +803,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// permanent ones return [`PlatformWalletError::PersisterLoad`] once the
     /// sweep has finished, so an unreadable record costs only its own
     /// confirmation and not every other pending payment's.
-    pub async fn reconcile_sent_payments(&self) -> Result<usize, PlatformWalletError> {
+    pub async fn reconcile_sent_payments(&self) -> WalletResult<usize> {
         use crate::wallet::identity::types::dashpay::payment::{PaymentDirection, PaymentStatus};
 
         let pending: Vec<(Identifier, String)> = {
@@ -1081,13 +1080,10 @@ pub(super) fn contact_external_account<'w>(
     generation: Option<&Arc<WalletGeneration>>,
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
-) -> Result<
-    (
-        key_wallet::bip32::ExtendedPubKey,
-        &'w mut key_wallet::managed_account::ManagedCoreFundsAccount,
-    ),
-    PlatformWalletError,
-> {
+) -> WalletResult<(
+    key_wallet::bip32::ExtendedPubKey,
+    &'w mut key_wallet::managed_account::ManagedCoreFundsAccount,
+)> {
     let key = contact_key(from_identity_id, to_contact_id);
     let contact_xpub = wm
         .get_wallet(&wallet_id)
@@ -1123,7 +1119,7 @@ pub(super) fn contact_external_account<'w>(
 fn mark_contact_addresses_paid_on_chain(
     external_account: &mut key_wallet::managed_account::ManagedCoreFundsAccount,
     contact_xpub: &key_wallet::bip32::ExtendedPubKey,
-) -> Result<bool, PlatformWalletError> {
+) -> WalletResult<bool> {
     let mut paid_scripts: Option<HashSet<dashcore::ScriptBuf>> = None;
     let mut marked = false;
     loop {
@@ -1163,7 +1159,7 @@ pub(super) fn record_contact_addresses_paid_on_chain(
     generation: Option<&Arc<WalletGeneration>>,
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
-) -> Result<Option<PlatformWalletChangeSet>, PlatformWalletError> {
+) -> WalletResult<Option<PlatformWalletChangeSet>> {
     let (contact_xpub, external_account) =
         contact_external_account(wm, wallet_id, generation, from_identity_id, to_contact_id)?;
     Ok(
@@ -1178,7 +1174,7 @@ fn reserve_contact_payment_address(
     from_identity_id: &Identifier,
     to_contact_id: &Identifier,
     claim: ContactAddressClaim,
-) -> Result<(dashcore::Address, PlatformWalletChangeSet), PlatformWalletError> {
+) -> WalletResult<(dashcore::Address, PlatformWalletChangeSet)> {
     let (contact_xpub, external_account) =
         contact_external_account(wm, wallet_id, None, from_identity_id, to_contact_id)?;
     let payment_address = external_account
@@ -1236,7 +1232,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         from_identity_id: &Identifier,
         to_contact_id: &Identifier,
         provider: &C,
-    ) -> Result<dashcore::Address, PlatformWalletError>
+    ) -> WalletResult<dashcore::Address>
     where
         C: crate::wallet::identity::network::contact_requests::ContactCryptoProvider + Sync,
     {
@@ -1329,14 +1325,11 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         memo: Option<String>,
         signer: &S,
         provider: &C,
-    ) -> Result<
-        (
-            dashcore::Txid,
-            crate::wallet::identity::types::dashpay::payment::PaymentEntry,
-            u64, // network fee in duffs, from the broadcast transaction
-        ),
-        PlatformWalletError,
-    >
+    ) -> WalletResult<(
+        dashcore::Txid,
+        crate::wallet::identity::types::dashpay::payment::PaymentEntry,
+        u64, // network fee in duffs, from the broadcast transaction
+    )>
     where
         S: key_wallet::signer::Signer,
         C: crate::wallet::identity::network::contact_requests::ContactCryptoProvider + Sync,

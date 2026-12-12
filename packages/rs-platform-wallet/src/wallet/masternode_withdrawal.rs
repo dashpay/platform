@@ -1,5 +1,6 @@
 //! Claim (withdraw) Platform credits from a masternode's owner identity.
 
+use crate::WalletResult;
 use std::fmt;
 
 use async_trait::async_trait;
@@ -123,7 +124,7 @@ impl PlatformWallet {
         owner_key_hash: Option<&[u8; 20]>,
         payout_script: Option<&[u8]>,
         owner_key_index_hint: Option<u32>,
-    ) -> Result<MasternodeWithdrawalKeys, PlatformWalletError> {
+    ) -> WalletResult<MasternodeWithdrawalKeys> {
         let network = self.network();
 
         let payout_address = payout_script.and_then(|script| {
@@ -197,7 +198,7 @@ impl PlatformWallet {
         scan_max: u32,
         index_hint: Option<u32>,
         network: Network,
-    ) -> Result<Option<(u32, DerivationPath)>, PlatformWalletError> {
+    ) -> WalletResult<Option<(u32, DerivationPath)>> {
         if let Some(hint) = index_hint {
             match self.owner_key_matches_at(hint, owner_key_hash)? {
                 None => return Ok(None),
@@ -219,7 +220,7 @@ impl PlatformWallet {
         &self,
         index: u32,
         owner_key_hash: &[u8; 20],
-    ) -> Result<Option<bool>, PlatformWalletError> {
+    ) -> WalletResult<Option<bool>> {
         let derived =
             match self.derive_provider_key_at_index(ProviderKeyKind::Owner, index, None, false) {
                 Ok(derived) => derived,
@@ -256,7 +257,7 @@ impl PlatformWallet {
         request: MasternodeWithdrawalRequest,
         keys: &MasternodeWithdrawalKeys,
         signer: &S,
-    ) -> Result<u64, PlatformWalletError> {
+    ) -> WalletResult<u64> {
         let (path, expected_hash160, destination) = match request.signing_key {
             MasternodeWithdrawalKey::Owner => {
                 if request.destination.is_some() {
@@ -341,7 +342,7 @@ pub(crate) async fn execute_masternode_withdrawal<S: CoreSigner + ?Sized + Sync>
     path: DerivationPath,
     destination: Option<DashAddress>,
     signer: &S,
-) -> Result<u64, PlatformWalletError> {
+) -> WalletResult<u64> {
     if amount_credits == 0 {
         return Err(PlatformWalletError::InvalidParameter(
             "masternode withdrawal amount must be greater than zero".to_string(),
@@ -428,7 +429,7 @@ async fn broadcast_masternode_withdrawal(
     state_transition: &StateTransition,
     identity_id: Identifier,
     amount_credits: u64,
-) -> Result<u64, PlatformWalletError> {
+) -> WalletResult<u64> {
     let delivery = broadcast_tracking_delivery(sdk, state_transition).await;
     settle_masternode_withdrawal(identity_id, amount_credits, delivery, || {
         state_transition.wait_for_affected_state::<StateTransitionProofResult>(sdk, None)
@@ -441,7 +442,7 @@ async fn settle_masternode_withdrawal<W, Fut>(
     amount_credits: u64,
     delivery: BroadcastDelivery,
     wait: W,
-) -> Result<u64, PlatformWalletError>
+) -> WalletResult<u64>
 where
     W: FnOnce() -> Fut,
     Fut: std::future::Future<Output = Result<StateTransitionProofResult, dash_sdk::Error>>,
@@ -492,7 +493,7 @@ pub struct RawSecretCoreSigner {
 
 impl RawSecretCoreSigner {
     /// `secret` must be a valid secp256k1 scalar (32 bytes).
-    pub fn from_bytes(secret: &[u8; 32]) -> Result<Self, PlatformWalletError> {
+    pub fn from_bytes(secret: &[u8; 32]) -> WalletResult<Self> {
         let secret = EcdsaSecretKey::from_bytes(secret).map_err(|_| {
             PlatformWalletError::InvalidParameter("not a valid secp256k1 private key".to_string())
         })?;
@@ -543,7 +544,7 @@ impl CoreSigner for RawSecretCoreSigner {
 pub(crate) fn provider_owner_key_path(
     network: Network,
     index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+) -> WalletResult<DerivationPath> {
     let base = AccountType::ProviderOwnerKeys
         .derivation_path(network)
         .map_err(|e| PlatformWalletError::KeyDerivation(format!("owner key base path: {e}")))?;

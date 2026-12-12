@@ -1,5 +1,6 @@
 //! Withdraw credits from an identity.
 
+use crate::WalletResult;
 use dashcore::Address as DashAddress;
 use dpp::identity::Identity;
 use dpp::identity::IdentityPublicKey;
@@ -28,7 +29,7 @@ impl IdentityWallet {
         to_address: &DashAddress,
         signer: &S,
         settings: Option<PutSettings>,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -67,7 +68,7 @@ impl IdentityWallet {
     pub async fn identity_withdrawals(
         &self,
         identity_id: &Identifier,
-    ) -> Result<Vec<IdentityWithdrawal>, PlatformWalletError> {
+    ) -> WalletResult<Vec<IdentityWithdrawal>> {
         Ok(self
             .core
             .sdk

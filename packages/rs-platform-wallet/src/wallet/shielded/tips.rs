@@ -5,6 +5,7 @@ use super::NetworkShieldedCoordinator;
 use crate::wallet::identity::types::dashpay::profile::parse_shielded_address;
 use crate::wallet::platform_wallet::{PlatformWallet, PlatformWalletInfo};
 use crate::PlatformWalletError;
+use crate::WalletResult;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::prelude::Identifier;
 use grovedb_commitment_tree::Scope;
@@ -53,7 +54,7 @@ pub(crate) fn carries_master_key(identity: &dpp::identity::Identity, key_hash: &
 
 pub const SHIELDED_IDENTITY_ACCOUNT_BASE: u32 = 0x4000_0000;
 
-pub fn shielded_identity_account_index(identity_index: u32) -> Result<u32, PlatformWalletError> {
+pub fn shielded_identity_account_index(identity_index: u32) -> WalletResult<u32> {
     if identity_index >= SHIELDED_IDENTITY_ACCOUNT_BASE {
         return Err(PlatformWalletError::ShieldedKeyDerivation(
             "Identity index exceeds the identity shielded account range".to_string(),
@@ -76,7 +77,7 @@ fn verify_identity_index(
     network: key_wallet::Network,
     identity_index: u32,
     identity: &dpp::identity::Identity,
-) -> Result<[u8; 20], PlatformWalletError> {
+) -> WalletResult<[u8; 20]> {
     use crate::wallet::identity::network::{
         derive_identity_auth_key_hash_from_master, MASTER_KEY_INDEX,
     };
@@ -100,7 +101,7 @@ fn verify_identity_index(
 }
 
 impl PlatformWallet {
-    pub(crate) async fn discovered_tip_accounts(&self) -> Result<Vec<u32>, PlatformWalletError> {
+    pub(crate) async fn discovered_tip_accounts(&self) -> WalletResult<Vec<u32>> {
         let wm = self.wallet_manager().read().await;
         let info = wm
             .get_wallet_info(&self.wallet_id())
@@ -127,10 +128,7 @@ impl PlatformWallet {
             .collect())
     }
 
-    pub(crate) fn ensure_seed_of_this_wallet(
-        &self,
-        seed: &[u8],
-    ) -> Result<(), PlatformWalletError> {
+    pub(crate) fn ensure_seed_of_this_wallet(&self, seed: &[u8]) -> WalletResult<()> {
         let root = RootExtendedPrivKey::new_master(seed)
             .map_err(|e| PlatformWalletError::ShieldedKeyDerivation(e.to_string()))?;
         let public = root.to_root_extended_pub_key();
@@ -156,7 +154,7 @@ impl PlatformWallet {
         seed: &[u8],
         identity_id: &Identifier,
         coordinator: &Arc<NetworkShieldedCoordinator>,
-    ) -> Result<[u8; 43], PlatformWalletError> {
+    ) -> WalletResult<[u8; 43]> {
         coordinator.ensure_network(self.sdk().network)?;
         let clear_generation = coordinator.clear_generation();
         self.ensure_seed_of_this_wallet(seed)?;
@@ -261,7 +259,7 @@ impl PlatformWallet {
         &self,
         identity_id: &Identifier,
         address: &[u8; 43],
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let address = parse_shielded_address(address).ok_or_else(|| {
             PlatformWalletError::InvalidIdentityData(
                 "Invalid or unsupported shieldedAddress".to_string(),
@@ -336,7 +334,7 @@ impl PlatformWallet {
         &self,
         seed: &[u8],
         identity_id: &Identifier,
-    ) -> Result<(u32, [u8; 20]), PlatformWalletError> {
+    ) -> WalletResult<(u32, [u8; 20])> {
         let wm = self.wallet_manager().read().await;
         self.verified_tip_account_in(&wm, seed, identity_id)
     }
@@ -345,7 +343,7 @@ impl PlatformWallet {
         &self,
         seed: &[u8],
         identity_id: &Identifier,
-    ) -> Result<u32, PlatformWalletError> {
+    ) -> WalletResult<u32> {
         self.verified_tip_account(seed, identity_id)
             .await
             .map(|(account, _)| account)
@@ -356,7 +354,7 @@ impl PlatformWallet {
         wm: &WalletManager<PlatformWalletInfo>,
         seed: &[u8],
         identity_id: &Identifier,
-    ) -> Result<(u32, [u8; 20]), PlatformWalletError> {
+    ) -> WalletResult<(u32, [u8; 20])> {
         let info = wm
             .get_wallet_info(&self.wallet_id())
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.wallet_id())))?;

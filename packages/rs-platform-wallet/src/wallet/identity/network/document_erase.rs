@@ -1,5 +1,6 @@
 //! One paid erase attempt, with its eligibility and observations owned by Rust.
 
+use crate::WalletResult;
 use std::collections::BTreeSet;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
@@ -91,7 +92,7 @@ impl DocumentEraseGate {
         &self,
         contract: Identifier,
         document: Identifier,
-    ) -> Result<DocumentEraseGuard<'_>, PlatformWalletError> {
+    ) -> WalletResult<DocumentEraseGuard<'_>> {
         if !self
             .0
             .lock()
@@ -127,7 +128,7 @@ fn select_erase_key(
     document_type: &DocumentType,
     contract_id: Identifier,
     signer: &impl Signer<IdentityPublicKey>,
-) -> Result<IdentityPublicKey, PlatformWalletError> {
+) -> WalletResult<IdentityPublicKey> {
     usable_authentication_key(
         identity,
         signer,
@@ -152,7 +153,7 @@ fn observation(history: Option<&DocumentHistory>) -> DocumentLifecycleObservatio
         .unwrap_or(DocumentLifecycleObservation::Unavailable)
 }
 
-fn validate_erasable_type(document_type: &DocumentType) -> Result<(), PlatformWalletError> {
+fn validate_erasable_type(document_type: &DocumentType) -> WalletResult<()> {
     if !document_type.documents_keep_history()
         || !document_type.documents_can_be_erased()
         || document_type.find_contested_index().is_some()
@@ -185,7 +186,7 @@ impl IdentityWallet {
         document_type_name: &str,
         document_id: &Identifier,
         signer: &S,
-    ) -> Result<DocumentEraseOutcome, PlatformWalletError>
+    ) -> WalletResult<DocumentEraseOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -231,7 +232,7 @@ impl IdentityWallet {
         document_id: &Identifier,
         signer: &S,
         submit: F,
-    ) -> Result<DocumentEraseOutcome, PlatformWalletError>
+    ) -> WalletResult<DocumentEraseOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         F: FnOnce(Arc<DataContract>, IdentityPublicKey) -> Fut,

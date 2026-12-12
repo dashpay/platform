@@ -4,6 +4,7 @@ use crate::wallet::platform_addresses::merge_platform_payment_candidate_addresse
 use crate::wallet::shielded::operations::shield_fee_reserve_credits;
 use crate::wallet::shielded::{operations, NetworkShieldedCoordinator};
 use crate::BlockTime;
+use crate::WalletResult;
 use dpp::address_funds::PlatformAddress;
 use dpp::fee::Credits;
 use dpp::identity::IdentityPublicKey;
@@ -16,7 +17,7 @@ impl PlatformWallet {
     async fn shielded_shield_plan_for_account(
         &self,
         payment_account: u32,
-    ) -> Result<ShieldedShieldInputPlan, PlatformWalletError> {
+    ) -> WalletResult<ShieldedShieldInputPlan> {
         let wallet_info = self.core().read_info_by_id().await?;
         let account = wallet_info
             .core_wallet
@@ -60,7 +61,7 @@ impl PlatformWallet {
     pub async fn shielded_shield_preflight(
         &self,
         payment_account: u32,
-    ) -> Result<ShieldedShieldPreflight, PlatformWalletError> {
+    ) -> WalletResult<ShieldedShieldPreflight> {
         Ok(self
             .shielded_shield_plan_for_account(payment_account)
             .await?
@@ -89,7 +90,7 @@ impl PlatformWallet {
         amount: u64,
         signer: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: OrchardProver,
@@ -141,7 +142,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         signer: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: OrchardProver,
@@ -178,7 +179,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         signer: &S,
         prover: P,
-    ) -> Result<(), PlatformWalletError>
+    ) -> WalletResult<()>
     where
         S: dpp::identity::signer::Signer<dpp::address_funds::PlatformAddress> + Send + Sync,
         P: OrchardProver,
@@ -235,7 +236,7 @@ impl PlatformWallet {
         account_index: u32,
         activity_id: [u8; 32],
         acknowledge_possible_execution: bool,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let _shield_guard = self.shielded().funding.lock().await;
         coordinator
             .abandon_identity_debit(
@@ -284,7 +285,7 @@ impl PlatformWallet {
         amount: u64,
         signer: &S,
         prover: P,
-    ) -> Result<Credits, PlatformWalletError>
+    ) -> WalletResult<Credits>
     where
         S: dpp::identity::signer::Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -327,7 +328,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         signer: &S,
         prover: P,
-    ) -> Result<Credits, PlatformWalletError>
+    ) -> WalletResult<Credits>
     where
         S: dpp::identity::signer::Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,
@@ -364,7 +365,7 @@ impl PlatformWallet {
         memo: [u8; 36],
         signer: &S,
         prover: P,
-    ) -> Result<Credits, PlatformWalletError>
+    ) -> WalletResult<Credits>
     where
         S: dpp::identity::signer::Signer<IdentityPublicKey> + Send + Sync,
         P: OrchardProver,

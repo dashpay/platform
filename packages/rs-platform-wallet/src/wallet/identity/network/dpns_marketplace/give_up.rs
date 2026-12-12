@@ -2,6 +2,7 @@
 //! frees the name for anybody to register again, or a tombstone, which removes it and keeps
 //! anybody from registering it again.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 
 use dash_sdk::platform::documents::transitions::DocumentDeleteResult;
@@ -20,8 +21,8 @@ use dpp::ProtocolError;
 use crate::changeset::{DpnsNameSaleStatus, DpnsNameStateChangeSet, DpnsNameStateEntry};
 use crate::error::{promote_identity_insufficient_balance_or, PlatformWalletError};
 
-use super::super::contact_requests::GatedSigner;
 use super::super::document::allowed_signing_security_levels;
+use super::super::gated_signer::GatedSigner;
 use super::super::usable_authentication_key_for_types;
 use super::{now_ms, DpnsDomainState, IdentityWallet, DPNS_DOCUMENT_TYPE};
 
@@ -247,7 +248,7 @@ impl IdentityWallet {
         &self,
         owner_identity_id: &Identifier,
         name: &str,
-    ) -> Result<DpnsNameGiveUpChoices, PlatformWalletError> {
+    ) -> WalletResult<DpnsNameGiveUpChoices> {
         self.dpns_give_up_target(owner_identity_id, name)
             .await
             .map(|target| target.choices)
@@ -257,7 +258,7 @@ impl IdentityWallet {
         &self,
         owner_identity_id: &Identifier,
         name: &str,
-    ) -> Result<DpnsGiveUpTarget, PlatformWalletError> {
+    ) -> WalletResult<DpnsGiveUpTarget> {
         let key = (*owner_identity_id, normalize_dpns_label(name));
         let seen = self.operations.dpns_operation_gate.holder(&key);
         let options = self
@@ -313,7 +314,7 @@ impl IdentityWallet {
         expected_document_id: &Identifier,
         method: DpnsNameGiveUpMethod,
         signer: &S,
-    ) -> Result<DpnsNameGivenUp, PlatformWalletError>
+    ) -> WalletResult<DpnsNameGivenUp>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
     {
@@ -562,7 +563,7 @@ impl IdentityWallet {
         contract: &DataContract,
         document_type_names: &[&str],
         signer: &impl Signer<IdentityPublicKey>,
-    ) -> Result<IdentityPublicKey, PlatformWalletError> {
+    ) -> WalletResult<IdentityPublicKey> {
         let mut security_levels: Option<Vec<SecurityLevel>> = None;
         for document_type_name in document_type_names {
             let required = contract

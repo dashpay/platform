@@ -1,6 +1,7 @@
 //! Asset lock state management: tracking, removing, and advancing status.
 
 use crate::broadcaster::TransactionBroadcaster;
+use crate::WalletResult;
 use dashcore::OutPoint;
 use std::collections::BTreeMap;
 
@@ -154,7 +155,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     pub(crate) async fn consume_asset_lock(
         &self,
         out_point: &OutPoint,
-    ) -> Result<AssetLockChangeSet, PlatformWalletError> {
+    ) -> WalletResult<AssetLockChangeSet> {
         let cs = {
             let mut info = self.core.write_info_by_id().await?;
             let mut cs = AssetLockChangeSet::default();
@@ -197,7 +198,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         chain_proof: dpp::prelude::AssetLockProof,
-    ) -> Result<AssetLockChangeSet, PlatformWalletError> {
+    ) -> WalletResult<AssetLockChangeSet> {
         if !matches!(&chain_proof, dpp::prelude::AssetLockProof::Chain(_)) {
             return Err(PlatformWalletError::AssetLockProofWait(format!(
                 "Asset lock {} cannot enter consumption-unknown state without a ChainLock proof",
@@ -269,7 +270,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         new_status: AssetLockStatus,
         proof: Option<dpp::prelude::AssetLockProof>,
-    ) -> Result<AssetLockChangeSet, PlatformWalletError> {
+    ) -> WalletResult<AssetLockChangeSet> {
         self.advance_asset_lock_status_if(out_point, |_| true, new_status, proof)
             .await
             .map(|advanced| advanced.expect("an unconditional advance always applies"))
@@ -281,7 +282,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         expected: impl FnOnce(&AssetLockStatus) -> bool,
         new_status: AssetLockStatus,
         proof: Option<dpp::prelude::AssetLockProof>,
-    ) -> Result<Option<AssetLockChangeSet>, PlatformWalletError> {
+    ) -> WalletResult<Option<AssetLockChangeSet>> {
         let mut info = self.core.write_info_by_id().await?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
             PlatformWalletError::AssetLockProofWait(format!(
@@ -338,7 +339,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         expected: impl FnOnce(&AssetLockStatus) -> bool,
         new_status: AssetLockStatus,
-    ) -> Result<Option<AssetLockChangeSet>, PlatformWalletError> {
+    ) -> WalletResult<Option<AssetLockChangeSet>> {
         let mut info = self.core.write_info_by_id().await?;
         let entry = info.tracked_asset_locks.get_mut(out_point).ok_or_else(|| {
             PlatformWalletError::AssetLockProofWait(format!(

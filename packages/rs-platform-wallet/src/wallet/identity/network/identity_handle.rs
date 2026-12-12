@@ -1,5 +1,6 @@
 //! Identity wallet for managing Platform identities + DashPay state.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex as StdMutex};
@@ -46,7 +47,7 @@ pub(crate) fn identity_auth_derivation_path(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+) -> WalletResult<DerivationPath> {
     identity_auth_derivation_path_for_type(
         network,
         KeyDerivationType::ECDSA,
@@ -65,7 +66,7 @@ pub fn identity_auth_derivation_path_for_type(
     key_derivation_type: KeyDerivationType,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivationPath, PlatformWalletError> {
+) -> WalletResult<DerivationPath> {
     let base_path: DerivationPath = match network {
         key_wallet::Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
         _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
@@ -136,7 +137,7 @@ impl ConnectKey {
         leaf: [u8; 32],
         purpose: u32,
         rotation: u32,
-    ) -> Result<Self, PlatformWalletError> {
+    ) -> WalletResult<Self> {
         match (sub_feature, purpose, rotation) {
             (FEATURE_PURPOSE_IDENTITIES_SUBFEATURE_APPLICATION_SESSION_AUTHENTICATION, 0, 0) => {
                 Ok(ConnectKey::SessionAuthentication {
@@ -171,7 +172,7 @@ impl ConnectKey {
         identity_id: Identifier,
         contract_id: [u8; 32],
         purpose: u32,
-    ) -> Result<Self, PlatformWalletError> {
+    ) -> WalletResult<Self> {
         Ok(ConnectKey::AppEncryptionLegacy {
             identity_id,
             contract_id,
@@ -183,10 +184,7 @@ impl ConnectKey {
     /// [`PlatformWalletError::InvalidParameter`] when an
     /// [`AppEncryption`](Self::AppEncryption) rotation does not fit a
     /// hardened index (`rotation >= 2^31`).
-    pub fn derivation_path(
-        &self,
-        network: key_wallet::Network,
-    ) -> Result<DerivationPath, PlatformWalletError> {
+    pub fn derivation_path(&self, network: key_wallet::Network) -> WalletResult<DerivationPath> {
         match *self {
             ConnectKey::SessionAuthentication {
                 identity_id,
@@ -225,7 +223,7 @@ impl ConnectKey {
     }
 }
 
-fn app_encryption_purpose(purpose: u32) -> Result<ApplicationKeyPurpose, PlatformWalletError> {
+fn app_encryption_purpose(purpose: u32) -> WalletResult<ApplicationKeyPurpose> {
     match purpose {
         p if p == ApplicationKeyPurpose::Encryption as u32 => Ok(ApplicationKeyPurpose::Encryption),
         p if p == ApplicationKeyPurpose::Decryption as u32 => Ok(ApplicationKeyPurpose::Decryption),
@@ -235,7 +233,7 @@ fn app_encryption_purpose(purpose: u32) -> Result<ApplicationKeyPurpose, Platfor
     }
 }
 
-fn hardened_rotation(rotation: u32) -> Result<ChildNumber, PlatformWalletError> {
+fn hardened_rotation(rotation: u32) -> WalletResult<ChildNumber> {
     ChildNumber::from_hardened_idx(rotation).map_err(|e| invalid_rotation(rotation, e))
 }
 
@@ -250,7 +248,7 @@ pub fn derive_connect_keypair_from_master(
     master: &ExtendedPrivKey,
     network: key_wallet::Network,
     key: ConnectKey,
-) -> Result<DerivedIdentityAuthKey, PlatformWalletError> {
+) -> WalletResult<DerivedIdentityAuthKey> {
     use key_wallet::bip32::ExtendedPubKey;
 
     let path = key.derivation_path(network)?;
@@ -292,7 +290,7 @@ pub fn derive_ecdsa_identity_auth_keypair_from_master(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<DerivedIdentityAuthKey, PlatformWalletError> {
+) -> WalletResult<DerivedIdentityAuthKey> {
     use key_wallet::bip32::ExtendedPubKey;
 
     let path = identity_auth_derivation_path_for_type(
@@ -322,7 +320,7 @@ pub fn derive_identity_auth_keypair(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<(DerivationPath, ExtendedPrivKey, PublicKey), PlatformWalletError> {
+) -> WalletResult<(DerivationPath, ExtendedPrivKey, PublicKey)> {
     use key_wallet::bip32::ExtendedPubKey;
 
     let full_path = identity_auth_derivation_path(network, identity_index, key_index)?;
@@ -339,7 +337,7 @@ pub(crate) fn derive_identity_auth_key_hash(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<[u8; 20], PlatformWalletError> {
+) -> WalletResult<[u8; 20]> {
     use dpp::util::hash::ripemd160_sha256;
 
     let (_path, _priv, public_key) =
@@ -369,7 +367,7 @@ pub fn derive_identity_auth_key_hash_from_master(
     network: key_wallet::Network,
     identity_index: u32,
     key_index: u32,
-) -> Result<[u8; 20], PlatformWalletError> {
+) -> WalletResult<[u8; 20]> {
     use dpp::util::hash::ripemd160_sha256;
 
     let derived =
@@ -460,7 +458,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) fn current_wallet_info_mut<'w>(
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,
-    ) -> Result<&'w mut PlatformWalletInfo, PlatformWalletError> {
+    ) -> WalletResult<&'w mut PlatformWalletInfo> {
         wm.get_wallet_info_mut(&self.core.wallet_id)
             .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
@@ -469,7 +467,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) fn current_wallet_info<'w>(
         &self,
         wm: &'w WalletManager<PlatformWalletInfo>,
-    ) -> Result<&'w PlatformWalletInfo, PlatformWalletError> {
+    ) -> WalletResult<&'w PlatformWalletInfo> {
         wm.get_wallet_info(&self.core.wallet_id)
             .filter(|info| Arc::ptr_eq(&info.generation, self.core.generation()))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
@@ -478,7 +476,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) fn current_wallet_and_info_mut<'w>(
         &self,
         wm: &'w mut WalletManager<PlatformWalletInfo>,
-    ) -> Result<(&'w mut Wallet, &'w mut PlatformWalletInfo), PlatformWalletError> {
+    ) -> WalletResult<(&'w mut Wallet, &'w mut PlatformWalletInfo)> {
         wm.get_wallet_mut_and_info_mut(&self.core.wallet_id)
             .filter(|(_, info)| Arc::ptr_eq(&info.generation, self.core.generation()))
             .ok_or_else(|| PlatformWalletError::WalletNotFound(hex::encode(self.core.wallet_id)))
@@ -492,7 +490,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         key_derivation_type: KeyDerivationType,
         identity_index: u32,
         key_id: u32,
-    ) -> Result<DerivationPath, PlatformWalletError> {
+    ) -> WalletResult<DerivationPath> {
         let base_path: DerivationPath = match network {
             Network::Mainnet => IDENTITY_AUTHENTICATION_PATH_MAINNET,
             _ => IDENTITY_AUTHENTICATION_PATH_TESTNET,
@@ -519,7 +517,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         network: Network,
         identity_index: u32,
         identity_public_key: &IdentityPublicKey,
-    ) -> Result<Zeroizing<[u8; 32]>, PlatformWalletError> {
+    ) -> WalletResult<Zeroizing<[u8; 32]>> {
         let key_id = identity_public_key.id();
         let key_derivation_type = match identity_public_key.key_type() {
             KeyType::ECDSA_SECP256K1 | KeyType::ECDSA_HASH160 => KeyDerivationType::ECDSA,

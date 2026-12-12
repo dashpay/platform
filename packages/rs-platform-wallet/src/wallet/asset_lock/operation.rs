@@ -1,5 +1,6 @@
 //! Exact, restart-safe association of a host drain request with its asset lock.
 
+use crate::WalletResult;
 use std::collections::BTreeMap;
 #[cfg(any(feature = "shielded", test))]
 use std::collections::BTreeSet;
@@ -155,7 +156,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: OutPoint,
         operation_id: [u8; 16],
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.require_wallet_drain_persistence()?;
         {
             let mut manager = self.core.wallet_manager.write().await;
@@ -196,10 +197,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     }
 
     #[cfg(any(feature = "shielded", test))]
-    fn persist_drain_lock_snapshot(
-        &self,
-        lock: &TrackedAssetLock,
-    ) -> Result<(), PlatformWalletError> {
+    fn persist_drain_lock_snapshot(&self, lock: &TrackedAssetLock) -> WalletResult<()> {
         let mut changes = AssetLockChangeSet::default();
         changes.asset_locks.insert(lock.out_point, lock.into());
         self.persister
@@ -213,7 +211,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
             .map_err(|e| PlatformWalletError::Persistence(e.to_string()))
     }
 
-    pub(crate) fn require_wallet_drain_persistence(&self) -> Result<(), PlatformWalletError> {
+    pub(crate) fn require_wallet_drain_persistence(&self) -> WalletResult<()> {
         let capabilities = self.persister.persistence_capabilities();
         let required = PersistenceCapabilities::WALLET_DRAIN;
         if !capabilities.contains(required) {
@@ -237,7 +235,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     pub async fn wallet_drain_operation_status(
         &self,
         operation_id: [u8; 16],
-    ) -> Result<AssetLockOperationSnapshot, PlatformWalletError> {
+    ) -> WalletResult<AssetLockOperationSnapshot> {
         self.wallet_drain_operation_status_inner(operation_id, None)
             .await
     }
@@ -246,7 +244,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         operation_id: [u8; 16],
         ignore_context: Option<&Arc<AssetLockOperationContext>>,
-    ) -> Result<AssetLockOperationSnapshot, PlatformWalletError> {
+    ) -> WalletResult<AssetLockOperationSnapshot> {
         self.require_wallet_drain_persistence()?;
         let persisted = self
             .persister
@@ -328,7 +326,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         operation_id: [u8; 16],
         out_point: OutPoint,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let _checkpoint_guard = self.operations.build_persist_serial.lock().await;
         let context = self
             .operations
@@ -411,7 +409,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
     pub(crate) async fn begin_wallet_drain(
         &self,
         operation: &Arc<AssetLockOperationContext>,
-    ) -> Result<Option<OutPoint>, PlatformWalletError> {
+    ) -> WalletResult<Option<OutPoint>> {
         let first_attempt = !operation.started.swap(true, Ordering::SeqCst);
         let previous = self
             .wallet_drain_operation_status_inner(

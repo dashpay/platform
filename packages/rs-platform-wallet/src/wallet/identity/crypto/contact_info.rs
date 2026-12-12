@@ -1,5 +1,6 @@
 //! DashPay `contactInfo` self-encryption (DIP-15).
 
+use crate::WalletResult;
 use key_wallet::bip32::ChildNumber;
 use key_wallet::wallet::Wallet;
 use key_wallet::Network;
@@ -51,7 +52,7 @@ pub fn derive_contact_info_keys(
     identity_index: u32,
     root_encryption_key_id: u32,
     derivation_index: u32,
-) -> Result<ContactInfoKeys, PlatformWalletError> {
+) -> WalletResult<ContactInfoKeys> {
     let root_path = identity_auth_derivation_path_for_type(
         network,
         KeyDerivationType::ECDSA,
@@ -59,7 +60,7 @@ pub fn derive_contact_info_keys(
         root_encryption_key_id,
     )?;
 
-    let derive_child = |feature: u32| -> Result<Zeroizing<[u8; 32]>, PlatformWalletError> {
+    let derive_child = |feature: u32| -> WalletResult<Zeroizing<[u8; 32]>> {
         let path = root_path.extend([
             ChildNumber::from_hardened_idx(feature).map_err(
                 PlatformWalletError::identity_failure("Invalid contactInfo feature index"),
@@ -127,7 +128,7 @@ impl<'a> Reader<'a> {
         Self { buf, pos: 0 }
     }
 
-    fn take(&mut self, n: usize) -> Result<&'a [u8], PlatformWalletError> {
+    fn take(&mut self, n: usize) -> WalletResult<&'a [u8]> {
         let end = self.pos.checked_add(n).filter(|&e| e <= self.buf.len());
         let Some(end) = end else {
             return Err(PlatformWalletError::InvalidIdentityData(
@@ -139,16 +140,16 @@ impl<'a> Reader<'a> {
         Ok(slice)
     }
 
-    fn u8(&mut self) -> Result<u8, PlatformWalletError> {
+    fn u8(&mut self) -> WalletResult<u8> {
         Ok(self.take(1)?[0])
     }
 
-    fn u32_le(&mut self) -> Result<u32, PlatformWalletError> {
+    fn u32_le(&mut self) -> WalletResult<u32> {
         let b = self.take(4)?;
         Ok(u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
     }
 
-    fn varint(&mut self) -> Result<u64, PlatformWalletError> {
+    fn varint(&mut self) -> WalletResult<u64> {
         match self.u8()? {
             0xFF => {
                 let b = self.take(8)?;
@@ -163,7 +164,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn varstr(&mut self) -> Result<String, PlatformWalletError> {
+    fn varstr(&mut self) -> WalletResult<String> {
         let len = self.varint()? as usize;
         let bytes = self.take(len)?;
         String::from_utf8(bytes.to_vec()).map_err(|_| {
@@ -209,9 +210,7 @@ pub fn encode_private_data(data: &ContactInfoPrivateData) -> Vec<u8> {
 /// Unlike the account-label codec (which truncates to its 80-byte field),
 /// alias/note are user-visible verbatim, so we reject rather than
 /// silently truncate.
-pub fn encode_private_data_bounded(
-    data: &ContactInfoPrivateData,
-) -> Result<Vec<u8>, PlatformWalletError> {
+pub fn encode_private_data_bounded(data: &ContactInfoPrivateData) -> WalletResult<Vec<u8>> {
     let out = encode_private_data(data);
     if out.len() > MAX_PLAINTEXT_LEN {
         return Err(PlatformWalletError::InvalidIdentityData(format!(
@@ -225,7 +224,7 @@ pub fn encode_private_data_bounded(
 }
 
 /// Decode a `privateData` plaintext (inverse of [`encode_private_data`]).
-pub fn decode_private_data(bytes: &[u8]) -> Result<ContactInfoPrivateData, PlatformWalletError> {
+pub fn decode_private_data(bytes: &[u8]) -> WalletResult<ContactInfoPrivateData> {
     let mut r = Reader::new(bytes);
 
     let version = r.u32_le()?;

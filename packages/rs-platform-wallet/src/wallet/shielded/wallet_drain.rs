@@ -1,5 +1,6 @@
 //! Read-only quote for pooled Core → Shielded drains.
 
+use crate::WalletResult;
 use std::collections::HashSet;
 use std::sync::Arc;
 
@@ -61,7 +62,7 @@ impl PlatformWallet {
     pub async fn shielded_wallet_drain_operation_status(
         &self,
         operation_id: [u8; 16],
-    ) -> Result<AssetLockOperationSnapshot, PlatformWalletError> {
+    ) -> WalletResult<AssetLockOperationSnapshot> {
         self.asset_locks()
             .wallet_drain_operation_status(operation_id)
             .await
@@ -71,7 +72,7 @@ impl PlatformWallet {
         &self,
         account_index: u32,
         dummy_outputs: usize,
-    ) -> Result<WalletDrainPreview, PlatformWalletError> {
+    ) -> WalletResult<WalletDrainPreview> {
         let pool_fee_credits = self
             .shield_from_asset_lock_pool_fee(shield_from_asset_lock_num_actions(dummy_outputs))?;
         let (candidates, height) = {

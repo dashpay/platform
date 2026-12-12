@@ -4,6 +4,7 @@
 //! **platform-node** keys ([`AccountType::ProviderPlatformKeys`], FFI
 //! tag 11).
 
+use crate::WalletResult;
 use dashcore::bls_sig_utils::BlsScheme;
 use dashcore::eddsa::{EddsaPkBytes, EddsaPkHash, EddsaSecretKey};
 use key_wallet::account::derivation::AccountDerivation;
@@ -52,7 +53,7 @@ pub fn derive_platform_node_public_keys(
     wallet: &key_wallet::wallet::Wallet,
     network: key_wallet::Network,
     count: u32,
-) -> Result<Vec<ProviderPlatformNodePubKey>, PlatformWalletError> {
+) -> WalletResult<Vec<ProviderPlatformNodePubKey>> {
     let account_type = AccountType::ProviderPlatformKeys;
 
     if wallet
@@ -274,7 +275,7 @@ fn checked_operator_private_bytes_at(
     network: key_wallet::Network,
     index: u32,
     include_private: bool,
-) -> Result<Option<Zeroizing<Vec<u8>>>, PlatformWalletError> {
+) -> WalletResult<Option<Zeroizing<Vec<u8>>>> {
     let secret = BLSAccount::operator_private_key_at(seed, network, index).map_err(|e| {
         PlatformWalletError::KeyDerivation(format!(
             "failed to derive BLS operator key at index {index}: {e}"
@@ -338,7 +339,7 @@ impl PlatformWallet {
         index: u32,
         resolved_seed: Option<&[u8]>,
         include_private: bool,
-    ) -> Result<ProviderDerivedKey, PlatformWalletError> {
+    ) -> WalletResult<ProviderDerivedKey> {
         let network = self.network();
         let account_type = kind.account_type();
 

@@ -1,5 +1,6 @@
 //! Load identities by HD index / DPNS name, refresh state.
 
+use crate::WalletResult;
 use dpp::identity::accessors::IdentityGettersV0;
 
 use dpp::identity::Identity;
@@ -42,7 +43,7 @@ fn derive_load_probe_hash(
     source: ResolvedLoadKeyHashSource<'_>,
     network: key_wallet::Network,
     identity_index: u32,
-) -> Result<[u8; 20], PlatformWalletError> {
+) -> WalletResult<[u8; 20]> {
     use super::identity_handle::{
         derive_identity_auth_key_hash, derive_identity_auth_key_hash_from_master, MASTER_KEY_INDEX,
     };
@@ -65,7 +66,7 @@ impl IdentityWallet {
     pub async fn load_identity_by_index(
         &self,
         identity_index: u32,
-    ) -> Result<Option<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Option<Identity>> {
         self.load_identity_by_index_inner(identity_index, LoadKeyHashSource::ResidentWallet)
             .await
     }
@@ -94,7 +95,7 @@ impl IdentityWallet {
         &self,
         identity_index: u32,
         master: &ExtendedPrivKey,
-    ) -> Result<Option<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Option<Identity>> {
         self.load_identity_by_index_inner(identity_index, LoadKeyHashSource::Master(master))
             .await
     }
@@ -103,7 +104,7 @@ impl IdentityWallet {
         &self,
         identity_index: u32,
         source: LoadKeyHashSource<'_>,
-    ) -> Result<Option<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Option<Identity>> {
         use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
         use dash_sdk::platform::types::identity::PublicKeyHash;
         use dash_sdk::platform::Fetch;
@@ -259,10 +260,7 @@ impl IdentityWallet {
     ///   the manager.
     /// * An error if Platform does not return the identity (e.g. it was
     ///   deleted).
-    pub async fn refresh_identity(
-        &self,
-        identity_id: &Identifier,
-    ) -> Result<Identity, PlatformWalletError> {
+    pub async fn refresh_identity(&self, identity_id: &Identifier) -> WalletResult<Identity> {
         self.fetch_and_fold_identity(identity_id)
             .await
             .map(|(identity, _)| identity)
@@ -290,7 +288,7 @@ impl IdentityWallet {
     }
 
     /// Refresh DPNS names for all identities in the manager.
-    pub async fn refresh_dpns_names(&self) -> Result<(), PlatformWalletError> {
+    pub async fn refresh_dpns_names(&self) -> WalletResult<()> {
         let identity_ids: Vec<Identifier> = {
             let wm = self.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
@@ -338,10 +336,7 @@ impl IdentityWallet {
     ///
     /// Returns the identity if the name resolves successfully, or `None` if
     /// the name does not exist.
-    pub async fn load_identity_by_dpns_name(
-        &self,
-        name: &str,
-    ) -> Result<Option<Identity>, PlatformWalletError> {
+    pub async fn load_identity_by_dpns_name(&self, name: &str) -> WalletResult<Option<Identity>> {
         use dash_sdk::platform::Fetch;
 
         let identity_id = match self.resolve_name(name).await? {
@@ -385,7 +380,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub(crate) async fn fetch_and_fold_identity(
         &self,
         identity_id: &Identifier,
-    ) -> Result<(Identity, u64), PlatformWalletError> {
+    ) -> WalletResult<(Identity, u64)> {
         {
             let wm = self.core.wallet_manager.read().await;
             let info = self.current_wallet_info(&wm)?;

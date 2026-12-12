@@ -3,6 +3,7 @@
 //! `update_data_contract_with_signer`).
 
 use crate::error::PlatformWalletError;
+use crate::WalletResult;
 
 /// The sections of a contract update a piece of JSON supplies. A section
 /// the source does not supply is `None`: the update keeps the live one.
@@ -47,9 +48,7 @@ const SECTION_NAMES: [&str; 8] = [
 /// Every supplied section is returned as given, whatever it holds: a
 /// malformed section reaches the update and is refused there, never dropped
 /// here.
-pub fn split_contract_update_source(
-    text: &str,
-) -> Result<ContractUpdateSource, PlatformWalletError> {
+pub fn split_contract_update_source(text: &str) -> WalletResult<ContractUpdateSource> {
     let invalid = |message: String| PlatformWalletError::InvalidParameter(message);
     let value: serde_json::Value =
         serde_json::from_str(text).map_err(|_| invalid("The text is not JSON.".to_string()))?;
@@ -73,15 +72,14 @@ pub fn split_contract_update_source(
         });
     }
 
-    let section =
-        |name: &str, alias: &str| -> Result<Option<&serde_json::Value>, PlatformWalletError> {
-            match (object.get(name), object.get(alias)) {
-                (Some(_), Some(_)) => Err(invalid(format!(
-                    "The JSON has both `{name}` and `{alias}`; keep one."
-                ))),
-                (value, None) | (None, value) => Ok(value),
-            }
-        };
+    let section = |name: &str, alias: &str| -> WalletResult<Option<&serde_json::Value>> {
+        match (object.get(name), object.get(alias)) {
+            (Some(_), Some(_)) => Err(invalid(format!(
+                "The JSON has both `{name}` and `{alias}`; keep one."
+            ))),
+            (value, None) | (None, value) => Ok(value),
+        }
+    };
     let documents = section("documents", "documentSchemas")?;
     let tokens = section("tokens", "tokenSchemas")?;
     let groups = object.get("groups");

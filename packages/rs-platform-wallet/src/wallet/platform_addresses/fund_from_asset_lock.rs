@@ -5,6 +5,7 @@ use crate::wallet::asset_lock::orchestration::{
 };
 use crate::wallet::asset_lock::AssetLockBuiltObserver;
 use crate::wallet::PlatformAddressWallet;
+use crate::WalletResult;
 use crate::{PlatformAddressChangeSet, PlatformWalletError};
 use dash_sdk::platform::transition::put_settings::PutSettings;
 use dash_sdk::platform::transition::top_up_address::TopUpAddress;
@@ -145,7 +146,7 @@ impl PlatformAddressWallet {
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError>
+    ) -> WalletResult<PlatformAddressChangeSet>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -219,7 +220,7 @@ impl PlatformAddressWallet {
         asset_lock_signer: &AS,
         settings: Option<PutSettings>,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError>
+    ) -> WalletResult<PlatformAddressChangeSet>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -248,7 +249,7 @@ impl PlatformAddressWallet {
         settings: Option<PutSettings>,
         ownership: RecipientOwnership,
         on_asset_lock_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError>
+    ) -> WalletResult<PlatformAddressChangeSet>
     where
         S: Signer<PlatformAddress> + Send + Sync,
         AS: ::key_wallet::signer::ExtendedPubKeySigner + Send + Sync,
@@ -408,7 +409,7 @@ pub(super) enum RecipientOwnership {
 
 fn remainder_fee_strategy(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
-) -> Result<AddressFundsFeeStrategy, PlatformWalletError> {
+) -> WalletResult<AddressFundsFeeStrategy> {
     let index = addresses
         .values()
         .position(|amount| amount.is_none())
@@ -433,7 +434,7 @@ fn enforce_asset_lock_amount_covers_address_funding_floor(
     funding: AssetLockFunding,
     output_count: usize,
     platform_version: &PlatformVersion,
-) -> Result<AssetLockFunding, PlatformWalletError> {
+) -> WalletResult<AssetLockFunding> {
     let required = minimum_address_funding_asset_lock_duffs(output_count, platform_version);
 
     match funding {
@@ -490,7 +491,7 @@ async fn validate_recipient_addresses(
     platform_account_index: u32,
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
     ownership: RecipientOwnership,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     validate_recipient_shape(addresses)?;
 
     let wm = wallet.core().wallet_manager.read().await;
@@ -519,7 +520,7 @@ async fn validate_recipient_addresses(
 
 fn validate_recipient_shape(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     if addresses.is_empty() {
         return Err(PlatformWalletError::AddressOperation(
             "fund_from_asset_lock requires at least one recipient address".to_string(),
@@ -550,7 +551,7 @@ fn validate_recipient_map<F>(
     ownership: RecipientOwnership,
     platform_account_index: u32,
     is_owned: F,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     F: Fn(&PlatformP2PKHAddress) -> bool,
 {
@@ -588,7 +589,7 @@ where
 fn validate_address_infos_complete(
     addresses: &BTreeMap<PlatformAddress, Option<Credits>>,
     address_infos: &AddressInfos,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let expected_recipient_count = addresses.len();
     if address_infos.is_empty() {
         return Err(PlatformWalletError::AddressSync(format!(

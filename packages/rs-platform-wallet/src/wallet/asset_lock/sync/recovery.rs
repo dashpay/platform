@@ -1,6 +1,7 @@
 //! Crash recovery and resume for asset locks.
 
 use crate::broadcaster::{BroadcastError, TransactionBroadcaster};
+use crate::WalletResult;
 use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -586,7 +587,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath)> {
         let transport_missed = AtomicBool::new(false);
         let result = self
             .resume_asset_lock_with(out_point, timeout, &transport_missed)
@@ -603,7 +604,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         timeout: Option<Duration>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath)> {
         self.resume_asset_lock_with(out_point, timeout, &AtomicBool::new(false))
             .await
     }
@@ -613,7 +614,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         out_point: &OutPoint,
         timeout: Option<Duration>,
         transport_missed: &AtomicBool,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath)> {
         tracing::info!(outpoint = %out_point, ?timeout, "resume_asset_lock: entered");
 
         let (tx, status, existing_proof, account_index, input_conflict, mut dispatch_claim) = {
@@ -1267,7 +1268,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         info: &PlatformWalletInfo,
         lock: &TrackedAssetLock,
-    ) -> Result<DerivationPath, PlatformWalletError> {
+    ) -> WalletResult<DerivationPath> {
         use dashcore::blockdata::transaction::special_transaction::TransactionPayload;
         use key_wallet::wallet::managed_wallet_info::asset_lock_builder::AssetLockFundingType;
 

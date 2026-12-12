@@ -1,5 +1,6 @@
 //! Wrong-seed / wrong-wallet self-check for a seedless wallet at unlock.
 
+use crate::WalletResult;
 use dpp::identity::signer::Signer;
 use dpp::identity::IdentityPublicKey;
 
@@ -89,7 +90,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
     pub async fn verify_seed_binds<C: ContactCryptoProvider + Sync>(
         &self,
         crypto: &C,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.verify_seed_binds_with_marker(crypto, None, None)
             .await
             .map(|_| ())
@@ -104,7 +105,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         crypto: &C,
         marker: Option<&str>,
         keychain_stamp: Option<&str>,
-    ) -> Result<(SeedBindingVerification, Option<String>), PlatformWalletError> {
+    ) -> WalletResult<(SeedBindingVerification, Option<String>)> {
         let (path, expected) = {
             let guard = self.core.wallet_manager.read().await;
             let wallet = guard.get_wallet(&self.core.wallet_id).ok_or_else(|| {
@@ -276,7 +277,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         crypto: &C,
         deadline: Option<std::time::Instant>,
-    ) -> Result<usize, PlatformWalletError>
+    ) -> WalletResult<usize>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -306,7 +307,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         crypto: &'c C,
         deadline: Option<std::time::Instant>,
-    ) -> Result<(usize, ProviderBinding<'c, C>), PlatformWalletError>
+    ) -> WalletResult<(usize, ProviderBinding<'c, C>)>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -363,7 +364,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         signer: &S,
         deadline: Option<std::time::Instant>,
         binding: ProviderBinding<'_, C>,
-    ) -> Result<usize, PlatformWalletError>
+    ) -> WalletResult<usize>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -382,7 +383,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         crypto: &'c C,
         deadline: Option<std::time::Instant>,
-    ) -> Result<ProviderBinding<'c, C>, PlatformWalletError>
+    ) -> WalletResult<ProviderBinding<'c, C>>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -422,7 +423,7 @@ impl PlatformWallet {
     pub async fn verify_seed_binds<C: ContactCryptoProvider + Sync>(
         &self,
         crypto: &C,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         self.identity().verify_seed_binds(crypto).await
     }
 
@@ -433,7 +434,7 @@ impl PlatformWallet {
         crypto: &C,
         marker: Option<&str>,
         keychain_stamp: Option<&str>,
-    ) -> Result<(SeedBindingVerification, Option<String>), PlatformWalletError> {
+    ) -> WalletResult<(SeedBindingVerification, Option<String>)> {
         self.identity()
             .verify_seed_binds_with_marker(crypto, marker, keychain_stamp)
             .await
@@ -446,7 +447,7 @@ impl PlatformWallet {
         crypto: &C,
         identity_signer: Option<&S>,
         deadline: Option<std::time::Instant>,
-    ) -> Result<usize, PlatformWalletError>
+    ) -> WalletResult<usize>
     where
         C: ContactCryptoProvider + Sync,
         S: Signer<IdentityPublicKey> + Send + Sync,

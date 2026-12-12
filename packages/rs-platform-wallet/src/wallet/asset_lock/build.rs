@@ -1,6 +1,7 @@
 //! Asset lock transaction building.
 
 use crate::broadcaster::TransactionBroadcaster;
+use crate::WalletResult;
 use std::time::Duration;
 
 use crate::changeset::ShieldedRecipientRaw;
@@ -124,7 +125,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(Transaction, DerivationPath), PlatformWalletError> {
+    ) -> WalletResult<(Transaction, DerivationPath)> {
         self.build_asset_lock_transaction_with_funding(
             AssetLockBuildAmount::Exact(amount_duffs),
             &ASSET_LOCK_FUNDING_SOURCES,
@@ -175,15 +176,12 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<
-        (
-            Transaction,
-            DerivationPath,
-            Option<key_wallet::ReservationToken>,
-            Vec<AccountType>,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        Transaction,
+        DerivationPath,
+        Option<key_wallet::ReservationToken>,
+        Vec<AccountType>,
+    )> {
         let (transaction, path, token, accounts, pin, _funding_pools) = self
             .build_asset_lock_transaction_fenced(
                 amount,
@@ -207,17 +205,14 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<
-        (
-            Transaction,
-            DerivationPath,
-            Option<key_wallet::ReservationToken>,
-            Vec<AccountType>,
-            InBroadcastPin,
-            Vec<AccountAddressPoolEntry>,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        Transaction,
+        DerivationPath,
+        Option<key_wallet::ReservationToken>,
+        Vec<AccountType>,
+        InBroadcastPin,
+        Vec<AccountAddressPoolEntry>,
+    )> {
         let (amount_duffs, drain) = match amount {
             AssetLockBuildAmount::Exact(v) => (v, false),
             AssetLockBuildAmount::DrainAll { .. } => (0, true),
@@ -360,7 +355,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         wallet: &Wallet,
         funding_type: AssetLockFundingType,
         identity_index: u32,
-    ) -> Result<DashAddress, PlatformWalletError> {
+    ) -> WalletResult<DashAddress> {
         let (managed_account, account_xpub) = match funding_type {
             AssetLockFundingType::IdentityRegistration => {
                 let xpub = wallet
@@ -526,7 +521,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         info: &mut PlatformWalletInfo,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         let account_type = AccountType::IdentityTopUp {
             registration_index: identity_index,
         };
@@ -717,7 +712,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_observed(
             amount_duffs,
             account_index,
@@ -740,7 +735,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         shielded_recipient: Option<ShieldedRecipientRaw>,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_pooled(
             AssetLockBuildAmount::Exact(amount_duffs),
             &ASSET_LOCK_FUNDING_SOURCES,
@@ -767,7 +762,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_with_funding_observed(
             amount,
             funding_account,
@@ -792,7 +787,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         shielded_recipient: Option<ShieldedRecipientRaw>,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.create_funded_asset_lock_proof_pooled(
             amount,
             &[AccountTypePreference::from(funding_account)],
@@ -817,7 +812,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         shielded_recipient: Option<ShieldedRecipientRaw>,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         let (path, out_point) = self
             .broadcast_funded_asset_lock_tracked(
                 amount,
@@ -844,7 +839,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         funding_type: AssetLockFundingType,
         identity_index: u32,
         signer: &S,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_with_funding(
             AssetLockBuildAmount::Exact(amount_duffs),
             &ASSET_LOCK_FUNDING_SOURCES,
@@ -867,7 +862,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         identity_index: u32,
         signer: &S,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_with_operation(
             amount,
             funding_sources,
@@ -892,7 +887,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         operation: &AssetLockOperationContext,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(dpp::prelude::AssetLockProof, DerivationPath, OutPoint)> {
         self.require_wallet_drain_persistence()?;
         let (path, out_point) = self
             .broadcast_funded_asset_lock_tracked(
@@ -924,7 +919,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         operation: Option<&AssetLockOperationContext>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         self.broadcast_funded_asset_lock_tracked(
             amount,
             funding_sources,
@@ -977,7 +972,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         signer: &S,
         operation: Option<&AssetLockOperationContext>,
         on_built: Option<&AssetLockBuiltObserver<'_>>,
-    ) -> Result<(DerivationPath, OutPoint), PlatformWalletError> {
+    ) -> WalletResult<(DerivationPath, OutPoint)> {
         if operation.is_some() {
             self.require_wallet_drain_persistence()?;
         }
@@ -1370,7 +1365,7 @@ impl<B: TransactionBroadcaster + ?Sized> AssetLockManager<B> {
         &self,
         out_point: &OutPoint,
         account_index: u32,
-    ) -> Result<dpp::prelude::AssetLockProof, PlatformWalletError> {
+    ) -> WalletResult<dpp::prelude::AssetLockProof> {
         let proof = self
             .wait_for_proof(out_point, Some(Duration::from_secs(300)))
             .await?;

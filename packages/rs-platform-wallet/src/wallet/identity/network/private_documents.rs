@@ -1,6 +1,7 @@
 //! The entries of any private document type (protocol version 15) a wallet's
 //! identities can open.
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -58,7 +59,7 @@ impl PrivateDocumentKeyPaths {
         network: Network,
         identity_index: u32,
         identity: &Identity,
-    ) -> Result<AddedIdentity, PlatformWalletError> {
+    ) -> WalletResult<AddedIdentity> {
         let identity_id = identity.id();
         identity_auth_derivation_path_for_type(
             network,
@@ -303,7 +304,7 @@ impl PageEntry<'_> {
 }
 
 impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
-    async fn private_document_key_paths(&self) -> Result<KeyPathsOfWallet, PlatformWalletError> {
+    async fn private_document_key_paths(&self) -> WalletResult<KeyPathsOfWallet> {
         let info = self.core.read_info_by_id().await?;
         let mut identities = Vec::new();
         let mut paths = PrivateDocumentKeyPaths::default();
@@ -346,7 +347,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         crypto: &C,
         paths: PrivateDocumentKeyPaths,
         registered: &RegisteredKeys,
-    ) -> Result<(PrivateDocumentKeyPaths, Vec<(Identifier, KeyID)>), PlatformWalletError>
+    ) -> WalletResult<(PrivateDocumentKeyPaths, Vec<(Identifier, KeyID)>)>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -404,7 +405,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         held: &DataContract,
         data_contract_id: Identifier,
         document_type_name: &str,
-    ) -> Result<Option<Arc<DataContract>>, PlatformWalletError> {
+    ) -> WalletResult<Option<Arc<DataContract>>> {
         let Some(fetched) = DataContract::fetch(&self.core.sdk, data_contract_id).await? else {
             return Ok(None);
         };
@@ -452,7 +453,7 @@ impl<B: TransactionBroadcaster + ?Sized> IdentityWallet<B> {
         document_type_name: &str,
         from: Option<PrivateDocumentCursor>,
         max_pages: usize,
-    ) -> Result<PrivateDocumentRead, PlatformWalletError>
+    ) -> WalletResult<PrivateDocumentRead>
     where
         C: ContactCryptoProvider + Sync,
     {

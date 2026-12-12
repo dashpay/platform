@@ -1,3 +1,4 @@
+use crate::WalletResult;
 use std::collections::BTreeMap;
 
 use dpp::address_funds::{AddressFundsFeeStrategy, AddressFundsFeeStrategyStep, PlatformAddress};
@@ -80,7 +81,7 @@ impl PlatformAddressWallet {
         fee_strategy: AddressFundsFeeStrategy,
         platform_version: Option<&PlatformVersion>,
         address_signer: &S,
-    ) -> Result<PlatformAddressChangeSet, PlatformWalletError> {
+    ) -> WalletResult<PlatformAddressChangeSet> {
         if !output_script.is_p2pkh() && !output_script.is_p2sh() {
             return Err(PlatformWalletError::AddressOperation(
                 "Output script must be P2PKH or P2SH".to_string(),
@@ -169,7 +170,7 @@ impl PlatformAddressWallet {
         &self,
         account_index: u32,
         core_fee_per_byte: u32,
-    ) -> Result<WithdrawalPlan, PlatformWalletError> {
+    ) -> WalletResult<WithdrawalPlan> {
         let version = self.core().sdk.version();
         self.plan_withdrawal(account_index, core_fee_per_byte, version)
             .await
@@ -180,7 +181,7 @@ impl PlatformAddressWallet {
         account_index: u32,
         core_fee_per_byte: u32,
         platform_version: &PlatformVersion,
-    ) -> Result<WithdrawalPlan, PlatformWalletError> {
+    ) -> WalletResult<WithdrawalPlan> {
         let candidate_addresses = self.candidate_address_set(account_index).await?;
 
         if candidate_addresses.is_empty() {
@@ -206,7 +207,7 @@ impl PlatformAddressWallet {
 fn select_withdrawable_inputs<I>(
     funded: I,
     platform_version: &PlatformVersion,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError>
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>>
 where
     I: IntoIterator<Item = (PlatformAddress, Credits)>,
 {
@@ -267,7 +268,7 @@ fn reserve_withdrawal_fee_on_largest_input(
     mut selected: BTreeMap<PlatformAddress, Credits>,
     core_fee_per_byte: u32,
     platform_version: &PlatformVersion,
-) -> Result<WithdrawalPlan, PlatformWalletError> {
+) -> WalletResult<WithdrawalPlan> {
     let max_address_inputs = platform_version.dpp.state_transitions.max_address_inputs as usize;
     if selected.len() > max_address_inputs {
         return Err(PlatformWalletError::AddressOperation(format!(

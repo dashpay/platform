@@ -2,6 +2,7 @@
 
 use super::store::ShieldedNote;
 use crate::error::PlatformWalletError;
+use crate::WalletResult;
 use dpp::balances::credits::TokenAmount;
 use dpp::data_contract::associated_token::token_perpetual_distribution::distribution_function::MAX_DISTRIBUTION_PARAM;
 use dpp::fee::Credits;
@@ -45,9 +46,7 @@ pub fn compute_token_purchase_from_pool_fee(
     )
 }
 
-pub(crate) fn ensure_token_purchase_count(
-    token_count: TokenAmount,
-) -> Result<(), PlatformWalletError> {
+pub(crate) fn ensure_token_purchase_count(token_count: TokenAmount) -> WalletResult<()> {
     if !TokenPurchaseFromShieldedPoolTransitionV0::is_valid_token_count(token_count) {
         return Err(PlatformWalletError::InvalidParameter(format!(
             "a shielded token purchase buys from 1 to {MAX_DISTRIBUTION_PARAM} tokens, not \
@@ -57,7 +56,7 @@ pub(crate) fn ensure_token_purchase_count(
     Ok(())
 }
 
-pub(crate) fn ensure_token_unshield_amount(amount: TokenAmount) -> Result<(), PlatformWalletError> {
+pub(crate) fn ensure_token_unshield_amount(amount: TokenAmount) -> WalletResult<()> {
     if !TokenUnshieldWithShieldedFeeTransitionV0::is_valid_amount(amount) {
         return Err(PlatformWalletError::InvalidParameter(format!(
             "a token unshield moves from 1 to {MAX_DISTRIBUTION_PARAM} tokens, not {amount}"
@@ -360,7 +359,7 @@ pub fn select_notes(
     unspent: &[ShieldedNote],
     amount: u64,
     fee: u64,
-) -> Result<Vec<&ShieldedNote>, PlatformWalletError> {
+) -> WalletResult<Vec<&ShieldedNote>> {
     let unspent_only: Vec<&ShieldedNote> = unspent.iter().filter(|n| !n.is_spent).collect();
 
     if unspent_only.is_empty() {
@@ -430,7 +429,7 @@ pub fn select_notes_with_fee<'a>(
     min_actions: usize,
     fee_kind: ShieldedFeeKind,
     platform_version: &PlatformVersion,
-) -> Result<(Vec<&'a ShieldedNote>, u64, u64), PlatformWalletError> {
+) -> WalletResult<(Vec<&'a ShieldedNote>, u64, u64)> {
     let mut fee_estimate = fee_kind
         .compute(min_actions, platform_version)
         .map_err(PlatformWalletError::shielded_build)?;
@@ -467,7 +466,7 @@ pub fn select_notes_with_fee<'a>(
     Ok((selected, total, exact_fee))
 }
 
-pub(crate) fn ensure_positive_amount(amount: u64) -> Result<(), PlatformWalletError> {
+pub(crate) fn ensure_positive_amount(amount: u64) -> WalletResult<()> {
     if amount == 0 {
         return Err(PlatformWalletError::ShieldedBuildError(
             "amount must be > 0".to_string(),
@@ -479,7 +478,7 @@ pub(crate) fn ensure_positive_amount(amount: u64) -> Result<(), PlatformWalletEr
 pub(crate) fn ensure_allowed_denomination(
     denomination: u64,
     platform_version: &PlatformVersion,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     if !is_allowed_identity_create_denomination(denomination, platform_version) {
         return Err(PlatformWalletError::ShieldedBuildError(format!(
             "denomination {denomination} is not a member of the allowed exit-denomination set \
@@ -497,7 +496,7 @@ pub fn select_notes_for_denomination<'a>(
     min_actions: usize,
     num_keys: usize,
     platform_version: &PlatformVersion,
-) -> Result<(Vec<&'a ShieldedNote>, u64, u64), PlatformWalletError> {
+) -> WalletResult<(Vec<&'a ShieldedNote>, u64, u64)> {
     ensure_allowed_denomination(denomination, platform_version)?;
 
     let selected = select_notes(unspent, denomination, 0)?;

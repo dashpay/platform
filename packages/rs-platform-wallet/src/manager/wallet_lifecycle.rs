@@ -1,5 +1,6 @@
 //! Wallet creation, registration, and removal on [`PlatformWalletManager`].
 
+use crate::WalletResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -50,7 +51,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         network: Network,
         accounts: WalletAccountCreationOptions,
         birth_height_override: Option<u32>,
-    ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
+    ) -> WalletResult<Arc<PlatformWallet>> {
         let mnemonic = parse_mnemonic_any_language(mnemonic_phrase)
             .map_err(|e| PlatformWalletError::WalletCreation(format!("Invalid mnemonic: {}", e)))?;
         let wallet = Wallet::from_mnemonic(mnemonic, network, accounts).map_err(|e| {
@@ -70,7 +71,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         seed_bytes: &[u8; 64],
         accounts: WalletAccountCreationOptions,
         birth_height_override: Option<u32>,
-    ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
+    ) -> WalletResult<Arc<PlatformWallet>> {
         let seed = zeroize::Zeroizing::new(*seed_bytes);
         let wallet = Wallet::from_seed_bytes(*seed, network, accounts).map_err(|e| {
             PlatformWalletError::WalletCreation(format!(
@@ -86,7 +87,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self,
         mut wallet: Wallet,
         birth_height_override: Option<u32>,
-    ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
+    ) -> WalletResult<Arc<PlatformWallet>> {
         let birth_height: u32 = match birth_height_override {
             Some(h) => h,
             None => {
@@ -526,10 +527,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
     }
 
     /// Remove a wallet from the manager.
-    pub async fn remove_wallet(
-        &self,
-        wallet_id: &WalletId,
-    ) -> Result<Arc<PlatformWallet>, PlatformWalletError> {
+    pub async fn remove_wallet(&self, wallet_id: &WalletId) -> WalletResult<Arc<PlatformWallet>> {
         self.remove_wallet_with_teardown(wallet_id, |_| {}).await
     }
 
@@ -606,7 +604,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self,
         wallet_id: &WalletId,
         tear_down: F,
-    ) -> Result<Arc<PlatformWallet>, PlatformWalletError>
+    ) -> WalletResult<Arc<PlatformWallet>>
     where
         F: FnOnce(&Arc<PlatformWallet>),
     {

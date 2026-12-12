@@ -1,5 +1,6 @@
 //! DashPay `contactInfo` document sync + publish.
 
+use crate::WalletResult;
 use dpp::document::{Document, DocumentV0};
 use dpp::identity::identity_public_key::accessors::v0::IdentityPublicKeyGettersV0;
 use dpp::identity::signer::Signer;
@@ -56,8 +57,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     pub(super) async fn fetch_contact_info_docs(
         &self,
         identity_id: &Identifier,
-    ) -> Result<(Vec<RawContactInfoDoc>, std::collections::BTreeMap<u32, u32>), PlatformWalletError>
-    {
+    ) -> WalletResult<(Vec<RawContactInfoDoc>, std::collections::BTreeMap<u32, u32>)> {
         use dash_sdk::dapi_grpc::platform::v0::get_documents_request::get_documents_request_v0::Start;
         use dash_sdk::drive::query::{OrderClause, WhereClause, WhereOperator};
         use dash_sdk::platform::FetchMany;
@@ -167,13 +167,10 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     async fn fetch_decrypted_contact_infos(
         &self,
         identity_id: &Identifier,
-    ) -> Result<
-        (
-            Vec<DecryptedContactInfo>,
-            std::collections::BTreeMap<u32, u32>,
-        ),
-        PlatformWalletError,
-    > {
+    ) -> WalletResult<(
+        Vec<DecryptedContactInfo>,
+        std::collections::BTreeMap<u32, u32>,
+    )> {
         let (raw_docs, high_water) = self.fetch_contact_info_docs(identity_id).await?;
 
         let (identity_index, wallet_snapshot) = {
@@ -236,7 +233,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
     /// Sync `contactInfo` documents for every wallet-owned identity:
     /// fetch, decrypt, and apply alias/note/hidden onto the matching
     /// established contacts.
-    pub async fn sync_contact_infos(&self) -> Result<u32, PlatformWalletError> {
+    pub async fn sync_contact_infos(&self) -> WalletResult<u32> {
         let (identity_ids, has_resident_keys): (Vec<Identifier>, bool) = {
             let wm = self.core.wallet_manager.read().await;
             let Some(info) = wm.get_wallet_info(&self.core.wallet_id) else {
@@ -342,7 +339,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         &self,
         owner_id: &Identifier,
         crypto: &C,
-    ) -> Result<usize, PlatformWalletError> {
+    ) -> WalletResult<usize> {
         let identity_index = {
             let wm = self.core.wallet_manager.read().await;
             wm.get_wallet_info(&self.core.wallet_id)
@@ -424,7 +421,7 @@ impl<B: TransactionBroadcaster + ?Sized> DashPayView<'_, B> {
         display_hidden: bool,
         signer: &S,
         crypto: &C,
-    ) -> Result<ContactInfoPublishOutcome, PlatformWalletError>
+    ) -> WalletResult<ContactInfoPublishOutcome>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: super::ContactCryptoProvider + Sync,

@@ -1,5 +1,6 @@
 //! Identity discovery via gap-limit HD scan.
 
+use crate::WalletResult;
 use dpp::identity::accessors::IdentityGettersV0;
 use dpp::identity::Identity;
 use key_wallet::bip32::ExtendedPrivKey;
@@ -120,10 +121,7 @@ impl IdentityWallet {
     /// manager and returned. Resume position is derived from
     /// [`IdentityManager::highest_registration_index`] — no separate
     /// watermark to maintain.
-    pub async fn discover(
-        &self,
-        opts: IdentityDiscoveryOptions,
-    ) -> Result<Vec<Identity>, PlatformWalletError> {
+    pub async fn discover(&self, opts: IdentityDiscoveryOptions) -> WalletResult<Vec<Identity>> {
         self.discover_inner(opts, KeyHashSource::ResidentWallet, None)
             .await
     }
@@ -132,7 +130,7 @@ impl IdentityWallet {
         &self,
         opts: IdentityDiscoveryOptions,
         enrichment_deadline: Option<std::time::Instant>,
-    ) -> Result<Vec<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Vec<Identity>> {
         self.discover_inner(opts, KeyHashSource::ResidentWallet, enrichment_deadline)
             .await
     }
@@ -159,7 +157,7 @@ impl IdentityWallet {
         &self,
         opts: IdentityDiscoveryOptions,
         master: &ExtendedPrivKey,
-    ) -> Result<Vec<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Vec<Identity>> {
         self.discover_inner(opts, KeyHashSource::Master(master), None)
             .await
     }
@@ -169,7 +167,7 @@ impl IdentityWallet {
         opts: IdentityDiscoveryOptions,
         master: &ExtendedPrivKey,
         enrichment_deadline: Option<std::time::Instant>,
-    ) -> Result<Vec<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Vec<Identity>> {
         self.discover_inner(opts, KeyHashSource::Master(master), enrichment_deadline)
             .await
     }
@@ -180,7 +178,7 @@ impl IdentityWallet {
         identity_index: u32,
         network: key_wallet::Network,
         master: Option<&ExtendedPrivKey>,
-    ) -> Result<Vec<crate::changeset::KeyWithBreadcrumb>, PlatformWalletError> {
+    ) -> WalletResult<Vec<crate::changeset::KeyWithBreadcrumb>> {
         use super::identity_handle::{
             derive_ecdsa_identity_auth_keypair_from_master, derive_identity_auth_keypair,
         };
@@ -233,7 +231,7 @@ impl IdentityWallet {
         opts: IdentityDiscoveryOptions,
         source: KeyHashSource<'_>,
         enrichment_deadline: Option<std::time::Instant>,
-    ) -> Result<Vec<Identity>, PlatformWalletError> {
+    ) -> WalletResult<Vec<Identity>> {
         use super::identity_handle::{derive_identity_auth_key_hash_from_master, MASTER_KEY_INDEX};
         use crate::wallet::identity::state::managed_identity::key_storage::IdentityStatus;
         use dash_sdk::platform::types::identity::PublicKeyHash;
@@ -265,7 +263,7 @@ impl IdentityWallet {
         let mut discovered: Vec<Identity> = Vec::new();
         let mut tally = ScanTally::default();
 
-        let scan_outcome: Result<(), PlatformWalletError> = async {
+        let scan_outcome: WalletResult<()> = async {
             while tally.should_continue(gap_limit) {
                 let key_hash_array = match source {
                     KeyHashSource::ResidentWallet => {

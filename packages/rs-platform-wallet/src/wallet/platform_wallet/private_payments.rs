@@ -15,6 +15,7 @@ use crate::wallet::shielded::store::{
 use crate::wallet::shielded::{
     FileBackedShieldedStore, NetworkShieldedCoordinator, OrchardKeySet, ShieldedStore,
 };
+use crate::WalletResult;
 use crate::{
     AutoAcceptProofSource, ContactCryptoProvider, ContactRequest, EstablishedContact,
     NewPrivateDocumentEntry, PaymentStarted, PrivateDocumentEntryCreated,
@@ -98,7 +99,7 @@ impl PlatformWallet {
         signer: &S,
         crypto: &C,
         prover: P,
-    ) -> Result<ContactRequest, PlatformWalletError>
+    ) -> WalletResult<ContactRequest>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -144,7 +145,7 @@ impl PlatformWallet {
         signer: &S,
         crypto: &C,
         prover: P,
-    ) -> Result<EstablishedContact, PlatformWalletError>
+    ) -> WalletResult<EstablishedContact>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
@@ -177,15 +178,14 @@ impl PlatformWallet {
         signer: &S,
         crypto: &C,
         payment: R,
-    ) -> Result<EstablishedContact, PlatformWalletError>
+    ) -> WalletResult<EstablishedContact>
     where
         S: Signer<IdentityPublicKey> + Send + Sync,
         C: ContactCryptoProvider + Sync,
         P: OrchardProver + Send + Sync,
         Seed: AsRef<[u8]> + Send,
         R: FnOnce() -> RFut + Send,
-        RFut: std::future::Future<Output = Result<PrivateReplyPayment<P, Seed>, PlatformWalletError>>
-            + Send,
+        RFut: std::future::Future<Output = WalletResult<PrivateReplyPayment<P, Seed>>> + Send,
     {
         self.identity()
             .dashpay()
@@ -236,7 +236,7 @@ impl PlatformWallet {
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
         crypto: &C,
-    ) -> Result<Vec<(Identifier, Identifier)>, PlatformWalletError>
+    ) -> WalletResult<Vec<(Identifier, Identifier)>>
     where
         C: ContactCryptoProvider + Sync,
     {
@@ -260,7 +260,7 @@ impl PlatformWallet {
     pub async fn restore_private_contact_payments(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
-    ) -> Result<Vec<(Identifier, Identifier)>, PlatformWalletError> {
+    ) -> WalletResult<Vec<(Identifier, Identifier)>> {
         self.private_payment_restore(coordinator)
             .restore_and_release(true)
             .await
@@ -319,7 +319,7 @@ impl PlatformWallet {
     async fn unconfirmed_private_contact_requests(
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
-    ) -> Result<Vec<BinaryData>, PlatformWalletError> {
+    ) -> WalletResult<Vec<BinaryData>> {
         let dashpay_id = dashpay_contract()?.id();
         let store = coordinator.store().read().await;
         let redrives = store
@@ -393,7 +393,7 @@ impl PlatformWallet {
         entry: BinaryData,
         started: PaymentStarted,
         prover: P,
-    ) -> Result<ResponseMetadata, PlatformWalletError>
+    ) -> WalletResult<ResponseMetadata>
     where
         P: OrchardProver,
     {
@@ -489,7 +489,7 @@ impl PlatformWallet {
         new: &NewPrivateDocumentEntry,
         crypto: &C,
         prover: P,
-    ) -> Result<PrivateDocumentEntryCreated, PlatformWalletError>
+    ) -> WalletResult<PrivateDocumentEntryCreated>
     where
         C: ContactCryptoProvider + Sync,
         P: OrchardProver,
@@ -530,7 +530,7 @@ impl PlatformWallet {
 fn associated_payment_commitments(
     redrive: &PendingRedrive,
     dashpay_id: Identifier,
-) -> Result<Vec<PrivatePaymentEntry>, PlatformWalletError> {
+) -> WalletResult<Vec<PrivatePaymentEntry>> {
     let corrupted = |reason: String| PlatformWalletError::ShieldedRecoveryCorrupted {
         account_index: None,
         reason,
@@ -631,7 +631,7 @@ impl PrivatePaymentRestore {
     async fn restore_and_release(
         &self,
         wait: bool,
-    ) -> Result<Option<Vec<(Identifier, Identifier)>>, PlatformWalletError> {
+    ) -> WalletResult<Option<Vec<(Identifier, Identifier)>>> {
         let restored = self.restore(wait).await;
         match &restored {
             Ok(Some(_)) => {
@@ -723,10 +723,7 @@ impl PrivatePaymentRestore {
         }
     }
 
-    async fn restore(
-        &self,
-        wait: bool,
-    ) -> Result<Option<Vec<(Identifier, Identifier)>>, PlatformWalletError> {
+    async fn restore(&self, wait: bool) -> WalletResult<Option<Vec<(Identifier, Identifier)>>> {
         if self.coordinator.network() != self.network {
             return Err(PlatformWalletError::InvalidParameter(format!(
                 "the shielded coordinator is for {:?}, this wallet for {:?}",
@@ -822,7 +819,7 @@ fn read_private_payment_journal<S: ShieldedStore>(
     persister: &WalletPersister,
     wallet_id: WalletId,
     dashpay_id: Identifier,
-) -> Result<(Vec<JournaledPrivatePayment>, bool), PlatformWalletError>
+) -> WalletResult<(Vec<JournaledPrivatePayment>, bool)>
 where
     PlatformWalletError: From<S::Error>,
 {

@@ -1,5 +1,6 @@
 //! Read and persist a managed identity's current Platform credit balance.
 
+use crate::WalletResult;
 use dash_sdk::dapi_grpc::platform::v0::ResponseMetadata;
 use dash_sdk::platform::Fetch;
 use dash_sdk::query_types::IdentityBalance;
@@ -19,7 +20,7 @@ impl IdentityWallet {
     pub(super) async fn identity_snapshot(
         &self,
         identity_id: &Identifier,
-    ) -> Result<Identity, PlatformWalletError> {
+    ) -> WalletResult<Identity> {
         let manager = self.core.wallet_manager.read().await;
         let info = manager
             .get_wallet_info(&self.core.wallet_id)
@@ -39,7 +40,7 @@ impl IdentityWallet {
         identity_id: &Identifier,
         balance: Credits,
         metadata: ResponseMetadata,
-    ) -> Result<Credits, PlatformWalletError> {
+    ) -> WalletResult<Credits> {
         let mut manager = self.core.wallet_manager.write().await;
         let info = manager
             .get_wallet_info_mut(&self.core.wallet_id)
@@ -59,10 +60,7 @@ impl IdentityWallet {
     }
 
     /// Fetch the balance directly from Platform and persist it for this wallet.
-    pub async fn refresh_identity_balance(
-        &self,
-        identity_id: &Identifier,
-    ) -> Result<u64, PlatformWalletError> {
+    pub async fn refresh_identity_balance(&self, identity_id: &Identifier) -> WalletResult<u64> {
         {
             let wm = self.core.wallet_manager.read().await;
             let info = wm.get_wallet_info(&self.core.wallet_id).ok_or_else(|| {
@@ -115,7 +113,7 @@ impl IdentityWallet {
         managed: &mut ManagedIdentity,
         balance: u64,
         block_time: BlockTime,
-    ) -> Result<(), PlatformWalletError> {
+    ) -> WalletResult<()> {
         managed.persist_refreshed_balance(balance, block_time, &self.persister)
     }
 }

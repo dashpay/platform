@@ -36,6 +36,7 @@ pub use document_erase::{
 };
 mod dpns;
 mod dpns_marketplace;
+mod gated_signer;
 mod identity_handle;
 mod key_limits;
 mod key_selection;

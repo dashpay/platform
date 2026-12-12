@@ -1,6 +1,8 @@
-//! Shielded transaction operations (6 transition types), multi-account.
+//! Multi-account shielded transactions.
 
-use super::activity::{ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection};
+use super::activity::{
+    ShieldedActivityEntry, ShieldedActivityKind, ShieldedActivityStatus, ShieldedDirection,
+};
 use super::activity_recorder::{
     build_pending_entry, changeset_for_entry, non_zero_memo, with_status, LiveEntryParams,
 };
@@ -24,6 +26,7 @@ use crate::error::{preserve_signer_key_unavailable_or, PlatformWalletError};
 use crate::wallet::identity::network::PaymentStarted;
 use crate::wallet::persister::WalletPersister;
 use crate::wallet::platform_wallet::WalletId;
+use crate::WalletResult;
 use sha2::{Digest, Sha256};
 
 use std::collections::{BTreeMap, HashSet};
@@ -86,6 +89,28 @@ use tokio::sync::RwLock;
 use tokio_util::sync::CancellationToken;
 use tracing::{debug, info, trace, warn};
 
+mod activity_log;
+mod documents;
+mod notes;
+mod payout;
+mod redrive;
+
+pub(super) use activity_log::*;
+#[cfg(test)]
+pub(super) use documents::record_pending_private_document_create;
+#[cfg(test)]
+pub(crate) use documents::{pay_private_document_with_outcome, TestBroadcastOutcome};
+pub(in crate::wallet) use documents::{
+    private_document_create_from_pool_with_metadata, PrivateDocumentPurpose,
+};
+#[cfg(test)]
+use documents::{
+    settle_private_document_payment, submit_private_document_payment, PrivateDocumentSubmission,
+};
+pub(super) use notes::*;
+use payout::{execute_payout, Payout};
+pub(crate) use redrive::*;
+
 const SHIELD_NUM_ACTIONS: usize = 2;
 
 const SHIELD_FEE_RESERVE_MULTIPLIER: u64 = 2;
@@ -100,9 +125,7 @@ const SHIELD_FEE_RESERVE_MULTIPLIER: u64 = 2;
 /// (`reserve − actual fee`). Deriving it from the versioned fee formula keeps
 /// all three tracking fee-constant bumps instead of freezing a magic number
 /// that overstates the fee and understates capacity.
-pub fn shield_fee_reserve_credits(
-    platform_version: &PlatformVersion,
-) -> Result<Credits, PlatformWalletError> {
+pub fn shield_fee_reserve_credits(platform_version: &PlatformVersion) -> WalletResult<Credits> {
     let fee = compute_minimum_shielded_fee(SHIELD_NUM_ACTIONS, platform_version)
         .map_err(PlatformWalletError::shielded_build)?;
     fee.checked_mul(SHIELD_FEE_RESERVE_MULTIPLIER)
@@ -175,226 +198,10 @@ fn format_addresses_with_info(
         .join(", ")
 }
 
-pub(super) fn queue_shielded_changeset(
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    cs: ShieldedChangeSet,
-) {
-    if cs.is_empty() {
-        return;
-    }
-    let Some(persister) = persister else {
-        return;
-    };
-    let full = PlatformWalletChangeSet {
-        shielded: Some(cs),
-        ..Default::default()
-    };
-    if let Err(e) = persister.store(full) {
-        tracing::warn!(
-            wallet_id = %hex::encode(wallet_id),
-            error = %e,
-            "Failed to queue shielded changeset"
-        );
-    }
-}
-
-pub(super) async fn queue_shielded_activity<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    entry: super::activity::ShieldedActivityEntry,
-) {
-    if let Err(e) = store.write().await.save_activity(id, &entry) {
-        warn!(
-            entry_id = %hex::encode(entry.id),
-            error = %e,
-            "live activity entry: in-memory save_activity failed; persister still queued"
-        );
-    }
-    queue_shielded_changeset(persister, wallet_id, changeset_for_entry(id, entry));
-}
-
-pub(super) fn shielded_actions(st: &StateTransition) -> &[dpp::shielded::SerializedAction] {
-    use dpp::state_transition::shield_from_asset_lock_transition::accessors::ShieldFromAssetLockTransitionAccessorsV0;
-    use dpp::state_transition::shield_transition::ShieldTransition;
-    use dpp::state_transition::shielded_transfer_transition::accessors::ShieldedTransferTransitionAccessorsV0;
-    use dpp::state_transition::shielded_withdrawal_transition::accessors::ShieldedWithdrawalTransitionAccessorsV0;
-    use dpp::state_transition::state_transitions::shielded::identity_create_from_shielded_pool_transition::accessors::IdentityCreateFromShieldedPoolTransitionAccessorsV0;
-    use dpp::state_transition::identity_top_up_from_shielded_pool_transition::accessors::IdentityTopUpFromShieldedPoolTransitionAccessorsV0;
-    use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
-    use dpp::state_transition::unshield_transition::accessors::UnshieldTransitionAccessorsV0;
-    use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
-    use dpp::state_transition::token_purchase_from_shielded_pool_transition::accessors::TokenPurchaseFromShieldedPoolTransitionAccessorsV0;
-    use dpp::state_transition::token_shielded_transfer_with_shielded_fee_transition::accessors::TokenShieldedTransferWithShieldedFeeTransitionAccessorsV0;
-    use dpp::state_transition::token_unshield_with_shielded_fee_transition::accessors::TokenUnshieldWithShieldedFeeTransitionAccessorsV0;
-
-    match st {
-        StateTransition::Shield(ShieldTransition::V0(v0)) => &v0.actions,
-        StateTransition::ShieldedTransfer(t) => t.actions(),
-        StateTransition::Unshield(t) => t.actions(),
-        StateTransition::ShieldFromAssetLock(t) => t.actions(),
-        StateTransition::ShieldedWithdrawal(t) => t.actions(),
-        StateTransition::IdentityCreateFromShieldedPool(t) => t.actions(),
-        StateTransition::ShieldFromIdentity(t) => t.actions(),
-        StateTransition::IdentityTopUpFromShieldedPool(t) => t.actions(),
-        StateTransition::PrivateDocumentCreateFromShieldedPool(t) => t.actions(),
-        StateTransition::TokenPurchaseFromShieldedPool(t) => t.fee_actions(),
-        StateTransition::TokenShieldedTransferWithShieldedFee(t) => t.fee_actions(),
-        StateTransition::TokenUnshieldWithShieldedFee(t) => t.fee_actions(),
-        _ => &[],
-    }
-}
-
-async fn record_pending_activity<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    keys: &AccountViewingKeys,
-    params: LiveEntryParams<'_>,
-) -> Option<super::activity::ShieldedActivityEntry> {
-    let kind = params.kind.clone();
-    let Some(entry) = build_pending_entry(keys, params) else {
-        warn!(
-            ?kind,
-            "live activity entry skipped: no wallet-visible output cmx recovered from the bundle"
-        );
-        return None;
-    };
-    info!(
-        ?kind,
-        entry_id = %hex::encode(entry.id),
-        cmxs = entry.note_cmxs.len(),
-        "live activity entry recorded (pending)"
-    );
-    queue_shielded_activity(store, persister, wallet_id, id, entry.clone()).await;
-    Some(entry)
-}
-
-async fn record_activity_status<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    entry: &Option<super::activity::ShieldedActivityEntry>,
-    status: ShieldedActivityStatus,
-    block_height: Option<u64>,
-) {
-    write_activity_status(
-        store,
-        persister,
-        wallet_id,
-        id,
-        entry,
-        status,
-        block_height,
-        false,
-    )
-    .await;
-}
-
-async fn confirm_unless_proved_failed<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    entry: &Option<super::activity::ShieldedActivityEntry>,
-) -> bool {
-    write_activity_status(
-        store,
-        persister,
-        wallet_id,
-        id,
-        entry,
-        ShieldedActivityStatus::Confirmed,
-        None,
-        true,
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn write_activity_status<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    entry: &Option<super::activity::ShieldedActivityEntry>,
-    status: ShieldedActivityStatus,
-    block_height: Option<u64>,
-    keep_failed: bool,
-) -> bool {
-    let Some(entry) = entry else {
-        return false;
-    };
-    let next = {
-        let mut store = store.write().await;
-        // A read FAILURE is not "no row": falling back to the captured
-        // entry on Err would queue exactly the stale overwrite this
-        // function exists to prevent, precisely when the invariant
-        // couldn't be checked. Skip the flip instead — the scan
-        // confirmation path reconciles the row's status later.
-        let stored = match store.get_activity_by_entry_id(id, &entry.id) {
-            Ok(stored) => stored,
-            Err(e) => {
-                warn!(
-                    entry_id = %hex::encode(entry.id),
-                    error = %e,
-                    "live activity status flip: get_activity_by_entry_id failed; \
-                     skipping flip to avoid clobbering a richer row"
-                );
-                return false;
-            }
-        };
-        let base = stored.as_ref().unwrap_or(entry);
-        if base.status == ShieldedActivityStatus::Confirmed && base.block_height.is_some() {
-            return false;
-        }
-        if keep_failed && base.status == ShieldedActivityStatus::Failed {
-            return true;
-        }
-        let next = with_status(base, status, block_height);
-        if let Err(e) = store.save_activity(id, &next) {
-            warn!(
-                entry_id = %hex::encode(next.id),
-                error = %e,
-                "live activity status flip: in-memory save_activity failed; persister still queued"
-            );
-        }
-        next
-    };
-    queue_shielded_changeset(persister, wallet_id, changeset_for_entry(id, next));
-    false
-}
-
-pub(super) async fn record_activity_status_by_id<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    entry_id: &[u8; 32],
-    status: ShieldedActivityStatus,
-) {
-    let entry = match store.read().await.get_activity_by_entry_id(id, entry_id) {
-        Ok(entry) => entry,
-        Err(e) => {
-            warn!(
-                entry_id = %hex::encode(entry_id),
-                error = %e,
-                "activity status flip by id: lookup failed; skipping"
-            );
-            return;
-        }
-    };
-    record_activity_status(store, persister, wallet_id, id, &entry, status, None).await;
-}
-
 fn reserve_shield_fee_on_input_0(
     mut inputs: BTreeMap<PlatformAddress, Credits>,
     fee: Credits,
-) -> Result<BTreeMap<PlatformAddress, Credits>, PlatformWalletError> {
+) -> WalletResult<BTreeMap<PlatformAddress, Credits>> {
     let Some((&input_0_addr, _)) = inputs.iter().next() else {
         return Err(PlatformWalletError::ShieldedBuildError(
             "shield has no inputs to carry the shielded fee".to_string(),
@@ -424,7 +231,7 @@ struct ShieldRecipient {
 fn resolve_shield_recipient(
     keys: &AccountViewingKeys,
     recipient: Option<&PaymentAddress>,
-) -> Result<ShieldRecipient, PlatformWalletError> {
+) -> WalletResult<ShieldRecipient> {
     match recipient {
         Some(payment_address) => {
             if keys
@@ -469,7 +276,7 @@ pub async fn shield<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: OrchardPr
     amount: u64,
     signer: &Sig,
     prover: &P,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     shield_to(
         sdk, store, persister, wallet_id, keys, account, None, inputs, amount,
         [0u8; 36], // empty memo
@@ -502,7 +309,7 @@ pub async fn shield_to<S: ShieldedStore, Sig: Signer<PlatformAddress>, P: Orchar
     memo: [u8; 36],
     signer: &Sig,
     prover: &P,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let ShieldRecipient {
         address: recipient_addr,
         counterparty: external_counterparty,
@@ -630,10 +437,10 @@ async fn broadcast_shield<S, D>(
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
     id: SubwalletId,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
+    pending_entry: &Option<ShieldedActivityEntry>,
     state_transition: &StateTransition,
     describe: D,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
@@ -660,12 +467,12 @@ async fn settle_shield<S, D, W, Fut>(
     persister: Option<&WalletPersister>,
     wallet_id: WalletId,
     id: SubwalletId,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
+    pending_entry: &Option<ShieldedActivityEntry>,
     signed_inputs: &BTreeMap<PlatformAddress, (AddressNonce, Credits)>,
     delivery: BroadcastDelivery,
     describe: D,
     wait: W,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     S: ShieldedStore,
     D: Fn(&dash_sdk::Error) -> String,
@@ -787,9 +594,9 @@ fn has_unresolved_identity_shield<S: ShieldedStore>(
 async fn arm_identity_shield_redrive<S: ShieldedStore>(
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
+    pending_entry: &Option<ShieldedActivityEntry>,
     state_transition: &StateTransition,
-) -> Result<[u8; 32], PlatformWalletError> {
+) -> WalletResult<[u8; 32]> {
     use dpp::serialization::PlatformSerializable;
     use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
 
@@ -846,7 +653,7 @@ pub(in crate::wallet) async fn shield_from_identity_to<
     memo: [u8; 36],
     signer: &Sig,
     prover: &P,
-) -> Result<(Credits, ResponseMetadata), PlatformWalletError> {
+) -> WalletResult<(Credits, ResponseMetadata)> {
     let ShieldRecipient {
         address: recipient_addr,
         counterparty: external_counterparty,
@@ -1220,7 +1027,7 @@ pub async fn identity_top_up_from_pool<S: ShieldedStore, P: OrchardProver>(
     identity_id: Identifier,
     amount: u64,
     prover: &P,
-) -> Result<Option<Credits>, PlatformWalletError> {
+) -> WalletResult<Option<Credits>> {
     identity_top_up_from_pool_with_metadata(
         sdk,
         store,
@@ -1250,7 +1057,7 @@ pub(in crate::wallet) async fn identity_top_up_from_pool_with_metadata<
     identity_id: Identifier,
     amount: u64,
     prover: &P,
-) -> Result<(Option<Credits>, ResponseMetadata), PlatformWalletError> {
+) -> WalletResult<(Option<Credits>, ResponseMetadata)> {
     ensure_positive_amount(amount)?;
     sdk.ensure_protocol_requirement(identity_top_up_from_shielded_pool_requirement())
         .await?;
@@ -1337,7 +1144,7 @@ pub(super) async fn ensure_token_has_shielded_pool(
     sdk: &Arc<dash_sdk::Sdk>,
     data_contract_id: Identifier,
     token_contract_position: TokenContractPosition,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     let token_id = Identifier::from(calculate_token_id(
         &data_contract_id.to_buffer(),
         token_contract_position,
@@ -1377,7 +1184,7 @@ pub(super) fn token_bundle_binds_fee_bundle(platform_version: &PlatformVersion) 
 pub(crate) fn token_pool_paid_signing_version(
     sdk_version: &'static PlatformVersion,
     verified_network_version: Option<u32>,
-) -> Result<&'static PlatformVersion, PlatformWalletError> {
+) -> WalletResult<&'static PlatformVersion> {
     match verified_network_version {
         Some(network) if network != sdk_version.protocol_version => {
             Err(PlatformWalletError::ShieldedProtocolVersionMismatch {
@@ -1406,7 +1213,7 @@ pub async fn token_purchase_from_pool<S: ShieldedStore, P: OrchardProver>(
     token_count: TokenAmount,
     total_agreed_price: Credits,
     prover: &P,
-) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenPurchaseOutcome> {
     ensure_token_purchase_count(token_count)?;
     sdk.ensure_protocol_requirement(token_purchase_from_shielded_pool_requirement())
         .await?;
@@ -1536,7 +1343,7 @@ pub(super) async fn record_pending_token_purchase<S: ShieldedStore>(
     fee: Credits,
     state_transition: &StateTransition,
     spent_notes: &[ShieldedNote],
-) -> Option<super::activity::ShieldedActivityEntry> {
+) -> Option<ShieldedActivityEntry> {
     record_pending_activity(
         store,
         persister,
@@ -1564,10 +1371,10 @@ async fn settle_token_purchase<S: ShieldedStore>(
     wallet_id: WalletId,
     id: SubwalletId,
     token_id: Identifier,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
+    pending_entry: &Option<ShieldedActivityEntry>,
     reservation: NoteReservation<S>,
     result: Result<StateTransitionProofResult, SpendFailure>,
-) -> Result<ShieldedTokenPurchaseOutcome, PlatformWalletError> {
+) -> WalletResult<ShieldedTokenPurchaseOutcome> {
     match result {
         Ok(proof) => {
             match proof {
@@ -1614,7 +1421,7 @@ async fn purchase_token_with_outcome<S: ShieldedStore>(
     wallet_id: WalletId,
     id: SubwalletId,
     notes: &[ShieldedNote],
-    pending_entry: super::activity::ShieldedActivityEntry,
+    pending_entry: ShieldedActivityEntry,
     state_transition: StateTransition,
     token_id: Identifier,
     outcome: Result<StateTransitionProofResult, SpendFailure>,
@@ -1735,7 +1542,7 @@ pub async fn token_pool_spend_preview<S>(
     kind: TokenPoolSpendKind,
     amount: TokenAmount,
     platform_version: &PlatformVersion,
-) -> Result<ShieldedTokenSpendPreview, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendPreview>
 where
     S: ShieldedStore + TokenPoolConnection,
 {
@@ -1792,7 +1599,7 @@ pub async fn token_pool_spend_preview_for<S>(
     token_id: Identifier,
     kind: TokenPoolSpendKind,
     amount: TokenAmount,
-) -> Result<ShieldedTokenSpendPreview, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendPreview>
 where
     S: ShieldedStore + TokenPoolConnection,
 {
@@ -1806,7 +1613,7 @@ where
 async fn fetch_token_pool_anchor_set(
     sdk: &Arc<dash_sdk::Sdk>,
     token_id: Identifier,
-) -> Result<HashSet<[u8; 32]>, PlatformWalletError> {
+) -> WalletResult<HashSet<[u8; 32]>> {
     let anchors = dash_sdk::query_types::ShieldedAnchors::fetch(
         sdk,
         dash_sdk::query_types::TokenShieldedPoolQuery { token_id },
@@ -1842,7 +1649,7 @@ pub async fn token_shielded_transfer<S, P>(
     recipient: &OrchardAddress,
     amount: TokenAmount,
     prover: &P,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: ShieldedStore + TokenPoolConnection,
     P: OrchardProver,
@@ -1880,7 +1687,7 @@ pub async fn token_unshield<S, P>(
     recipient_id: Identifier,
     amount: TokenAmount,
     prover: &P,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: ShieldedStore + TokenPoolConnection,
     P: OrchardProver,
@@ -1914,7 +1721,7 @@ async fn token_pool_spend<S, P>(
     target: TokenPoolSpendTarget<'_>,
     amount: TokenAmount,
     prover: &P,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: ShieldedStore + TokenPoolConnection,
     P: OrchardProver,
@@ -2174,12 +1981,12 @@ async fn settle_token_pool_spend<S>(
     wallet_id: WalletId,
     id: SubwalletId,
     token_id: Identifier,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
+    pending_entry: &Option<ShieldedActivityEntry>,
     reservation: NoteReservation<S>,
     token_reservation: TokenNoteReservation,
     operation: &'static str,
     result: Result<StateTransitionProofResult, SpendFailure>,
-) -> Result<ShieldedTokenSpendOutcome, PlatformWalletError>
+) -> WalletResult<ShieldedTokenSpendOutcome>
 where
     S: ShieldedStore + TokenPoolConnection,
 {
@@ -2217,534 +2024,6 @@ where
     }
 }
 
-/// Append `entries` to the store of the private document type
-/// `document_type_name` of `data_contract_id` (`PrivateDocumentCreateFromShieldedPool`,
-/// type 29), paying the fee from `account`'s notes, the change going back to
-/// the account. Nothing but the fee leaves the pool. Every entry must take the
-/// type's `entrySize`, as `platform_encryption::seal_private_document_entry`
-/// builds them.
-#[allow(clippy::too_many_arguments)]
-pub(in crate::wallet) async fn private_document_create_from_pool_with_metadata<
-    S: ShieldedStore,
-    P: OrchardProver,
->(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    keys: &OrchardKeySet,
-    account: u32,
-    data_contract_id: Identifier,
-    document_type_name: &str,
-    entries: Vec<BinaryData>,
-    purpose: PrivateDocumentPurpose,
-    payment_started: &PaymentStarted,
-    prover: &P,
-) -> Result<ResponseMetadata, PlatformWalletError> {
-    let private_contact = purpose.journaled_payment();
-    let views = keys.viewing_keys();
-    let change_addr = default_orchard_address(&views)?;
-    let id = SubwalletId::new(wallet_id, account);
-    let fee_kind = ShieldedFeeKind::PrivateDocumentCreate {
-        entry_count: entries.len(),
-        entry_size: entries.first().map_or(0, |entry| entry.len() as u32),
-    };
-
-    let (selected_notes, total_input, exact_fee, reservation) =
-        reserve_notes_covering(sdk, store, id, 0, 2, fee_kind).await?;
-
-    info!(
-        account,
-        fee = exact_fee,
-        entries = entries.len(),
-        inputs = selected_notes.len(),
-        total_input,
-        data_contract = %data_contract_id,
-        document_type = document_type_name,
-        "PrivateDocumentCreateFromShieldedPool"
-    );
-
-    let journaled = private_contact.map(|_| {
-        entries
-            .iter()
-            .filter_map(|entry| {
-                entry
-                    .as_slice()
-                    .get(..32)
-                    .and_then(|commitment| <[u8; 32]>::try_from(commitment).ok())
-            })
-            .collect::<Vec<[u8; 32]>>()
-    });
-    let built = async {
-        let (spends, anchor, anchor_height) =
-            extract_spends_and_recorded_anchor(sdk, store, &selected_notes).await?;
-        let (state_transition, fee_used) =
-            build_private_document_create_from_shielded_pool_transition(
-                spends,
-                data_contract_id,
-                document_type_name.to_string(),
-                entries,
-                &change_addr,
-                &keys.full_viewing_key,
-                &keys.spend_auth_key,
-                anchor,
-                prover,
-                sdk.version(),
-            )
-            .map_err(PlatformWalletError::shielded_build)?;
-        debug_assert_eq!(
-            fee_used, exact_fee,
-            "builder fee must match the reserved private document create fee"
-        );
-        Ok::<_, PlatformWalletError>((state_transition, fee_used, anchor.to_bytes(), anchor_height))
-    }
-    .await;
-    let (state_transition, fee_used, anchor_bytes, anchor_height) = match built {
-        Ok(built) => built,
-        Err(e) => {
-            reservation.cancel().await;
-            return Err(e);
-        }
-    };
-    let pending_entry = record_pending_private_document_create(
-        store,
-        persister,
-        wallet_id,
-        id,
-        &views,
-        data_contract_id,
-        purpose,
-        fee_used,
-        &state_transition,
-        &selected_notes,
-    )
-    .await;
-    submit_private_document_payment(
-        PrivateDocumentSubmission {
-            store,
-            persister,
-            wallet_id,
-            id,
-            pending_entry,
-            selected_notes: &selected_notes,
-            reservation,
-            state_transition,
-            anchor: anchor_bytes,
-            anchor_height,
-            private_contact,
-            journaled: journaled.as_deref(),
-            payment_started,
-        },
-        |state_transition| async move {
-            broadcast_shielded_spend_classified(
-                sdk,
-                &state_transition,
-                "private document create from shielded pool",
-                SpendResultWait::AffectedState,
-            )
-            .await
-        },
-    )
-    .await
-}
-
-/// What a private document create from the shielded pool pays for. The one
-/// value names the spend's activity row and, for a private contact request,
-/// the payment its journal records are kept for, so the two cannot name
-/// different recipients.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(in crate::wallet) enum PrivateDocumentPurpose {
-    /// An entry of a private document type, with nothing journaled.
-    Entry,
-    /// A DashPay private contact request from `sender` to `recipient`, or
-    /// the private request sent back to accept one.
-    ContactRequest {
-        sender: Identifier,
-        recipient: Identifier,
-        account_reference: Option<u32>,
-    },
-}
-
-impl PrivateDocumentPurpose {
-    fn journaled_payment(self) -> Option<PrivateContactPayment> {
-        match self {
-            Self::ContactRequest {
-                sender,
-                recipient,
-                account_reference: Some(account_reference),
-            } => Some(PrivateContactPayment {
-                sender: sender.to_buffer(),
-                recipient: recipient.to_buffer(),
-                account_reference,
-            }),
-            Self::Entry | Self::ContactRequest { .. } => None,
-        }
-    }
-
-    fn activity(self, data_contract_id: Identifier) -> (ShieldedActivityKind, Identifier) {
-        match self {
-            Self::ContactRequest { recipient, .. } => {
-                (ShieldedActivityKind::PrivateContactRequest, recipient)
-            }
-            Self::Entry => (
-                ShieldedActivityKind::PrivateDocumentCreate,
-                data_contract_id,
-            ),
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) async fn record_pending_private_document_create<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    views: &AccountViewingKeys,
-    data_contract_id: Identifier,
-    purpose: PrivateDocumentPurpose,
-    fee: Credits,
-    state_transition: &StateTransition,
-    spent_notes: &[ShieldedNote],
-) -> Option<super::activity::ShieldedActivityEntry> {
-    let (kind, counterparty) = purpose.activity(data_contract_id);
-    record_pending_activity(
-        store,
-        persister,
-        wallet_id,
-        id,
-        views,
-        LiveEntryParams {
-            kind,
-            direction: ShieldedDirection::Out,
-            amount: fee,
-            fee: Some(fee),
-            counterparty: Some(counterparty.to_vec()),
-            memo: None,
-            actions: shielded_actions(state_transition),
-            spent_notes,
-        },
-    )
-    .await
-}
-
-/// A built private document create, and everything submitting it takes
-/// ([`submit_private_document_payment`]).
-struct PrivateDocumentSubmission<'a, S: ShieldedStore> {
-    store: &'a Arc<RwLock<S>>,
-    persister: Option<&'a WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    pending_entry: Option<super::activity::ShieldedActivityEntry>,
-    selected_notes: &'a [ShieldedNote],
-    reservation: NoteReservation<S>,
-    state_transition: StateTransition,
-    anchor: [u8; 32],
-    anchor_height: u64,
-    private_contact: Option<PrivateContactPayment>,
-    journaled: Option<&'a [[u8; 32]]>,
-    payment_started: &'a PaymentStarted,
-}
-
-async fn submit_private_document_payment<S, B, Fut>(
-    submission: PrivateDocumentSubmission<'_, S>,
-    broadcast: B,
-) -> Result<ResponseMetadata, PlatformWalletError>
-where
-    S: ShieldedStore,
-    B: FnOnce(StateTransition) -> Fut,
-    Fut: Future<Output = Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure>>,
-{
-    let PrivateDocumentSubmission {
-        store,
-        persister,
-        wallet_id,
-        id,
-        pending_entry,
-        selected_notes,
-        mut reservation,
-        state_transition,
-        anchor,
-        anchor_height,
-        private_contact,
-        journaled,
-        payment_started,
-    } = submission;
-    let mut pair_hold = JournaledPairHold::note(persister, private_contact, journaled);
-    let result = async {
-        let anchored = arm_pending_release(
-            store,
-            id,
-            anchor,
-            anchor_height,
-            &pending_entry,
-            selected_notes,
-        )
-        .await?;
-        arm_redrive_before_broadcast(
-            store,
-            id,
-            pending_entry.as_ref().map(|entry| entry.id),
-            anchor,
-            selected_notes.iter().map(|note| note.nullifier).collect(),
-            &state_transition,
-            "private document create from shielded pool",
-            private_contact,
-            Some(payment_started),
-            anchor_height,
-        )
-        .await?;
-        pair_hold.saved();
-        if anchored {
-            reservation.hand_over();
-        }
-        trace!("PrivateDocumentCreateFromShieldedPool: state transition saved, broadcasting...");
-        broadcast(state_transition).await
-    }
-    .await;
-
-    drop(pair_hold);
-    settle_private_document_payment(
-        store,
-        persister,
-        wallet_id,
-        id,
-        &pending_entry,
-        reservation,
-        selected_notes,
-        journaled,
-        payment_started,
-        result.map(|(_proof, metadata)| metadata),
-    )
-    .await
-}
-
-/// The wallet's hold on a private contact request payment's pair, noted
-/// before the payment's journal records are saved
-/// ([`WalletPersister::note_journaled_private_payments`]), so the pairs held
-/// cover every record the journal keeps. Dropped before [`Self::saved`], the
-/// records were not saved and nothing was paid: the hold is forgotten.
-struct JournaledPairHold<'a> {
-    persister: Option<&'a WalletPersister>,
-    commitments: &'a [[u8; 32]],
-    saved: bool,
-}
-
-impl<'a> JournaledPairHold<'a> {
-    fn note(
-        persister: Option<&'a WalletPersister>,
-        payment: Option<PrivateContactPayment>,
-        commitments: Option<&'a [[u8; 32]]>,
-    ) -> Self {
-        let (Some(persister), Some(payment), Some(commitments)) = (persister, payment, commitments)
-        else {
-            return Self {
-                persister: None,
-                commitments: &[],
-                saved: true,
-            };
-        };
-        let (sender, recipient) = (
-            Identifier::from(payment.sender),
-            Identifier::from(payment.recipient),
-        );
-        persister.note_journaled_private_payments(
-            commitments
-                .iter()
-                .map(|commitment| (*commitment, sender, recipient)),
-        );
-        Self {
-            persister: Some(persister),
-            commitments,
-            saved: false,
-        }
-    }
-
-    fn saved(&mut self) {
-        self.saved = true;
-    }
-}
-
-impl Drop for JournaledPairHold<'_> {
-    fn drop(&mut self) {
-        if self.saved {
-            return;
-        }
-        if let Some(persister) = self.persister {
-            persister.forget_journaled_private_payments(self.commitments);
-        }
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn settle_private_document_payment<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
-    mut reservation: NoteReservation<S>,
-    selected_notes: &[ShieldedNote],
-    journaled: Option<&[[u8; 32]]>,
-    payment_started: &PaymentStarted,
-    result: Result<ResponseMetadata, SpendFailure>,
-) -> Result<ResponseMetadata, PlatformWalletError> {
-    match result {
-        Ok(metadata) => {
-            reservation.hand_over();
-            settle_affected_state_spend(
-                store,
-                persister,
-                wallet_id,
-                id,
-                pending_entry,
-                selected_notes,
-                "private document create from shielded pool",
-            )
-            .await?;
-            info!(
-                account = id.account_index,
-                "PrivateDocumentCreateFromShieldedPool broadcast succeeded"
-            );
-            Ok(metadata)
-        }
-        Err(SpendFailure {
-            error: e @ PlatformWalletError::ShieldedSpendUnconfirmed { .. },
-            ..
-        }) => {
-            reservation.hand_over();
-            Err(e)
-        }
-        Err(SpendFailure {
-            error,
-            never_delivered: true,
-        }) => {
-            let commitments = journaled.unwrap_or_default();
-            let retired = match pending_entry.as_ref().map(|entry| entry.id) {
-                Some(activity_id) => {
-                    reservation
-                        .retire_undelivered(&activity_id, commitments)
-                        .await
-                }
-                None => {
-                    reservation.hand_over();
-                    false
-                }
-            };
-            if !retired {
-                return Err(PlatformWalletError::ShieldedSpendUnconfirmed {
-                    operation: "private document create from shielded pool",
-                    reason: format!(
-                        "its broadcast was refused before delivery ({error}), but its saved \
-                         transition was claimed for a re-broadcast or could not be retired"
-                    ),
-                });
-            }
-            if journaled.is_some() {
-                if let Some(persister) = persister {
-                    persister.note_discharged_private_entries(commitments.iter().copied());
-                }
-                payment_started.note_never_delivered();
-            }
-            record_activity_status(
-                store,
-                persister,
-                wallet_id,
-                id,
-                pending_entry,
-                ShieldedActivityStatus::Failed,
-                None,
-            )
-            .await;
-            Err(error)
-        }
-        Err(SpendFailure { error, .. }) => {
-            reservation.reclaim();
-            record_activity_status(
-                store,
-                persister,
-                wallet_id,
-                id,
-                pending_entry,
-                ShieldedActivityStatus::Failed,
-                None,
-            )
-            .await;
-            reservation.cancel().await;
-            Err(error)
-        }
-    }
-}
-
-/// How the broadcast of [`pay_private_document_with_outcome`]'s payment ends.
-#[cfg(test)]
-#[derive(Clone, Copy, Debug)]
-pub(crate) enum TestBroadcastOutcome {
-    RefusedBeforeDelivery,
-    Unconfirmed,
-}
-
-#[cfg(test)]
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn pay_private_document_with_outcome<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    notes: &[ShieldedNote],
-    pending_entry: super::activity::ShieldedActivityEntry,
-    state_transition: StateTransition,
-    private_contact: PrivateContactPayment,
-    payment_started: &PaymentStarted,
-    outcome: TestBroadcastOutcome,
-) -> Result<ResponseMetadata, PlatformWalletError> {
-    let reservation = {
-        let mut locked = store.write().await;
-        locked
-            .save_activity(id, &pending_entry)
-            .map_err(PlatformWalletError::shielded_store)?;
-        mark_notes_pending(&mut *locked, store, id, notes)?
-    };
-    let journaled = private_document_commitments(&state_transition).ok_or_else(|| {
-        PlatformWalletError::ShieldedBuildError("the payment's entries do not read".to_string())
-    })?;
-    submit_private_document_payment(
-        PrivateDocumentSubmission {
-            store,
-            persister,
-            wallet_id,
-            id,
-            pending_entry: Some(pending_entry),
-            selected_notes: notes,
-            reservation,
-            state_transition,
-            anchor: [7; 32],
-            anchor_height: 0,
-            private_contact: Some(private_contact),
-            journaled: Some(&journaled),
-            payment_started,
-        },
-        move |_| {
-            std::future::ready(Err(match outcome {
-                TestBroadcastOutcome::RefusedBeforeDelivery => SpendFailure {
-                    error: PlatformWalletError::ShieldedBroadcastFailed(
-                        "refused before delivery".to_string(),
-                    ),
-                    never_delivered: true,
-                },
-                TestBroadcastOutcome::Unconfirmed => SpendFailure {
-                    error: PlatformWalletError::ShieldedSpendUnconfirmed {
-                        operation: "private document create from shielded pool",
-                        reason: "the result wait timed out".to_string(),
-                    },
-                    never_delivered: false,
-                },
-            }))
-        },
-    )
-    .await
-}
-
 /// Unshield funds from `account`'s shielded notes to a
 /// transparent platform address.
 #[allow(clippy::too_many_arguments)]
@@ -2758,7 +2037,7 @@ pub async fn unshield<S: ShieldedStore, P: OrchardProver>(
     to_address: &PlatformAddress,
     amount: u64,
     prover: &P,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     execute_payout(
         sdk,
         store,
@@ -2788,7 +2067,7 @@ pub async fn transfer<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     memo: [u8; 36],
     prover: &P,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     transfer_once_claimed(
         sdk,
         store,
@@ -2818,12 +2097,12 @@ pub(crate) async fn transfer_once_claimed<S, P, C, CFut>(
     memo: [u8; 36],
     prover: &P,
     once_claimed: C,
-) -> Result<(), PlatformWalletError>
+) -> WalletResult<()>
 where
     S: ShieldedStore,
     P: OrchardProver,
     C: FnOnce() -> CFut,
-    CFut: Future<Output = Result<(), PlatformWalletError>>,
+    CFut: Future<Output = WalletResult<()>>,
 {
     execute_payout(
         sdk,
@@ -2856,7 +2135,7 @@ pub async fn withdraw<S: ShieldedStore, P: OrchardProver>(
     amount: u64,
     core_fee_per_byte: u32,
     prover: &P,
-) -> Result<(), PlatformWalletError> {
+) -> WalletResult<()> {
     execute_payout(
         sdk,
         store,
@@ -2875,262 +2154,6 @@ pub async fn withdraw<S: ShieldedStore, P: OrchardProver>(
     .map(drop)
 }
 
-enum Payout<'a> {
-    IdentityTopUp(Identifier),
-    Transfer {
-        recipient: OrchardAddress,
-        memo: [u8; 36],
-    },
-    Unshield(PlatformAddress),
-    Withdrawal {
-        address: &'a dashcore::Address,
-        core_fee_per_byte: u32,
-    },
-}
-
-impl Payout<'_> {
-    fn terms(&self) -> (&'static str, ShieldedFeeKind, ShieldedActivityKind) {
-        match self {
-            Self::IdentityTopUp(identity) => (
-                "identity top up from shielded pool",
-                ShieldedFeeKind::IdentityTopUp,
-                ShieldedActivityKind::IdentityTopUp {
-                    identity_id: identity.to_buffer(),
-                },
-            ),
-            Self::Transfer { .. } => (
-                "transfer",
-                ShieldedFeeKind::Base,
-                ShieldedActivityKind::Sent,
-            ),
-            Self::Unshield(_) => (
-                "unshield",
-                ShieldedFeeKind::Unshield,
-                ShieldedActivityKind::Unshield,
-            ),
-            Self::Withdrawal { .. } => (
-                "withdraw",
-                ShieldedFeeKind::Withdrawal,
-                ShieldedActivityKind::Withdrawal,
-            ),
-        }
-    }
-
-    fn counterparty(&self) -> Vec<u8> {
-        match self {
-            Self::IdentityTopUp(identity) => identity.to_vec(),
-            Self::Transfer { recipient, .. } => recipient.to_raw_bytes().to_vec(),
-            Self::Unshield(address) => address.to_bytes(),
-            Self::Withdrawal { address, .. } => address.script_pubkey().to_bytes(),
-        }
-    }
-
-    fn memo(&self) -> [u8; 36] {
-        match self {
-            Self::Transfer { memo, .. } => *memo,
-            _ => [0; 36],
-        }
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build(
-        &self,
-        spends: Vec<SpendableNote>,
-        amount: u64,
-        change: &OrchardAddress,
-        keys: &OrchardKeySet,
-        anchor: Anchor,
-        prover: &impl OrchardProver,
-        platform_version: &PlatformVersion,
-    ) -> Result<(StateTransition, u64), PlatformWalletError> {
-        let viewing = &keys.full_viewing_key;
-        let auth = &keys.spend_auth_key;
-        match self {
-            Self::IdentityTopUp(identity) => build_identity_top_up_from_shielded_pool_transition(
-                spends,
-                *identity,
-                amount,
-                change,
-                viewing,
-                auth,
-                anchor,
-                prover,
-                self.memo(),
-                platform_version,
-            ),
-            Self::Transfer { recipient, memo } => build_shielded_transfer_transition(
-                spends,
-                recipient,
-                amount,
-                change,
-                viewing,
-                auth,
-                anchor,
-                prover,
-                *memo,
-                platform_version,
-            ),
-            Self::Unshield(address) => build_unshield_transition(
-                spends,
-                *address,
-                amount,
-                change,
-                viewing,
-                auth,
-                anchor,
-                prover,
-                self.memo(),
-                platform_version,
-            ),
-            Self::Withdrawal {
-                address,
-                core_fee_per_byte,
-            } => build_shielded_withdrawal_transition(
-                spends,
-                amount,
-                CoreScript::from_bytes(address.script_pubkey().to_bytes()),
-                *core_fee_per_byte,
-                Pooling::Never,
-                change,
-                viewing,
-                auth,
-                anchor,
-                prover,
-                self.memo(),
-                platform_version,
-            ),
-        }
-        .map_err(PlatformWalletError::shielded_build)
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn execute_payout<S: ShieldedStore, P: OrchardProver, Fut>(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    id: SubwalletId,
-    keys: &OrchardKeySet,
-    amount: u64,
-    payout: Payout<'_>,
-    prover: &P,
-    once_claimed: impl FnOnce() -> Fut,
-) -> Result<(StateTransitionProofResult, ResponseMetadata), PlatformWalletError>
-where
-    Fut: Future<Output = Result<(), PlatformWalletError>>,
-{
-    let wallet_id = id.wallet_id;
-    let account = id.account_index;
-    let views = keys.viewing_keys();
-    let change = default_orchard_address(&views)?;
-    let (operation, fee_kind, kind) = payout.terms();
-    let (notes, total_input, exact_fee, mut reservation) =
-        reserve_unspent_notes(sdk, store, id, amount, 2, fee_kind).await?;
-    if let Err(refusal) = once_claimed().await {
-        reservation.cancel().await;
-        return Err(refusal);
-    }
-    info!(
-        operation,
-        account,
-        credits = amount,
-        fee = exact_fee,
-        inputs = notes.len(),
-        total_input,
-        "Shielded payout"
-    );
-    let mut pending = None;
-    let result = async {
-        let (spends, anchor, height) =
-            extract_spends_and_recorded_anchor(sdk, store, &notes).await?;
-        let root = anchor.to_bytes();
-        let (transition, fee) =
-            payout.build(spends, amount, &change, keys, anchor, prover, sdk.version())?;
-        debug_assert_eq!(
-            fee, exact_fee,
-            "builder fee must match the reserved {operation} fee"
-        );
-        pending = record_pending_activity(
-            store,
-            persister,
-            wallet_id,
-            id,
-            &views,
-            LiveEntryParams {
-                kind,
-                direction: ShieldedDirection::Out,
-                amount,
-                fee: Some(fee),
-                counterparty: Some(payout.counterparty()),
-                memo: non_zero_memo(&payout.memo()),
-                actions: shielded_actions(&transition),
-                spent_notes: &notes,
-            },
-        )
-        .await;
-        broadcast_shielded_spend_with_redrive_with_metadata(
-            sdk,
-            store,
-            id,
-            &pending,
-            root,
-            height,
-            &notes,
-            &mut reservation,
-            &transition,
-            operation,
-            match payout {
-                Payout::IdentityTopUp(_) => SpendResultWait::AffectedState,
-                _ => SpendResultWait::ExecutionProved,
-            },
-        )
-        .await
-    }
-    .await;
-    let receipt = match result {
-        Ok(receipt) => receipt,
-        Err(failure) => {
-            return Err(settle_failed_spend(
-                store,
-                persister,
-                wallet_id,
-                id,
-                &pending,
-                reservation,
-                operation,
-                failure,
-            )
-            .await)
-        }
-    };
-    reservation.hand_over();
-    if matches!(payout, Payout::IdentityTopUp(_)) {
-        settle_affected_state_spend(store, persister, wallet_id, id, &pending, &notes, operation)
-            .await?;
-        return Ok(receipt);
-    }
-    record_activity_status(
-        store,
-        persister,
-        wallet_id,
-        id,
-        &pending,
-        ShieldedActivityStatus::Confirmed,
-        None,
-    )
-    .await;
-    if let Err(error) = finalize_pending(store, persister, wallet_id, id, &notes).await {
-        warn!(operation, account, %error, "Broadcast succeeded; next sync will reconcile local spent state");
-    }
-    info!(
-        operation,
-        account,
-        credits = amount,
-        "Shielded payout broadcast succeeded"
-    );
-    Ok(receipt)
-}
-
 /// Create a brand-new Platform identity funded directly from `account`'s shielded notes.
 #[allow(clippy::too_many_arguments)]
 pub async fn identity_create_from_shielded_pool<S, P, IS>(
@@ -3145,7 +2168,7 @@ pub async fn identity_create_from_shielded_pool<S, P, IS>(
     send_to_address_on_creation_failure: PlatformAddress,
     identity_signer: &IS,
     prover: &P,
-) -> Result<(Identifier, Identity), PlatformWalletError>
+) -> WalletResult<(Identifier, Identity)>
 where
     S: ShieldedStore,
     P: OrchardProver,
@@ -3325,7 +2348,7 @@ async fn broadcast_identity_create_with_redrive<S: ShieldedStore>(
     sdk: &Arc<dash_sdk::Sdk>,
     store: &Arc<RwLock<S>>,
     id: SubwalletId,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
+    pending_entry: &Option<ShieldedActivityEntry>,
     anchor: [u8; 32],
     anchor_height: u64,
     notes: &[ShieldedNote],
@@ -3484,1292 +2507,13 @@ async fn fetch_identity_with_retries(
     None
 }
 
-fn default_orchard_address(
-    keys: &AccountViewingKeys,
-) -> Result<OrchardAddress, PlatformWalletError> {
-    payment_address_to_orchard(&keys.default_address)
-}
-
-const MAX_ANCHOR_PROBE_DEPTH: usize = 100;
-
-async fn extract_spends_and_recorded_anchor<S: ShieldedStore>(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Arc<RwLock<S>>,
-    notes: &[ShieldedNote],
-) -> Result<(Vec<SpendableNote>, Anchor, u64), PlatformWalletError> {
-    if notes.is_empty() {
-        return Err(PlatformWalletError::ShieldedBuildError(
-            "no spendable notes selected — anchor undefined".to_string(),
-        ));
-    }
-
-    let (recorded, height) = fetch_recorded_anchor_set(sdk).await?;
-
-    let store = store.read().await;
-    select_recorded_spends(&*store, notes, &recorded)
-        .map(|(spends, anchor)| (spends, anchor, height))
-}
-
-async fn fetch_recorded_anchor_set(
-    sdk: &Arc<dash_sdk::Sdk>,
-) -> Result<(HashSet<[u8; 32]>, u64), PlatformWalletError> {
-    let (dash_sdk::query_types::ShieldedAnchors(recorded_anchors), metadata) =
-        dash_sdk::query_types::ShieldedAnchors::fetch_current_with_metadata(sdk).await?;
-    Ok((recorded_anchors.into_iter().collect(), metadata.height))
-}
-
-fn select_recorded_spends<S: ShieldedStore>(
-    store: &S,
-    notes: &[ShieldedNote],
-    recorded: &HashSet<[u8; 32]>,
-) -> Result<(Vec<SpendableNote>, Anchor), PlatformWalletError> {
-    use grovedb_commitment_tree::ExtractedNoteCommitment;
-
-    let prepared: Vec<(u64, grovedb_commitment_tree::Note, ExtractedNoteCommitment)> = notes
-        .iter()
-        .map(|note| {
-            let orchard_note = deserialize_note(&note.note_data).ok_or_else(|| {
-                PlatformWalletError::ShieldedBuildError(format!(
-                    "Failed to deserialize note at position {}",
-                    note.position
-                ))
-            })?;
-            let cmx = ExtractedNoteCommitment::from_bytes(&note.cmx)
-                .into_option()
-                .ok_or_else(|| {
-                    PlatformWalletError::ShieldedBuildError(format!(
-                        "invalid stored cmx for note at position {}",
-                        note.position
-                    ))
-                })?;
-            Ok((note.position, orchard_note, cmx))
-        })
-        .collect::<Result<_, PlatformWalletError>>()?;
-
-    let build_at_depth = |depth: usize,
-                          strict: bool|
-     -> Result<Option<(Vec<SpendableNote>, Anchor)>, PlatformWalletError> {
-        let mut spends = Vec::with_capacity(prepared.len());
-        let mut anchor: Option<Anchor> = None;
-        for (position, note, cmx) in &prepared {
-            let merkle_path = match store.witness_at_depth(*position, depth) {
-                Ok(Some(path)) => path,
-                Ok(None) if strict => {
-                    return Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(format!(
-                        "no witness available for note at position {position} (not marked, or pruned past this position)"
-                    )));
-                }
-                Err(e) if strict => {
-                    return Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(
-                        e.to_string(),
-                    ));
-                }
-                Ok(None) => return Ok(None),
-                Err(e) => {
-                    tracing::warn!(
-                        position = *position,
-                        depth,
-                        error = %e,
-                        "shielded anchor probe: witness_at_depth failed at depth > 0; skipping depth"
-                    );
-                    return Ok(None);
-                }
-            };
-
-            let witness_anchor = merkle_path.root(*cmx);
-            match &anchor {
-                None => anchor = Some(witness_anchor),
-                Some(prev) if prev.to_bytes() != witness_anchor.to_bytes() => {
-                    return Err(PlatformWalletError::ShieldedBuildError(format!(
-                        "witness anchor mismatch across selected notes (position {position})"
-                    )));
-                }
-                _ => {}
-            }
-
-            spends.push(SpendableNote {
-                note: *note,
-                merkle_path,
-            });
-        }
-
-        let anchor = anchor.ok_or_else(|| {
-            PlatformWalletError::ShieldedBuildError(
-                "no spendable notes selected — anchor undefined".to_string(),
-            )
-        })?;
-        Ok(Some((spends, anchor)))
-    };
-
-    let (spends, anchor) = match build_at_depth(0, true)? {
-        Some(pair) => pair,
-        // Unreachable — a strict build returns `Some` or errors — but stay
-        // fund-safe (a clean error, never a panic) if that invariant breaks.
-        None => {
-            return Err(PlatformWalletError::ShieldedMerkleWitnessUnavailable(
-                "depth-0 witness probe returned no witness for a selected note".to_string(),
-            ));
-        }
-    };
-    if recorded.contains(&anchor.to_bytes()) {
-        return Ok((spends, anchor));
-    }
-
-    for depth in 1..MAX_ANCHOR_PROBE_DEPTH {
-        match build_at_depth(depth, false)? {
-            Some((spends, anchor)) if recorded.contains(&anchor.to_bytes()) => {
-                return Ok((spends, anchor));
-            }
-            Some(_) => continue,
-            None => break,
-        }
-    }
-
-    Err(PlatformWalletError::ShieldedNoRecordedAnchor(
-        "no recorded anchor covers the selected notes; wait for the next shielded sync".to_string(),
-    ))
-}
-
-async fn mark_notes_spent<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    notes: &[ShieldedNote],
-) -> Result<(), PlatformWalletError> {
-    let mut changeset = ShieldedChangeSet::default();
-    {
-        let mut store = store.write().await;
-        for note in notes {
-            if store
-                .mark_spent(id, &note.nullifier)
-                .map_err(PlatformWalletError::shielded_store)?
-            {
-                changeset.record_nullifier_spent(id, note.nullifier);
-            }
-        }
-    }
-    queue_shielded_changeset(persister, wallet_id, changeset);
-    Ok(())
-}
-
-async fn reserve_unspent_notes<S: ShieldedStore>(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    amount: u64,
-    outputs: usize,
-    fee_kind: ShieldedFeeKind,
-) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
-    ensure_positive_amount(amount)?;
-    reserve_notes_covering(sdk, store, id, amount, outputs, fee_kind).await
-}
-
-/// Select and reserve, in one write-locked critical section, notes covering
-/// `amount` plus the fee of `fee_kind`, which [`reserve_unspent_notes`] does
-/// for a positive amount. A spend paying only its fee (an
-/// `PrivateDocumentCreateFromShieldedPool`) reserves with an `amount` of 0.
-/// Callers must pair this with [`finalize_pending`] / [`NoteReservation::cancel`], and
-/// hand the guard over once they own the reservation.
-async fn reserve_notes_covering<S: ShieldedStore>(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    amount: u64,
-    outputs: usize,
-    fee_kind: ShieldedFeeKind,
-) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
-    reserve_notes_covering_at_most(
-        store,
-        id,
-        amount,
-        outputs,
-        fee_kind,
-        usize::MAX,
-        sdk.version(),
-    )
-    .await
-}
-
-async fn reserve_notes_covering_at_most<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    amount: u64,
-    outputs: usize,
-    fee_kind: ShieldedFeeKind,
-    max_notes: usize,
-    platform_version: &PlatformVersion,
-) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
-    let mut guard = store.write().await;
-    let unspent = guard
-        .get_unspent_notes(id)
-        .map_err(PlatformWalletError::shielded_store)?;
-    let (selected, total_input, exact_fee) =
-        select_notes_with_fee(&unspent, amount, outputs, fee_kind, platform_version)?.into_owned();
-    if selected.len() > max_notes {
-        return Err(PlatformWalletError::ShieldedTooManyNotes {
-            required_notes: selected.len(),
-            max_notes,
-        });
-    }
-    let reservation = mark_notes_pending(&mut *guard, store, id, &selected)?;
-    Ok((selected, total_input, exact_fee, reservation))
-}
-
-pub(super) fn mark_notes_pending<S: ShieldedStore>(
-    locked: &mut S,
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    notes: &[ShieldedNote],
-) -> Result<NoteReservation<S>, PlatformWalletError> {
-    let reservation = next_note_reservation();
-    let mut marked = Vec::with_capacity(notes.len());
-    for note in notes {
-        if let Err(e) = locked.mark_pending_by(id, &note.nullifier, reservation) {
-            release_reserved_notes(locked, id, &marked, reservation);
-            return Err(PlatformWalletError::ShieldedStoreError(e.to_string()));
-        }
-        marked.push(note.nullifier);
-    }
-    Ok(NoteReservation {
-        store: Arc::clone(store),
-        id,
-        nullifiers: marked,
-        reservation,
-        handed_over: false,
-    })
-}
-
-fn next_note_reservation() -> u64 {
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, AtomicOrdering::Relaxed)
-}
-
-/// Notes one spend reserved ([`ShieldedStore::mark_pending`]), released when
-/// dropped before the spend hands them over ([`Self::hand_over`]): a spend
-/// future dropped before its notes have an owner that frees them (an anchor
-/// on each reservation, which a pruned anchor releases, or the outcome
-/// handling that finalizes or cancels them) leaves them spendable again, as
-/// [`NoteReservation::cancel`] would, rather than excluded for the rest of the
-/// session. The release takes the store lock when it is free, and otherwise
-/// runs on a spawned task once it frees; outside a runtime the notes stay
-/// reserved until restart.
-pub(super) struct NoteReservation<S: ShieldedStore> {
-    store: Arc<RwLock<S>>,
-    id: SubwalletId,
-    nullifiers: Vec<[u8; 32]>,
-    /// The attempt that owns the reservations: a release clears a note
-    /// only while it still holds it, so a cleanup that runs after a purge,
-    /// a rebind or a wallet's replacement never releases a newer attempt's
-    /// notes or deletes its records.
-    reservation: u64,
-    handed_over: bool,
-}
-
-impl<S: ShieldedStore> NoteReservation<S> {
-    pub(super) fn hand_over(&mut self) {
-        self.handed_over = true;
-    }
-
-    pub(super) fn reclaim(&mut self) {
-        self.handed_over = false;
-    }
-
-    /// For a spend whose transition never left the wallet: retire its saved
-    /// record `activity_id` with the journal records of `commitments` in one
-    /// durable write ([`ShieldedStore::retire_undelivered_spend`]), and
-    /// release the notes under the same store guard. Returns whether it was
-    /// retired.
-    pub(super) async fn retire_undelivered(
-        mut self,
-        activity_id: &[u8; 32],
-        commitments: &[[u8; 32]],
-    ) -> bool {
-        self.handed_over = true;
-        let mut store = self.store.write().await;
-        match store.retire_undelivered_spend(self.id, activity_id, commitments) {
-            Ok(true) => {
-                release_reserved_notes(&mut *store, self.id, &self.nullifiers, self.reservation);
-                self.nullifiers.clear();
-                true
-            }
-            Ok(false) => false,
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    "a never-delivered spend's record was not retired; it is kept with its notes"
-                );
-                false
-            }
-        }
-    }
-
-    pub(super) async fn cancel(mut self) {
-        self.handed_over = false;
-        let mut store = self.store.write().await;
-        release_reserved_notes(&mut *store, self.id, &self.nullifiers, self.reservation);
-        self.nullifiers.clear();
-    }
-}
-
-impl<S: ShieldedStore> Drop for NoteReservation<S> {
-    fn drop(&mut self) {
-        if self.handed_over || self.nullifiers.is_empty() {
-            return;
-        }
-        let (id, reservation) = (self.id, self.reservation);
-        let nullifiers = std::mem::take(&mut self.nullifiers);
-        if let Ok(mut store) = self.store.try_write() {
-            release_reserved_notes(&mut *store, id, &nullifiers, reservation);
-            return;
-        }
-        let Ok(runtime) = tokio::runtime::Handle::try_current() else {
-            warn!(
-                "a dropped spend's notes were reserved outside a runtime; they stay until restart"
-            );
-            return;
-        };
-        let store = Arc::clone(&self.store);
-        runtime.spawn(async move {
-            let mut store = store.write().await;
-            release_reserved_notes(&mut *store, id, &nullifiers, reservation);
-        });
-    }
-}
-
-fn release_reserved_notes<S: ShieldedStore>(
-    store: &mut S,
-    id: SubwalletId,
-    nullifiers: &[[u8; 32]],
-    reservation: u64,
-) {
-    for nullifier in nullifiers {
-        if let Err(e) = store.clear_pending_reserved_by(id, nullifier, reservation) {
-            warn!(
-                error = %e,
-                "releasing a dropped spend's note failed; the next note scan will reconcile"
-            );
-        }
-    }
-}
-
-/// Exact-equality sibling of [`reserve_unspent_notes`] for
-/// `IdentityCreateFromShieldedPool`: select + reserve notes covering exactly `denomination`
-/// (the fee is metered FROM the denomination, not added to the target) in one write-locked
-/// critical section, gating on `denomination > predicted_fee` via
-/// [`select_notes_for_denomination`]. Returns the selected notes, total input value, and the
-/// predicted fee. Callers must pair this with [`finalize_pending`] / [`NoteReservation::cancel`], and
-/// hand the guard over once they own the reservation.
-async fn reserve_unspent_notes_for_denomination<S: ShieldedStore>(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    denomination: u64,
-    min_actions: usize,
-    num_keys: usize,
-) -> Result<(Vec<ShieldedNote>, u64, u64, NoteReservation<S>), PlatformWalletError> {
-    ensure_allowed_denomination(denomination, sdk.version())?;
-
-    let mut guard = store.write().await;
-    let unspent = guard
-        .get_unspent_notes(id)
-        .map_err(PlatformWalletError::shielded_store)?;
-    let (selected, total_input, predicted_fee) = select_notes_for_denomination(
-        &unspent,
-        denomination,
-        min_actions,
-        num_keys,
-        sdk.version(),
-    )?
-    .into_owned();
-    let reservation = mark_notes_pending(&mut *guard, store, id, &selected)?;
-    Ok((selected, total_input, predicted_fee, reservation))
-}
-
-pub(super) async fn settle_affected_state_spend<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
-    selected_notes: &[ShieldedNote],
-    operation: &'static str,
-) -> Result<(), PlatformWalletError> {
-    let proved_failed =
-        confirm_unless_proved_failed(store, persister, wallet_id, id, pending_entry).await;
-    if let Err(e) = finalize_pending(store, persister, wallet_id, id, selected_notes).await {
-        warn!(
-            account = id.account_index,
-            operation,
-            error = %e,
-            "Shielded spend result arrived but the local spent-state update failed; will heal \
-             on next sync"
-        );
-    }
-    if proved_failed {
-        warn!(
-            account = id.account_index,
-            operation,
-            "Shielded spend result arrived for a spend already proved not to have executed; \
-             its row stays failed"
-        );
-        return Err(PlatformWalletError::ShieldedSpendNotExecuted { operation });
-    }
-    Ok(())
-}
-
-async fn finalize_pending<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    notes: &[ShieldedNote],
-) -> Result<(), PlatformWalletError> {
-    mark_notes_spent(store, persister, wallet_id, id, notes).await
-}
-
-async fn arm_pending_release<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    anchor: [u8; 32],
-    anchor_height: u64,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
-    notes: &[ShieldedNote],
-) -> Result<bool, PlatformWalletError> {
-    let Some(entry) = pending_entry else {
-        return Ok(false);
-    };
-    let mut store = store.write().await;
-    for note in notes {
-        store
-            .set_pending_spend(id, &note.nullifier, anchor, entry.id, Some(anchor_height))
-            .map_err(|e| {
-                PlatformWalletError::ShieldedStoreError(format!(
-                    "the spend's note reservation could not carry its anchor, so it is not \
-                     broadcast: {e}"
-                ))
-            })?;
-    }
-    Ok(true)
-}
-
-pub(super) const MAX_REDRIVE_ATTEMPTS: u32 = 3;
-
-#[allow(clippy::too_many_arguments)]
-async fn broadcast_shielded_spend_with_redrive_with_metadata<S: ShieldedStore>(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
-    anchor: [u8; 32],
-    anchor_height: u64,
-    notes: &[ShieldedNote],
-    reservation: &mut NoteReservation<S>,
-    state_transition: &StateTransition,
-    operation: &'static str,
-    wait: SpendResultWait,
-) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
-    save_spend_then_broadcast(
-        store,
-        id,
-        pending_entry,
-        anchor,
-        anchor_height,
-        notes,
-        reservation,
-        state_transition,
-        operation,
-        || broadcast_shielded_spend_classified(sdk, state_transition, operation, wait),
-    )
-    .await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn save_spend_then_broadcast<S, B, Fut, T>(
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
-    anchor: [u8; 32],
-    anchor_height: u64,
-    notes: &[ShieldedNote],
-    reservation: &mut NoteReservation<S>,
-    state_transition: &StateTransition,
-    operation: &'static str,
-    broadcast: B,
-) -> Result<T, SpendFailure>
-where
-    S: ShieldedStore,
-    B: FnOnce() -> Fut,
-    Fut: Future<Output = Result<T, SpendFailure>>,
-{
-    arm_pending_release(store, id, anchor, anchor_height, pending_entry, notes).await?;
-    arm_redrive_before_broadcast(
-        store,
-        id,
-        pending_entry.as_ref().map(|entry| entry.id),
-        anchor,
-        notes.iter().map(|note| note.nullifier).collect(),
-        state_transition,
-        operation,
-        None,
-        None,
-        anchor_height,
-    )
-    .await?;
-    reservation.hand_over();
-    broadcast().await
-}
-
-#[allow(clippy::too_many_arguments)]
-async fn settle_failed_spend<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    persister: Option<&WalletPersister>,
-    wallet_id: WalletId,
-    id: SubwalletId,
-    pending_entry: &Option<super::activity::ShieldedActivityEntry>,
-    mut reservation: NoteReservation<S>,
-    operation: &'static str,
-    failure: SpendFailure,
-) -> PlatformWalletError {
-    let SpendFailure {
-        error,
-        never_delivered,
-    } = failure;
-    if never_delivered {
-        let retired = match pending_entry.as_ref().map(|entry| entry.id) {
-            Some(activity_id) => reservation.retire_undelivered(&activity_id, &[]).await,
-            None => {
-                reservation.hand_over();
-                false
-            }
-        };
-        if !retired {
-            return PlatformWalletError::ShieldedSpendUnconfirmed {
-                operation,
-                reason: format!(
-                    "its broadcast was refused before delivery ({error}), but its saved \
-                     transition was claimed for a re-broadcast or could not be retired"
-                ),
-            };
-        }
-        record_activity_status(
-            store,
-            persister,
-            wallet_id,
-            id,
-            pending_entry,
-            ShieldedActivityStatus::Failed,
-            None,
-        )
-        .await;
-        return error;
-    }
-    if reservation.handed_over {
-        return match error {
-            unconfirmed @ (PlatformWalletError::ShieldedSpendUnconfirmed { .. }
-            | PlatformWalletError::ShieldedBroadcastUnconfirmed { .. }) => unconfirmed,
-            other => {
-                warn!(
-                    account = id.account_index,
-                    operation,
-                    cause = ?other,
-                    "Shielded spend ended with its record saved; reporting it unconfirmed"
-                );
-                PlatformWalletError::ShieldedSpendUnconfirmed {
-                    operation,
-                    reason: other.to_string(),
-                }
-            }
-        };
-    }
-    record_activity_status(
-        store,
-        persister,
-        wallet_id,
-        id,
-        pending_entry,
-        ShieldedActivityStatus::Failed,
-        None,
-    )
-    .await;
-    reservation.cancel().await;
-    error
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(crate) async fn arm_redrive_before_broadcast<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    activity_id: Option<[u8; 32]>,
-    anchor: [u8; 32],
-    nullifiers: Vec<[u8; 32]>,
-    state_transition: &StateTransition,
-    operation: &'static str,
-    private_contact: Option<PrivateContactPayment>,
-    payment_started: Option<&PaymentStarted>,
-    anchor_recorded_at: u64,
-) -> Result<(), PlatformWalletError> {
-    use dpp::serialization::PlatformSerializable;
-
-    let activity_id = activity_id.ok_or_else(|| {
-        PlatformWalletError::ShieldedBuildError(format!(
-            "{operation}: no activity entry keys the record of this spend, so it is not \
-             broadcast"
-        ))
-    })?;
-    let st_bytes = state_transition.serialize_to_bytes().map_err(|e| {
-        PlatformWalletError::ShieldedBuildError(format!(
-            "{operation}: the transition does not serialize for its record, so it is not \
-             broadcast: {e}"
-        ))
-    })?;
-    let journal = match private_contact {
-        Some(payment) => Some((
-            payment,
-            private_document_entries(state_transition).ok_or_else(|| {
-                PlatformWalletError::ShieldedBuildError(format!(
-                    "{operation}: the entries this private contact request payment appends do \
-                     not read, so it is not broadcast"
-                ))
-            })?,
-        )),
-        None => None,
-    };
-    let redrive = PendingRedrive {
-        activity_id,
-        anchor,
-        nullifiers,
-        st_bytes,
-        attempts: 0,
-        identity_nonce_finalized: false,
-        identity_user_abandoned: false,
-        anchor_height: Some(anchor_recorded_at),
-    };
-    let mut store = store.write().await;
-    match journal {
-        Some((payment, entries)) => store.arm_private_contact_payment(
-            id,
-            redrive,
-            payment,
-            &entries,
-            anchor_recorded_at,
-            payment_started.and_then(PaymentStarted::store_position),
-        ),
-        None => store.arm_redrive(id, redrive),
-    }
-    .map_err(|e| {
-        PlatformWalletError::ShieldedStoreError(format!(
-            "{operation}: the record of this spend could not be saved, so it is not broadcast: \
-             {e}"
-        ))
-    })?;
-    if let Some(payment_started) = payment_started {
-        payment_started.mark();
-    }
-    Ok(())
-}
-
-pub(crate) fn discharge_read_back_private_payments<S: ShieldedStore>(
-    store: &mut S,
-    persister: &WalletPersister,
-    wallet_id: WalletId,
-) {
-    let mut kept = Vec::new();
-    let mut discharged = Vec::new();
-    for commitment in persister.take_read_back_private_entries() {
-        match store.discharge_private_payment(wallet_id, &commitment) {
-            Ok(_) => discharged.push(commitment),
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    "a read-back private payment's journal record was not discharged; retried \
-                     later"
-                );
-                kept.push(commitment);
-            }
-        }
-    }
-    persister.note_discharged_private_entries(discharged);
-    if !kept.is_empty() {
-        persister.note_read_back_private_entries(kept);
-    }
-}
-
-pub(crate) fn private_document_entries(
-    state_transition: &StateTransition,
-) -> Option<Vec<PrivatePaymentEntry>> {
-    use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
-
-    let StateTransition::PrivateDocumentCreateFromShieldedPool(transition) = state_transition
-    else {
-        return None;
-    };
-    let commitments = private_document_commitments(state_transition)?;
-    Some(
-        commitments
-            .into_iter()
-            .zip(transition.entries())
-            .map(|(commitment, entry)| PrivatePaymentEntry {
-                commitment,
-                entry_hash: Sha256::digest(entry.as_slice()).into(),
-            })
-            .collect(),
-    )
-}
-
-pub(crate) fn private_document_commitments(
-    state_transition: &StateTransition,
-) -> Option<Vec<[u8; 32]>> {
-    use dpp::state_transition::private_document_create_from_shielded_pool_transition::accessors::PrivateDocumentCreateFromShieldedPoolTransitionAccessorsV0;
-
-    let StateTransition::PrivateDocumentCreateFromShieldedPool(transition) = state_transition
-    else {
-        return None;
-    };
-    if transition.entries().is_empty() {
-        return None;
-    }
-    transition
-        .entries()
-        .iter()
-        .map(|entry| {
-            entry
-                .as_slice()
-                .get(..32)
-                .and_then(|commitment| <[u8; 32]>::try_from(commitment).ok())
-        })
-        .collect()
-}
-
-/// Whether an SDK error is Platform's `NullifierAlreadySpentError` —
-/// on a RE-broadcast of our own byte-identical transition this means
-/// the ORIGINAL broadcast executed: the nullifiers are consumed by the
-/// very spend being re-driven, so it is a success signal (the next scan
-/// confirms the notes spent), never a failure.
-fn is_nullifier_already_spent(e: &dash_sdk::Error) -> bool {
-    use dpp::consensus::state::state_error::StateError;
-    use dpp::consensus::ConsensusError;
-
-    let consensus: Option<&ConsensusError> = match e {
-        dash_sdk::Error::Protocol(dpp::ProtocolError::ConsensusError(c)) => Some(c),
-        dash_sdk::Error::StateTransitionBroadcastError(b) => b.cause.as_ref(),
-        _ => None,
-    };
-    matches!(
-        consensus,
-        Some(ConsensusError::StateError(
-            StateError::NullifierAlreadySpentError(_)
-        ))
-    )
-}
-
-/// Pure outcome classification for one re-broadcast attempt. Extracted
-/// from the redrive loop so the arm ORDER — `AlreadyExecuted` must win
-/// over the generic consensus-rejection check, since
-/// `NullifierAlreadySpent` is itself a consensus error — is pinned by
-/// unit tests without needing a broadcast-mockable network seam.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RedriveBroadcastOutcome {
-    /// Relay accepted the re-broadcast; the next scan detects a landing.
-    Accepted,
-    /// `NullifierAlreadySpent`: the ORIGINAL broadcast executed — a
-    /// success signal, never a failure.
-    AlreadyExecuted,
-    /// Any other outcome, a consensus verdict included: the original's
-    /// broadcast was ambiguous, so a refusal of the re-broadcast does not
-    /// prove it can never execute.
-    Inconclusive,
-}
-
-fn classify_redrive_broadcast(result: &Result<(), dash_sdk::Error>) -> RedriveBroadcastOutcome {
-    match result {
-        Ok(()) => RedriveBroadcastOutcome::Accepted,
-        Err(e) if is_nullifier_already_spent(e) => RedriveBroadcastOutcome::AlreadyExecuted,
-        Err(_) => RedriveBroadcastOutcome::Inconclusive,
-    }
-}
-
-async fn bump_redrive_attempts_logged<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    activity_id: &[u8; 32],
-) -> u32 {
-    match store.write().await.bump_redrive_attempts(id, activity_id) {
-        Ok(attempts) => attempts,
-        Err(e) => {
-            warn!(
-                error = %e,
-                "redrive: failed to persist the attempt counter; the attempt will be \
-                 retried on the next pass"
-            );
-            0
-        }
-    }
-}
-
-/// Claim one re-broadcast of `redrive`, durably, from the record as it is now,
-/// under the store write lock a never-delivered spend's retirement takes
-/// ([`ShieldedStore::retire_undelivered_spend`]): the attempt is counted
-/// before the broadcast starts, so a retirement after the claim sees it and
-/// refuses. A record retired, armed again with other bytes, or out of attempts
-/// since `redrive` was read is not claimed, and not broadcast. Returns the
-/// attempt count, or `None` when nothing was claimed: a counter that fails to
-/// persist claims nothing.
-async fn claim_redrive_attempt<S: ShieldedStore>(
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    redrive: &PendingRedrive,
-) -> Option<u32> {
-    let mut store = store.write().await;
-    let live = store.pending_redrives(id).is_ok_and(|current| {
-        current.iter().any(|record| {
-            record.activity_id == redrive.activity_id
-                && record.st_bytes == redrive.st_bytes
-                && record.attempts < MAX_REDRIVE_ATTEMPTS
-        })
-    });
-    if !live {
-        debug!("redrive: the record was retired or changed since it was read; not re-broadcast");
-        return None;
-    }
-    match store.bump_redrive_attempts(id, &redrive.activity_id) {
-        Ok(attempts) if attempts > 0 => Some(attempts),
-        Ok(_) => None,
-        Err(e) => {
-            warn!(
-                error = %e,
-                "redrive: the attempt could not be counted, so it is not re-broadcast; the next \
-                 pass retries"
-            );
-            None
-        }
-    }
-}
-
-/// Re-broadcast every unresolved ShieldFromIdentity transition for `wallet_id`.
-/// These records have no nullifiers or spending anchor, so they must not depend
-/// on the note-spend stranded-release pass. Exact-byte retries remain safe even
-/// after the ordinary spend attempt budget is exhausted: the fixed identity
-/// nonce prevents the same transition from debiting twice, while continuing
-/// retries lets a wallet recover after switching away from a failing endpoint.
-pub(super) async fn redrive_pending_identity_shields<S: ShieldedStore>(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Arc<RwLock<S>>,
-    wallet_id: WalletId,
-    cancel: &CancellationToken,
-) {
-    use dpp::serialization::PlatformDeserializableTrusted;
-    use dpp::state_transition::shield_from_identity_transition::accessors::ShieldFromIdentityTransitionAccessorsV0;
-
-    let redrives = match store.read().await.pending_redrives_for_wallet(wallet_id) {
-        Ok(redrives) => redrives,
-        Err(e) => {
-            warn!(error = %e, "identity redrive: guard lookup failed");
-            return;
-        }
-    };
-    for (id, redrive) in redrives {
-        if cancel.is_cancelled() {
-            debug!("identity redrive: pass cancelled; remaining guards wait for the next pass");
-            return;
-        }
-        if !redrive.nullifiers.is_empty()
-            || redrive.identity_nonce_finalized
-            || redrive.identity_user_abandoned
-        {
-            continue;
-        }
-        let state_transition =
-            match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
-                Ok(state_transition @ StateTransition::ShieldFromIdentity(_)) => state_transition,
-                _ => {
-                    warn!("identity redrive: unreadable debit; retaining its retry guard");
-                    continue;
-                }
-            };
-        let StateTransition::ShieldFromIdentity(identity_transition) = &state_transition else {
-            continue;
-        };
-        let Some(fetched) = cancel
-            .run_until_cancelled(IdentityNonceFetcher::fetch(
-                sdk,
-                identity_transition.identity_id(),
-            ))
-            .await
-        else {
-            debug!("identity redrive: pass cancelled during the nonce read");
-            return;
-        };
-        if let Ok(fetched) = fetched {
-            let result = {
-                let mut store = store.write().await;
-                reconcile_identity_shield_nonce(
-                    &mut *store,
-                    id,
-                    redrive.activity_id,
-                    fetched.map(|fetcher| fetcher.0),
-                    identity_transition.nonce(),
-                )
-            };
-            match result {
-                Ok(true) => continue,
-                Ok(false) => {}
-                Err(e) => {
-                    warn!(error = %e, "identity redrive: could not persist nonce finality");
-                    continue;
-                }
-            }
-        }
-        // A refusal by the protocol gate sends nothing: do not count it. Checked
-        // before the live-record check below, so a Stop Retrying that lands while
-        // the check waits on the network is seen before anything is sent.
-        match cancel
-            .run_until_cancelled(
-                sdk.ensure_protocol_requirement(shield_from_identity_requirement()),
-            )
-            .await
-        {
-            None => {
-                debug!("identity redrive: pass cancelled during the protocol check");
-                return;
-            }
-            Some(Err(e)) => {
-                debug!(
-                    error = %e,
-                    "identity redrive: cannot be sent at this protocol version; not counted"
-                );
-                continue;
-            }
-            Some(Ok(())) => {}
-        }
-
-        // A host recovery decision may have archived this snapshot while the
-        // nonce request or the protocol check was in flight. Do not initiate a
-        // new broadcast from it.
-        // Already submitted network requests cannot be cancelled by this check.
-        let still_active = store
-            .read()
-            .await
-            .pending_redrives(id)
-            .map(|current| {
-                current.iter().any(|record| {
-                    record.activity_id == redrive.activity_id
-                        && record.st_bytes == redrive.st_bytes
-                        && !record.identity_user_abandoned
-                        && !record.identity_nonce_finalized
-                })
-            })
-            .unwrap_or(false);
-        if !still_active {
-            continue;
-        }
-        if cancel.is_cancelled() {
-            debug!("identity redrive: pass cancelled before the re-broadcast");
-            return;
-        }
-        if let Err(e) = state_transition.broadcast(sdk, None).await {
-            debug!(error = %e, "identity redrive: original payment remains pending");
-        }
-        bump_redrive_attempts_logged(store, id, &redrive.activity_id).await;
-    }
-}
-
-/// Sync-time re-drive for `id`'s armed unconfirmed spends: for each
-/// [`PendingRedrive`] whose anchor is still in Platform's `recorded`
-/// set and whose attempt budget remains, re-broadcast the stored
-/// byte-identical transition (relay-ACK only — the landing itself is
-/// detected by the NEXT scan's nullifier reconcile) and classify:
-///
-/// - accepted / inconclusive → count the attempt; wait for the next scan;
-/// - `NullifierAlreadySpent` → the original executed; the next scan
-///   confirms — touch nothing;
-/// - any other consensus verdict → inconclusive too: a node refusing the
-///   re-broadcast does not show that no other node holds the original,
-///   whose broadcast was ambiguous, so the notes stay reserved;
-/// - pruned anchor / exhausted attempts → leave it to the
-///   prune-backstop release pass, which releases the notes once the
-///   anchor is pruned and the spend can never execute.
-///
-/// A record whose transition does not decode is kept, never dropped: it
-/// may be the only evidence of a payment that can still execute. Its notes
-/// stay reserved until the spend lands or the prune backstop releases them.
-///
-/// Runs after the scan's spent-note reconcile (a landed spend's record
-/// was already dropped by the `mark_spent` hook, so anything still
-/// armed here is genuinely unresolved).
-pub(super) async fn redrive_pending_spends<S: ShieldedStore>(
-    sdk: &Arc<dash_sdk::Sdk>,
-    store: &Arc<RwLock<S>>,
-    id: SubwalletId,
-    recorded: &std::collections::HashSet<[u8; 32]>,
-    cancel: &CancellationToken,
-) {
-    use dpp::serialization::PlatformDeserializableTrusted;
-
-    let redrives = match store.read().await.pending_redrives(id) {
-        Ok(r) => r,
-        Err(e) => {
-            warn!(
-                error = %e,
-                "redrive: pending_redrives failed; skipping subwallet"
-            );
-            return;
-        }
-    };
-    for redrive in redrives {
-        if cancel.is_cancelled() {
-            debug!("redrive: pass cancelled; remaining records wait for the next pass");
-            return;
-        }
-        if redrive.nullifiers.is_empty() {
-            continue;
-        }
-        if !recorded.contains(&redrive.anchor) || redrive.attempts >= MAX_REDRIVE_ATTEMPTS {
-            continue;
-        }
-        let st = match StateTransition::deserialize_from_bytes_trusted(&redrive.st_bytes) {
-            Ok(st) => st,
-            Err(e) => {
-                warn!(
-                    error = %e,
-                    "redrive: stored transition failed to deserialize; keeping the record \
-                     without re-broadcasting it (the prune backstop still frees the notes)"
-                );
-                continue;
-            }
-        };
-        // A kind the network or this SDK does not run yet is refused by the broadcast
-        // gate without being sent; check it before claiming an attempt, so local
-        // refusals do not use up the record's budget.
-        if let Some(requirement) = transition_protocol_requirement(&st) {
-            match cancel
-                .run_until_cancelled(sdk.ensure_protocol_requirement(requirement))
-                .await
-            {
-                None => {
-                    debug!("redrive: pass cancelled during the protocol check");
-                    return;
-                }
-                Some(Err(e)) => {
-                    debug!(
-                        error = %e,
-                        "redrive: the transition cannot be sent at this protocol version; \
-                         no attempt claimed"
-                    );
-                    continue;
-                }
-                Some(Ok(())) => {}
-            }
-        }
-        let Some(attempts) = claim_redrive_attempt(store, id, &redrive).await else {
-            continue;
-        };
-        let broadcast_result = st.broadcast(sdk, None).await;
-        let err_display = broadcast_result
-            .as_ref()
-            .err()
-            .map(|e| e.to_string())
-            .unwrap_or_default();
-        match classify_redrive_broadcast(&broadcast_result) {
-            RedriveBroadcastOutcome::Accepted => {
-                info!(
-                    attempts,
-                    max = MAX_REDRIVE_ATTEMPTS,
-                    "redrive: re-broadcast accepted; the next scan detects the landing"
-                );
-            }
-            RedriveBroadcastOutcome::AlreadyExecuted => {
-                // Success signal, but the attempt still counts: the scan
-                // normally confirms the landing and drops the record, and
-                // if it lags, this arm must not re-broadcast unboundedly
-                // on every pass. The cap parks the record for the scan /
-                // prune passes to settle.
-                info!(
-                    attempts,
-                    max = MAX_REDRIVE_ATTEMPTS,
-                    "redrive: transition already executed on-chain; the next scan confirms \
-                     the notes spent"
-                );
-            }
-            RedriveBroadcastOutcome::Inconclusive => {
-                debug!(
-                    attempts,
-                    max = MAX_REDRIVE_ATTEMPTS,
-                    error = %err_display,
-                    "redrive: re-broadcast inconclusive"
-                );
-            }
-        }
-    }
-}
-
-/// How [`broadcast_shielded_spend_classified`] waits for an already-broadcast
-/// spend's result, mirroring the verifier's classification of the family.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum SpendResultWait {
-    /// The family is classified execution-proving (transfer, unshield,
-    /// withdrawal): a snapshot outcome is an error.
-    ExecutionProved,
-    /// The proof only authenticates the affected keys' state at the proof's
-    /// block (identity top-up: the spent nullifiers are shared with any
-    /// competing spend of the same notes and the credited identity's balance
-    /// is a snapshot).
-    AffectedState,
-}
-
-/// A failed note-consuming spend: the error it reports, and whether its
-/// transition never left the wallet. Every failure before the broadcast, and
-/// every one after a dispatch that may have reached a node, is built from its
-/// error alone ([`From`]), with `never_delivered` false.
-struct SpendFailure {
-    error: PlatformWalletError,
-    /// The broadcast proved nothing was delivered
-    /// ([`BroadcastDelivery::NeverDelivered`]): nothing holds the transition's
-    /// bytes but the wallet, so it can never execute.
-    never_delivered: bool,
-}
-
-impl From<PlatformWalletError> for SpendFailure {
-    fn from(error: PlatformWalletError) -> Self {
-        Self {
-            error,
-            never_delivered: false,
-        }
-    }
-}
-
-/// Broadcast a built shielded spend transition and wait for its proven
-/// result, telling a failure whose transition never left the wallet from one
-/// that may have reached the network:
-///
-/// - refused before anything was sent ([`BroadcastDelivery::NeverDelivered`]):
-///   [`PlatformWalletError::ShieldedBroadcastFailed`], with
-///   [`SpendFailure::never_delivered`] set, so the caller retires the saved
-///   record and releases the notes;
-/// - any dispatch that may have reached a node falls through to the result
-///   wait, which either proves the outcome or leaves it unknown;
-/// - any wait failure, a consensus verdict included
-///   ([`classify_spend_wait_failure`]):
-///   [`PlatformWalletError::ShieldedSpendUnconfirmed`], and the caller leaves
-///   the reservations and the saved record in place.
-///
-/// A spend leaves no artifact as cheaply queryable as the identity row
-/// [`broadcast_identity_create`] falls back to, so an unknown outcome is
-/// surfaced directly and resolved by the next nullifier sync and the redrive
-/// pass.
-async fn broadcast_shielded_spend_classified(
-    sdk: &Arc<dash_sdk::Sdk>,
-    state_transition: &StateTransition,
-    operation: &'static str,
-    wait: SpendResultWait,
-) -> Result<(StateTransitionProofResult, ResponseMetadata), SpendFailure> {
-    match broadcast_tracking_delivery(sdk, state_transition).await {
-        BroadcastDelivery::Admitted => {}
-        BroadcastDelivery::NeverDelivered(e) => {
-            return Err(SpendFailure {
-                error: definite_broadcast_failure(&e),
-                never_delivered: true,
-            });
-        }
-        BroadcastDelivery::MaybeDelivered(e) => {
-            warn!(
-                operation,
-                error = %e,
-                "Shielded spend broadcast may have been delivered; falling through to the \
-                 result wait"
-            );
-        }
-    }
-
-    let waited = match wait {
-        SpendResultWait::ExecutionProved => {
-            state_transition
-                .wait_for_response_with_metadata::<StateTransitionProofResult>(sdk, None)
-                .await
-        }
-        SpendResultWait::AffectedState => {
-            state_transition
-                .wait_for_affected_state_with_metadata::<StateTransitionProofResult>(sdk, None)
-                .await
-        }
-    };
-    waited
-        .map_err(|wait_err| classify_spend_wait_failure(operation, &wait_err))
-        .map_err(SpendFailure::from)
-}
-
-/// The error a spend whose transition never left the wallet
-/// ([`BroadcastDelivery::NeverDelivered`], refused before anything was sent)
-/// is reported as: a failed broadcast. Its notes are released. Every
-/// broadcast that reached an endpoint waits for its result instead, and
-/// reads as unconfirmed when that wait fails.
-fn definite_broadcast_failure(e: &dash_sdk::Error) -> PlatformWalletError {
-    PlatformWalletError::ShieldedBroadcastFailed(e.to_string())
-}
-
-fn classify_spend_wait_failure(
-    operation: &'static str,
-    wait_err: &dash_sdk::Error,
-) -> PlatformWalletError {
-    warn!(
-        operation,
-        error = %wait_err,
-        rejected = carries_consensus_rejection(wait_err),
-        "Shielded spend broadcast but its result is unconfirmed; leaving the note reservations \
-         in place"
-    );
-    PlatformWalletError::ShieldedSpendUnconfirmed {
-        operation,
-        reason: wait_err.to_string(),
-    }
-}
-
-/// Helper to clone selection results out from under the store lock.
-trait SelectionResultOwned {
-    fn into_owned(self) -> (Vec<ShieldedNote>, u64, u64);
-}
-
-impl SelectionResultOwned for (Vec<&ShieldedNote>, u64, u64) {
-    fn into_owned(self) -> (Vec<ShieldedNote>, u64, u64) {
-        let (refs, total, fee) = self;
-        let owned: Vec<ShieldedNote> = refs.into_iter().cloned().collect();
-        (owned, total, fee)
-    }
-}
-
-fn payment_address_to_orchard(
-    addr: &PaymentAddress,
-) -> Result<OrchardAddress, PlatformWalletError> {
+fn payment_address_to_orchard(addr: &PaymentAddress) -> WalletResult<OrchardAddress> {
     let raw = addr.to_raw_address_bytes();
     OrchardAddress::from_raw_bytes(&raw).map_err(|_| {
         PlatformWalletError::ShieldedBuildError(
             "Failed to convert PaymentAddress to OrchardAddress".to_string(),
         )
     })
-}
-
-fn deserialize_note(data: &[u8]) -> Option<grovedb_commitment_tree::Note> {
-    use grovedb_commitment_tree::{Note, NoteValue, RandomSeed, Rho};
-
-    const SERIALIZED_NOTE_LEN: usize = 43 + 8 + 32 + 32;
-
-    if data.len() != SERIALIZED_NOTE_LEN {
-        return None;
-    }
-
-    let recipient_bytes: [u8; 43] = data[0..43].try_into().ok()?;
-    let recipient = PaymentAddress::from_raw_address_bytes(&recipient_bytes).into_option()?;
-
-    let value_bytes: [u8; 8] = data[43..51].try_into().ok()?;
-    let value = NoteValue::from_raw(u64::from_le_bytes(value_bytes));
-
-    let rho_bytes: [u8; 32] = data[51..83].try_into().ok()?;
-    let rho = Rho::from_bytes(&rho_bytes).into_option()?;
-
-    let rseed_bytes: [u8; 32] = data[83..115].try_into().ok()?;
-    let rseed = RandomSeed::from_bytes(rseed_bytes, &rho).into_option()?;
-
-    Note::from_parts(recipient, value, rho, rseed).into_option()
 }
 
 #[cfg(test)]
