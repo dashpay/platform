@@ -144,7 +144,9 @@ pub unsafe extern "C" fn platform_address_wallet_p2pqkh_balance(
 ///
 /// Nothing is derived here, so no seed is read. Fails when the wallet holds
 /// no unused address of the key type in the account: derive more
-/// (`platform_address_wallet_derive_p2pqkh_addresses`) and ask again.
+/// (`platform_address_wallet_derive_p2pqkh_addresses`) and ask again. Fails
+/// too for a handle kept past the wallet's removal: the wallet registered
+/// under the id now need not watch the addresses that handle holds.
 ///
 /// # Safety
 /// `out_hash` must be valid for a write of 32 bytes.
@@ -157,11 +159,14 @@ pub unsafe extern "C" fn platform_address_wallet_p2pqkh_receive_address(
 ) -> PlatformWalletFFIResult {
     check_ptr!(out_hash);
     let key_type = unwrap_result_or_return!(key_type_of(key_type));
+    unwrap_result_or_return!(ensure_not_on_runtime("reading the P2PQKH receive address"));
 
-    let option = PLATFORM_ADDRESS_WALLET_STORAGE.with_item(handle, |wallet| {
-        wallet.p2pqkh_receive_address(account_index, key_type)
-    });
-    match unwrap_result_or_return!(unwrap_option_or_return!(option)) {
+    let wallet = unwrap_result_or_return!(wallet_of(handle));
+    let result =
+        block_on_worker(
+            async move { wallet.p2pqkh_receive_address(account_index, key_type).await },
+        );
+    match unwrap_result_or_return!(result) {
         PlatformAddress::P2pqkh(hash) => {
             std::ptr::copy_nonoverlapping(hash.as_ptr(), out_hash, hash.len());
             PlatformWalletFFIResult::ok()
@@ -179,8 +184,8 @@ pub unsafe extern "C" fn platform_address_wallet_p2pqkh_receive_address(
 /// address or to find what its further addresses hold.
 ///
 /// No seed is read and no network call is made. Fails on a host that does
-/// not store `P2pqkh` addresses, and for a key type no such address may
-/// use.
+/// not store `P2pqkh` addresses, for a key type no such address may use,
+/// and for a wallet with no platform payment account.
 ///
 /// # Safety
 /// `out_count` must be valid for writes.
@@ -715,6 +720,32 @@ mod tests {
         assert_eq!(asked.load(Ordering::SeqCst), 0, "the seed is not asked for");
 
         unsafe { rs_sdk_ffi::dash_sdk_mnemonic_resolver_destroy(resolver) };
+        PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
+    }
+
+    #[test]
+    fn should_offer_no_receive_address_through_a_handle_kept_past_the_wallets_removal() {
+        let manager = mock_manager_with(p2pqkh_storing_persister());
+        let seed = seed_for_mnemonic(TEST_PLATFORM_WALLET_MNEMONIC).expect("the seed");
+        let wallet = runtime().block_on(async {
+            manager
+                .create_wallet_from_seed_bytes(
+                    dashcore::Network::Testnet,
+                    &seed,
+                    key_wallet::wallet::initialization::WalletAccountCreationOptions::Default,
+                    Some(0),
+                )
+                .await
+                .expect("create wallet")
+        });
+        let handle = PLATFORM_ADDRESS_WALLET_STORAGE.insert(wallet.platform().clone());
+        assert!(receive_address(handle, DEFAULT_KEY_TYPE).is_ok());
+
+        runtime()
+            .block_on(manager.remove_wallet(&wallet.wallet_id()))
+            .expect("the wallet is removed");
+        assert!(receive_address(handle, DEFAULT_KEY_TYPE).is_err());
+
         PLATFORM_ADDRESS_WALLET_STORAGE.remove(handle);
     }
 
