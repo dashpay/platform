@@ -446,8 +446,9 @@ internal object QueriesNative {
     external fun systemGetCurrentQuorumsInfo(sdk: Long): String?
 
     /**
-     * Epochs info as a JSON array. [startEpoch] (decimal string) may be null
-     * to start from the current epoch. Returns JSON, or null.
+     * Epochs info as a JSON array. [startEpoch] (decimal string) may be null,
+     * which starts from epoch 0 when ascending (not from the current epoch:
+     * see [systemGetCurrentEpoch]). Returns JSON, or null.
      */
     external fun systemGetEpochsInfo(
         sdk: Long,
@@ -455,6 +456,13 @@ internal object QueriesNative {
         count: Int,
         ascending: Boolean,
     ): String?
+
+    /**
+     * The current (newest started) epoch as a JSON object with the keys [systemGetEpochsInfo]
+     * writes per epoch, read with proofs (`dash_sdk_system_get_current_epoch`). Null without an
+     * exception when Platform has no epoch yet; a failed read throws.
+     */
+    external fun systemGetCurrentEpoch(sdk: Long): String?
 
     // ── Group ─────────────────────────────────────────────────────────────
 
