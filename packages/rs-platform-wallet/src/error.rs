@@ -527,6 +527,28 @@ pub enum PlatformWalletError {
         required: Option<u64>,
     },
 
+    /// Only coins that are not final yet would fund the Core build: `waiting`
+    /// duffs of them are neither confirmed in a block nor InstantSend-locked.
+    ///
+    /// A build spends only final coins, so that a payment is never built on
+    /// one the network may not have, the wallet's own change in the mempool
+    /// included. Unlike [`CoreInsufficientFunds`] and
+    /// [`CorePooledInsufficientFunds`], the same build can succeed once the
+    /// waiting coins are final: the host tells the user to wait, not to add
+    /// funds. Nothing was reserved, signed or sent.
+    ///
+    /// The wait has no bound this wallet enforces. A coin whose transaction
+    /// the network dropped never becomes final, and the refusal then lasts
+    /// until that transaction is resolved.
+    ///
+    /// [`CoreInsufficientFunds`]: Self::CoreInsufficientFunds
+    /// [`CorePooledInsufficientFunds`]: Self::CorePooledInsufficientFunds
+    #[error(
+        "Core funds awaiting finality: {waiting} duffs of coins are neither confirmed nor \
+         InstantSend-locked yet"
+    )]
+    CoreFundsAwaitingFinality { waiting: u64 },
+
     #[error("no spendable inputs available on {account_type} account {account_index}: {context}")]
     NoSpendableInputs {
         account_type: StandardAccountType,
@@ -2040,6 +2062,7 @@ impl PlatformWalletError {
             | Self::StaleReservation
             | Self::CoreInsufficientFunds { .. }
             | Self::CorePooledInsufficientFunds { .. }
+            | Self::CoreFundsAwaitingFinality { .. }
             | Self::NoSpendableInputs { .. }
             | Self::OnlyOutputAddressesFunded { .. }
             | Self::OnlyDustInputs { .. }
@@ -2435,6 +2458,7 @@ impl PlatformWalletError {
                 | Self::StaleReservation
                 | Self::CoreInsufficientFunds { .. }
                 | Self::CorePooledInsufficientFunds { .. }
+                | Self::CoreFundsAwaitingFinality { .. }
                 | Self::NoSpendableInputs { .. }
                 | Self::OnlyOutputAddressesFunded { .. }
                 | Self::OnlyDustInputs { .. }
@@ -3581,7 +3605,7 @@ mod payment_delivery_tests {
     }
 
     /// Variants of [`PlatformWalletError`]: one past the highest ordinal.
-    const VARIANT_COUNT: usize = 140;
+    const VARIANT_COUNT: usize = 141;
 
     /// The ordinal of `error`'s variant. No wildcard arm: a new variant does
     /// not compile until it gets the next ordinal here (and
@@ -3730,6 +3754,7 @@ mod payment_delivery_tests {
             E::IdentityKeysNeedNewerSdkVersion { .. } => 137,
             E::IdentityFundingBelowMinimum { .. } => 138,
             E::WalletRemovedBeforeKeysStored(_) => 139,
+            E::CoreFundsAwaitingFinality { .. } => 140,
         }
     }
 
@@ -3886,6 +3911,7 @@ mod payment_delivery_tests {
                 },
                 NotSent,
             ),
+            (E::CoreFundsAwaitingFinality { waiting: 1 }, NotSent),
             (
                 E::NoSpendableInputs {
                     account_type: StandardAccountType::BIP44Account,

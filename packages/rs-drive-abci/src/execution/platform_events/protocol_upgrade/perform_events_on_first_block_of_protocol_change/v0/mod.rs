@@ -2828,6 +2828,7 @@ mod tests {
                     SystemDataContract::Dashpay.id().as_bytes(),
                     "privateContactRequest",
                     589,
+                    0,
                     None,
                     platform_version_15,
                 )
