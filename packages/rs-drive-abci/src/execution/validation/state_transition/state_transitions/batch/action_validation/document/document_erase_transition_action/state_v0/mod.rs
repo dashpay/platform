@@ -15,7 +15,7 @@ use dpp::consensus::state::document::document_owner_id_mismatch_error::DocumentO
 use dpp::consensus::state::state_error::StateError;
 use dpp::consensus::ConsensusError;
 use dpp::data_contract::accessors::v0::DataContractV0Getters;
-use dpp::document::DocumentV0Getters;
+use dpp::document::{Document, DocumentV0Getters};
 use dpp::identifier::Identifier;
 use dpp::validation::SimpleConsensusValidationResult;
 use dpp::version::PlatformVersion;
@@ -56,88 +56,116 @@ impl DocumentEraseTransitionActionStateValidationV0 for DocumentEraseTransitionA
         transaction: TransactionArg,
         platform_version: &PlatformVersion,
     ) -> Result<SimpleConsensusValidationResult, Error> {
-        let validation_result = self.base().validate_state(
+        validate_erase_state(
+            self,
             platform,
             owner_id,
-            block_info,
-            "erase",
-            execution_context,
-            transaction,
-            platform_version,
-        )?;
-        if !validation_result.is_valid() {
-            return Ok(validation_result);
-        }
-
-        let contract_fetch_info = self.base().data_contract_fetch_info();
-        let contract = &contract_fetch_info.contract;
-        let document_type_name = self.base().document_type_name();
-        let Some(document_type) = contract.document_type_optional_for_name(document_type_name)
-        else {
-            return Ok(SimpleConsensusValidationResult::new_with_error(
-                InvalidDocumentTypeError::new(document_type_name.clone(), contract.id()).into(),
-            ));
-        };
-
-        let lifecycle = fetch_keep_history_document_lifecycle(
-            platform.drive,
-            contract,
-            document_type,
-            self.base().id(),
-            &block_info.epoch,
-            execution_context,
-            transaction,
-            platform_version,
-        )?;
-
-        // Removing revisions credits whoever paid for each of them, and those
-        // balance updates are applied after this transition's fee result is
-        // formed, against identities that had nothing to do with it. The chunk
-        // bound limits how many there can be; this is what pays for them. It is
-        // billed on every path the erase can take, including the refusals,
-        // because the estimate that admits the transition is formed before the
-        // lifecycle is known.
-        execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
-            platform
-                .drive
-                .erase_refund_recipient_cost(&block_info.epoch, platform_version)
-                .map_err(Error::Drive)?,
-        ));
-
-        match lifecycle {
-            DocumentLifecycleState::Active(_) => {
-                Ok(SimpleConsensusValidationResult::new_with_error(
-                    InvalidDocumentTransitionActionError::new(format!(
-                        "document {} must be deleted before it can be erased",
-                        self.base().id()
-                    ))
-                    .into(),
-                ))
-            }
             // The single ownership call site for an erase.
-            DocumentLifecycleState::Deleted(newest) => {
-                if newest.owner_id() != owner_id {
-                    return Ok(SimpleConsensusValidationResult::new_with_error(
-                        ConsensusError::StateError(StateError::DocumentOwnerIdMismatchError(
+            |_, newest| {
+                Ok(if newest.owner_id() != owner_id {
+                    SimpleConsensusValidationResult::new_with_error(ConsensusError::StateError(
+                        StateError::DocumentOwnerIdMismatchError(
                             DocumentOwnerIdMismatchError::new(
                                 self.base().id(),
                                 owner_id,
                                 newest.owner_id(),
                             ),
-                        )),
-                    ));
-                }
-                Ok(SimpleConsensusValidationResult::new())
-            }
-            // A continuation of an erasure that is already committed: nothing
-            // to authorize, because the committed record already carries the
-            // authorization.
-            DocumentLifecycleState::Erasing => Ok(SimpleConsensusValidationResult::new()),
-            DocumentLifecycleState::Absent => Ok(SimpleConsensusValidationResult::new_with_error(
-                ConsensusError::StateError(StateError::DocumentNotFoundError(
-                    DocumentNotFoundError::new(self.base().id()),
-                )),
+                        ),
+                    ))
+                } else {
+                    SimpleConsensusValidationResult::new()
+                })
+            },
+            block_info,
+            execution_context,
+            transaction,
+            platform_version,
+        )
+    }
+}
+
+/// The state validation of the erase `action` signed by `signer_id`, following the document's
+/// lifecycle: a live document refused, a deleted one's first erase judged by
+/// `judge_first_erase` on the newest revision it retains, an erasure's continuation let through
+/// unjudged, and a missing document refused. Every path pays the erase's refund recipients.
+#[allow(clippy::too_many_arguments)]
+pub(in crate::execution::validation::state_transition::state_transitions::batch::action_validation::document) fn validate_erase_state(
+    action: &DocumentEraseTransitionAction,
+    platform: &PlatformStateRef,
+    signer_id: Identifier,
+    judge_first_erase: impl FnOnce(
+        &mut StateTransitionExecutionContext,
+        &Document,
+    ) -> Result<SimpleConsensusValidationResult, Error>,
+    block_info: &BlockInfo,
+    execution_context: &mut StateTransitionExecutionContext,
+    transaction: TransactionArg,
+    platform_version: &PlatformVersion,
+) -> Result<SimpleConsensusValidationResult, Error> {
+    let validation_result = action.base().validate_state(
+        platform,
+        signer_id,
+        block_info,
+        "erase",
+        execution_context,
+        transaction,
+        platform_version,
+    )?;
+    if !validation_result.is_valid() {
+        return Ok(validation_result);
+    }
+
+    let contract_fetch_info = action.base().data_contract_fetch_info();
+    let contract = &contract_fetch_info.contract;
+    let document_type_name = action.base().document_type_name();
+    let Some(document_type) = contract.document_type_optional_for_name(document_type_name) else {
+        return Ok(SimpleConsensusValidationResult::new_with_error(
+            InvalidDocumentTypeError::new(document_type_name.clone(), contract.id()).into(),
+        ));
+    };
+
+    let lifecycle = fetch_keep_history_document_lifecycle(
+        platform.drive,
+        contract,
+        document_type,
+        action.base().id(),
+        &block_info.epoch,
+        execution_context,
+        transaction,
+        platform_version,
+    )?;
+
+    // Removing revisions credits whoever paid for each of them, and those
+    // balance updates are applied after this transition's fee result is
+    // formed, against identities that had nothing to do with it. The chunk
+    // bound limits how many there can be; this is what pays for them. It is
+    // billed on every path the erase can take, including the refusals,
+    // because the estimate that admits the transition is formed before the
+    // lifecycle is known.
+    execution_context.add_operation(ValidationOperation::PrecalculatedOperation(
+        platform
+            .drive
+            .erase_refund_recipient_cost(&block_info.epoch, platform_version)
+            .map_err(Error::Drive)?,
+    ));
+
+    match lifecycle {
+        DocumentLifecycleState::Active(_) => Ok(SimpleConsensusValidationResult::new_with_error(
+            InvalidDocumentTransitionActionError::new(format!(
+                "document {} must be deleted before it can be erased",
+                action.base().id()
+            ))
+            .into(),
+        )),
+        DocumentLifecycleState::Deleted(newest) => judge_first_erase(execution_context, &newest),
+        // A continuation of an erasure that is already committed: nothing
+        // to authorize, because the committed record already carries the
+        // authorization.
+        DocumentLifecycleState::Erasing => Ok(SimpleConsensusValidationResult::new()),
+        DocumentLifecycleState::Absent => Ok(SimpleConsensusValidationResult::new_with_error(
+            ConsensusError::StateError(StateError::DocumentNotFoundError(
+                DocumentNotFoundError::new(action.base().id()),
             )),
-        }
+        )),
     }
 }

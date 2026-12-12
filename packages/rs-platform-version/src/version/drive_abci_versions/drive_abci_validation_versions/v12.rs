@@ -49,6 +49,26 @@ use super::{
 ///   is not handed: a `findBy` source, a function param, a `where` equality on the writer and a
 ///   `notEqual` or `contains` bound naming the actor read it, while every place naming
 ///   `$ownerId` reads the owner as generation 1 reads the writer.
+/// - the batch `transform_into_action`, 3 rather than 2: each document transition is transformed
+///   by the per-document generation 1. On a document type with `permissions` a replace is not
+///   held to the stored owner: it is written in the stored owner's name, its storage with
+///   whoever holds it, carries what the permission decision reads, and is refused before any
+///   read when no rule could permit it; a create carries its change set; a delete no rule
+///   could permit whoever owns the document is refused before any read; a delete carries the
+///   bar contract moderation let it through under. Every replace names its stored
+///   owner. Every other type, and a transfer, a price update and a purchase, are transformed
+///   as before.
+/// - the batch `contract_moderation_gate`, `Some(1)` rather than `Some(0)`: a barred signer's
+///   deletion on a document type with permissions carries the bar on.
+/// - the batch create structure validation, 3 rather than 2: a create on a document type with
+///   permissions that no rule could permit is refused before its state is read.
+/// - the batch replace structure validation, 1 rather than 0: its rules and `distinctFrom`
+///   read the stored owner as `$ownerId`.
+/// - the batch create, replace and delete state validations, 4, 3 and 2 rather than 3, 2 and 1,
+///   and the erase state validation, `Some(1)` rather than `Some(0)`: on a document type with
+///   permissions the type's rules decide the action first, reading roles and totals billed
+///   to the transition, a delete and a first erase whoever owns the document; a permitted
+///   replace keeps the document's listing unless the signer may reprice it.
 pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
     DriveAbciValidationVersions {
         state_transitions: DriveAbciStateTransitionValidationVersions {
@@ -66,6 +86,14 @@ pub const DRIVE_ABCI_VALIDATION_VERSIONS_V12: DriveAbciValidationVersions =
             },
             batch_state_transition: DriveAbciDocumentsStateTransitionValidationVersions {
                 document_reference_validation: 2, // a reference reading `$actorId` reads the signer
+                transform_into_action: 3, // the per-document generation 1 on types with permissions
+                contract_moderation_gate: Some(1), // a barred deletion on a permission type carries the bar
+                document_create_transition_structure_validation: 3, // the read-free create refusal
+                document_replace_transition_structure_validation: 1, // the stored owner as `$ownerId`
+                document_create_transition_state_validation: 4,      // permissions decide a create
+                document_replace_transition_state_validation: 3,     // permissions decide a replace
+                document_delete_transition_state_validation: 2,      // permissions decide a delete
+                document_erase_transition_state_validation: Some(1), // permissions decide a first erase
                 ..DRIVE_ABCI_VALIDATION_VERSIONS_V11
                     .state_transitions
                     .batch_state_transition

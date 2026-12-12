@@ -62,7 +62,7 @@ impl DocumentDeleteTransitionActionV0 {
 
         Ok((
             BatchedTransitionAction::DocumentAction(DocumentTransitionAction::DeleteAction(
-                DocumentDeleteTransitionActionV0 { base }.into(),
+                DocumentDeleteTransitionActionV0 { base, bar: None }.into(),
             ))
             .into(),
             FeeResult::default(),
