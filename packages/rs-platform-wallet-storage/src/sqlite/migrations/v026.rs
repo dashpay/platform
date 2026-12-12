@@ -12,7 +12,7 @@ pub(super) fn backfill_credit_accounting(
     tx: &Transaction<'_>,
     policy: LoadPolicy,
 ) -> Result<(), WalletStorageError> {
-    v022::backfill_accounting(tx, policy)
+    v022::backfill_accounting_for(tx, policy, "V026")
 }
 
 #[cfg(test)]
@@ -236,5 +236,36 @@ mod tests {
             )
             .unwrap();
         assert_eq!(untouched, failing_bytes);
+    }
+
+    #[test]
+    #[tracing_test::traced_test]
+    fn should_log_v026_migration_context_when_recovery_skips_a_row() {
+        let wallet_id = [0x87; 32];
+        let failing = unrepresentable_confirmed_record();
+        let failing_bytes = blob::encode(&failing).unwrap();
+        let mut conn = v025_db(&wallet_id);
+        conn.execute(
+            "INSERT INTO core_transactions (wallet_id, txid, height, finalized, record_blob) \
+             VALUES (?1, ?2, 101, 0, ?3)",
+            params![
+                wallet_id.as_slice(),
+                failing.txid.as_byte_array().as_slice(),
+                &failing_bytes,
+            ],
+        )
+        .unwrap();
+
+        migrations::run_for_open(&mut conn, LoadPolicy::Recovery)
+            .expect("Recovery must complete V026 past a row that fails repair");
+
+        assert!(
+            logs_contain("V026 skipped an unreadable historical transaction"),
+            "V026 Recovery skip warning must identify V026"
+        );
+        assert!(
+            !logs_contain("V022 skipped an unreadable historical transaction"),
+            "V026 Recovery skip warning must not hardcode V022"
+        );
     }
 }
