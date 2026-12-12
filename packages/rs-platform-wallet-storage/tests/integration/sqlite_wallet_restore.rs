@@ -8,6 +8,7 @@ use dashcore::{Network, OutPoint, TxOut, Txid};
 #[cfg(feature = "shielded")]
 use key_wallet::account::StandardAccountType;
 use key_wallet::bip32::ChildIndex;
+use key_wallet::error::Error as KeyWalletError;
 use key_wallet::{
     account::AccountType,
     managed_account::address_pool::{AddressPool, AddressState, KeySource},
@@ -20,6 +21,9 @@ use platform_wallet::{
         ProviderKeyExtendedPubKey, WalletMetadataEntry,
     },
     events::EventHandler,
+    wallet::provider_key_at_index::{
+        derive_platform_node_public_keys, populate_platform_node_pool,
+    },
     PlatformEventHandler, PlatformWalletManager,
 };
 #[cfg(feature = "shielded")]
@@ -31,7 +35,7 @@ use platform_wallet::{
     },
     PlatformWalletError,
 };
-use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig};
+use platform_wallet_storage::{SqlitePersister, SqlitePersisterConfig, WalletStorageError};
 
 struct NoopHandler;
 impl EventHandler for NoopHandler {}
@@ -1069,19 +1073,8 @@ fn should_reject_a_keyless_pool_address_stored_at_two_derivation_indices() {
     // Typed at index 0, keyless at index 1.
     assert_pool_corruption_is_typed_and_isolated(
         |wallet, info| {
-            let keys =
-                platform_wallet::wallet::provider_key_at_index::derive_platform_node_public_keys(
-                    wallet,
-                    Network::Testnet,
-                    1,
-                )
-                .unwrap();
-            platform_wallet::wallet::provider_key_at_index::populate_platform_node_pool(
-                info,
-                &keys,
-                Network::Testnet,
-            )
-            .unwrap();
+            let keys = derive_platform_node_public_keys(wallet, Network::Testnet, 1).unwrap();
+            populate_platform_node_pool(info, &keys, Network::Testnet).unwrap();
             "INSERT INTO core_address_pool \
                  (wallet_id, account_type, account_index, key_class, user_identity_id, \
                   friend_identity_id, pool_type, address_index, script, used, public_key, key_type) \
@@ -1097,19 +1090,8 @@ fn should_reject_a_keyless_pool_address_stored_at_two_derivation_indices() {
     // Keyless at index 0, typed at index 1.
     assert_pool_corruption_is_typed_and_isolated(
         |wallet, info| {
-            let keys =
-                platform_wallet::wallet::provider_key_at_index::derive_platform_node_public_keys(
-                    wallet,
-                    Network::Testnet,
-                    2,
-                )
-                .unwrap();
-            platform_wallet::wallet::provider_key_at_index::populate_platform_node_pool(
-                info,
-                &keys,
-                Network::Testnet,
-            )
-            .unwrap();
+            let keys = derive_platform_node_public_keys(wallet, Network::Testnet, 2).unwrap();
+            populate_platform_node_pool(info, &keys, Network::Testnet).unwrap();
             "UPDATE core_address_pool \
              SET script = ( \
                      SELECT script FROM core_address_pool \
@@ -1125,74 +1107,67 @@ fn should_reject_a_keyless_pool_address_stored_at_two_derivation_indices() {
 }
 
 /// An invalid hardened child index (`1 << 31`) on a typed platform-node row
-/// must be rejected through the shared insert and log its row coordinates.
+/// must be rejected through the shared insert and log its row coordinates,
+/// even when the row also carries a negative reservation timestamp.
 #[test]
 #[tracing_test::traced_test]
 fn should_report_row_coordinates_for_invalid_hardened_platform_node_index() {
-    use key_wallet::error::Error as KeyWalletError;
-    use platform_wallet_storage::WalletStorageError;
-
     const INVALID_INDEX: u32 = 1 << 31;
 
-    let wallet =
-        Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
-    let wallet_id = hex::encode(wallet.wallet_id);
-    assert_wallet_corruption_is_isolated(
-        wallet,
-        |wallet, info| {
-            let keys =
-                platform_wallet::wallet::provider_key_at_index::derive_platform_node_public_keys(
-                    wallet,
-                    Network::Testnet,
-                    1,
+    for reserved_at_sql in ["NULL", "-1"] {
+        let wallet =
+            Wallet::new_random(Network::Testnet, WalletAccountCreationOptions::Default).unwrap();
+        let wallet_id = hex::encode(wallet.wallet_id);
+        assert_wallet_corruption_is_isolated(
+            wallet,
+            |wallet, info| {
+                let keys = derive_platform_node_public_keys(wallet, Network::Testnet, 1).unwrap();
+                populate_platform_node_pool(info, &keys, Network::Testnet).unwrap();
+                format!(
+                    "UPDATE core_address_pool \
+                     SET address_index = {INVALID_INDEX}, reserved_at = {reserved_at_sql} \
+                     WHERE wallet_id = ?1 AND account_type = 'provider_platform' \
+                       AND address_index = 0"
                 )
-                .unwrap();
-            platform_wallet::wallet::provider_key_at_index::populate_platform_node_pool(
-                info,
-                &keys,
-                Network::Testnet,
-            )
-            .unwrap();
-            format!(
-                "UPDATE core_address_pool SET address_index = {INVALID_INDEX} \
-                 WHERE wallet_id = ?1 AND account_type = 'provider_platform' AND address_index = 0"
-            )
-        },
-        |error| {
-            matches!(
-                error,
-                WalletStorageError::AccountRecordInvalid {
-                    e: KeyWalletError::Bip32(_)
-                }
-            )
-        },
-        "account_record_invalid",
-        "invalid hardened child index on typed platform-node row",
-    );
-    logs_assert(|lines| {
-        let coordinates = [
-            format!("wallet_id={wallet_id}"),
-            "account_type=ProviderPlatformKeys".to_string(),
-            "pool_type=AbsentHardened".to_string(),
-            format!("address_index={INVALID_INDEX}"),
-        ];
-        let reported = lines
-            .iter()
-            .filter(|line| {
-                line.contains("provider platform pool row refused")
-                    && coordinates
-                        .iter()
-                        .all(|coordinate| line.contains(coordinate))
-            })
-            .count();
-        if reported == 2 {
-            Ok(())
-        } else {
-            Err(format!(
-                "expected row coordinates under Strict and Recovery; got {reported}"
-            ))
-        }
-    });
+            },
+            |error| {
+                matches!(
+                    error,
+                    WalletStorageError::AccountRecordInvalid {
+                        e: KeyWalletError::Bip32(_)
+                    }
+                )
+            },
+            "account_record_invalid",
+            &format!(
+                "invalid hardened child index on typed platform-node row (reserved_at={reserved_at_sql})"
+            ),
+        );
+        logs_assert(|lines| {
+            let coordinates = [
+                format!("wallet_id={wallet_id}"),
+                "account_type=ProviderPlatformKeys".to_string(),
+                "pool_type=AbsentHardened".to_string(),
+                format!("address_index={INVALID_INDEX}"),
+            ];
+            let reported = lines
+                .iter()
+                .filter(|line| {
+                    line.contains("provider platform pool row refused")
+                        && coordinates
+                            .iter()
+                            .all(|coordinate| line.contains(coordinate))
+                })
+                .count();
+            if reported == 2 {
+                Ok(())
+            } else {
+                Err(format!(
+                    "reserved_at={reserved_at_sql}: expected row coordinates under Strict and Recovery; got {reported}"
+                ))
+            }
+        });
+    }
 }
 
 /// A platform-node row filed under other account coordinates belongs to no
@@ -2191,6 +2166,7 @@ fn should_classify_sparse_contact_rows_beyond_the_derivation_budget() {
 }
 
 #[test]
+#[tracing_test::traced_test]
 fn should_refuse_a_current_contact_address_stored_at_the_wrong_index() {
     for (index, reason) in [
         (
@@ -2205,11 +2181,31 @@ fn should_refuse_a_current_contact_address_stored_at_the_wrong_index() {
                 format!("UPDATE core_address_pool SET address_index = {index}
                             WHERE wallet_id = ?1 AND account_type = 'dashpay_external' AND address_index = 1")
             },
-            |error| matches!(error, platform_wallet_storage::WalletStorageError::BlobDecode { reason: actual } if *actual == reason),
+            |error| matches!(error, WalletStorageError::BlobDecode { reason: actual } if *actual == reason),
             "blob_decode",
             reason,
         );
     }
+    logs_assert(|lines| {
+        let duplicate_lines: Vec<_> = lines
+            .iter()
+            .filter(|line| {
+                line.contains("core pool row refused")
+                    && line.contains("core pool address has multiple derivation indices")
+            })
+            .collect();
+        let reported = duplicate_lines
+            .iter()
+            .filter(|line| line.contains("address_index=Some(50000)"))
+            .count();
+        if duplicate_lines.len() == 2 && reported == 2 {
+            Ok(())
+        } else {
+            Err(format!(
+                "expected duplicate refusal at address_index=Some(50000) under Strict and Recovery; got {duplicate_lines:?}"
+            ))
+        }
+    });
 }
 
 /// A typed row is stale only when its key produces its script; a damaged script is refused.

@@ -501,6 +501,9 @@ fn refuse_pool_row(
 /// Validate and read the optional `(public_key, key_type)` columns of a
 /// `core_address_pool` row (`3` = `length(public_key)`, `4` = `public_key`,
 /// `5` = `key_type`).
+///
+/// When `check_platform_curve` is `false`, platform-node rows validate only
+/// size, nullability, key width, and blob column type without checking the curve.
 fn read_pool_public_key(
     row: &Row<'_>,
     wallet_id: &WalletId,
@@ -508,6 +511,7 @@ fn read_pool_public_key(
     contact: Option<&str>,
     pool_type: &AddressPoolType,
     index: u32,
+    check_platform_curve: bool,
 ) -> Result<Option<PublicKeyType>, WalletStorageError> {
     let key_len: Option<i64> = row.get(3)?;
     let key_type: Option<i64> = row.get(5)?;
@@ -540,7 +544,10 @@ fn read_pool_public_key(
                     expected,
                     "core_address_pool.public_key has the wrong length for key_type",
                 )?;
-                if kind != KEY_TYPE_EDDSA {
+                // Read the blob before checking the curve so a non-BLOB column
+                // satisfying the length check still surfaces InvalidColumnType.
+                let bytes: Vec<u8> = row.get(4)?;
+                if check_platform_curve && kind != KEY_TYPE_EDDSA {
                     return Err(refuse_pool_row(
                         wallet_id,
                         account_type,
@@ -550,7 +557,11 @@ fn read_pool_public_key(
                         "provider platform pool row does not carry an EdDSA public key",
                     ));
                 }
-                Ok(Some(PublicKeyType::EdDSA(row.get(4)?)))
+                Ok(Some(match kind {
+                    KEY_TYPE_ECDSA => PublicKeyType::ECDSA(bytes),
+                    KEY_TYPE_EDDSA => PublicKeyType::EdDSA(bytes),
+                    _ => PublicKeyType::BLS(bytes),
+                }))
             }
             _ => Err(refuse_pool_row(
                 wallet_id,
@@ -677,8 +688,14 @@ pub(crate) fn restore_pools(
            AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
            AND pool_type = ?7",
     )?;
+    let blob_size_limit = i64::try_from(blob::BLOB_SIZE_LIMIT_BYTES).unwrap_or(i64::MAX);
+    // Guard blob projections with CASE so a value above SQLite's connection
+    // limit returns its real length without triggering SQLITE_TOOBIG first.
     let mut stored_rows = conn.prepare_cached(
-        "SELECT address_index, length(script), script, length(public_key), public_key, \
+        "SELECT address_index, length(script), \
+         CASE WHEN length(script) <= ?8 THEN script END, \
+         length(public_key), \
+         CASE WHEN length(public_key) <= ?8 THEN public_key END, \
          key_type, used, reserved_at FROM core_address_pool \
          WHERE wallet_id = ?1 AND account_type = ?2 AND account_index = ?3 \
            AND key_class = ?4 AND user_identity_id = ?5 AND friend_identity_id = ?6 \
@@ -768,8 +785,39 @@ pub(crate) fn restore_pools(
             let mut beyond_budget = 0usize;
             let is_platform_node_pool = account_type == AccountType::ProviderPlatformKeys
                 && pool_type == AddressPoolType::AbsentHardened;
-            let mut rows = stored_rows.query(pool_rows)?;
+            let mut deferred_strict_script_error: Option<WalletStorageError> = None;
+            let mut rows = stored_rows.query(params![
+                wallet_id.as_slice(),
+                label,
+                account_index,
+                key_class,
+                user.as_slice(),
+                friend.as_slice(),
+                pool_type_to_i64(pool_type),
+                blob_size_limit,
+            ])?;
             while let Some(row) = rows.next()? {
+                if deferred_strict_script_error.is_some() {
+                    // Finish typed-key structural validation on remaining rows
+                    // so a later malformed key still beats an earlier script error.
+                    let has_key_cols = row.get::<_, Option<i64>>(3)?.is_some()
+                        || row.get::<_, Option<i64>>(5)?.is_some();
+                    if has_key_cols {
+                        let index = i64_to_u32("core_address_pool.address_index", row.get(0)?)?;
+                        blob::check_size(row.get(1)?)?;
+                        let _script: Vec<u8> = row.get(2)?;
+                        read_pool_public_key(
+                            row,
+                            wallet_id,
+                            &account_type,
+                            contact.as_deref(),
+                            &pool_type,
+                            index,
+                            false,
+                        )?;
+                    }
+                    continue;
+                }
                 let index = i64_to_u32("core_address_pool.address_index", row.get(0)?)?;
                 blob::check_size(row.get(1)?)?;
                 let script = dashcore::ScriptBuf::from_bytes(row.get(2)?);
@@ -783,6 +831,7 @@ pub(crate) fn restore_pools(
                         contact.as_deref(),
                         &pool_type,
                         index,
+                        true,
                     )?
                 } else {
                     None
@@ -803,11 +852,12 @@ pub(crate) fn restore_pools(
                                 ONE_TIME_ROW_NOT_RESTORED,
                             ));
                         }
-                        // `load_used_addresses_with_ctx` already accounts for used rows.
-                        if row.get::<_, bool>(6)? {
+                        // Match `load_used_addresses_with_ctx`'s `used = 1` filter
+                        // so other nonzero values are not skipped by both readers.
+                        if row.get::<_, i64>(6)? == 1 {
                             continue;
                         }
-                        ctx.tolerate_at(
+                        match ctx.tolerate_at(
                             LoadSite::UndecodableAddressScript,
                             SiteCoords {
                                 wallet_id: Some(*wallet_id),
@@ -817,7 +867,13 @@ pub(crate) fn restore_pools(
                                 detail: Some(&pool_type),
                             },
                             WalletStorageError::from(source),
-                        )?;
+                        ) {
+                            Ok(()) => {}
+                            Err(err) if is_platform_node_pool => {
+                                deferred_strict_script_error = Some(err);
+                            }
+                            Err(err) => return Err(err),
+                        }
                         continue;
                     }
                 };
@@ -829,14 +885,21 @@ pub(crate) fn restore_pools(
                         contact.as_deref(),
                         &pool_type,
                         index,
+                        true,
                     )?;
                 }
                 let used: bool = row.get(6)?;
-                let reserved: Option<i64> = row.get(7)?;
-                let reserved = reserved
-                    .map(|at| i64_to_u64("core_address_pool.reserved_at", at))
-                    .transpose()?;
+                let raw_reserved: Option<i64> = row.get(7)?;
                 let is_typed_platform_node = is_platform_node_pool && public_key.is_some();
+                // Typed platform-node rows validate `reserved_at` after the shared
+                // insert so invalid hardened indices still log their coordinates.
+                let reserved = if is_typed_platform_node {
+                    None
+                } else {
+                    raw_reserved
+                        .map(|at| i64_to_u64("core_address_pool.reserved_at", at))
+                        .transpose()?
+                };
                 // Typed platform-node entries build their hardened path inside
                 // `insert_platform_node_entry`, keeping row-coordinate logs for
                 // invalid child indices (`>= 2^31`).
@@ -948,7 +1011,11 @@ pub(crate) fn restore_pools(
                     // (`AccountRecordInvalid`); any keyless participant fails with
                     // `BlobDecode` regardless of index order.
                     if !(is_typed_platform_node && other_has_key) {
-                        let refused_index = if resolved_key.is_none() { index } else { other };
+                        let refused_index = if is_typed_platform_node && !other_has_key {
+                            other
+                        } else {
+                            index
+                        };
                         return Err(refuse_pool_row(
                             wallet_id,
                             &account_type,
@@ -959,7 +1026,7 @@ pub(crate) fn restore_pools(
                         ));
                     }
                 }
-                let stored_reservation = !used && reserved.is_some();
+                let stored_reservation = !used && raw_reserved.is_some();
                 // Chain-derived usage takes precedence over an older pool snapshot.
                 let used = used || previous.is_some_and(|info| info.is_used());
                 match generic_path {
@@ -1017,6 +1084,9 @@ pub(crate) fn restore_pools(
                                 "provider platform pool entry could not be inserted",
                             ),
                         })?;
+                        let reserved = raw_reserved
+                            .map(|at| i64_to_u64("core_address_pool.reserved_at", at))
+                            .transpose()?;
                         if !used {
                             if let Some(at) = reserved {
                                 pool.reserve(&address, at);
@@ -1043,6 +1113,9 @@ pub(crate) fn restore_pools(
                     }
                 }
                 restored_reservations += i64::from(stored_reservation);
+            }
+            if let Some(err) = deferred_strict_script_error {
+                return Err(err);
             }
             if stale_rows > 0 {
                 ctx.note_degraded(
