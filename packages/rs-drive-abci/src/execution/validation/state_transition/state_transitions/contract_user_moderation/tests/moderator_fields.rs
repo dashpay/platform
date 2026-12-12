@@ -1482,6 +1482,103 @@ async fn should_read_no_total_only_a_rule_reading_the_actor_reads_for_moderation
     assert!(context.operations_slice().is_empty(), "nothing is billed");
 }
 
+const SCORED_BADGE: &str = "scoredBadge";
+
+/// A badge whose title anyone may change, by document permissions (protocol version 16), and
+/// whose `score`, a float, moderators write.
+fn scored_badge_schema() -> Value {
+    platform_value!({
+        "type": "object",
+        "documentsMutable": true,
+        "moderatorAbilities": { "changeFields": ["score"] },
+        "properties": {
+            "title": { "type": "string", "minLength": 1, "maxLength": 50, "position": 0 },
+            "score": { "type": "number", "position": 1 },
+        },
+        "required": ["title"],
+        "additionalProperties": false,
+        "permissions": {
+            "anyoneWrites": { "roles": "$authenticated", "actions": ["create"], "fields": ["title"] },
+            "anyoneRetitles": { "roles": "$authenticated", "actions": ["replace"], "fields": ["title"] },
+        },
+    })
+}
+
+/// A scored badge by `actor` titled "first", with `score` when given
+async fn create_scored_badge(
+    setup: &Setup,
+    actor: &Actor,
+    score: Option<f64>,
+) -> (Document, StateTransition) {
+    setup
+        .create_document_of_type_with(actor, SCORED_BADGE, |document| {
+            let properties = document.properties_mut();
+            properties.clear();
+            properties.insert("title".to_string(), Value::Text("first".to_string()));
+            if let Some(score) = score {
+                properties.insert("score".to_string(), Value::Float(score));
+            }
+        })
+        .await
+}
+
+/// On a type with permissions a replace changing a moderators' float from zero to negative
+/// zero, which the document stores apart, writes that field: the moderator who owns the badge
+/// writes it as a moderator and is stamped, and an owner who does not moderate is refused by
+/// moderation, as for any other change of the field.
+#[tokio::test]
+async fn should_judge_a_change_to_negative_zero_of_a_moderators_field_as_a_write_of_it() {
+    let platform_version = PlatformVersion::latest();
+    let setup = Setup::new_at_with(
+        Some(moderators_without_lists()),
+        platform_version,
+        |contract| add_document_type(contract, SCORED_BADGE, scored_badge_schema()),
+    )
+    .await;
+    let transaction = setup.platform.drive.grove.start_transaction();
+
+    let (own, create) = create_scored_badge(&setup, &setup.moderator, Some(0.0)).await;
+    assert_success(&setup.process_at(&create, BLOCK_TIME_MS + 1_000, &transaction));
+    let mut negated = setup
+        .stored_document(SCORED_BADGE, own.id(), Some(&transaction))
+        .expect("expected the badge");
+    negated.set("score", Value::Float(-0.0));
+    negated.increment_revision().expect("expected a revision");
+    let replace = replacement_of(&setup, &setup.moderator, SCORED_BADGE, negated).await;
+    assert_success(&setup.process_at(&replace, BLOCK_TIME_MS + 2_000, &transaction));
+    let written = setup
+        .stored_document(SCORED_BADGE, own.id(), Some(&transaction))
+        .expect("expected the badge");
+    assert!(
+        matches!(written.get("score"), Some(Value::Float(score)) if score.is_sign_negative()),
+        "expected the negative zero stored, got {:?}",
+        written.get("score")
+    );
+    assert_eq!(written.moderated_at(), Some(BLOCK_TIME_MS + 2_000));
+    assert_eq!(written.moderated_by(), Some(setup.moderator.id()));
+
+    // The moderators wrote the user's score; the user, who does not moderate, may not negate it
+    let (theirs, create) = create_scored_badge(&setup, &setup.user, None).await;
+    assert_success(&setup.process(&create, &transaction));
+    let set_zero = setup
+        .moderate(
+            &setup.moderator,
+            change_action(SCORED_BADGE, theirs.id(), platform_value!({ "score": 0.0 })),
+        )
+        .await;
+    assert_success(&setup.process(&set_zero, &transaction));
+    let mut negated = setup
+        .stored_document(SCORED_BADGE, theirs.id(), Some(&transaction))
+        .expect("expected the badge");
+    negated.set("score", Value::Float(-0.0));
+    negated.increment_revision().expect("expected a revision");
+    let replace = replacement_of(&setup, &setup.user, SCORED_BADGE, negated).await;
+    assert_paid_with_code(
+        &setup.process(&replace, &transaction),
+        DOCUMENT_MODERATOR_FIELD_NOT_WRITABLE,
+    );
+}
+
 /// At protocol version 15, which parses no rule reading the actor, a moderator's change is
 /// judged by the rules reading what it changes as before: one breaking `levelNeverDrops` is
 /// refused, one keeping it passes.
