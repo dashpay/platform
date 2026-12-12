@@ -12,9 +12,12 @@
 //! `request_inventory/v4.1.1.txt` lists what 4.1 nodes understand: every method and every
 //! field, oneof arm and enum value reachable from a request in v4.1.1's `platform.proto`.
 //! `request_inventory/v5.0.txt` lists the same for 5.0 nodes, whose first protocol version
-//! is 14. This test fails on anything reachable from a request today that is in neither
-//! list nor in [`ADDITIONS`], and on an addition 5.0 nodes do not know that declares 14 or
-//! less. It checks each addition's verdict against `needs_protocol_version` on real wire
+//! is 14, and `request_inventory/v5.1.txt` for 5.1 nodes, whose first is 15. This test fails
+//! on anything reachable from a request today that is in none of the lists nor in
+//! [`ADDITIONS`], and on an addition 5.0 nodes do not know that declares 14 or less, or one
+//! 5.1 nodes do not know that declares 15 or less. A feature a later release added inside a
+//! method an earlier one added is declared on its own, as one added inside a method 4.1 nodes
+//! know is. It checks each addition's verdict against `needs_protocol_version` on real wire
 //! bytes, and that requests made only of what 4.1 nodes know need no protocol version.
 
 use dapi_grpc::platform::v0 as proto;
@@ -57,6 +60,12 @@ const ADDITIONS: &[(&str, Verdict)] = &[
     ("rpc getEmergencySwitchFlips GetEmergencySwitchFlipsRequest", Verdict::Gate(16)),
     ("rpc getAddressesPublicKeys GetAddressesPublicKeysRequest", Verdict::Gate(16)),
     ("rpc getPrivateDocumentEntries GetPrivateDocumentEntriesRequest", Verdict::Gate(15)),
+    // Added in 5.2 inside a method 5.1 added: request V1 names a bucket, and a node before
+    // protocol 16 refuses it as a version it does not take, which gets it banned.
+    (
+        "field GetPrivateDocumentEntriesRequest.v1 = 2 GetPrivateDocumentEntriesRequest.GetPrivateDocumentEntriesRequestV1",
+        Verdict::Gate(16),
+    ),
     (
         "rpc getRecentStateTransitionStatus GetRecentStateTransitionStatusRequest",
         Verdict::Gate(15),
@@ -932,6 +941,32 @@ fn should_declare_every_request_feature_older_nodes_do_not_know() {
             );
         }
     }
+    let five_one = inventory("v5.1");
+    // Everything 5.1 nodes do not know, also inside what 5.1 added, is declared on its own.
+    let reached_past_five_one =
+        schema.reachable(&|item| additions.contains_key(item) && !five_one.contains(item));
+    let later_than_five_one: Vec<_> = reached_past_five_one
+        .iter()
+        .filter(|item| !five_one.contains(*item) && !additions.contains_key(item.as_str()))
+        .collect();
+    assert!(
+        later_than_five_one.is_empty(),
+        "request features 5.1 nodes do not know, without a verdict in ADDITIONS:\n{}",
+        later_than_five_one
+            .iter()
+            .map(|item| format!("  {item}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    for (item, verdict) in &additions {
+        if let (false, Verdict::Gate(version)) = (five_one.contains(*item), verdict) {
+            assert!(
+                *version > 15,
+                "{item}: 5.1 nodes do not know it, so it needs a version after 15, the first \
+                 5.1 nodes sign"
+            );
+        }
+    }
     let undeclared: Vec<_> = reachable
         .iter()
         .filter(|item| !baseline.contains(*item) && !additions.contains_key(item.as_str()))
@@ -947,9 +982,15 @@ fn should_declare_every_request_feature_older_nodes_do_not_know() {
             .collect::<Vec<_>>()
             .join("\n")
     );
+    // An addition inside a method a later release added is reached through that method
     let stale: Vec<_> = additions
         .keys()
-        .filter(|item| !reachable.iter().any(|reached| reached == *item))
+        .filter(|item| {
+            !reachable
+                .iter()
+                .chain(reached_past_five_one.iter())
+                .any(|reached| reached == *item)
+        })
         .collect();
     assert!(stale.is_empty(), "additions no request reaches: {stale:?}");
 }
@@ -994,7 +1035,8 @@ fn should_need_no_protocol_version_for_requests_older_nodes_understand() {
 fn should_need_the_declared_protocol_version_for_each_addition() {
     let schema = head();
     let baseline = baseline();
-    for (addition, verdict) in additions() {
+    let declared = additions();
+    for (addition, verdict) in declared.clone() {
         let expected = match verdict {
             Verdict::Gate(version) => Some(version),
             Verdict::NoGate(reason) => {
@@ -1007,8 +1049,9 @@ fn should_need_the_declared_protocol_version_for_each_addition() {
             .strip_prefix("rpc ")
             .and_then(|rest| rest.split(' ').nth(1))
         {
-            // Nothing of a new method is known to older nodes: any request needs it.
-            let sets = |_: &str| true;
+            // Nothing of a new method is known to older nodes: any request needs it, but for
+            // what a later release added inside it, declared on its own and checked below
+            let sets = |item: &str| !declared.contains_key(item);
             for (bytes, _) in shapes(&schema, request, &sets, None, None) {
                 assert_eq!(needs(&schema, request, &bytes), expected, "{addition}");
                 checked += 1;
@@ -1024,18 +1067,40 @@ fn should_need_the_declared_protocol_version_for_each_addition() {
                 let (name, _) = path.rsplit_once('.').unwrap();
                 (name, number.parse::<i64>().unwrap())
             });
-            // Requests that carry the addition on top of what 4.1 nodes know.
-            let sets = |item: &str| baseline.contains(item) || item == addition;
             for (method, request) in &schema.rpcs {
-                if !baseline.contains(&format!("rpc {method} {request}")) {
+                let rpc = format!("rpc {method} {request}");
+                // Requests that carry the addition on top of what 4.1 nodes know, or, in a
+                // method a later release added, on top of the rest of that method
+                let method_added = declared.contains_key(rpc.as_str());
+                if !baseline.contains(&rpc) && !method_added {
                     continue;
                 }
+                let sets = |item: &str| {
+                    item == addition
+                        || if method_added {
+                            !declared.contains_key(item)
+                        } else {
+                            baseline.contains(item)
+                        }
+                };
+                // In a method a later release added, a request needs what the method needs
+                // too, whichever is later
+                let method_gate = match declared.get(rpc.as_str()) {
+                    Some(Verdict::Gate(version)) => Some(*version),
+                    _ => None,
+                };
+                let expected_here = match (expected, method_gate) {
+                    (Some(addition_gate), Some(method_gate)) => {
+                        Some(addition_gate.max(method_gate))
+                    }
+                    (addition_gate, method_gate) => addition_gate.or(method_gate),
+                };
                 let watched = addition.starts_with("field ").then_some(addition);
                 for (bytes, wrote) in shapes(&schema, request, &sets, enum_value, watched) {
                     if wrote {
                         assert_eq!(
                             needs(&schema, request, &bytes),
-                            expected,
+                            expected_here,
                             "{addition} in {method}: {}",
                             hex(&bytes)
                         );
