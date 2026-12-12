@@ -137,15 +137,11 @@ impl PlatformAddressSyncManager {
             return PlatformAddressSyncSummary::default();
         };
 
-        let snapshot: Vec<(WalletId, Arc<PlatformWallet>)> = {
-            let wallets = self.wallets.load();
-            wallets.iter().map(|(id, w)| (*id, Arc::clone(w))).collect()
-        };
-
+        let snapshot = self.wallets.load_full();
         let config = self.current_config();
 
         let mut summary = PlatformAddressSyncSummary::default();
-        for (wallet_id, wallet) in snapshot {
+        for (&wallet_id, wallet) in snapshot.iter() {
             let outcome = match wallet.platform().sync_balances(config.clone()).await {
                 Ok(result) => WalletSyncOutcome::Ok(result),
                 Err(e) => {

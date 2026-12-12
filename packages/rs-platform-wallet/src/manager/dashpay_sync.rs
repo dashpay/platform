@@ -10,10 +10,10 @@ use arc_swap::ArcSwap;
 use dash_async::ThreadRegistry;
 
 use super::sync_control::{sync_api, SyncControl};
-use crate::error::PlatformWalletError;
 use crate::manager::{QuiesceGuard, WalletWorker, COORDINATOR_DRAIN_BUDGET};
 use crate::wallet::platform_wallet::WalletId;
 use crate::wallet::PlatformWallet;
+use crate::WalletResult;
 
 /// Default cadence for the DashPay sync loop.
 pub const DEFAULT_SYNC_INTERVAL_SECS: u64 = 15;
@@ -106,16 +106,11 @@ impl DashPaySyncManager {
             return DashPaySyncSummary::default();
         };
 
-        let snapshot: Vec<(WalletId, Arc<PlatformWallet>)> = {
-            let wallets = self.wallets.load();
-            wallets.iter().map(|(id, w)| (*id, Arc::clone(w))).collect()
-        };
-
         let mut summary = DashPaySyncSummary::default();
-        for (wallet_id, wallet) in snapshot {
+        for (&wallet_id, wallet) in self.wallets.load_full().iter() {
             // Log-and-continue per wallet: one wallet's failure must not
             // abort DashPay sync for the others.
-            let outcome = match self.sync_wallet_dashpay(&wallet).await {
+            let outcome = match Self::sync_wallet_dashpay(wallet).await {
                 Ok(()) => WalletDashPaySyncOutcome::Ok,
                 Err(e) => {
                     tracing::warn!(
@@ -134,14 +129,11 @@ impl DashPaySyncManager {
         summary
     }
 
-    async fn sync_wallet_dashpay(
-        &self,
-        wallet: &Arc<PlatformWallet>,
-    ) -> Result<(), PlatformWalletError> {
-        let identity = wallet.identity();
+    async fn sync_wallet_dashpay(wallet: &PlatformWallet) -> WalletResult<()> {
+        let dashpay = wallet.identity().dashpay();
         let wallet_id = wallet.wallet_id();
 
-        let contact_result = identity.dashpay().sync_contact_requests().await;
+        let contact_result = dashpay.sync_contact_requests().await;
         if let Err(e) = &contact_result {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
@@ -150,7 +142,7 @@ impl DashPaySyncManager {
             );
         }
 
-        let profile_result = identity.dashpay().sync_profiles().await;
+        let profile_result = dashpay.sync_profiles().await;
         if let Err(e) = &profile_result {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
@@ -159,7 +151,7 @@ impl DashPaySyncManager {
             );
         }
 
-        if let Err(e) = identity.dashpay().sync_contact_profiles().await {
+        if let Err(e) = dashpay.sync_contact_profiles().await {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 error = %e,
@@ -167,7 +159,7 @@ impl DashPaySyncManager {
             );
         }
 
-        if let Err(e) = identity.dashpay().sync_contact_infos().await {
+        if let Err(e) = dashpay.sync_contact_infos().await {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 error = %e,
@@ -175,7 +167,7 @@ impl DashPaySyncManager {
             );
         }
 
-        if let Err(e) = identity.dashpay().reconcile_incoming_payments().await {
+        if let Err(e) = dashpay.reconcile_incoming_payments().await {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 error = %e,
@@ -183,10 +175,7 @@ impl DashPaySyncManager {
             );
         }
 
-        let reconstruct_result = identity
-            .dashpay()
-            .reconcile_sent_payments_from_tx_history()
-            .await;
+        let reconstruct_result = dashpay.reconcile_sent_payments_from_tx_history().await;
         if let Err(e) = &reconstruct_result {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
@@ -201,7 +190,7 @@ impl DashPaySyncManager {
         // offline-accept→pay). After the reconcile above so newly registered
         // receival accounts (sent or established) are visible; a per-contact
         // guard prevents re-triggering and thrashing the in-flight backfill.
-        if let Err(e) = identity.dashpay().reconcile_dashpay_rescan().await {
+        if let Err(e) = dashpay.reconcile_dashpay_rescan().await {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),
                 error = %e,
@@ -209,7 +198,7 @@ impl DashPaySyncManager {
             );
         }
 
-        let confirm_result = identity.dashpay().reconcile_sent_payments().await;
+        let confirm_result = dashpay.reconcile_sent_payments().await;
         if let Err(e) = &confirm_result {
             tracing::warn!(
                 wallet_id = %hex::encode(wallet_id),

@@ -110,13 +110,8 @@ impl DpnsSyncManager {
             return DpnsSyncPassSummary::default();
         };
 
-        let snapshot: Vec<(WalletId, Arc<PlatformWallet>)> = {
-            let wallets = self.wallets.load();
-            wallets.iter().map(|(id, w)| (*id, Arc::clone(w))).collect()
-        };
-
         let mut summary = DpnsSyncPassSummary::default();
-        for (wallet_id, wallet) in snapshot {
+        for (&wallet_id, wallet) in self.wallets.load_full().iter() {
             let outcome = match wallet.identity().sync_dpns_marketplace().await {
                 Ok(wallet_summary) => WalletDpnsSyncOutcome::Ok(wallet_summary),
                 Err(e) => {

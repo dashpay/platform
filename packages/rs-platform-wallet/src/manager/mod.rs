@@ -538,8 +538,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         &self,
         coordinator: &Arc<NetworkShieldedCoordinator>,
     ) {
-        let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
-        for wallet in wallets {
+        for wallet in self.wallets.load_full().values() {
             if !wallet.private_payments_held().await
                 && !coordinator.may_journal_private_payments_of(wallet.wallet_id())
             {
@@ -562,8 +561,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
         coordinator: &Arc<NetworkShieldedCoordinator>,
         journaled_too: bool,
     ) {
-        let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
-        for wallet in wallets {
+        for wallet in self.wallets.load_full().values() {
             if wallet.private_payments_held().await
                 || (journaled_too
                     && coordinator.may_journal_private_payments_of(wallet.wallet_id()))
@@ -683,9 +681,7 @@ impl<P: PlatformWalletPersistence + 'static> PlatformWalletManager<P> {
             ));
         };
 
-        let wallets: Vec<Arc<PlatformWallet>> = self.wallets.load().values().cloned().collect();
-
-        for wallet in wallets {
+        for wallet in self.wallets.load_full().values() {
             wallet.platform().reset_sync_state().await;
         }
         Ok(())
