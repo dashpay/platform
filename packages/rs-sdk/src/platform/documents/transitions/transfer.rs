@@ -29,6 +29,9 @@ pub struct DocumentTransferTransitionBuilder {
     pub settings: Option<PutSettings>,
     pub user_fee_increase: Option<UserFeeIncrease>,
     pub state_transition_creation_options: Option<StateTransitionCreationOptions>,
+    /// The action fee agreement set with `with_action_fee_agreement`, applied over the
+    /// resolved creation options, whichever of the builder's own or the settings' they are.
+    pub action_fee_agreement: Option<DocumentActionFeeAgreement>,
 }
 
 impl DocumentTransferTransitionBuilder {
@@ -59,6 +62,7 @@ impl DocumentTransferTransitionBuilder {
             settings: None,
             user_fee_increase: None,
             state_transition_creation_options: None,
+            action_fee_agreement: None,
         }
     }
 
@@ -171,8 +175,8 @@ impl DocumentTransferTransitionBuilder {
     /// shown with `DocumentActionFeeAgreement::for_document_type_action`, so that a fee changed
     /// since is refused instead of paid.
     ///
-    /// Call it after `with_state_transition_creation_options`, which replaces the options this
-    /// is kept in.
+    /// It applies over the creation options the transition is signed with, the builder's own or
+    /// those the put settings carry, so it keeps the signer and versions they name.
     ///
     /// # Arguments
     ///
@@ -185,19 +189,24 @@ impl DocumentTransferTransitionBuilder {
         mut self,
         action_fee_agreement: DocumentActionFeeAgreement,
     ) -> Self {
-        self.state_transition_creation_options
-            .get_or_insert_with(Default::default)
-            .action_fee_agreement = Some(action_fee_agreement);
+        self.action_fee_agreement = Some(action_fee_agreement);
         self
     }
 
     /// The creation options the transition is signed with: the builder's own when set,
     /// otherwise those the put settings carry, so a caller handing over only settings (the wasm
-    /// and FFI wrappers do) signs as the identity and with the versions they name.
+    /// and FFI wrappers do) signs as the identity and with the versions they name; with the
+    /// action fee agreement set on the builder, if any, over them.
     pub(crate) fn creation_options(&self) -> Option<StateTransitionCreationOptions> {
-        self.state_transition_creation_options.or(self
+        let mut options = self.state_transition_creation_options.or(self
             .settings
-            .and_then(|settings| settings.state_transition_creation_options))
+            .and_then(|settings| settings.state_transition_creation_options));
+        if let Some(action_fee_agreement) = self.action_fee_agreement {
+            options
+                .get_or_insert_with(Default::default)
+                .action_fee_agreement = Some(action_fee_agreement);
+        }
+        options
     }
 
     /// Signs the document transfer transition
