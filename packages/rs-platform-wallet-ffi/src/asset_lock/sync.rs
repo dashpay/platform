@@ -508,14 +508,79 @@ pub unsafe extern "C" fn asset_lock_manager_recover(
     PlatformWalletFFIResult::ok()
 }
 
+/// How a host reports the result of one catch-up when it runs a pass of them
+/// (one per stuck lock) and has a single place to show an error.
+///
+/// The host shows the first [`Self::AtOnce`] result when it arrives. If the
+/// pass ends with none shown, it shows one held-back result: the one with the
+/// lowest value, the earliest of them on a tie. The order is decided here so
+/// that every host reports the same lock for the same pass.
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum AssetLockCatchUpReportFFI {
+    /// Nothing to show: the catch-up succeeded, or ended as an ordinary one
+    /// does, with the lock still waiting for its proof. The lock stays
+    /// tracked and the next pass resumes it.
+    NotReported = 0,
+    /// A double-spend verdict. A sibling catch-up can sit in its proof wait
+    /// for minutes, and the host must not wait for that to learn why this
+    /// lock is stuck.
+    AtOnce = 1,
+    /// The input-cap refusal. It returns at once on every pass, so it is
+    /// held back: shown first it would take the place of a verdict.
+    AfterPass = 2,
+    /// Any other failure (a lock that could not be sent again, for one),
+    /// behind the refusal that explains why a row will never complete.
+    AfterPassLast = 3,
+}
+
+/// The report class of one catch-up result
+/// ([`asset_lock_manager_catch_up_blocking`]), read from its code.
+fn catch_up_report(code: PlatformWalletFFIResultCode) -> AssetLockCatchUpReportFFI {
+    match code {
+        // `ErrorWalletOperation` is the code `catch_up_error_result` gives
+        // the proof wait that reached its deadline.
+        PlatformWalletFFIResultCode::Success
+        | PlatformWalletFFIResultCode::ErrorWalletOperation => {
+            AssetLockCatchUpReportFFI::NotReported
+        }
+        PlatformWalletFFIResultCode::ErrorAssetLockInputConflict
+        | PlatformWalletFFIResultCode::ErrorAssetLockInputContested => {
+            AssetLockCatchUpReportFFI::AtOnce
+        }
+        PlatformWalletFFIResultCode::ErrorAssetLockTooManyInputs => {
+            AssetLockCatchUpReportFFI::AfterPass
+        }
+        _ => AssetLockCatchUpReportFFI::AfterPassLast,
+    }
+}
+
+/// How the host reports `result`, the result of one
+/// [`asset_lock_manager_catch_up_blocking`] call: see
+/// [`AssetLockCatchUpReportFFI`]. A NULL `result` is not reported.
+///
+/// # Safety
+/// `result` must be NULL or point to a valid `PlatformWalletFFIResult`
+/// produced by this crate.
+#[no_mangle]
+pub unsafe extern "C" fn asset_lock_manager_catch_up_report(
+    result: *const PlatformWalletFFIResult,
+) -> AssetLockCatchUpReportFFI {
+    if result.is_null() {
+        return AssetLockCatchUpReportFFI::NotReported;
+    }
+    catch_up_report((*result).code)
+}
+
 /// The result a failed catch-up resume reports: the double-spend verdicts,
 /// the input-cap refusal and a broadcast whose outcome is unknown keep their
 /// typed codes, everything else folds into `ErrorWalletOperation`; every arm
 /// keeps the error's payment class.
 ///
-/// `ErrorWalletOperation` is what a host may leave unreported: it is the code
+/// `ErrorWalletOperation` is what a host leaves unreported: it is the code
 /// of the ordinary catch-up that ends with the lock still waiting for its
-/// proof (`FinalityTimeout`). The typed codes are the ones a host has to show.
+/// proof (`FinalityTimeout`). The typed codes are the ones a host shows, in
+/// the order [`AssetLockCatchUpReportFFI`] gives.
 fn catch_up_error_result(e: PlatformWalletError) -> PlatformWalletFFIResult {
     // Read through the payment-class wrapper: a contested lock the
     // resume names no held lock for keeps its typed code.
@@ -742,6 +807,61 @@ mod tests {
         assert_eq!(
             result.payment_delivery,
             crate::error::PlatformWalletFFIPaymentDelivery::MaybeSent
+        );
+    }
+
+    /// One pass, one error slot: a verdict is shown on arrival, the input-cap
+    /// refusal is held back behind it, any other failure behind both, and
+    /// neither a success nor the ordinary proof wait is shown at all.
+    #[test]
+    fn should_rank_catch_up_results_for_a_host_with_one_error_slot() {
+        use super::{catch_up_report, AssetLockCatchUpReportFFI as Report};
+        use PlatformWalletFFIResultCode as Code;
+        assert_eq!(catch_up_report(Code::Success), Report::NotReported);
+        assert_eq!(
+            catch_up_report(Code::ErrorWalletOperation),
+            Report::NotReported
+        );
+        assert_eq!(
+            catch_up_report(Code::ErrorAssetLockInputContested),
+            Report::AtOnce
+        );
+        assert_eq!(
+            catch_up_report(Code::ErrorAssetLockInputConflict),
+            Report::AtOnce
+        );
+        assert_eq!(
+            catch_up_report(Code::ErrorAssetLockTooManyInputs),
+            Report::AfterPass
+        );
+        assert_eq!(
+            catch_up_report(Code::ErrorTransactionBroadcastUnconfirmed),
+            Report::AfterPassLast
+        );
+        assert_eq!(
+            catch_up_report(Code::ErrorInvalidHandle),
+            Report::AfterPassLast
+        );
+        assert!(Report::AtOnce < Report::AfterPass && Report::AfterPass < Report::AfterPassLast);
+    }
+
+    /// The export reads the code of the result it is handed, and reports
+    /// nothing for a NULL one.
+    #[test]
+    fn should_report_a_catch_up_result_by_its_code_through_the_export() {
+        use super::{asset_lock_manager_catch_up_report, AssetLockCatchUpReportFFI as Report};
+        use platform_wallet::PlatformWalletError;
+        let mut unsent = catch_up_error_result(
+            PlatformWalletError::TransactionBroadcastUnconfirmed("no peers".to_string()),
+        );
+        assert_eq!(
+            unsafe { asset_lock_manager_catch_up_report(&unsent) },
+            Report::AfterPassLast
+        );
+        unsafe { crate::error::platform_wallet_ffi_result_free(&mut unsent) };
+        assert_eq!(
+            unsafe { asset_lock_manager_catch_up_report(std::ptr::null()) },
+            Report::NotReported
         );
     }
 

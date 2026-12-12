@@ -2642,18 +2642,13 @@ public class PlatformWalletManager: ObservableObject {
                 self?.lastError = verdict
             }
             Task.detached(priority: .background) {
-                await withTaskGroup(of: PlatformWalletError?.self) { group in
+                await withTaskGroup(of: CatchUpFailure?.self) { group in
                     let maxConcurrent = 4
                     var nextIndex = 0
                     var published = false
-                    // The input-cap refusal is held back, not published
-                    // on arrival: it returns at once, with no proof wait,
-                    // and would otherwise take the one slot ahead of a
-                    // sibling's double-spend verdict on every launch.
-                    var capRefusal: PlatformWalletError?
-                    // The first failure that is neither of those, held
-                    // back the same way.
-                    var otherFailure: PlatformWalletError?
+                    // The failure to publish once the batch has drained,
+                    // if none was published on arrival.
+                    var heldBack: CatchUpFailure?
                     // Seed the group with up to `maxConcurrent` tasks.
                     // Each `group.addTask` closure captures
                     // `assetLockManager` — that retain keeps the
@@ -2668,52 +2663,37 @@ public class PlatformWalletManager: ObservableObject {
                         }
                         nextIndex += 1
                     }
-                    // As each finishes, queue the next pending entry —
-                    // and publish the FIRST double-spend verdict the
-                    // moment its own task returns. A sibling catch-up
-                    // can legitimately sit in its proof wait, and the
-                    // host must not wait on that drain to learn a lock
-                    // is stuck. `lastError` is the manager's one public
-                    // error surface; a UI that explains the stalled lock
-                    // and its pending retry (48 — the only verdict
-                    // emitted; 47 stays reserved) reads it from here.
+                    // As each finishes, queue the next pending entry and
+                    // report its failure the way Rust says to
+                    // (`AssetLockCatchUpReportFFI`); this loop only
+                    // schedules and publishes. `lastError` is the
+                    // manager's one public error surface.
                     //
-                    // The verdict arrives at the END of its own lock's
-                    // bounded wait, not ahead of it: Rust deliberately
-                    // does not refuse a resume on a conflict sighting,
-                    // because the sighting can be a restored block record
-                    // that no live event will ever retract, and refusing
-                    // would strand a lock that is free to confirm. The
-                    // wait it runs under is capped below this call's 300s
-                    // ceiling for exactly that case.
+                    // Rust marks a double-spend verdict "at once": a
+                    // sibling catch-up can legitimately sit in its proof
+                    // wait, and the host must not wait on that drain to
+                    // learn a lock is stuck. The verdict arrives at the
+                    // END of its own lock's bounded wait, not ahead of it:
+                    // Rust deliberately does not refuse a resume on a
+                    // conflict sighting, because the sighting can be a
+                    // restored block record that no live event will ever
+                    // retract, and refusing would strand a lock that is
+                    // free to confirm. The wait it runs under is capped
+                    // below this call's 300s ceiling for exactly that case.
                     //
-                    // An input-cap refusal (60) is the fallback: it is
-                    // published once the batch has drained, and only if
-                    // no double-spend verdict was. A row over the cap is
-                    // refused again on every pass, so nothing is lost by
-                    // the wait, while a contested lock's verdict is what
-                    // stops its UI from spinning.
-                    //
-                    // Any other failure (a lock that could not be sent
-                    // again, say) is the last fallback, behind both: it
-                    // must not take the slot from a verdict that explains
-                    // why a different lock is stuck.
+                    // Every other failure is held back and one is
+                    // published once the batch has drained, only if no
+                    // verdict was: the one Rust ranks first (the input-cap
+                    // refusal ahead of any other), the earliest on a tie.
                     while let outcome = await group.next() {
                         if let failure = outcome {
-                            switch failure {
-                            case .assetLockInputContested, .assetLockInputConflict:
+                            if failure.report == ASSET_LOCK_CATCH_UP_REPORT_FFI_AT_ONCE.rawValue {
                                 if !published {
                                     published = true
-                                    await publishConflict(failure)
+                                    await publishConflict(failure.error)
                                 }
-                            case .assetLockTooManyInputs:
-                                if capRefusal == nil {
-                                    capRefusal = failure
-                                }
-                            default:
-                                if otherFailure == nil {
-                                    otherFailure = failure
-                                }
+                            } else if failure.report < heldBack?.report ?? .max {
+                                heldBack = failure
                             }
                         }
                         if nextIndex < outpoints.count {
@@ -2724,12 +2704,20 @@ public class PlatformWalletManager: ObservableObject {
                             nextIndex += 1
                         }
                     }
-                    if !published, let fallback = capRefusal ?? otherFailure {
-                        await publishConflict(fallback)
+                    if !published, let heldBack {
+                        await publishConflict(heldBack.error)
                     }
                 }
             }
         }
+    }
+
+    /// A catch-up failure the host reports, with Rust's report class for it:
+    /// the raw value of an `AssetLockCatchUpReportFFI` other than "not
+    /// reported". Lower values are published first.
+    struct CatchUpFailure: @unchecked Sendable {
+        let report: UInt32
+        let error: PlatformWalletError
     }
 
     /// Single catch-up invocation body. Extracted from the inline
@@ -2745,20 +2733,9 @@ public class PlatformWalletManager: ObservableObject {
     /// `@MainActor`-isolated by default and the detached task body
     /// runs off the main actor — the FFI call is synchronous and
     /// reads no `PlatformWalletManager` state.
-    /// Returns the typed double-spend verdict when the catch-up hits one —
-    /// the outcome a host must see so its UI can explain why the lock
-    /// is stuck instead of spinning — or the input-cap refusal, or any
-    /// other failure that is not an ordinary proof wait, and `nil` for
-    /// success and for that ordinary wait (see `catchUpFailure`).
-    /// In practice that verdict is always the provisional
-    /// `assetLockInputContested`; the terminal `assetLockInputConflict` is
-    /// reserved with no emitter and is matched so it would surface intact
-    /// if that ever changes. The input-cap refusal
-    /// (`assetLockTooManyInputs`) is returned the same way: such a lock is
-    /// never re-sent and stays tracked, so this error is how the host
-    /// learns that the row will not complete. Consolidating coins does not
-    /// change that row; it lets a new lock fit.
-    nonisolated private static func runCatchUp(assetLockManager: ManagedAssetLockManager, txid: Data, vout: UInt32) -> PlatformWalletError? {
+    /// Returns the failure to report, or `nil` when there is none (see
+    /// `catchUpFailure`).
+    nonisolated private static func runCatchUp(assetLockManager: ManagedAssetLockManager, txid: Data, vout: UInt32) -> CatchUpFailure? {
         // Build the txid tuple inline so the Task body captures only
         // Sendable values.
         var txidTuple: FFIByteTuple32 =
@@ -2781,39 +2758,34 @@ public class PlatformWalletManager: ObservableObject {
         return catchUpFailure(of: result, txid: txid, vout: vout)
     }
 
-    /// The error a finished catch-up reports to the host, or `nil` when
+    /// The failure a finished catch-up reports to the host, or `nil` when
     /// there is nothing to report.
     ///
-    /// Only two results are dropped: success, and `errorWalletOperation`.
-    /// That code is the one Rust gives an ordinary failed catch-up
-    /// (`catch_up_error_result`): a proof wait that timed out because SPV
-    /// has not reached the funding block or the chain lock has not fired
-    /// yet. It happens on normal launches, the lock stays tracked, and the
-    /// next catch-up resumes it, so publishing it would put an error on
-    /// screen for a lock that is merely still waiting. Rust chooses which
-    /// failures get that code; this function only reads it.
+    /// Rust decides both whether a result is reported and in which order
+    /// (`asset_lock_manager_catch_up_report`); this function reads that and
+    /// builds the error. Rust reports nothing for a success and for the
+    /// ordinary catch-up that ends with the lock still waiting for its proof
+    /// (SPV has not reached the funding block, the chain lock has not fired):
+    /// that lock stays tracked and the next catch-up resumes it. It reports
+    /// the double-spend verdicts, the input-cap refusal, and a lock that
+    /// could not be sent again after the restart.
     ///
-    /// Every other code is surfaced: the double-spend verdicts, the
-    /// input-cap refusal, and `errorTransactionBroadcastUnconfirmed`, which
-    /// Rust reports when the lock could not be sent again or was sent with
-    /// no answer (no peers after a restart, for one).
     /// `errorInvalidHandle` is additionally logged: each task retains its
     /// own `assetLockManager` wrapper, so an invalid handle is a programmer
     /// error an operator running without `tracing` capture should still see.
-    nonisolated static func catchUpFailure(of result: PlatformWalletResult, txid: Data, vout: UInt32) -> PlatformWalletError? {
-        switch result.code {
-        case .success, .errorWalletOperation:
+    nonisolated static func catchUpFailure(of result: PlatformWalletResult, txid: Data, vout: UInt32) -> CatchUpFailure? {
+        let report = result.catchUpReport
+        if report == ASSET_LOCK_CATCH_UP_REPORT_FFI_NOT_REPORTED {
             return nil
-        case .errorInvalidHandle:
+        }
+        if result.code == .errorInvalidHandle {
             NSLog(
                 "[catch-up] asset_lock_manager_catch_up_blocking returned errorInvalidHandle for outpoint %@:%u — handle invalid despite task-owned wrapper retain",
                 txid.map { String(format: "%02x", $0) }.joined(),
                 vout
             )
-            return PlatformWalletError(result: result)
-        default:
-            return PlatformWalletError(result: result)
         }
+        return CatchUpFailure(report: report.rawValue, error: PlatformWalletError(result: result))
     }
 
     /// Parse `<txid_hex (display order)>:<vout>` into the wire-order

@@ -875,6 +875,12 @@ final class PlatformWalletResult {
         code == .success
     }
 
+    /// How Rust says the host reports this result when it is the result of
+    /// one asset-lock catch-up (`asset_lock_manager_catch_up_report`).
+    var catchUpReport: AssetLockCatchUpReportFFI {
+        asset_lock_manager_catch_up_report(&inner)
+    }
+
     func throwIfError() throws {
         guard !isSuccess else { return }
         throw PlatformWalletError(result: self)
