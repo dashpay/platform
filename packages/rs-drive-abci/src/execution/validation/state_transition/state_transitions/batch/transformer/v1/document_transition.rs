@@ -17,6 +17,7 @@ use dpp::data_contract::document_type::accessors::{DocumentTypeV0Getters, Docume
 use dpp::data_contract::document_type::permissions::{
     ChangeSet, DocumentAction, DocumentPermissions, DocumentTypePermissionsGetters,
 };
+use dpp::data_contract::document_type::DocumentTypeRef;
 use dpp::data_contract::DataContract;
 use dpp::document::{Document, DocumentV0Getters};
 use dpp::platform_value::Value;
@@ -156,7 +157,10 @@ impl BatchTransitionDocumentTransformerV1 for BatchTransition {
                 )) = result.data.as_mut().filter(|_| result.errors.is_empty())
                 {
                     let written = create_action.data();
-                    let filled = filled_properties(written, create_transition.data());
+                    let document_type = contract
+                        .document_type_for_name(create_transition.base().document_type_name())?;
+                    let filled =
+                        filled_properties(document_type, written, create_transition.data());
                     let admitted = admitted_moderator_fields(contract, transition, written.keys());
                     let change_set = ChangeSet::of_create(written, &filled, &admitted);
                     create_action.set_change_set(change_set);
@@ -397,7 +401,8 @@ impl BatchTransitionJudgedReplaceTransformerV1 for BatchTransition {
         ) {
             (Some(replace), Some(changed_fields)) => {
                 let written = replace.data();
-                let filled = filled_properties(written, document_replace_transition.data());
+                let filled =
+                    filled_properties(document_type, written, document_replace_transition.data());
                 let admitted =
                     admitted_moderator_fields(contract, transition, changed_fields.iter());
                 Some(ChangeSet::of_stored_changes(
@@ -488,15 +493,26 @@ fn replace_action_mut(
     }
 }
 
-/// The properties of `written` a `generatedFrom` function filled in, which the transition,
-/// whose data is `supplied`, did not carry.
+/// The properties of `written` whose value the writer does not choose, which no grant needs to
+/// cover: those the platform filled in, which the transition, whose data is `supplied`, did not
+/// carry, and every top-level property `document_type` declares `generatedFrom` on, whether the
+/// transition carries it or not, since a value it carries must be the one the function
+/// generates. A nested generated property is not among them: its params sit inside the same
+/// top-level object, whose change needs a grant on that object anyway.
 fn filled_properties(
+    document_type: DocumentTypeRef<'_>,
     written: &BTreeMap<String, Value>,
     supplied: &BTreeMap<String, Value>,
 ) -> BTreeSet<String> {
+    let generated = document_type
+        .generated_from_fields()
+        .iter()
+        .map(|(path, _)| path)
+        .filter(|path| !path.contains('.'));
     written
         .keys()
         .filter(|property| !supplied.contains_key(*property))
+        .chain(generated)
         .cloned()
         .collect()
 }
