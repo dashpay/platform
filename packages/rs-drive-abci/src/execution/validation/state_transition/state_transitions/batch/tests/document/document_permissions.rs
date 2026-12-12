@@ -7,12 +7,14 @@
 //! A grantee's write is written in the owner's name; a write no rule could permit is refused
 //! before any read, one a role or a condition refuses is refused once the reads are made and
 //! paid for. The contract keeps a banlist: a banned identity acts on its own documents only.
+//!
+//! A `tag`'s `normalizedName` is generated from its `name`, so a grant of the name covers it.
 
 use super::*;
 
 mod document_permissions_tests {
     use super::super::reference_test_setup::{
-        assert_successful, create_document, process_and_commit,
+        assert_successful, create_document, create_transition, process_and_commit,
     };
     use super::*;
     use crate::execution::check_tx::CheckTxLevel;
@@ -32,6 +34,11 @@ mod document_permissions_tests {
     use dpp::prelude::DataContract;
     use dpp::state_transition::batch_transition::methods::StateTransitionCreationOptions;
     use dpp::state_transition::StateTransition;
+    use dpp::consensus::basic::BasicError;
+    use dpp::identity::SecurityLevel;
+    use dpp::state_transition::batch_transition::accessors::DocumentsBatchTransitionAccessorsV0;
+    use dpp::state_transition::batch_transition::batched_transition::document_transition::DocumentTransitionV0Methods;
+    use dpp::state_transition::batch_transition::batched_transition::BatchedTransitionMutRef;
     use dpp::tests::fixtures::document_permissions::{
         contract_json, find_by_identity, membership_type, versioned_role,
     };
@@ -213,6 +220,28 @@ mod document_permissions_tests {
                     },
                     "required": ["text"],
                     "additionalProperties": false
+                },
+                "tag": {
+                    "type": "object",
+                    "documentsMutable": true,
+                    "canBeDeleted": true,
+                    "properties": {
+                        "name": { "type": "string", "maxLength": 63, "position": 0 },
+                        "normalizedName": {
+                            "type": "string",
+                            "maxLength": 63,
+                            "generatedFrom": {
+                                "function": "sys.stringTransformations.lowercase",
+                                "params": ["name"]
+                            },
+                            "position": 1
+                        }
+                    },
+                    "required": ["name"],
+                    "additionalProperties": false,
+                    "permissions": {
+                        "anyoneNames": { "roles": "$authenticated", "actions": ["create", "replace"], "fields": ["name"] }
+                    }
                 }
             }),
         )
@@ -798,6 +827,88 @@ mod document_permissions_tests {
             .create(Who::ContractOwner, "notice", &[("text", "hello".into())])
             .await;
         assert_successful(&result, "contractOwnerPosts");
+    }
+
+    /// A `generatedFrom` property follows its params: an identity granted only a tag's `name`
+    /// creates one and renames another's through the standard builders, which send the
+    /// `normalizedName` they generate, and the rename is written in the owner's name.
+    #[tokio::test]
+    async fn should_let_a_grant_of_the_source_field_write_the_property_generated_from_it() {
+        let mut setup = Setup::new().await;
+        let (tag, result) = setup
+            .create(Who::Author, "tag", &[("name", "Gold".into())])
+            .await;
+        assert_successful(
+            &result,
+            "anyoneNames covers the name normalizedName follows",
+        );
+        let stored = setup.stored("tag", tag.id()).expect("the tag is stored");
+        assert_eq!(stored.get("normalizedName"), Some(&Value::from("gold")));
+
+        let result = setup
+            .replace(Who::Stranger, "tag", &stored, &[("name", "Silver".into())])
+            .await;
+        assert_successful(&result, "a rename by an identity granted the name alone");
+        let renamed = setup.stored("tag", tag.id()).expect("the tag is stored");
+        assert_eq!(renamed.get("normalizedName"), Some(&Value::from("silver")));
+        assert_eq!(
+            renamed.owner_id(),
+            setup.author.id,
+            "the author still owns it"
+        );
+    }
+
+    /// Leaving a generated property out of what a grant must cover does not let a writer choose
+    /// its value: a create sending a `normalizedName` its function does not generate is still
+    /// refused, by the generated check.
+    #[tokio::test]
+    async fn should_refuse_a_generated_property_its_function_does_not_generate() {
+        let mut setup = Setup::new().await;
+        let author = &mut setup.author;
+        let nonce = author.next_nonce();
+        let (_, mut transition) = create_transition(
+            &setup.contract,
+            "tag",
+            &[("name", "Gold".into())],
+            author.id,
+            &author.key,
+            nonce,
+            &author.signer,
+            &mut setup.rng,
+            PlatformVersion::latest(),
+        )
+        .await;
+        {
+            let StateTransition::Batch(batch) = &mut transition else {
+                panic!("expected a batch transition");
+            };
+            let Some(BatchedTransitionMutRef::Document(document_transition)) =
+                batch.first_transition_mut()
+            else {
+                panic!("expected a document transition");
+            };
+            document_transition
+                .data_mut()
+                .expect("the create carries data")
+                .insert("normalizedName".to_string(), Value::from("GOLD"));
+        }
+        transition
+            .sign_external(
+                &author.key,
+                &author.signer,
+                Some(|_, _| Ok(SecurityLevel::HIGH)),
+            )
+            .await
+            .expect("expected to sign the transition again");
+
+        let result = process(&setup.platform, &setup.platform_state, &transition);
+        match result.execution_results().as_slice() {
+            [StateTransitionExecutionResult::PaidConsensusError {
+                error: ConsensusError::BasicError(BasicError::DocumentPropertyNotGeneratedError(_)),
+                ..
+            }] => {}
+            other => panic!("expected the generated check to refuse the create, got {other:?}"),
+        }
     }
 
     /// An editor's annotation keeps the item listed, since the editor may not reprice it; the

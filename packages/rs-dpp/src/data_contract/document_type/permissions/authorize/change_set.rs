@@ -4,8 +4,9 @@ use platform_value::Value;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// The top-level properties a create sets or a replace changes, as a permission decision
-/// judges them: compared as the document stores them, `$`-keys left out, and a property a
-/// `generatedFrom` function filled in, which the writer did not supply, left out.
+/// judges them: compared as the document stores them, `$`-keys left out, and the properties
+/// whose value the writer does not choose left out: a top-level `generatedFrom` property,
+/// whether the write sends it or not, and any other property the platform filled in.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChangeSet {
     /// The properties a rule granting the action must cover.
@@ -17,9 +18,10 @@ pub struct ChangeSet {
 
 impl ChangeSet {
     /// What a create writing `written` sets: every top-level property it holds but `$`-keys,
-    /// those a `generatedFrom` function filled in (`filled`) and those its moderation admitted
-    /// (`admitted`), which a create's writer, its owner, sets as a moderator. A create always
-    /// needs a rule, even one setting nothing.
+    /// those whose value the writer does not choose (`filled`: the type's top-level
+    /// `generatedFrom` properties and any other the platform filled in) and those its
+    /// moderation admitted (`admitted`), which a create's writer, its owner, sets as a
+    /// moderator. A create always needs a rule, even one setting nothing.
     pub fn of_create(
         written: &BTreeMap<String, Value>,
         filled: &BTreeSet<String>,
@@ -85,8 +87,9 @@ impl ChangeSet {
     }
 
     /// What a replace changing `changed` ([`Self::stored_changes`]) changes as the decision
-    /// judges it: every property of `changed` but those a `generatedFrom` function filled in
-    /// (`filled`). Those its moderation admitted (`admitted`) are left out only when the writer
+    /// judges it: every property of `changed` but those whose value the writer does not choose
+    /// (`filled`: the type's top-level `generatedFrom` properties and any other the platform
+    /// filled in). Those its moderation admitted (`admitted`) are left out only when the writer
     /// owns the document (`actor_is_owner`); for anyone else no rule covers them. A replace by
     /// the owner changing nothing but admitted properties is moderation's own write
     /// ([`Self::moderator_fields_only`]).
