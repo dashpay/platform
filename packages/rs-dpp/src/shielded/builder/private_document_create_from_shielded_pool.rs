@@ -290,9 +290,10 @@ mod tests {
         }
     }
 
-    /// Sixteen entries of the largest size are valid entries, but their 65,536 bytes alone are
-    /// over the size of a transition, 20,480 at protocol version 15 and 65,535 at the latest, so
-    /// the build is refused before proving.
+    /// Sixteen entries of the largest size are valid entries, but their bytes alone are over the
+    /// size of a transition: 65,536 (16 of 4,096) where protocol version 15 takes 20,480, and
+    /// 262,144 (16 of 16,384) where protocol version 16 takes 65,535. The build is refused before
+    /// proving.
     #[test]
     fn should_refuse_a_transition_over_the_size_limit_before_proving() {
         for platform_version in [
@@ -317,24 +318,69 @@ mod tests {
         }
     }
 
-    /// From protocol version 16 thirteen entries of the largest size fit a transition with their
-    /// two actions and its proof, where two did at protocol version 15: the build proves and
-    /// returns a transition within the size of a transition at the latest version.
-    #[test]
-    fn should_build_a_transition_of_thirteen_entries_of_the_largest_size() {
-        let platform_version = PlatformVersion::latest();
-        let mut entries = largest_entries(platform_version);
-        entries.truncate(13);
-        let (state_transition, _) = build_proving_with(entries, &TestProver, platform_version)
-            .expect("thirteen entries of the largest size fit a transition");
-        let size = state_transition
-            .serialize_to_bytes()
-            .expect("expected to serialize")
-            .len() as u64;
-        assert!(
-            size <= platform_version.system_limits.max_state_transition_size,
-            "{size} bytes"
+    /// How many entries of the largest size the build fits in one transition at
+    /// `platform_version`, with the two actions of a one-note spend and its proof, and the
+    /// transition it builds with them. It tries from the most a transition appends down and
+    /// takes the first count that builds; every larger count must be refused for its size, most
+    /// of them before proving.
+    fn build_the_most_largest_entries_that_fit(
+        platform_version: &PlatformVersion,
+    ) -> (usize, StateTransition) {
+        let size_refusal = format!(
+            "maximum {}",
+            platform_version.system_limits.max_state_transition_size
         );
+        let mut entries = largest_entries(platform_version);
+        while !entries.is_empty() {
+            let count = entries.len();
+            match build_proving_with(entries.clone(), &TestProver, platform_version) {
+                Ok((state_transition, _)) => return (count, state_transition),
+                Err(ProtocolError::ShieldedBuildError(message))
+                    if message.contains(&size_refusal) =>
+                {
+                    entries.pop();
+                }
+                other => {
+                    panic!("{count} entries: expected a build or the size refusal, got {other:?}")
+                }
+            }
+        }
+        panic!(
+            "no entry of the largest size fits a transition at protocol version {}",
+            platform_version.protocol_version
+        )
+    }
+
+    /// The most entries of the largest size that fit a transition with their two actions and
+    /// its proof: two of 4,096 bytes in protocol version 15's 20,480, and three of 16,384 bytes
+    /// in the 65,535 of protocol version 16 and later, as v16 notes 9 and 24 say. The count
+    /// comes from the build, not from this test: the build proves and returns a transition
+    /// within the size of a transition, and one entry more is refused for its size.
+    #[test]
+    fn should_build_a_transition_of_the_most_entries_of_the_largest_size_that_fit() {
+        for (platform_version, expected) in [
+            (
+                PlatformVersion::get(15).expect("expected protocol version 15"),
+                2,
+            ),
+            (PlatformVersion::latest(), 3),
+        ] {
+            let protocol_version = platform_version.protocol_version;
+            let (count, state_transition) =
+                build_the_most_largest_entries_that_fit(platform_version);
+            assert_eq!(
+                count, expected,
+                "protocol version {protocol_version}: entries of the largest size that fit"
+            );
+            let size = state_transition
+                .serialize_to_bytes()
+                .expect("expected to serialize")
+                .len() as u64;
+            assert!(
+                size <= platform_version.system_limits.max_state_transition_size,
+                "protocol version {protocol_version}: {size} bytes"
+            );
+        }
     }
 
     #[test]
