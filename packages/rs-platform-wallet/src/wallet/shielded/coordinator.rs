@@ -85,7 +85,7 @@ use std::time::Instant;
 
 use tokio::sync::{watch, RwLock};
 
-use super::activity::ShieldedActivityStatus;
+use super::activity::{restore_activity, ShieldedActivityStatus};
 use super::activity_recorder::{
     changeset_for_entry, identity_redrive_output_cmxs, with_status, IdentityRecoveryError,
 };
@@ -1778,12 +1778,12 @@ impl NetworkShieldedCoordinator {
         // Snapshot of this wallet's registered subwallets and their
         // viewing keys. Cheaper than holding the accounts read lock
         // across the store write below.
-        let registered: BTreeMap<SubwalletId, [u8; 96]> = {
+        let registered: BTreeMap<SubwalletId, AccountViewingKeys> = {
             let accounts = self.accounts.read().await;
             accounts
                 .iter()
                 .filter(|(id, _)| id.wallet_id == wallet_id)
-                .map(|(id, views)| (*id, views.to_fvk_bytes()))
+                .map(|(id, views)| (*id, views.clone()))
                 .collect()
         };
         if registered.is_empty() {
@@ -1795,7 +1795,7 @@ impl NetworkShieldedCoordinator {
             // Only restore subwallets that are registered on this
             // coordinator — `registered` holds `wallet_id`'s alone, so
             // this covers the by-wallet filter too.
-            let Some(registered_fvk) = registered.get(id) else {
+            let Some(views) = registered.get(id) else {
                 continue;
             };
             // ...and whose snapshot was produced under the key that is
@@ -1804,7 +1804,7 @@ impl NetworkShieldedCoordinator {
             // surface unspendable notes and carry over a watermark that
             // hides the current key's own history.
             if let Some(snapshot_fvk) = snapshot.viewing_keys.get(id) {
-                if snapshot_fvk.as_slice() != registered_fvk.as_slice() {
+                if snapshot_fvk.as_slice() != views.to_fvk_bytes().as_slice() {
                     tracing::warn!(
                         wallet_id = %hex::encode(id.wallet_id),
                         account = id.account_index,
@@ -1867,8 +1867,15 @@ impl NetworkShieldedCoordinator {
                 .filter(|record| record.identity_user_abandoned)
                 .map(|record| record.activity_id)
                 .collect();
-            for entry in &sub.activity {
-                let mut entry = entry.clone();
+            let owners = store
+                .get_activity(*id, 0, usize::MAX)
+                .map_err(PlatformWalletError::from)?
+                .into_iter()
+                .flat_map(|row| row.note_cmxs.into_iter().map(move |cmx| (cmx, row.id)))
+                .collect();
+            for mut entry in
+                restore_activity(sub, |recipient| views.is_own_recipient(recipient), owners)
+            {
                 if abandoned.contains(&entry.id)
                     && entry.status != ShieldedActivityStatus::Confirmed
                 {
@@ -3816,7 +3823,10 @@ mod tests {
     use crate::wallet::shielded::keys::OrchardKeySet;
     use std::time::Duration;
 
-    use crate::changeset::{ClientStartState, PersistenceError, PlatformWalletPersistence};
+    use crate::changeset::{
+        ClientStartState, PersistenceError, PlatformWalletPersistence, ShieldedSubwalletStartState,
+        ShieldedSyncStartState,
+    };
     use crate::wallet::shielded::activity::{
         compute_activity_id, ShieldedActivityEntry, ShieldedActivityKind, ShieldedDirection,
     };
@@ -3828,6 +3838,7 @@ mod tests {
     use crate::wallet::shielded::prover::CachedOrchardProver;
     use crate::wallet::shielded::store::{
         InMemoryShieldedStore, PendingRedrive, PrivateContactPayment, ShieldedNote,
+        ShieldedOutgoingNote,
     };
     use crate::wallet::shielded::sync::sync_notes_from_stream;
     use dash_sdk::platform::shielded::notes_sync::types::{DecryptedNote, ShieldedChunkBatch};
@@ -6203,6 +6214,103 @@ mod tests {
             value: 1_000,
             note_data: vec![0u8; 115],
         }
+    }
+
+    #[tokio::test]
+    async fn should_split_legacy_scan_activity_across_restarts_without_replacing_live_rows() {
+        let dir = temp_dir("legacy_activity");
+        let id = SubwalletId::new([0x11; 32], 0);
+        let receipt = test_note([1; 32], 0, false);
+        let send = ShieldedOutgoingNote {
+            cmx: [2; 32],
+            recipient: vec![3; 43],
+            value: 500,
+            memo: vec![0; 36],
+            block_height: receipt.block_height,
+        };
+        let cmxs = vec![receipt.cmx, send.cmx];
+        let aggregate = ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            kind: ShieldedActivityKind::Sent,
+            direction: ShieldedDirection::Out,
+            amount: send.value,
+            fee: None,
+            counterparty: Some(send.recipient.clone()),
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position: Some(0),
+            note_cmxs: cmxs,
+            spent_nullifiers: vec![],
+        };
+        let live = ShieldedActivityEntry {
+            id: compute_activity_id(&[send.cmx]),
+            note_cmxs: vec![send.cmx],
+            created_at_ms: 123,
+            block_height: Some(99),
+            fee: Some(42),
+            ..aggregate.clone()
+        };
+        let mut snapshot = ShieldedSyncStartState::default();
+        snapshot.per_subwallet.insert(
+            id,
+            ShieldedSubwalletStartState {
+                notes: vec![receipt.clone()],
+                outgoing_notes: vec![send.clone()],
+                activity: vec![aggregate],
+                ..Default::default()
+            },
+        );
+        for restart in 0..2 {
+            let coordinator = coordinator_with_one_wallet(&dir).await;
+            let keys = coordinator.accounts.read().await[&id].clone();
+            coordinator
+                .restore_for_wallet(id.wallet_id, &snapshot)
+                .await
+                .unwrap();
+            let restored = coordinator
+                .store()
+                .read()
+                .await
+                .get_activity(id, 0, usize::MAX)
+                .unwrap();
+            coordinator
+                .derive_activity_into_changeset(&[(id, keys)], &mut ShieldedChangeSet::default())
+                .await
+                .unwrap();
+            let rows = coordinator
+                .store()
+                .read()
+                .await
+                .get_activity(id, 0, usize::MAX)
+                .unwrap();
+            assert_eq!(rows.len(), 2);
+            assert_eq!(rows, restored);
+            let received = rows
+                .iter()
+                .find(|row| row.kind == ShieldedActivityKind::Received)
+                .unwrap();
+            assert_eq!(received.note_cmxs, [receipt.cmx]);
+            assert_eq!(received.amount, receipt.value);
+            let sent = rows
+                .iter()
+                .find(|row| row.kind == ShieldedActivityKind::Sent)
+                .unwrap();
+            assert_eq!(sent.note_cmxs, [send.cmx]);
+            assert_eq!(sent.amount, send.value);
+            if restart == 0 {
+                snapshot
+                    .per_subwallet
+                    .get_mut(&id)
+                    .unwrap()
+                    .activity
+                    .extend([received.clone(), live.clone()]);
+            } else {
+                assert_eq!(sent, &live);
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     /// Regression guard for the mid-session re-bind stomp: a

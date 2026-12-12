@@ -41,6 +41,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::changeset::ShieldedSubwalletStartState;
 use crate::wallet::shielded::store::{ShieldedNote, ShieldedOutgoingNote};
 
 /// How an entry's net direction reads relative to the wallet.
@@ -261,7 +262,7 @@ pub struct ShieldedActivityEntry {
     pub amount: u64,
     /// Exact fee in credits when derivable (live entries:
     /// `spent − outputs − change`); `None` when underivable (restored
-    /// `ShieldedSpend`).
+    /// `Sent` or `ShieldedSpend`).
     pub fee: Option<u64>,
     /// Counterparty bytes, kind-dependent:
     /// - `Sent`: 43-byte raw Orchard address.
@@ -395,7 +396,15 @@ pub struct DerivedActivity {
     pub confirmations: Vec<([u8; 32], u64)>,
 }
 
-/// One height-keyed cluster of a subwallet's shielded events.
+/// Each independent receipt has its own key. `None` groups the remaining
+/// outputs (outgoing payments and change) at the same batch anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct ClusterKey {
+    height: u64,
+    receipt: Option<[u8; 32]>,
+}
+
+/// One cluster of a subwallet's shielded events.
 ///
 /// The key is NOT a per-note mined height — the proven note data carries
 /// none. It is the fetch chunk's proof anchor height (the chain tip the
@@ -415,16 +424,27 @@ pub struct DerivedActivity {
 /// real fix needs a per-note mined height in the note-fetch proof
 /// (node-side change).
 #[derive(Debug, Clone, Default)]
-struct HeightCluster {
+struct HeightCluster<'a> {
     /// Own new notes that first appeared at this height.
-    received: Vec<ShieldedNote>,
+    received: Vec<&'a ShieldedNote>,
     /// OVK-recovered sends at this height.
-    outgoing: Vec<ShieldedOutgoingNote>,
+    outgoing: Vec<&'a ShieldedOutgoingNote>,
+    linked_nullifiers: Vec<[u8; 32]>,
+    linked_spent_total: u64,
     // NOTE: no `spent` field. A note's stored `block_height` is its
     // *receipt* height; scan-based spend detection flips `is_spent`
     // without recording the spend's height (Option B forbids querying
     // it), so spends can't be height-clustered from note data alone.
     // See [`cluster_events`] for how that bounds classification.
+}
+
+impl HeightCluster<'_> {
+    fn commitments(&self) -> impl Iterator<Item = [u8; 32]> + '_ {
+        self.received
+            .iter()
+            .map(|note| note.cmx)
+            .chain(self.outgoing.iter().map(|note| note.cmx))
+    }
 }
 
 /// Whether an outgoing note's recipient is one of the wallet's own
@@ -446,9 +466,8 @@ fn is_own_recipient(recipient: &[u8], own_addresses: &[Vec<u8>]) -> bool {
 /// builder shuffles spends and outputs independently before pairing them
 /// into actions (`indexed_spends.shuffle` / `indexed_outputs.shuffle` in
 /// `orchard::builder`), so in a 2-action bundle the change output sits in
-/// the same action as the real spend only ~half the time. A missed link
-/// degrades to the honest `ShieldedSpend`/self-transfer arm — never to a
-/// wrong `Received`.
+/// the same action as the real spend only ~half the time. OVK recovery
+/// keeps change with the outgoing cluster even when this link is missed.
 fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
     if note_data.len() != 115 {
         return None;
@@ -458,7 +477,8 @@ fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
     Some(rho)
 }
 
-/// Cluster a subwallet's events by stored `block_height`.
+/// Group outgoing events by batch anchor and independently received
+/// notes by commitment. Multiple keys can share a `block_height`.
 ///
 /// Receipts and sends carry a `block_height` from the scan — the fetch
 /// chunk's proof ANCHOR height, not a per-note mined height (none
@@ -478,31 +498,117 @@ fn note_rho(note_data: &[u8]) -> Option<[u8; 32]> {
 /// "did this subwallet spend anything" signal. This is the v1
 /// limitation called out in the task: spend-only residuals can't be
 /// height-correlated client-side, so they fall to `ShieldedSpend`.
-fn cluster_events(
-    input: &ScanDeriveInput,
-    linked_spend: impl Fn(&ShieldedNote) -> Option<([u8; 32], u64)>,
-) -> impl Iterator<Item = (u64, HeightCluster)> {
-    let outgoing: BTreeSet<_> = input.outgoing.iter().map(|note| note.cmx).collect();
+fn cluster_events<'a>(
+    notes: &'a [ShieldedNote],
+    outgoing: &'a [ShieldedOutgoingNote],
+) -> BTreeMap<ClusterKey, HeightCluster<'a>> {
+    let own_nullifiers: BTreeMap<_, _> = notes.iter().map(|note| (note.nullifier, note)).collect();
+    let recovered: BTreeSet<_> = outgoing.iter().map(|note| note.cmx).collect();
     let mut clusters = BTreeMap::new();
-    for note in &input.notes {
-        let receipt =
-            (!outgoing.contains(&note.cmx) && linked_spend(note).is_none()).then_some(note.cmx);
-        clusters
-            .entry((note.block_height, receipt))
-            .or_insert_with(HeightCluster::default)
-            .received
-            .push(note.clone());
+    for note in notes {
+        let spent = note_rho(&note.note_data)
+            .and_then(|rho| own_nullifiers.get(&rho))
+            .filter(|parent| parent.cmx != note.cmx);
+        let key = ClusterKey {
+            height: note.block_height,
+            receipt: (spent.is_none() && !recovered.contains(&note.cmx)).then_some(note.cmx),
+        };
+        let cluster = clusters.entry(key).or_insert_with(HeightCluster::default);
+        cluster.received.push(note);
+        if let Some(parent) = spent {
+            cluster.linked_nullifiers.push(parent.nullifier);
+            cluster.linked_spent_total = cluster.linked_spent_total.saturating_add(parent.value);
+        }
     }
-    for out in &input.outgoing {
+    for out in outgoing {
         clusters
-            .entry((out.block_height, None))
+            .entry(ClusterKey {
+                height: out.block_height,
+                receipt: None,
+            })
             .or_default()
             .outgoing
-            .push(out.clone());
+            .push(out);
     }
     clusters
-        .into_iter()
-        .map(|((height, _), cluster)| (height, cluster))
+}
+
+/// Hosts upsert by id and may return the old aggregate alongside its
+/// replacements indefinitely. Split only fully backed scan rows, never
+/// a live recording, and let surviving rows own their commitments first.
+pub(super) fn restore_activity(
+    snapshot: &ShieldedSubwalletStartState,
+    is_own: impl Fn(&[u8]) -> bool,
+    mut owners: BTreeMap<[u8; 32], [u8; 32]>,
+) -> Vec<ShieldedActivityEntry> {
+    let mut rows = snapshot.activity.clone();
+    let is_scan = |row: &ShieldedActivityEntry| {
+        row.created_at_ms == 0
+            && row.block_height.is_none()
+            && row.status == ShieldedActivityStatus::Confirmed
+            && matches!(
+                row.kind,
+                ShieldedActivityKind::Sent
+                    | ShieldedActivityKind::Received
+                    | ShieldedActivityKind::ShieldedSpend
+            )
+    };
+    for row in &mut rows {
+        if is_scan(row) && row.kind == ShieldedActivityKind::Sent {
+            row.fee = None;
+        }
+    }
+    let candidate = |row: &ShieldedActivityEntry| is_scan(row) && row.note_cmxs.len() > 1;
+    if !rows.iter().any(candidate) {
+        return rows;
+    }
+
+    let mut clusters = cluster_events(&snapshot.notes, &snapshot.outgoing_notes);
+    let by_cmx: BTreeMap<_, _> = clusters
+        .iter()
+        .flat_map(|(key, cluster)| cluster.commitments().map(|cmx| (cmx, *key)))
+        .collect();
+    let mut rebuild = BTreeSet::new();
+    rows.retain(|row| {
+        if !candidate(row) {
+            return true;
+        }
+        let Some(keys) = row
+            .note_cmxs
+            .iter()
+            .map(|cmx| by_cmx.get(cmx).copied())
+            .collect::<Option<BTreeSet<_>>>()
+        else {
+            return true;
+        };
+        if keys.len() < 2 || !keys.iter().any(|key| key.receipt.is_some()) {
+            return true;
+        }
+        let commitments: Vec<_> = keys
+            .iter()
+            .flat_map(|key| clusters[key].commitments())
+            .collect();
+        if compute_activity_id(&commitments) != row.id {
+            return true;
+        }
+        rebuild.extend(keys);
+        false
+    });
+    if !rebuild.is_empty() {
+        clusters.retain(|key, _| rebuild.contains(key));
+        owners.extend(
+            rows.iter()
+                .flat_map(|row| row.note_cmxs.iter().map(|cmx| (*cmx, row.id))),
+        );
+        let derived = derive_clusters(
+            clusters,
+            snapshot.notes.iter().any(|note| note.is_spent),
+            is_own,
+            &owners,
+        );
+        rows.extend(derived.new_entries);
+    }
+    rows
 }
 
 /// Reconstruct activity entries best-effort from a subwallet's persisted
@@ -511,9 +617,9 @@ fn cluster_events(
 /// Classification (client-side only — Option B), in priority order:
 /// - cluster has OVK outgoing note(s) to a NON-own address → [`Sent`]
 ///   (counterparty / value / memo from the outgoing notes; own receipts
-///   are the change and excluded from the amount). When the rho linkage
-///   (see [`note_rho`]) identifies the consumed note(s), the exact fee
-///   (spent − sent − change) is recovered too.
+///   are the change and excluded from the amount). A rho link proves a
+///   spend, not which external payment it funded. The batch may also
+///   contain an unshield, so the residual is not a known payment fee.
 /// - rho-linked cluster with no external recipient → [`ShieldedSpend`]
 ///   with direction `Out` and the exact amount that left the pool
 ///   (spent − change). This is provably our own spend (unshield /
@@ -562,6 +668,20 @@ pub fn derive_activity_from_scan_data(
     input: &ScanDeriveInput,
     existing_cmxs: &std::collections::BTreeMap<[u8; 32], [u8; 32]>,
 ) -> DerivedActivity {
+    derive_clusters(
+        cluster_events(&input.notes, &input.outgoing),
+        input.notes.iter().any(|note| note.is_spent),
+        |recipient| is_own_recipient(recipient, &input.own_addresses),
+        existing_cmxs,
+    )
+}
+
+fn derive_clusters(
+    clusters: BTreeMap<ClusterKey, HeightCluster<'_>>,
+    wallet_has_any_spend: bool,
+    is_own: impl Fn(&[u8]) -> bool,
+    existing_cmxs: &BTreeMap<[u8; 32], [u8; 32]>,
+) -> DerivedActivity {
     let mut out = DerivedActivity::default();
     // Scan-derived entries deliberately carry NO height and NO
     // timestamp (dashwallet-ios restored-history acceptance criteria):
@@ -588,42 +708,13 @@ pub fn derive_activity_from_scan_data(
     // upgrading live pending rows) — it just never masquerades as an
     // inclusion height on a derived entry.
 
-    // Own-nullifier → (value, cmx) lookup for the rho linkage: a cluster
-    // note whose `rho` is one of our own nullifiers is provably the
-    // change of our own spend, and the matched note is what we spent.
-    let own_nullifiers: BTreeMap<[u8; 32], (u64, [u8; 32])> = input
-        .notes
-        .iter()
-        .map(|n| (n.nullifier, (n.value, n.cmx)))
-        .collect();
-
-    // Global "did this subwallet ever spend anything" signal. A self-pay
-    // cluster can only be change-from-a-spend if SOME own note was spent;
-    // a wallet with zero spent notes can only have produced it by
-    // shielding to itself, so the self-pay ambiguity collapses to a
-    // receive in that case.
-    let wallet_has_any_spend = input.notes.iter().any(|n| n.is_spent);
-
-    let linked_spend = |note: &ShieldedNote| {
-        let rho = note_rho(&note.note_data)?;
-        let &(value, parent) = own_nullifiers.get(&rho)?;
-        (parent != note.cmx).then_some((rho, value))
-    };
+    // Several commitments or clusters can sight the same entry at one height.
     let mut sightings = BTreeSet::new();
-    for (height, cluster) in cluster_events(input, linked_spend) {
+    for (key, cluster) in clusters {
         // Visible output cmxs for this cluster: own received-note cmxs +
         // recovered-send cmxs. This is exactly the set the live recorder
         // hashes, so the ids line up for dedupe.
-        let mut visible_cmxs: Vec<[u8; 32]> = Vec::new();
-        for n in &cluster.received {
-            visible_cmxs.push(n.cmx);
-        }
-        for o in &cluster.outgoing {
-            // `ShieldedOutgoingNote::cmx` is a fixed `[u8; 32]` (the cmx is
-            // always 32 bytes; only the 43-byte recipient/36-byte memo
-            // needed the `Vec` serde workaround).
-            visible_cmxs.push(o.cmx);
-        }
+        let visible_cmxs: Vec<_> = cluster.commitments().collect();
         if visible_cmxs.is_empty() {
             continue;
         }
@@ -635,8 +726,7 @@ pub fn derive_activity_from_scan_data(
         let min_note_position = cluster.received.iter().map(|n| n.position).min();
         // Overlap-based dedupe: any stored entry whose visible cmx set
         // intersects this cluster's cmxs already owns (part of) the
-        // cluster. `BTreeSet` so each overlapped id is reported once even
-        // when several of the cluster's cmxs map to the same entry.
+        // cluster.
         let mut overlapping = visible_cmxs
             .iter()
             .filter_map(|c| existing_cmxs.get(c))
@@ -649,51 +739,30 @@ pub fn derive_activity_from_scan_data(
             // report the on-chain sighting for EACH overlapped id so the
             // caller can flip a still-`Pending` row (the ambiguous
             // post-broadcast paths) to Confirmed at this height.
-            sightings.extend(overlapping.map(|entry_id| (height, entry_id)));
+            sightings.extend(overlapping.map(|entry_id| (key.height, entry_id)));
             continue;
         }
 
         // Partition outgoing notes into external payments vs self-change.
-        let (external, _self_change): (Vec<&ShieldedOutgoingNote>, Vec<&ShieldedOutgoingNote>) =
-            cluster
-                .outgoing
-                .iter()
-                .partition(|o| !is_own_recipient(&o.recipient, &input.own_addresses));
-
-        // Rho linkage: a cluster note whose rho is one of OUR nullifiers
-        // is provably change from our own spend, and tells us exactly
-        // which note (value) was consumed. Exclude self-matches (a note's
-        // rho can't be its own nullifier, but a merged cluster could pair
-        // a note with a sibling created in the same block — require the
-        // matched spent note to be a different cmx).
-        let mut linked_spent_total: u64 = 0;
-        let mut linked_nullifiers: Vec<[u8; 32]> = Vec::new();
-        for (rho, value) in cluster.received.iter().filter_map(linked_spend) {
-            linked_spent_total = linked_spent_total.saturating_add(value);
-            linked_nullifiers.push(rho);
-        }
+        let external: Vec<_> = cluster
+            .outgoing
+            .iter()
+            .filter(|note| !is_own(&note.recipient))
+            .collect();
+        let linked_nullifiers = cluster.linked_nullifiers;
         let change_total: u64 = cluster.received.iter().map(|n| n.value).sum();
 
         let entry = if let Some(send) = external.first() {
             // SENT: at least one outgoing note to an address we don't own.
             // Amount = sum of external sends; own receipts in the cluster
-            // are the change and are excluded. When the rho linkage
-            // identified the consumed note(s), the exact fee falls out:
-            // spent − sent − change.
+            // are the change and are excluded.
             let amount: u64 = external.iter().map(|o| o.value).sum();
-            let fee = (!linked_nullifiers.is_empty())
-                .then(|| {
-                    linked_spent_total
-                        .checked_sub(amount)
-                        .and_then(|r| r.checked_sub(change_total))
-                })
-                .flatten();
             ShieldedActivityEntry {
                 id,
                 kind: ShieldedActivityKind::Sent,
                 direction: ShieldedDirection::Out,
                 amount,
-                fee,
+                fee: None,
                 counterparty: Some(send.recipient.clone()),
                 memo: non_zero_memo(&send.memo),
                 block_height: None,
@@ -715,7 +784,7 @@ pub fn derive_activity_from_scan_data(
                 id,
                 kind: ShieldedActivityKind::ShieldedSpend,
                 direction: ShieldedDirection::Out,
-                amount: linked_spent_total.saturating_sub(change_total),
+                amount: cluster.linked_spent_total.saturating_sub(change_total),
                 fee: None,
                 counterparty: None,
                 memo: None,
@@ -1076,17 +1145,21 @@ mod tests {
         assert_eq!(rows.len(), 3);
         let send = rows.iter().find(|row| row.id == send_id).unwrap();
         assert_eq!(send.kind, ShieldedActivityKind::Sent);
-        assert_eq!((send.amount, send.fee), (5000, Some(100)));
+        assert_eq!((send.amount, send.fee), (5000, None));
 
         let mut existing = BTreeMap::from([([3; 32], send_id), ([4; 32], send_id)]);
         let derived = derive_activity_from_scan_data(&input, &existing);
         assert_eq!(derived.confirmations, [(send_id, 100)]);
         assert_eq!(derived.new_entries.len(), 2);
-        for (receipt, note) in derived.new_entries.iter().zip(&input.notes) {
+        for receipt in &derived.new_entries {
+            let note = input
+                .notes
+                .iter()
+                .find(|note| receipt.note_cmxs == [note.cmx])
+                .expect("receipt note");
             assert_eq!(receipt.kind, ShieldedActivityKind::Received);
             assert_eq!(receipt.id, compute_activity_id(&[note.cmx]));
             assert_eq!(receipt.amount, note.value);
-            assert_eq!(receipt.note_cmxs, [note.cmx]);
             assert!(rows.contains(receipt));
             existing.insert(note.cmx, receipt.id);
         }
@@ -1113,6 +1186,49 @@ mod tests {
         assert!(rows
             .iter()
             .any(|row| row.kind == ShieldedActivityKind::Received && row.amount == 7000));
+    }
+
+    #[test]
+    fn should_split_a_cached_receipt_total_only_when_all_notes_are_available() {
+        let first = own_note(1, 11, 100, 7000, false);
+        let second = own_note(2, 12, 100, 3000, false);
+        let cmxs = vec![first.cmx, second.cmx];
+        let aggregate = ShieldedActivityEntry {
+            id: compute_activity_id(&cmxs),
+            kind: ShieldedActivityKind::Received,
+            direction: ShieldedDirection::In,
+            amount: first.value + second.value,
+            fee: None,
+            counterparty: None,
+            memo: None,
+            block_height: None,
+            status: ShieldedActivityStatus::Confirmed,
+            created_at_ms: 0,
+            min_note_position: Some(0),
+            note_cmxs: cmxs,
+            spent_nullifiers: vec![],
+        };
+        let mut snapshot = ShieldedSubwalletStartState {
+            notes: vec![first],
+            activity: vec![aggregate],
+            ..Default::default()
+        };
+        let restore = |snapshot: &ShieldedSubwalletStartState| {
+            restore_activity(snapshot, |_| false, BTreeMap::new())
+        };
+        assert_eq!(restore(&snapshot), snapshot.activity);
+        snapshot.notes.push(second);
+        let rows = restore(&snapshot);
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows.iter().map(|row| row.amount).sum::<u64>(),
+            snapshot.activity[0].amount
+        );
+        for note in &snapshot.notes {
+            assert!(rows
+                .iter()
+                .any(|row| row.note_cmxs == [note.cmx] && row.amount == note.value));
+        }
     }
 
     #[test]
@@ -1556,10 +1672,48 @@ mod tests {
     }
 
     #[test]
-    fn rho_linked_external_send_recovers_exact_fee() {
-        // Transfer: spend 0.5, send 0.1 to a foreign address, change back
-        // to self, rho links the change to the spent note → the exact fee
-        // (spent − sent − change) is recoverable on restore.
+    fn should_not_count_an_unshield_in_the_same_batch_as_a_send_fee() {
+        let own = addr(1);
+        let input = ScanDeriveInput {
+            notes: vec![
+                own_note(1, 11, 10, 7_000, true),
+                own_note(2, 12, 10, 20_000, true),
+                own_note_with_rho(3, 13, 20, 1_900, [11; 32]),
+                own_note_with_rho(4, 14, 20, 4_900, [12; 32]),
+            ],
+            outgoing: vec![
+                outgoing(5, addr(2), 20, 5_000, vec![]),
+                outgoing(3, own.clone(), 20, 1_900, vec![]),
+                outgoing(4, own.clone(), 20, 4_900, vec![]),
+            ],
+            own_addresses: vec![own],
+        };
+        let rows = derive_activity_from_scan_data(&input, &BTreeMap::new()).new_entries;
+        let sent = rows
+            .iter()
+            .find(|row| row.kind == ShieldedActivityKind::Sent)
+            .unwrap();
+        assert_eq!(sent.amount, 5_000);
+        assert_eq!(sent.fee, None);
+
+        let mut cached = sent.clone();
+        cached.fee = Some(15_200);
+        let snapshot = ShieldedSubwalletStartState {
+            notes: input.notes,
+            outgoing_notes: input.outgoing,
+            activity: vec![cached],
+            ..Default::default()
+        };
+        let restored = restore_activity(
+            &snapshot,
+            |recipient| is_own_recipient(recipient, &input.own_addresses),
+            BTreeMap::new(),
+        );
+        assert_eq!(restored.as_slice(), std::slice::from_ref(sent));
+    }
+
+    #[test]
+    fn should_recover_the_spent_note_but_not_assume_a_payment_fee_from_rho() {
         let own = addr(0xAA);
         let foreign = addr(0xBB);
         let spent = own_note(1, 7, 10, 50_000_000_000, true);
@@ -1578,11 +1732,8 @@ mod tests {
             .find(|e| e.kind == ShieldedActivityKind::Sent)
             .expect("send cluster entry");
         assert_eq!(sent.amount, 10_000_000_000);
-        assert_eq!(
-            sent.fee,
-            Some(100_000_000),
-            "rho linkage makes the exact fee recoverable"
-        );
+        assert_eq!(sent.spent_nullifiers, [[7; 32]]);
+        assert_eq!(sent.fee, None);
         assert_eq!(sent.counterparty.as_deref(), Some(foreign.as_slice()));
     }
 
