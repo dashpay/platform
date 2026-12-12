@@ -284,7 +284,6 @@ impl<S: Signer<IdentityPublicKey>> PutDocument<S> for Document {
     }
 }
 
-/// Whether a put of `document` is a replace: its revision is above the initial revision.
 /// Whether `state_transition` is a batch whose document transition creates a document.
 fn creates_a_document(state_transition: &StateTransition) -> bool {
     matches!(
@@ -296,6 +295,8 @@ fn creates_a_document(state_transition: &StateTransition) -> bool {
     )
 }
 
+/// Whether a put of `document` is a replace: it carries a revision other than the initial
+/// revision.
 fn is_replacement(document: &Document) -> bool {
     document
         .revision()
