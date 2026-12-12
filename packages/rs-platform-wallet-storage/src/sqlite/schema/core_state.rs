@@ -81,11 +81,12 @@ pub fn apply(
     wallet_id: &WalletId,
     cs: &CoreChangeSet,
 ) -> Result<(), WalletStorageError> {
-    // Before the records: their repair reads credit ownership from the pool.
-    // Other `addresses_derived` entries are NOT persisted — the pool
-    // snapshot (`account_address_pools`) is the derived-address source used
-    // to resolve UTXO ownership during rehydration.
-    core_pool::apply_credit_key_rows(tx, wallet_id, cs)?;
+    // Before the records: their repair reads credit ownership from the union
+    // of `core_address_pool` and `core_credit_key_evidence`. Other
+    // `addresses_derived` entries are NOT persisted — the pool snapshot
+    // (`account_address_pools`) is the derived-address source used to resolve
+    // UTXO ownership during rehydration.
+    core_pool::apply_credit_key_evidence(tx, wallet_id, cs)?;
     if !cs.records.is_empty() {
         let mut stmt = tx.prepare_cached(
             "INSERT INTO core_transactions \

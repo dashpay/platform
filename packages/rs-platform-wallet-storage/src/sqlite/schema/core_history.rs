@@ -177,17 +177,34 @@ fn owned_output(
     Ok(Some((value, address)))
 }
 
+/// Whether `core_credit_key_evidence` (V027) exists in this database.
+/// Migrations V022 and V026 call [`apply`] before V027 has created the table.
+fn has_credit_key_evidence_table(conn: &Connection) -> Result<bool, WalletStorageError> {
+    let mut stmt = conn.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master \
+         WHERE type = 'table' AND name = 'core_credit_key_evidence')",
+    )?;
+    Ok(stmt.query_row([], |row| row.get(0))?)
+}
+
 /// Whether `script` is tracked only by a contact's watch-only (DashPay external) chain.
 pub(crate) fn contact_only_script(
     conn: &Connection,
     wallet_id: &WalletId,
     script: &[u8],
 ) -> Result<bool, WalletStorageError> {
-    let mut probe = conn.prepare_cached(
+    let sql = if has_credit_key_evidence_table(conn)? {
         "SELECT EXISTS(SELECT 1 FROM core_address_pool WHERE wallet_id = ?1 AND script = ?2) \
          AND NOT EXISTS(SELECT 1 FROM core_address_pool \
-             WHERE wallet_id = ?1 AND script = ?2 AND account_type != ?3)",
-    )?;
+             WHERE wallet_id = ?1 AND script = ?2 AND account_type != ?3) \
+         AND NOT EXISTS(SELECT 1 FROM core_credit_key_evidence \
+             WHERE wallet_id = ?1 AND script_pubkey = ?2 AND account_type != ?3)"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM core_address_pool WHERE wallet_id = ?1 AND script = ?2) \
+         AND NOT EXISTS(SELECT 1 FROM core_address_pool \
+             WHERE wallet_id = ?1 AND script = ?2 AND account_type != ?3)"
+    };
+    let mut probe = conn.prepare_cached(sql)?;
     let key = params![wallet_id.as_slice(), script, DASHPAY_EXTERNAL_LABEL];
     Ok(probe.query_row(key, |r| r.get(0))?)
 }
@@ -306,12 +323,11 @@ fn repair_record(
     Ok(())
 }
 
-/// The credit scripts of `record`'s asset-lock payload that a persisted
-/// address pool of the wallet's own Core accounts holds. That is the live
-/// projection's domain: key-wallet's `all_accounts()` minus a contact's
-/// watch-only chain, so `PlatformPayment` pools (held outside it) do not
-/// count either. The live projection persists the pool entry of every credit
-/// key it counts before the record, so this sees what the live accounting saw.
+/// The credit scripts of `record`'s asset-lock payload owned by the wallet's
+/// own Core accounts, answered from the union of `core_address_pool` and
+/// `core_credit_key_evidence`. That matches the live projection's domain:
+/// key-wallet's `all_accounts()` minus a contact's watch-only chain, so
+/// `PlatformPayment` pools (held outside it) do not count either.
 fn owned_credit_scripts(
     conn: &Connection,
     wallet_id: &WalletId,
@@ -322,10 +338,16 @@ fn owned_credit_scripts(
     if credits.is_empty() {
         return Ok(owned);
     }
-    let mut probe = conn.prepare_cached(
+    let sql = if has_credit_key_evidence_table(conn)? {
         "SELECT EXISTS(SELECT 1 FROM core_address_pool \
-         WHERE wallet_id = ?1 AND script = ?2 AND account_type NOT IN (?3, ?4))",
-    )?;
+             WHERE wallet_id = ?1 AND script = ?2 AND account_type NOT IN (?3, ?4)) \
+         OR EXISTS(SELECT 1 FROM core_credit_key_evidence \
+             WHERE wallet_id = ?1 AND script_pubkey = ?2 AND account_type NOT IN (?3, ?4))"
+    } else {
+        "SELECT EXISTS(SELECT 1 FROM core_address_pool \
+             WHERE wallet_id = ?1 AND script = ?2 AND account_type NOT IN (?3, ?4))"
+    };
+    let mut probe = conn.prepare_cached(sql)?;
     for output in credits {
         let key = params![
             wallet_id.as_slice(),

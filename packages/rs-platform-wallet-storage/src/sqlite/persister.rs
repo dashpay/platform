@@ -2575,6 +2575,7 @@ mod tests {
             "asset_locks",
             "contacts",
             "core_address_pool",
+            "core_credit_key_evidence",
             "core_instant_locks",
             "core_locked_outpoints",
             "core_sync_state",
