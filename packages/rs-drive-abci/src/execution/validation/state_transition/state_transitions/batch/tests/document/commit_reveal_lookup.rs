@@ -4083,14 +4083,13 @@ mod commit_reveal_lookup_tests {
         });
     }
 
-    /// A signer who cannot pay the fee floor relies on the contract owner to pay the gas of
-    /// their reveal, so check tx validates its state, judged at the block it would join: the
-    /// next one. A reveal of a commitment made in the platform's last block is old enough
-    /// there, and it stays old enough on every recheck at the same committed state, so the
-    /// mempool keeps what the next block accepts.
-    #[tokio::test]
-    async fn should_keep_a_sponsored_reveal_valid_for_the_next_block_on_recheck() {
-        let mut fixture = CommitRevealFixture::new_with(domain_gas_sponsored_by_contract_owner);
+    /// Alice's reveal of a commitment made in the platform's last block, [`COMMIT_HEIGHT`],
+    /// whose gas the contract owner pays. Alice holds the token the reveal costs and
+    /// `alice_credits`: with none, she relies on the sponsor.
+    async fn sponsored_reveal_after_a_commit_in_the_last_block(
+        fixture: &mut CommitRevealFixture,
+        alice_credits: Credits,
+    ) -> StateTransition {
         let platform_version = fixture.platform_version;
 
         // The contract owner, who pays the gas
@@ -4116,10 +4115,9 @@ mod commit_reveal_lookup_tests {
         let last = block(COMMIT_HEIGHT);
         fast_forward_to_block(&fixture.platform, last.time_ms, last.height, 0, 0, false);
 
-        // Alice holds the token the reveal costs, and no credits
         let token_id: Identifier = calculate_token_id(fixture.contract.id().as_bytes(), 0).into();
         add_tokens_to_identity(&fixture.platform, token_id, fixture.id(Who::Alice), 1);
-        fixture.set_balance(Who::Alice, 0);
+        fixture.set_balance(Who::Alice, alice_credits);
 
         let contract = fixture.contract.clone();
         let (_, reveal) = fixture
@@ -4138,6 +4136,18 @@ mod commit_reveal_lookup_tests {
                 })),
             )
             .await;
+        reveal
+    }
+
+    /// A signer who cannot pay the fee floor relies on the contract owner to pay the gas of
+    /// their reveal, so check tx validates its state, judged at the block it would join: the
+    /// next one. A reveal of a commitment made in the platform's last block is old enough
+    /// there, and it stays old enough on every recheck at the same committed state, so the
+    /// mempool keeps what the next block accepts.
+    #[tokio::test]
+    async fn should_keep_a_sponsored_reveal_valid_for_the_next_block_on_recheck() {
+        let mut fixture = CommitRevealFixture::new_with(domain_gas_sponsored_by_contract_owner);
+        let reveal = sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture, 0).await;
 
         assert_eq!(
             fixture.check_tx(&reveal),
@@ -4151,6 +4161,112 @@ mod commit_reveal_lookup_tests {
         );
 
         // The next block accepts it, its contract owner paying the gas
+        assert_matches!(
+            fixture.process(&reveal, REVEAL_HEIGHT),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+    }
+
+    /// Check tx builds a sponsored batch at the block it would join, as it judges it there:
+    /// the heights the batch's documents are stamped with are the next block's. A `domain`
+    /// whose rule needs a creation height of at least [`REVEAL_HEIGHT`], revealed while the
+    /// last block is [`COMMIT_HEIGHT`], is admitted on the first check and every recheck, as
+    /// the next block accepts it.
+    #[tokio::test]
+    async fn should_stamp_a_sponsored_batch_with_the_next_blocks_height_on_check_tx() {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            domain_gas_sponsored_by_contract_owner(contract);
+            domain_created_from_the_reveal_height(contract);
+        });
+        let reveal = sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture, 0).await;
+
+        assert_eq!(
+            fixture.check_tx(&reveal),
+            Vec::<u32>::new(),
+            "the first check stamps the next block's height"
+        );
+        assert_eq!(
+            fixture.check_tx_at(&reveal, Recheck).0,
+            Vec::<u32>::new(),
+            "a recheck at the same committed state stamps it too"
+        );
+        assert_matches!(
+            fixture.process(&reveal, REVEAL_HEIGHT),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+    }
+
+    /// A `domain` whose rule needs a creation height of at least [`REVEAL_HEIGHT`].
+    fn domain_created_from_the_reveal_height(contract: &mut serde_json::Value) {
+        let domain = &mut contract["documentSchemas"]["domain"];
+        domain["required"]
+            .as_array_mut()
+            .expect("expected the domain's required list")
+            .push(serde_json::json!("$createdAtBlockHeight"));
+        domain["propertyConstraints"] = serde_json::json!({
+            "createdFromTheRevealHeight": {
+                "greaterThanOrEqual": ["$createdAtBlockHeight", REVEAL_HEIGHT]
+            }
+        });
+    }
+
+    /// A signer who can pay the fee floor does not rely on the contract owner who pays the
+    /// gas of their reveal, so check tx does not validate its state, but it still judges the
+    /// heights the batch's documents are stamped with: they are the next block's, the block
+    /// the batch would join. A `domain` whose rule needs a creation height of at least
+    /// [`REVEAL_HEIGHT`], revealed while the last block is [`COMMIT_HEIGHT`], is admitted, as
+    /// the next block accepts it.
+    #[tokio::test]
+    async fn should_stamp_a_funded_signers_sponsored_batch_with_the_next_blocks_height_on_check_tx()
+    {
+        let mut fixture = CommitRevealFixture::new_with(|contract| {
+            domain_gas_sponsored_by_contract_owner(contract);
+            domain_created_from_the_reveal_height(contract);
+        });
+        let reveal =
+            sponsored_reveal_after_a_commit_in_the_last_block(&mut fixture, dash_to_credits!(0.5))
+                .await;
+
+        assert_eq!(
+            fixture.check_tx(&reveal),
+            Vec::<u32>::new(),
+            "the first check stamps the next block's height"
+        );
+        assert_matches!(
+            fixture.process(&reveal, REVEAL_HEIGHT),
+            StateTransitionExecutionResult::SuccessfulExecution { .. }
+        );
+    }
+
+    /// Check tx builds a batch whose signer pays its own gas at the block it would join too:
+    /// a `domain` whose rule needs a creation height of at least [`REVEAL_HEIGHT`], revealed
+    /// while the last block is [`COMMIT_HEIGHT`], is admitted, as the next block accepts it.
+    #[tokio::test]
+    async fn should_stamp_an_unsponsored_batch_with_the_next_blocks_height_on_check_tx() {
+        let mut fixture = CommitRevealFixture::new_with(domain_created_from_the_reveal_height);
+        let salt = [0x11; 32];
+        fixture
+            .commit(Who::Alice, salt, "al1ce.dash", COMMIT_HEIGHT)
+            .await;
+        let last = block(COMMIT_HEIGHT);
+        fast_forward_to_block(&fixture.platform, last.time_ms, last.height, 0, 0, false);
+        let contract = fixture.contract.clone();
+        let (_, reveal) = fixture
+            .creation_transition(
+                &contract,
+                Who::Alice,
+                "domain",
+                &subdomain("Alice", "al1ce", "dash", salt),
+                &[],
+                None,
+            )
+            .await;
+
+        assert_eq!(
+            fixture.check_tx(&reveal),
+            Vec::<u32>::new(),
+            "the first check stamps the next block's height"
+        );
         assert_matches!(
             fixture.process(&reveal, REVEAL_HEIGHT),
             StateTransitionExecutionResult::SuccessfulExecution { .. }
