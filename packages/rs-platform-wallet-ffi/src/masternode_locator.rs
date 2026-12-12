@@ -247,10 +247,11 @@ pub unsafe extern "C" fn platform_wallet_manager_free_masternode_matches(
 ///
 /// Errors: `ErrorInvalidParameter` when `key_text` isn't a key of the
 /// role's curve (or is a WIF for the other network), or `role` is out of
-/// range; `NotFound` when neither the list nor any wallet knows
-/// `pro_tx_hash`; `ErrorMasternodeListUnavailable` when neither a wallet
-/// nor the tracked registry knows it and the list does not follow the
-/// chain, so its absence cannot be told.
+/// range; `NotFound` when the accepted list, the loaded wallets and the
+/// tracked registry all lack `pro_tx_hash`;
+/// `ErrorMasternodeListUnavailable` when neither a wallet nor the tracked
+/// registry knows it and the list does not follow the chain, so its absence
+/// cannot be told.
 /// That error clears once sync catches up.
 ///
 /// # Safety
