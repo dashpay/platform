@@ -314,8 +314,7 @@ fn repair_record(
 /// The pool lookup mirrors the live projection's domain (key-wallet's
 /// `all_accounts()` minus a contact's watch-only chain, excluding
 /// `PlatformPayment`), while the `asset_locks` fallback preserves ownership
-/// for pre-V026 restored wallets whose credit key is absent from
-/// `core_address_pool`.
+/// for restored wallets whose credit key is absent from `core_address_pool`.
 fn owned_credit_scripts(
     conn: &Connection,
     wallet_id: &WalletId,
